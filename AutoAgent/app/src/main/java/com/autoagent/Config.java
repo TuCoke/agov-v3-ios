@@ -17,9 +17,15 @@ public class Config {
     public static boolean autoStart(Context c){ return p(c).getBoolean("autoStart", true); }
     public static boolean keepAlive(Context c){ return p(c).getBoolean("keepAlive", true); }
 
-    /** 悬浮窗日志窗尺寸档位:0 小 / 1 中 / 2 大(长按悬浮球循环)。 */
-    public static int overlaySize(Context c){ return p(c).getInt("overlaySize", 1); }
-    public static void setOverlaySize(Context c, int v){ p(c).edit().putInt("overlaySize", v).apply(); }
+    /** 悬浮窗日志窗尺寸滑块(0-100 → 屏幕比例);默认 46。 */
+    public static int overlaySizeProg(Context c){ return p(c).getInt("ovSize", 46); }
+    public static void setOverlaySizeProg(Context c, int v){ p(c).edit().putInt("ovSize", v).apply(); }
+    /** 悬浮窗日志字号滑块(0-11 → 7-18sp);默认 2(=9sp)。 */
+    public static int overlayFontProg(Context c){ return p(c).getInt("ovFont", 2); }
+    public static void setOverlayFontProg(Context c, int v){ p(c).edit().putInt("ovFont", v).apply(); }
+    /** 悬浮窗日志背景不透明度滑块(0-100 → alpha 0x30-0xF0);默认 50(半透明)。 */
+    public static int overlayAlphaProg(Context c){ return p(c).getInt("ovAlpha", 50); }
+    public static void setOverlayAlphaProg(Context c, int v){ p(c).edit().putInt("ovAlpha", v).apply(); }
 
     public static void save(Context c, String server, String token, String deviceId,
                             boolean autoStart, boolean keepAlive) {

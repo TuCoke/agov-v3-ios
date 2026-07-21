@@ -9,13 +9,15 @@ export function Settings() {
   const reconnect = useStore((s) => s.reconnect)
   const [frpc, setFrpc] = useState(settings.frpcUrl)
   const [token, setToken] = useState(settings.token)
+  const [serverUrl, setServerUrl] = useState(settings.serverUrl)
 
   const close = () => setSettingsOpen(false)
   const save = () => {
     const tokenChanged = token.trim() !== settings.token
-    setSettings({ frpcUrl: frpc.trim(), token: token.trim() })
+    const serverChanged = serverUrl.trim() !== settings.serverUrl
+    setSettings({ frpcUrl: frpc.trim(), token: token.trim(), serverUrl: serverUrl.trim() })
     close()
-    if (tokenChanged) reconnect() // token 变了要用新 token 重连 /client
+    if (tokenChanged || serverChanged) reconnect() // token / 服务端地址 变了要重连 /client
   }
   const looksOk = !frpc.trim() || /^wss?:\/\/.+\/agent$/.test(frpc.trim())
 
@@ -26,6 +28,18 @@ export function Settings() {
           <span className="title">⚙ 系统设置</span>
           <span className="spacer" />
           <button className="btn" onClick={close}>关闭</button>
+        </div>
+
+        <div className="setgroup">
+          <label>服务端地址(客户端要连的 server)</label>
+          <input
+            className="search"
+            style={{ width: '100%' }}
+            value={serverUrl}
+            onChange={(e) => setServerUrl(e.target.value)}
+            placeholder="留空:桌面App默认连本机 127.0.0.1:9091;手机填 ip:port,如 192.168.1.3:9091"
+          />
+          <p className="hint">桌面客户端留空即可(连本机 sidecar)。手机 / 远程客户端填服务端地址(<b>ip:port</b> 或 <b>ws://主机:端口</b>)。保存后自动重连。</p>
         </div>
 
         <div className="setgroup">

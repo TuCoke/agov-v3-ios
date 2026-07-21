@@ -35,6 +35,28 @@ public class AgentLauncher {
         return Shell.su("tail -n " + lines + " " + TMP + "/agent.log");
     }
 
+    /** 从 agent.log 解析当前实际连到的端点 URL;未连接返回 ""。 */
+    public static String connectedEndpoint() {
+        String log = tailLog(120);
+        if (log == null || log.isEmpty()) return "";
+        String[] ls = log.split("\n");
+        int reg = -1;
+        for (int i = ls.length - 1; i >= 0; i--) {
+            if (ls[i].contains("已连接并注册")) { reg = i; break; }
+        }
+        if (reg < 0) return "";
+        // 注册之后又掉线/连不上 → 当前不是连着的
+        for (int i = ls.length - 1; i > reg; i--) {
+            if (ls[i].contains("掉线") || ls[i].contains("连不上")) return "";
+        }
+        String key = "尝试端点:";
+        for (int i = reg; i >= 0; i--) {
+            int p = ls[i].indexOf(key);
+            if (p >= 0) return ls[i].substring(p + key.length()).trim();
+        }
+        return "";
+    }
+
     /** 用单引号包裹,防止地址/token 里的特殊字符被 shell 解释。 */
     static String shq(String s) {
         return "'" + s.replace("'", "'\\''") + "'";

@@ -6,9 +6,11 @@ import type { Box, BrainState } from '../types'
 export function OpsPanel({
   screenRef,
   yoloOverlayRef,
+  isMobile,
 }: {
   screenRef: React.RefObject<HTMLCanvasElement>
   yoloOverlayRef: React.RefObject<HTMLCanvasElement>
+  isMobile?: boolean
 }) {
   const send = useStore((s) => s.send)
   const openId = useStore((s) => s.openId)
@@ -147,7 +149,7 @@ export function OpsPanel({
   }
 
   return (
-    <div className="ops">
+    <div className="ops" style={isMobile ? { width: '100%', maxHeight: 'none', overflow: 'visible' } : undefined}>
       {/* 常用 */}
       <h4>导航</h4>
       <div className="row">

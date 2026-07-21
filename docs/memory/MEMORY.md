@@ -28,3 +28,6 @@
 - [frp公网穿透待办](frp-tunnel-todo.md) — 异地手机+远程控制台+第三方调MCP;server零改+agent加公网端点(零代码);视频要HTTPS;已设计未动手,等VPS
 - [根仓库git化+记忆搬入项目](repo-git-setup.md) — 根已git init;记忆真身移到docs/memory(.claude侧junction);大二进制/密钥忽略;换机跑_restore-junction.bat
 - [APK壳计划(参考AutoGo)](apk-shell-plan.md) — AutoAgent壳P0~P2已写完+编译+真机验证通过(root部署/拉agent/看护/悬浮窗日志);构建环境已搭(JDK17+SDK在C:\Users\Public);修了pkill-f自杀bug;待做P1免root激活/P3框架注入
+- [框架/业务分离](framework-business-separation.md) — 我们已是框架(能力层)+业务(LLM+MCP编排)分层;MCP工具集=冻结API边界,业务只在其上不下沉;学AutoGo分离纪律不抄rhino;待办:边界文档+业务独立层
+- [客户端改Tauri v2](tauri-client.md) — 控制台用React+Tauri一套码出Win+安卓,Go server/agent不变,壳是Rust但基本不写;顺手解决手机视频(本地源=安全上下文);风险:v2手机新、安卓WebView的WebCodecs要真机验
+- [UI/UX准则](ui-ux-principles.md) — ①参考市场成熟交互别乱写(用Mantine)②宗旨=减少人工操作(能自动就别让人点、多设备批量一键)

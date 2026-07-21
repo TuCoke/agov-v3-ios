@@ -5,7 +5,7 @@ metadata:
   node_type: memory
   type: project
   originSessionId: fff5de95-a81e-46a1-a6fc-067347a06735
-  modified: 2026-07-20T03:34:57.998Z
+  modified: 2026-07-21T14:37:12.977Z
 ---
 
 **注入能不能免 root,取决于 ROM/Android 版本,不能一概而论:**
@@ -13,7 +13,15 @@ metadata:
 - **HyperOS / Android 14(Redmi K50 2206122SC)实测(2026-07-19)**:两条都不通——
   - `input tap/keyevent` → `SecurityException: INJECT_EVENTS`(走 InputManagerService,被拦);
   - 直写 `/dev/input/event7`(fts 触摸屏,坐标空间 0..14399)→ **Permission denied**。DAC 是 `crw-rw---- root input`(组可写)本该行,但 SELinux `getenforce=Enforcing` + 标签 `u:r:shell:s0` 对 `input_device` 无写权限 → **/dev/input 直写这条路在新 ROM 无 root 下死掉**。
-  - 唯一免 root 解:开发者选项开 **「USB调试(安全设置)」**(需登小米账号 + 插 SIM),shell 才拿到 INJECT_EVENTS,`adb shell input` / scrcpy 才能点动。scrcpy 在小米上同样卡这个门槛。
+  - 唯一免 root 解:开发者选项开 **「USB调试(安全设置)」**,shell 才拿到 INJECT_EVENTS,`adb shell input` / scrcpy 才能点动。scrcpy 在小米上同样卡这个门槛。
+
+**✅ 2026-07-21 复测(同一台 Redmi K50 HyperOS,无 root)——开关一开全解封,且无 SIM 也能开:**
+- **「USB调试(安全设置)」不一定要 SIM**:这次 `gsm.sim.state=ABSENT,ABSENT`(没插卡)也把开关开上了(之前记的"需插 SIM"不总成立,视机型/系统版本)。
+- 开关开后实测:`input tap`/`keyevent` ✅、`settings put secure` ✅(WRITE_SECURE_SETTINGS 到手)、**nohup 脱离进程里跑 `input` 也 ✅ 不报 INJECT_EVENTS**(所以 detached 的 agent 也能点)。
+- **免 root 用 `deploy.bat` 拉起(不是 run.bat/activate.bat)**:deploy.bat 第113行是 `adb shell "...nohup agent.bin...&"` **走 shell 不走 su**,故免 root 也能拉;用雷电 adb 不打架;自动起服务端+多端点(127.0.0.1+LAN)。id 用序列号。
+- **"激活一次,不重启就一直有效"**:开关持久(重启不丢)+ agent nohup 脱离(拔 USB 不死)+ 连接靠 B 方案学到的 LAN 端点(拔 reverse 实测仍连,[[agent-connection-robustness]])。**重启后 agent 进程没了要重跑 deploy.bat(开关不用再开)**;免 PC 自启仍需 P1(Shizuku/APK)或 root。
+- **APK 免 root 装/激活**:装要手动(MIUI 拦 adb install,除非开「USB安装」;无 root 不能 `su pm install`);**APK 的「启动」键用 su,免 root 点了不起作用**——免 root 的 agent 一律走 deploy.bat(adb),不经 APK。开关给的是 shell 权限、给不了 APP。
+- **结论**:开关开上后,这台免 root 已能 看+点+连 全套(input 注入即可),**不一定还要无障碍**;无障碍是"连开关都开不了"时的备胎。
 
 **Why:** 之前以为「USB调试 shell + /dev/input 直写」普适免 root;实测新 MIUI/HyperOS 被 SELinux Enforcing 拦,老机型的经验不能外推。属 [[compat-first-requirement]] 的硬教训。
 

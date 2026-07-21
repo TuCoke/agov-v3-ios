@@ -4,10 +4,26 @@ import type { Conn, DeviceInfo, LogEntry, Settings } from './types'
 const SETTINGS_KEY = 'autogov.settings'
 function loadSettings(): Settings {
   try {
-    return { frpcUrl: '', token: '', ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') }
+    return { frpcUrl: '', token: '', serverUrl: '', ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') }
   } catch {
-    return { frpcUrl: '', token: '' }
+    return { frpcUrl: '', token: '', serverUrl: '' }
   }
+}
+
+// 是否运行在 Tauri 壳里(桌面/手机客户端);浏览器里则为 false。
+function inTauri(): boolean {
+  return typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)
+}
+
+// serverBase 算出要连的 WS 基址:
+//  - 设置里填了 serverUrl → 用它(允许 "ip:port" / "ws://.." / "wss://..");
+//  - 否则 Tauri 客户端 → 默认连本机 sidecar 127.0.0.1:9091;
+//  - 否则浏览器(被 Go server 托管的页面)→ 当前 host(行为不变)。
+function serverBase(settings: Settings): string {
+  const cfg = (settings.serverUrl || '').trim().replace(/\/+$/, '')
+  if (cfg) return /^wss?:\/\//i.test(cfg) ? cfg : `${wsProto}://${cfg}`
+  if (inTauri()) return 'ws://127.0.0.1:9091'
+  return `${wsProto}://${location.host}`
 }
 
 // 全局状态 + WebSocket 连接。WS 单例在模块作用域,消息回来后 set() 进 store。
@@ -90,7 +106,7 @@ export const useStore = create<Store>((set, get) => ({
     set({ conn: 'connecting' })
     const tok = get().settings.token
     const q = tok ? `?token=${encodeURIComponent(tok)}` : ''
-    ws = new WebSocket(`${wsProto}://${location.host}/client${q}`)
+    ws = new WebSocket(`${serverBase(get().settings)}/client${q}`)
     ws.binaryType = 'arraybuffer'
     ws.onopen = () => set({ conn: 'open' })
     ws.onclose = () => {

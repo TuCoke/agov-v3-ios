@@ -97,27 +97,77 @@ func Swipe(x1, y1, x2, y2 float64, durMs int) {
 	_ = shell.Run("input swipe " + itoa(ax, ay, bx, by, durMs))
 }
 
-// TouchDown/Move/Up 供网页鼠标事件连续跟手(需注入器;无注入器时不支持连续触摸)。
+// TouchDown/Move/Up 供网页鼠标事件连续跟手。
+//   - 有注入器(/dev/input):真·连续触摸,逐事件跟手。
+//   - 无注入器(免 root /dev/input 被 SELinux 封):`input` 命令没有 down/move/up 原语,
+//     故累积 down→(move)→up,抬起时合成一次 `input tap`(几乎没动)或 `input swipe`(移动了,单段直线)。
+//     否则控制台点屏(发的是 touch 事件)在免 root 下会静默无反应。
+var (
+	tMu      sync.Mutex
+	tActive  bool
+	tsx, tsy float64 // 起点(归一化)
+	tlx, tly float64 // 最新点(归一化)
+	tst      time.Time
+)
+
 func TouchDown(nx, ny float64) {
 	if haveInj {
 		injMu.Lock()
 		C.inj_down(C.double(nx), C.double(ny))
 		injMu.Unlock()
+		return
 	}
+	tMu.Lock()
+	tActive = true
+	tsx, tsy, tlx, tly = nx, ny, nx, ny
+	tst = time.Now()
+	tMu.Unlock()
 }
 func TouchMove(nx, ny float64) {
 	if haveInj {
 		injMu.Lock()
 		C.inj_move(C.double(nx), C.double(ny))
 		injMu.Unlock()
+		return
 	}
+	tMu.Lock()
+	tlx, tly = nx, ny
+	tMu.Unlock()
 }
 func TouchUp() {
 	if haveInj {
 		injMu.Lock()
 		C.inj_up()
 		injMu.Unlock()
+		return
 	}
+	tMu.Lock()
+	if !tActive {
+		tMu.Unlock()
+		return
+	}
+	tActive = false
+	sx, sy, lx, ly, st := tsx, tsy, tlx, tly, tst
+	tMu.Unlock()
+	ax, ay := px(sx, sy)
+	bx, by := px(lx, ly)
+	dx := ax - bx
+	if dx < 0 {
+		dx = -dx
+	}
+	dy := ay - by
+	if dy < 0 {
+		dy = -dy
+	}
+	if dx < 12 && dy < 12 { // 几乎没动 = 点击
+		_ = shell.Run("input tap " + strconv.Itoa(ax) + " " + strconv.Itoa(ay))
+		return
+	}
+	dur := int(time.Since(st) / time.Millisecond) // 移动了 = 滑动(起点→终点直线)
+	if dur < 50 {
+		dur = 50
+	}
+	_ = shell.Run("input swipe " + itoa(ax, ay, bx, by, dur))
 }
 
 // Key 按键(keyevent)。

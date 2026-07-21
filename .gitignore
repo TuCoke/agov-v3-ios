@@ -32,6 +32,11 @@ node_modules/
 /magisk-module/autogo-agent
 /magisk-module/agent.log
 /server/webapp/dist/
+# APK 产物(AutoAgent / Tauri 客户端;大二进制,不入库)
+*.apk
+# Tauri 客户端 Rust 产物 / 生成的平台工程(另见 src-tauri/.gitignore)
+/server/webapp/src-tauri/target/
+/server/webapp/src-tauri/gen/
 
 # ===== 单独版本化的子仓库(有自己的 .git + gitee 远程)=====
 /agent-cgo/

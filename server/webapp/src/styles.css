@@ -72,7 +72,7 @@ footer .traffic b { color: var(--warn); }
 .bar { display: flex; align-items: center; gap: 8px; }
 .bar .title { font-weight: 600; margin-right: auto; }
 .screenstage { position: relative; display: inline-block; line-height: 0; }
-#screen { background: #000; border-radius: 6px; max-height: 78vh; touch-action: none; cursor: crosshair; display: block; }
+#screen { background: #000; border-radius: 6px; max-height: 78vh; max-width: 100%; touch-action: none; cursor: crosshair; display: block; }
 #yoloOverlay { position: absolute; left: 0; top: 0; pointer-events: none; }
 .hint { color: var(--dim); font-size: 12px; min-height: 16px; }
 
@@ -122,3 +122,19 @@ footer .traffic b { color: var(--warn); }
 .devinfo b { color: var(--fg); font-weight: 600; }
 .devinfo .kv { display: inline-flex; align-items: center; gap: 4px; }
 .devinfo .ip { font-family: ui-monospace, Consolas, monospace; color: var(--fg); }
+
+/* ================= 移动端 / 窄屏(手机打开控制台) ================= */
+@media (max-width: 720px) {
+  /* 顶栏换行不挤 */
+  header { flex-wrap: wrap; row-gap: 6px; padding: 6px 8px; }
+  header .brand { font-size: 13px; }
+  .search { width: 110px; }
+  main { padding: 8px; }
+  footer { gap: 10px; flex-wrap: wrap; }
+  #screen { max-height: 54vh; }
+
+  /* 详情三栏竖排由 DeviceDetail 的 useMediaQuery 内联控制;这里只补控件的手指友好尺寸 */
+  .opbtn { padding: 11px 6px; font-size: 13px; }
+  .ops .txt input, .ops textarea.ta { padding: 9px; font-size: 14px; }
+  .btn { padding: 8px 12px; }
+}

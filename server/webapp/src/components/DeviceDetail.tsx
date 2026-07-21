@@ -1,10 +1,13 @@
 import { useEffect, useRef } from 'react'
+import { Button } from '@mantine/core'
+import { useMediaQuery } from '@mantine/hooks'
 import { connMeta, targets, useStore } from '../store'
 import { useH264 } from '../useH264'
 import { OpsPanel } from './OpsPanel'
 import { LogLine } from './LogLine'
 
 // 设备详情浮层:本机日志 + 视频(H.264 解码 + 触控)+ 操控面板。
+// 响应式:桌面三栏横排;手机(useMediaQuery)竖排铺满、画面在上、操控其次、日志最后。
 export function DeviceDetail() {
   const openId = useStore((s) => s.openId)
   const devices = useStore((s) => s.devices)
@@ -12,14 +15,13 @@ export function DeviceDetail() {
   const openDetail = useStore((s) => s.openDetail)
   const setVideoSink = useStore((s) => s.setVideoSink)
   const send = useStore((s) => s.send)
+  const isMobile = useMediaQuery('(max-width: 720px)') ?? false
 
   const screenRef = useRef<HTMLCanvasElement>(null)
   const yoloOverlayRef = useRef<HTMLCanvasElement>(null)
   const devLogRef = useRef<HTMLDivElement>(null)
   const pressing = useRef(false)
   const { feed, reset, hint } = useH264(screenRef)
-  // curAddr 变化 = 设备换了新连接(重连/切换连接方式)。此时旧解码器可能停在最后一帧或错误态,
-  // 需复位,等服务端补发的新关键帧重建画面(否则出现"点击生效但画面冻结")。
   const curAddr = useStore((s) => s.devices.find((x) => x.id === s.openId)?.addr)
 
   useEffect(() => {
@@ -37,27 +39,39 @@ export function DeviceDetail() {
   if (!openId) return null
   const d = devices.find((x) => x.id === openId)
 
-  const relXY = (e: React.MouseEvent) => {
+  const relXY = (cx: number, cy: number) => {
     const r = screenRef.current!.getBoundingClientRect()
     return {
-      x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
-      y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)),
+      x: Math.min(1, Math.max(0, (cx - r.left) / r.width)),
+      y: Math.min(1, Math.max(0, (cy - r.top) / r.height)),
     }
   }
-  const touch = (action: number, e: React.MouseEvent) => {
-    const { x, y } = relXY(e)
+  const emit = (action: number, x: number, y: number) => {
     targets().forEach((id) => send({ type: 'cmd', deviceId: id, cmd: { cmd: 'touch', x, y, action } }))
+  }
+  const mouse = (action: number, e: React.MouseEvent) => { const p = relXY(e.clientX, e.clientY); emit(action, p.x, p.y) }
+  // 触摸(手机端):同一套 touch 命令。action=1(抬起)取 changedTouches;preventDefault 防页面滚动/缩放抢手势。
+  const touchEv = (action: number, e: React.TouchEvent) => {
+    e.preventDefault()
+    const t = action === 1 ? e.changedTouches[0] : e.touches[0]
+    if (!t) return
+    const p = relXY(t.clientX, t.clientY); emit(action, p.x, p.y)
   }
 
   return (
     <div
       className="overlay"
+      style={isMobile ? { alignItems: 'stretch' } : undefined}
       onMouseUp={(e) => {
-        if (pressing.current) { pressing.current = false; touch(1, e) }
+        if (pressing.current) { pressing.current = false; mouse(1, e) }
       }}
     >
-      <div className="detail" onClick={(e) => e.stopPropagation()}>
-        <div className="devlog">
+      <div
+        className="detail"
+        style={isMobile ? { flexDirection: 'column', width: '100vw', height: '100%', maxHeight: '100vh', borderRadius: 0, overflowY: 'auto', padding: 8 } : undefined}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="devlog" style={isMobile ? { order: 3, width: '100%', maxHeight: '30vh' } : undefined}>
           <div className="dlbar">
             <span>📄 本机日志</span>
             <span className="spacer" />
@@ -70,11 +84,11 @@ export function DeviceDetail() {
           </div>
         </div>
 
-        <div className="screenwrap">
+        <div className="screenwrap" style={isMobile ? { order: 1 } : undefined}>
           <div className="bar">
             <span className="title">{d ? d.name || d.id : openId}</span>
             <span className="hint" dangerouslySetInnerHTML={{ __html: hint }} />
-            <button className="btn" onClick={() => openDetail(null)}>关闭</button>
+            <Button size="xs" variant="default" onClick={() => openDetail(null)}>关闭</Button>
           </div>
           {d && (
             <div className="devinfo">
@@ -94,14 +108,20 @@ export function DeviceDetail() {
               ref={screenRef}
               width={300}
               height={640}
-              onMouseDown={(e) => { pressing.current = true; touch(0, e) }}
-              onMouseMove={(e) => { if (pressing.current) touch(2, e) }}
+              onMouseDown={(e) => { pressing.current = true; mouse(0, e) }}
+              onMouseMove={(e) => { if (pressing.current) mouse(2, e) }}
+              onTouchStart={(e) => touchEv(0, e)}
+              onTouchMove={(e) => touchEv(2, e)}
+              onTouchEnd={(e) => touchEv(1, e)}
+              onTouchCancel={(e) => touchEv(1, e)}
             />
             <canvas id="yoloOverlay" ref={yoloOverlayRef} />
           </div>
         </div>
 
-        <OpsPanel screenRef={screenRef} yoloOverlayRef={yoloOverlayRef} />
+        <div style={isMobile ? { order: 2, width: '100%' } : undefined}>
+          <OpsPanel screenRef={screenRef} yoloOverlayRef={yoloOverlayRef} isMobile={isMobile} />
+        </div>
       </div>
     </div>
   )

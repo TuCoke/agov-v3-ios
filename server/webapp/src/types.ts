@@ -54,4 +54,5 @@ export type BrainState = 'idle' | 'running' | 'paused'
 export interface Settings {
   frpcUrl: string // 如 ws://VPS:9091/agent 或 wss://域名/agent
   token: string // 与服务端 AUTOGO_TOKEN 一致;连 /client 时带上
+  serverUrl: string // 客户端(Tauri 桌面/手机)要连的服务端地址,如 127.0.0.1:9091 或 ws://VPS:9091;空=浏览器用当前 host、Tauri 用 127.0.0.1:9091
 }
