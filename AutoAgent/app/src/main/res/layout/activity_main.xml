@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="AutoAgent"
+            android:textSize="22sp"
+            android:textStyle="bold"
+            android:paddingBottom="12dp" />
+
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="服务端地址" />
+        <EditText
+            android:id="@+id/etServer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="ws://VPS_IP:9091/agent"
+            android:inputType="textUri" />
+
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="鉴权 token(无鉴权可空)" android:paddingTop="8dp" />
+        <EditText
+            android:id="@+id/etToken"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="与服务端 AUTOGO_TOKEN 一致" />
+
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="设备名(可空,默认序列号)" android:paddingTop="8dp" />
+        <EditText
+            android:id="@+id/etDevice"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="如 phone-01" />
+
+        <CheckBox
+            android:id="@+id/cbKeep"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="息屏保活(屏幕常亮,需 root)" />
+
+        <CheckBox
+            android:id="@+id/cbAuto"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="开机自启" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingTop="12dp">
+            <Button android:id="@+id/btnStart" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="启动" />
+            <Button android:id="@+id/btnStop" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="停止" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+            <Button android:id="@+id/btnOverlay" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="悬浮窗" />
+            <Button android:id="@+id/btnRefresh" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="刷新状态" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="16dp"
+            android:textSize="13sp"
+            android:fontFamily="monospace"
+            android:text="状态…" />
+    </LinearLayout>
+</ScrollView>

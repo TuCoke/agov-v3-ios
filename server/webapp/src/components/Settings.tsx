@@ -1,0 +1,66 @@
+import { useState } from 'react'
+import { useStore } from '../store'
+
+// 顶层系统设置弹层。目前:公网地址(frpc)。配好后设备详情可"切到公网"。
+export function Settings() {
+  const settings = useStore((s) => s.settings)
+  const setSettings = useStore((s) => s.setSettings)
+  const setSettingsOpen = useStore((s) => s.setSettingsOpen)
+  const reconnect = useStore((s) => s.reconnect)
+  const [frpc, setFrpc] = useState(settings.frpcUrl)
+  const [token, setToken] = useState(settings.token)
+
+  const close = () => setSettingsOpen(false)
+  const save = () => {
+    const tokenChanged = token.trim() !== settings.token
+    setSettings({ frpcUrl: frpc.trim(), token: token.trim() })
+    close()
+    if (tokenChanged) reconnect() // token 变了要用新 token 重连 /client
+  }
+  const looksOk = !frpc.trim() || /^wss?:\/\/.+\/agent$/.test(frpc.trim())
+
+  return (
+    <div className="overlay" onClick={close}>
+      <div className="settings" onClick={(e) => e.stopPropagation()}>
+        <div className="bar">
+          <span className="title">⚙ 系统设置</span>
+          <span className="spacer" />
+          <button className="btn" onClick={close}>关闭</button>
+        </div>
+
+        <div className="setgroup">
+          <label>公网鉴权 token(与服务端 AUTOGO_TOKEN 一致)</label>
+          <input
+            className="search"
+            style={{ width: '100%' }}
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+            placeholder="公网服务端的密钥;本地(无鉴权)可留空"
+          />
+          <p className="hint">公网部署时服务端会校验它;不对连不上(设备列表空)。本地开发服务端没设 token 时留空即可。</p>
+        </div>
+
+        <div className="setgroup">
+          <label>公网地址(frpc / 内网穿透)</label>
+          <input
+            className="search"
+            style={{ width: '100%' }}
+            value={frpc}
+            onChange={(e) => setFrpc(e.target.value)}
+            placeholder="ws://VPS公网IP:9091/agent   或   wss://域名/agent"
+          />
+          {!looksOk && <div className="hint" style={{ color: 'var(--warn)' }}>格式一般是 ws(s)://主机:端口/agent</div>}
+          <p className="hint">
+            配好后,在设备详情「连接方式」点 <b>「切到公网」</b>,该地址会下发给设备,让它经 frp 隧道连回来(异地 / 4G 也能控)。
+            部署:公网 VPS 跑 <b>frps</b> + 本机跑 <b>frpc</b> 把 9091 映射出去;远程看视频需 HTTPS/WSS。
+          </p>
+        </div>
+
+        <div className="row" style={{ justifyContent: 'flex-end' }}>
+          <button className="btn" onClick={() => setFrpc('')}>清空</button>
+          <button className="btn primary" onClick={save}>保存</button>
+        </div>
+      </div>
+    </div>
+  )
+}

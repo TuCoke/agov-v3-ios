@@ -3,13 +3,16 @@
 package main
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/gorilla/websocket"
 
@@ -25,12 +28,86 @@ var (
 	h   = hub.New()
 	rtr = router.New(h)
 
+	// authToken 公网鉴权密钥。由 AUTOGO_TOKEN 环境变量注入;空=不鉴权(本地开发)。
+	// 设了之后 /agent /client /mcp 都要带 ?token= 或 Authorization: Bearer,否则 401。
+	authToken = os.Getenv("AUTOGO_TOKEN")
+
 	upgrader = websocket.Upgrader{
 		ReadBufferSize:  4096,
 		WriteBufferSize: 4096,
-		CheckOrigin:     func(r *http.Request) bool { return true }, // 骨架阶段放行跨域;生产需鉴权
+		// 跨域交给 token 鉴权兜底:别的网页能发起 WS 但拿不到 token,连不上。
+		CheckOrigin: func(r *http.Request) bool { return true },
 	}
+
+	// serverWSPort 本机 WS 监听端口(从 -addr 解析);注册后据此拼本机 LAN 端点下发给 agent。
+	serverWSPort int
 )
+
+// lanAgentEndpoints 枚举本机私网 IPv4,拼成 agent 可连的 ws://ip:port/agent 列表。
+// 注册后下发给 agent(B 方案):agent 借 adb reverse 先连上 → 拿到这些 LAN 地址 → 拔 USB
+// 后自动改用它们连,无需在 APK 里写死服务端 IP;PC 的 IP 变了,下次注册自动上报新的。
+func lanAgentEndpoints() []string {
+	if serverWSPort == 0 {
+		return nil
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, a := range addrs {
+		var ip net.IP
+		switch v := a.(type) {
+		case *net.IPNet:
+			ip = v.IP
+		case *net.IPAddr:
+			ip = v.IP
+		}
+		ip4 := ip.To4()
+		if ip4 == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || !ip.IsPrivate() {
+			continue
+		}
+		out = append(out, fmt.Sprintf("ws://%s:%d/agent", ip4.String(), serverWSPort))
+	}
+	return out
+}
+
+// tokenOK 校验请求是否带对 token(query ?token= 或 Authorization: Bearer)。
+// 未配置 authToken 时恒为 true(本地开发不鉴权)。常量时间比较防时序侧信道。
+func tokenOK(r *http.Request) bool {
+	if authToken == "" {
+		return true
+	}
+	t := r.URL.Query().Get("token")
+	if t == "" {
+		if a := r.Header.Get("Authorization"); strings.HasPrefix(a, "Bearer ") {
+			t = strings.TrimPrefix(a, "Bearer ")
+		}
+	}
+	return subtle.ConstantTimeCompare([]byte(t), []byte(authToken)) == 1
+}
+
+// withAuth 给 HandlerFunc 套 token 校验。
+func withAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !tokenOK(r) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next(w, r)
+	}
+}
+
+// withAuthH 给 Handler 套 token 校验(用于 /mcp)。
+func withAuthH(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !tokenOK(r) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 func main() {
 	addr := flag.String("addr", ":9091", "监听地址")
@@ -41,26 +118,36 @@ func main() {
 	_ = brain.LoadEnvFile("llm.env")
 	_ = brain.LoadEnvFile("../llm.env")
 	if os.Getenv("MCP_URL") == "" {
-		_ = os.Setenv("MCP_URL", "http://127.0.0.1"+*addr+"/mcp")
+		u := "http://127.0.0.1" + *addr + "/mcp"
+		if authToken != "" { // brain 自己调 MCP 也要带 token
+			u += "?token=" + authToken
+		}
+		_ = os.Setenv("MCP_URL", u)
 	}
 
 	// UDP 自动发现:agent 广播即可找到本服务端(免配 IP),回复 WS 端口。
 	if _, portStr, e := net.SplitHostPort(*addr); e == nil {
 		if wsPort, e2 := strconv.Atoi(portStr); e2 == nil {
+			serverWSPort = wsPort // 供注册后给 agent 下发本机 LAN 端点用(B 方案:免写死 IP)
 			go discovery.Serve(9092, wsPort)
 		}
 	}
 
-	http.HandleFunc("/agent", handleAgent)
-	http.HandleFunc("/client", handleClient)
-	http.Handle("/mcp", mcp.Handler(h)) // MCP 工具端点(与 /client 并存,供 LLM 宿主驱动)
-	http.Handle("/", http.FileServer(http.Dir(*webDir)))
+	http.HandleFunc("/agent", withAuth(handleAgent))
+	http.HandleFunc("/client", withAuth(handleClient))
+	http.Handle("/mcp", withAuthH(mcp.Handler(h))) // MCP 工具端点(与 /client 并存,供 LLM 宿主驱动)
+	http.Handle("/", http.FileServer(http.Dir(*webDir))) // 静态控制台页不鉴权(没 token 也只是空壳)
 
 	log.Printf("AutoGo 云控服务端启动: %s", *addr)
 	log.Printf("  Agent  连接: ws://<ip>%s/agent", *addr)
 	log.Printf("  Client 连接: ws://<ip>%s/client", *addr)
 	log.Printf("  MCP    端点: http://<ip>%s/mcp (StreamableHTTP)", *addr)
 	log.Printf("  控制台: http://<ip>%s/", *addr)
+	if authToken != "" {
+		log.Printf("  鉴权: 已开启(AUTOGO_TOKEN);连接需带 ?token= 或 Authorization: Bearer")
+	} else {
+		log.Printf("  鉴权: 未开启(本地开发);公网部署务必设 AUTOGO_TOKEN 环境变量")
+	}
 	if err := http.ListenAndServe(*addr, nil); err != nil {
 		log.Fatal("服务端启动失败: ", err)
 	}
@@ -90,6 +177,11 @@ func handleAgent(w http.ResponseWriter, r *http.Request) {
 	dev := hub.NewDevice(reg, conn)
 	h.AddDevice(dev)
 	defer h.RemoveDevice(dev)
+
+	// B 方案:把本机 LAN 端点下发给 agent,拔 USB / 换网也能自己连回来(APK 不写死 IP)。
+	if eps := lanAgentEndpoints(); len(eps) > 0 {
+		_ = conn.WriteJSON(map[string]any{"type": "cmd", "cmd": "server_endpoints", "text": strings.Join(eps, ",")})
+	}
 
 	for {
 		mt, data, err := conn.ReadMessage()

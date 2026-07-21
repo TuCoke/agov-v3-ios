@@ -1,12 +1,17 @@
 ---
 name: adb-must-use-nox
-description: "本机必须统一用 Nox 的 adb(v1.0.36),否则和 AutoGo 插件的 adb server 版本冲突"
+description: "adb 版本必须和正在跑的模拟器一致,否则互杀 server;Nox=v1.0.36,雷电=E:\\leidian\\LDPlayer9\\adb.exe v1.0.41"
 metadata: 
   node_type: memory
   type: reference
   originSessionId: fff5de95-a81e-46a1-a6fc-067347a06735
-  modified: 2026-07-18T11:56:37.132Z
+  modified: 2026-07-21T04:54:00.400Z
 ---
+
+**核心规则:所有 adb 操作都要用"正在跑的那个模拟器自带的 adb",别混版本。** 不同版本共用 5037 端口的 server 会 `server version (X) doesn't match this client (Y); killing` 互相杀掉重启 → 设备 offline / 推送失败 / 掉线。
+
+- **雷电 / LDPlayer(2026-07-21 用的)**:`E:\leidian\LDPlayer9\adb.exe`(**v1.0.41**,34.0.4)。开雷电就带起 v41 server;此时若用 Nox 的 v36 会把它杀了循环冲突。**多开时用它遍历 `adb devices` 批量部署**(见 [[deploy-all.bat]] / [[agent-connection-robustness]])。雷电多开的第 2+ 个实例要在**那个实例**里单独开「设置→其他设置→ADB 调试→开启本地连接」,否则 `adb devices` 里不出现。
+- **Nox(旧 AutoGo 插件用)**:`E:\Program Files\Nox\bin\adb.exe`(**v1.0.36**)。
 
 本机 AutoGo 插件(GoLand)用的是 **Nox 模拟器自带的 adb**:`E:\Program Files\Nox\bin\adb.exe`(版本 **1.0.36**)。
 

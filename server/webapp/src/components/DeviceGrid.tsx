@@ -1,4 +1,4 @@
-import { useStore, visibleOf } from '../store'
+import { connMeta, useStore, visibleOf } from '../store'
 
 export function DeviceGrid() {
   const { devices, filter, selected, thumbs, toggleSel, openDetail } = useStore()
@@ -23,8 +23,11 @@ export function DeviceGrid() {
             />
             <div className="shot" style={thumbs[d.id] ? { backgroundImage: `url(${thumbs[d.id]})` } : undefined} />
             <div className="cap">
-              <span>{d.name || d.id}</span>
-              <span>{d.w}×{d.h}</span>
+              <span className="nm" title={`${d.name || d.id} · ${d.w}×${d.h}`}>{d.name || d.id}</span>
+              <span className="meta">
+                <span className={'cbadge ' + connMeta(d.conn).cls} title={connMeta(d.conn).title}>{connMeta(d.conn).label}</span>
+                <span className={'bat' + (d.battery > 0 && d.battery <= 20 ? ' low' : '')}>{d.battery ? d.battery + '%' : '--'}</span>
+              </span>
             </div>
           </div>
         ))}

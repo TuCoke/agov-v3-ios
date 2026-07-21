@@ -1,0 +1,22 @@
+# frps.toml —— frp 服务端,部署在公网 VPS 上。
+# 作用:把"本机的 9091"通过本 VPS 映射成公网 VPS:9091,供外网手机 agent 连。
+# 配套:本机跑 frpc(见 frpc 部分)+ 我们的 Go 云控 server。
+
+bindPort = 7000                     # 本机 frpc 来建隧道的控制端口
+
+# 隧道鉴权:本机 frpc 必须用同一个 token,否则别人也能蹭你的 frps
+auth.method = "token"
+auth.token = "CHANGE_ME_frp_token"  # 改!生成强密钥:openssl rand -hex 16
+
+# 安全:只放行映射 9091 这一个业务口,不让 frpc 随意开公网端口
+allowPorts = [
+  { start = 9091, end = 9091 },
+]
+
+# 可选:frps 自带网页面板,能看隧道通没通。不需要就删掉下面 4 行。
+webServer.addr = "0.0.0.0"
+webServer.port = 7500
+webServer.user = "admin"
+webServer.password = "CHANGE_ME_panel_pw"
+
+log.level = "info"

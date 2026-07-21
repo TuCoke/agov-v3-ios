@@ -1,0 +1,34 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.autoagent'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.autoagent"
+        minSdk 24            // Android 7.0+(覆盖我们的测试机)
+        targetSdk 33         // 避开 34 的前台服务类型强校验
+        versionCode 1
+        versionName "0.1.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    // agent.bin/libs/models 放在 src/main/assets,原样打进 APK(不要压缩,免得取出来还要解压)
+    androidResources {
+        noCompress 'bin', 'so', 'param'
+    }
+}
+
+dependencies {
+    // 只用系统原生控件/主题,不引 appcompat,少依赖、少下载
+}

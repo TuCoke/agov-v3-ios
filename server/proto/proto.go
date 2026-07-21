@@ -118,14 +118,17 @@ type ClientMsg struct {
 
 // DeviceInfo 是下发给 Client 的设备摘要。
 type DeviceInfo struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Model   string `json:"model"`
-	Width   int    `json:"w"`
-	Height  int    `json:"h"`
-	Online  bool   `json:"online"`
-	Battery int    `json:"battery"`
-	FgApp   string `json:"fgApp"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Model      string `json:"model"`
+	Width      int    `json:"w"`
+	Height     int    `json:"h"`
+	Online     bool   `json:"online"`
+	Battery    int    `json:"battery"`
+	FgApp      string `json:"fgApp"`
+	AndroidVer string `json:"androidVer,omitempty"` // 安卓版本(register 上报)
+	Conn       string `json:"conn,omitempty"`       // 连接类型:adb|lan|wan
+	Addr       string `json:"addr,omitempty"`       // 客户端远端地址 ip:port
 }
 
 // LogEntry 是一条后台事件日志。

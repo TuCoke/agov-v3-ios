@@ -1,5 +1,14 @@
 import { create } from 'zustand'
-import type { Conn, DeviceInfo, LogEntry } from './types'
+import type { Conn, DeviceInfo, LogEntry, Settings } from './types'
+
+const SETTINGS_KEY = 'autogov.settings'
+function loadSettings(): Settings {
+  try {
+    return { frpcUrl: '', token: '', ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') }
+  } catch {
+    return { frpcUrl: '', token: '' }
+  }
+}
 
 // 全局状态 + WebSocket 连接。WS 单例在模块作用域,消息回来后 set() 进 store。
 // 二进制帧: [type:1][idLen:1][deviceId][payload];type 0x00=视频 0x01=缩略图。
@@ -23,9 +32,14 @@ interface Store {
   traffic: string
   openId: string | null
   syncKM: boolean // 键鼠同步:操控当前设备时,同步给所有已选设备
+  settings: Settings
+  settingsOpen: boolean
 
   connect: () => void
+  reconnect: () => void
   setSyncKM: (v: boolean) => void
+  setSettings: (s: Partial<Settings>) => void
+  setSettingsOpen: (v: boolean) => void
   send: (o: unknown) => void
   setFilter: (s: string) => void
   toggleSel: (id: string, on: boolean) => void
@@ -51,13 +65,32 @@ export const useStore = create<Store>((set, get) => ({
   traffic: '0.0 KB/s',
   openId: null,
   syncKM: false,
+  settings: loadSettings(),
+  settingsOpen: false,
 
   setSyncKM: (v) => set({ syncKM: v }),
+  // 改了 token 等要重连:关掉当前 WS,onclose 会用新设置自动重连。
+  reconnect: () => {
+    if (ws) ws.close()
+  },
+  setSettings: (s) =>
+    set((st) => {
+      const settings = { ...st.settings, ...s }
+      try {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
+      } catch {
+        /* ignore */
+      }
+      return { settings }
+    }),
+  setSettingsOpen: (v) => set({ settingsOpen: v }),
 
   connect: () => {
     if (ws) return
     set({ conn: 'connecting' })
-    ws = new WebSocket(`${wsProto}://${location.host}/client`)
+    const tok = get().settings.token
+    const q = tok ? `?token=${encodeURIComponent(tok)}` : ''
+    ws = new WebSocket(`${wsProto}://${location.host}/client${q}`)
     ws.binaryType = 'arraybuffer'
     ws.onopen = () => set({ conn: 'open' })
     ws.onclose = () => {
@@ -104,6 +137,20 @@ export const useStore = create<Store>((set, get) => ({
     videoSink = fn
   },
 }))
+
+// connMeta 把连接类型码翻成徽章展示信息(class/短标签/悬浮说明)。
+export function connMeta(c?: string): { cls: string; label: string; title: string } {
+  switch (c) {
+    case 'adb':
+      return { cls: 'adb', label: 'ADB', title: 'adb reverse 隧道(USB/本机转发,服务端呈现为回环地址)' }
+    case 'lan':
+      return { cls: 'lan', label: '局域网', title: 'WiFi 直连:设备连的是 PC 的局域网 IP' }
+    case 'wan':
+      return { cls: 'wan', label: '公网', title: '公网来源(如 frp 穿透后的连接)' }
+    default:
+      return { cls: 'q', label: '未知', title: '连接方式未知' }
+  }
+}
 
 export function visibleOf(devices: DeviceInfo[], filter: string): DeviceInfo[] {
   const f = filter.trim().toLowerCase()

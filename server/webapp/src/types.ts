@@ -9,6 +9,9 @@ export interface DeviceInfo {
   online: boolean
   battery: number
   fgApp: string
+  androidVer?: string
+  conn?: string // adb | lan | wan
+  addr?: string // 远端地址 ip:port
 }
 
 export interface LogEntry {
@@ -46,3 +49,9 @@ export interface Box {
 
 export type Conn = 'connecting' | 'open' | 'closed'
 export type BrainState = 'idle' | 'running' | 'paused'
+
+// 系统设置(存 localStorage)。frpcUrl=公网地址,配好后可把设备"切到公网";token=公网鉴权密钥。
+export interface Settings {
+  frpcUrl: string // 如 ws://VPS:9091/agent 或 wss://域名/agent
+  token: string // 与服务端 AUTOGO_TOKEN 一致;连 /client 时带上
+}

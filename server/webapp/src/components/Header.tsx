@@ -1,7 +1,7 @@
 import { useStore, visibleOf } from '../store'
 
 export function Header() {
-  const { filter, setFilter, selected, selectAll, syncKM, setSyncKM, send, devices } = useStore()
+  const { filter, setFilter, selected, selectAll, syncKM, setSyncKM, send, devices, setSettingsOpen } = useStore()
   const vis = visibleOf(devices, filter)
   const allSel = vis.length > 0 && vis.every((d) => selected.has(d.id))
 
@@ -36,6 +36,8 @@ export function Header() {
       <span className="zoom">
         缩放 <input type="range" min={110} max={260} defaultValue={150} onChange={(e) => setZoom(+e.target.value)} />
       </span>
+      <span className="sep" />
+      <button className="btn" title="系统设置(公网 frpc 地址等)" onClick={() => setSettingsOpen(true)}>⚙ 设置</button>
     </header>
   )
 }

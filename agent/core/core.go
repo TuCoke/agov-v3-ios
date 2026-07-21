@@ -7,6 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
 	"autogov1/agent/capture"
@@ -66,6 +70,108 @@ func Register(name string, h Handler) {
 		log.Printf("[core] 命令重复注册: %s", name)
 	}
 	registry[name] = h
+}
+
+// ---- 连接方式切换(switch_conn 命令 → main 重连循环消费)----
+
+// preferCh 传"下次连接优先哪种端点"的提示(缓冲 1,新的覆盖旧的)。
+var preferCh = make(chan string, 1)
+
+// RequestSwitch 由 switch_conn 命令处理器调用:记下要优先的连接方式(via:adb|lan|wan|auto),
+// 并关闭当前连接 → 触发 Run() 读循环报错返回 → 外层重连循环据 via 重排端点后重连。
+func RequestSwitch(ctx *Ctx, via string) {
+	select { // 清掉未消费的旧请求
+	case <-preferCh:
+	default:
+	}
+	select {
+	case preferCh <- via:
+	default:
+	}
+	log.Printf("[conn] 收到切换连接请求: %s(断开当前连接重连)", via)
+	if ctx != nil && ctx.Conn != nil {
+		ctx.Conn.Close()
+	}
+}
+
+// TakePrefer 由 main 重连循环非阻塞取一次切换请求;无则返回 ""。
+func TakePrefer() string {
+	select {
+	case v := <-preferCh:
+		return v
+	default:
+		return ""
+	}
+}
+
+// ---- 服务端上报的可达端点(B 方案:免在 APK 写死 IP)----
+// agent 先经任意方式连上(如 adb reverse),服务端注册后把自己的局域网地址下发过来
+// (server_endpoints 命令),这里记下并持久化到二进制同目录。拔 USB / 重启后,main 重连
+// 循环把这些学到的 LAN 端点并进列表 —— 服务端 IP 变了下次注册自动上报,全程不用手配。
+
+var (
+	learnedMu sync.Mutex
+	learned   []string
+)
+
+func endpointsFile() string {
+	if exe, err := os.Executable(); err == nil {
+		return filepath.Join(filepath.Dir(exe), "agent_endpoints.txt")
+	}
+	return "agent_endpoints.txt"
+}
+
+// AddLearnedEndpoints 记录服务端下发的可达端点(保序去重)并持久化。由 server_endpoints 命令调用。
+func AddLearnedEndpoints(eps []string) {
+	learnedMu.Lock()
+	changed := false
+	for _, e := range eps {
+		if e = strings.TrimSpace(e); e == "" {
+			continue
+		}
+		dup := false
+		for _, x := range learned {
+			if x == e {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			learned = append(learned, e)
+			changed = true
+		}
+	}
+	snap := append([]string(nil), learned...)
+	learnedMu.Unlock()
+	if changed {
+		log.Printf("[conn] 记下服务端可达端点: %v", snap)
+		_ = os.WriteFile(endpointsFile(), []byte(strings.Join(snap, "\n")), 0644)
+	}
+}
+
+// Learned 返回已学到的端点快照(main 重连循环并进端点表)。
+func Learned() []string {
+	learnedMu.Lock()
+	defer learnedMu.Unlock()
+	return append([]string(nil), learned...)
+}
+
+// LoadPersistedEndpoints 启动时读回上次学到的端点(重启且没插 USB 也能直接连 LAN),并回填内存。
+func LoadPersistedEndpoints() []string {
+	b, err := os.ReadFile(endpointsFile())
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			out = append(out, l)
+		}
+	}
+	learnedMu.Lock()
+	learned = append([]string(nil), out...)
+	learnedMu.Unlock()
+	return out
 }
 
 // Session 是一次 agent 会话(连一次服务端)。可在断线重连循环里重复 Run。

@@ -20,6 +20,7 @@ import (
 	"autogov1/agent/images"
 	"autogov1/agent/keepalive"
 	"autogov1/agent/motion"
+	"autogov1/agent/transport"
 )
 
 const discoveryPort = 9092
@@ -40,10 +41,13 @@ func main() {
 	id := flag.String("id", "", "设备ID(默认序列号)")
 	name := flag.String("name", "", "备注名")
 	keepAlive := flag.Bool("keepalive", false, "启动即开息屏保活(唤醒锁+关doze,费电;也可控制台开关)")
+	token := flag.String("token", os.Getenv("AGENT_TOKEN"), "公网服务端鉴权 token(与服务端 AUTOGO_TOKEN 一致;也可用 AGENT_TOKEN 环境变量)")
 	findTpl := flag.String("find", "", "本地模式:模板 PNG 路径,找图并打印")
 	doTap := flag.Bool("tap", false, "本地模式:命中后点击")
 	thresh := flag.Float64("thresh", 0.7, "本地模式:置信阈值")
 	flag.Parse()
+
+	transport.SetToken(*token) // 拨号时给每个端点带上 ?token=(公网服务端要求)
 
 	device.Wake()
 	w, h := device.Size()
@@ -59,15 +63,29 @@ func main() {
 		keepalive.On()
 	}
 
-	// 端点列表:逗号分隔,按序尝试(127.0.0.1=adb 优先 → 配置的 LAN IP 兜底)。
+	// 端点列表:逗号分隔,按序尝试(127.0.0.1=adb 优先 → 学到的 LAN 端点兜底)。
+	// 启动先并入上次持久化的、服务端上报过的 LAN 端点 —— 重启没插 USB 也能直接连 LAN(B 方案)。
 	endpoints := splitEndpoints(*server)
+	endpoints = mergeEndpoints(endpoints, core.LoadPersistedEndpoints())
 	s := core.NewSession(endpoints[0], *id, *name, w, h)
 	log.Printf("agent 启动: %s %dx%d 端点=%v", s.Name, w, h, endpoints)
 
 	// 永久重连:静态端点全不通时,UDP 广播自动发现服务端(换网/IP 变也能自己找到)。
 	for {
+		// 控制台点了"切到 ADB/WiFi/公网" → switch_conn 命令断连并留下意向,这里据此调整端点。
+		if via := core.TakePrefer(); via != "" {
+			if strings.HasPrefix(via, "ws://") || strings.HasPrefix(via, "wss://") {
+				endpoints = prependEndpoint(endpoints, via) // 切到公网:下发的地址加到最前
+				log.Printf("[conn] 切到指定地址: %s(端点: %v)", via, endpoints)
+			} else {
+				endpoints = reorderPrefer(endpoints, strings.ToLower(via))
+				log.Printf("[conn] 按切换请求重排端点(优先 %s): %v", via, endpoints)
+			}
+		}
+		// 并入服务端上报的 LAN 端点(排在静态端点之后:插 USB 仍先走 adb,拔了才用 LAN 兜底)。
+		endpoints = mergeEndpoints(endpoints, core.Learned())
 		if runEndpoints(s, endpoints) {
-			continue // 曾连上过(掉线)→ 重头再试,仍优先 adb
+			continue // 曾连上过(掉线)→ 重头再试
 		}
 		log.Printf("[conn] 静态端点均未连上,UDP 广播发现服务端…")
 		if url, ok := discovery.Discover(discoveryPort, 1500*time.Millisecond); ok {
@@ -94,6 +112,64 @@ func splitEndpoints(s string) []string {
 		out = []string{defaultServer}
 	}
 	return out
+}
+
+// mergeEndpoints 把 extra 里尚未出现的端点追加到 base 末尾(保序去重)。
+// 学到的 LAN 端点排在静态端点(如 127.0.0.1)之后:插 USB 时先走 adb,拔了才用 LAN 兜底。
+func mergeEndpoints(base, extra []string) []string {
+	seen := make(map[string]bool, len(base))
+	for _, e := range base {
+		seen[e] = true
+	}
+	for _, e := range extra {
+		if e = strings.TrimSpace(e); e != "" && !seen[e] {
+			base = append(base, e)
+			seen[e] = true
+		}
+	}
+	return base
+}
+
+// prependEndpoint 把指定地址放到端点列表最前(去重)。用于"切到公网":服务端下发 frpc 地址,
+// agent 加进列表并优先连它;连不上仍会退回原有 adb/LAN 端点(安全兜底)。
+func prependEndpoint(eps []string, url string) []string {
+	out := []string{url}
+	for _, ep := range eps {
+		if ep != url {
+			out = append(out, ep)
+		}
+	}
+	return out
+}
+
+// reorderPrefer 按 via 把匹配的端点排到前面(adb=回环优先;lan/wan/ip/wifi=非回环优先)。
+// 没有匹配端点则保持原样(比如只配了 adb 却要切 WiFi)。匹配的排前、其余仍留作兜底。
+func reorderPrefer(eps []string, via string) []string {
+	var pref, rest []string
+	for _, ep := range eps {
+		if matchVia(ep, via) {
+			pref = append(pref, ep)
+		} else {
+			rest = append(rest, ep)
+		}
+	}
+	if len(pref) == 0 {
+		return eps
+	}
+	return append(pref, rest...)
+}
+
+// matchVia 判断端点是否属于目标连接方式(靠 URL 里是否回环地址区分 adb / ip)。
+func matchVia(ep, via string) bool {
+	loop := strings.Contains(ep, "127.0.0.1") || strings.Contains(ep, "localhost") || strings.Contains(ep, "[::1]")
+	switch via {
+	case "adb":
+		return loop
+	case "lan", "wan", "ip", "wifi":
+		return !loop
+	default: // auto 等:不重排
+		return false
+	}
 }
 
 // runEndpoints 依次尝试每个端点。某端点曾连上过(会话跑了 >5s 才断)返回 true——

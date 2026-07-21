@@ -60,6 +60,14 @@ footer .traffic b { color: var(--warn); }
 /* 详情浮层 */
 .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.78); display: flex; align-items: center; justify-content: center; z-index: 50; }
 .detail { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; display: flex; gap: 12px; max-height: 96vh; }
+
+/* 系统设置弹层 */
+.settings { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; width: min(560px, 92vw); display: flex; flex-direction: column; gap: 14px; }
+.settings .setgroup { display: flex; flex-direction: column; gap: 6px; }
+.settings label { color: var(--dim); font-size: 12px; font-weight: 600; }
+.settings .search { width: 100%; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover { filter: brightness(1.1); }
 .screenwrap { display: flex; flex-direction: column; gap: 8px; }
 .bar { display: flex; align-items: center; gap: 8px; }
 .bar .title { font-weight: 600; margin-right: auto; }
@@ -96,3 +104,21 @@ footer .traffic b { color: var(--warn); }
 .acc summary:hover { color: var(--accent); }
 .acc-body { padding: 0 10px 10px; display: flex; flex-direction: column; gap: 8px; }
 .tip { color: var(--dim); font-size: 12px; line-height: 1.6; margin-top: 2px; }
+
+/* 连接徽章 + 设备信息条 */
+.cbadge { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; line-height: 1.5; }
+.cbadge.adb { color: #38bdf8; border-color: #0ea5e955; background: #0ea5e91a; }
+.cbadge.lan { color: var(--ok); border-color: #22c55e55; background: #22c55e1a; }
+.cbadge.wan { color: var(--warn); border-color: #f59e0b55; background: #f59e0b1a; }
+.cbadge.q { color: var(--dim); }
+.cell .cap { gap: 6px; }
+.cell .cap .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cell .cap .meta { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.bat { font-size: 11px; color: var(--dim); white-space: nowrap; }
+.bat.low { color: var(--off); }
+
+/* 设备信息条(详情顶部) */
+.devinfo { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 4px 2px 2px; font-size: 12px; color: var(--dim); }
+.devinfo b { color: var(--fg); font-weight: 600; }
+.devinfo .kv { display: inline-flex; align-items: center; gap: 4px; }
+.devinfo .ip { font-family: ui-monospace, Consolas, monospace; color: var(--fg); }

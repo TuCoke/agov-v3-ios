@@ -1,0 +1,5 @@
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <size android:width="40dp" android:height="40dp"/> <!-- 按钮大小 btn_R -->
+    <corners android:radius="20dp" /> <!-- 半径为 btn_R 的一半，形成圆形背景 -->
+    <solid android:color="#cdcdcd" /> <!-- 背景颜色 bg -->
+</shape>

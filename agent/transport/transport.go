@@ -3,10 +3,29 @@ package transport
 
 import (
 	"encoding/json"
+	"strings"
 	"sync"
 
 	"github.com/gorilla/websocket"
 )
+
+// authToken 公网服务端鉴权 token;非空则拨号时附到每个 URL 上(?token= 或 &token=)。
+// 覆盖所有端点(静态/发现/切公网),一处设置全生效。
+var authToken string
+
+// SetToken 设置鉴权 token(main 从 -token 传入;空=不带)。
+func SetToken(t string) { authToken = t }
+
+func withToken(url string) string {
+	if authToken == "" || strings.Contains(url, "token=") {
+		return url
+	}
+	sep := "?"
+	if strings.Contains(url, "?") {
+		sep = "&"
+	}
+	return url + sep + "token=" + authToken
+}
 
 // Agent->Server 二进制帧类型
 const (
@@ -22,7 +41,7 @@ type Conn struct {
 }
 
 func Dial(url string) (*Conn, error) {
-	c, _, err := websocket.DefaultDialer.Dial(url, nil)
+	c, _, err := websocket.DefaultDialer.Dial(withToken(url), nil)
 	if err != nil {
 		return nil, err
 	}

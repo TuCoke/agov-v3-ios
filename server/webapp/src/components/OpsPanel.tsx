@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { onServerMsg, targets, useStore } from '../store'
+import { connMeta, onServerMsg, targets, useStore } from '../store'
 import type { Box, BrainState } from '../types'
 
 // 右侧操控面板:导航/系统/文本/打开App/MCP执行/YOLO实时/找图。移植自 legacy 的 .ops。
@@ -13,6 +13,9 @@ export function OpsPanel({
   const send = useStore((s) => s.send)
   const openId = useStore((s) => s.openId)
   const selected = useStore((s) => s.selected)
+  const dev = useStore((s) => s.devices.find((d) => d.id === s.openId))
+  const frpcUrl = useStore((s) => s.settings.frpcUrl)
+  const setSettingsOpen = useStore((s) => s.setSettingsOpen)
 
   const [txt, setTxt] = useState('')
   const [appInput, setAppInput] = useState('')
@@ -171,6 +174,18 @@ export function OpsPanel({
         >
           {keepAlive ? '保活开' : '息屏保活'}
         </button>
+      </div>
+      <h4>连接方式{dev?.conn ? <> · 当前 <span className={'cbadge ' + connMeta(dev.conn).cls}>{connMeta(dev.conn).label}</span></> : ''}</h4>
+      <div className="row">
+        <button className="opbtn" title="改用 adb 隧道(USB/本机转发 127.0.0.1);需 USB 插着"
+          onClick={() => targets().forEach((id) => sendCmd(id, { cmd: 'switch_conn', text: 'adb' }))}>切到 ADB</button>
+        <button className="opbtn" title="改用局域网直连(WiFi,连 PC 的 LAN IP);切过去后即可拔 USB。若 LAN 不通会自动退回 ADB"
+          onClick={() => targets().forEach((id) => sendCmd(id, { cmd: 'switch_conn', text: 'lan' }))}>切到 WiFi</button>
+        <button className="opbtn" title={frpcUrl ? '经公网(frp)连接:' + frpcUrl : '未配置公网地址——点右上角 ⚙ 设置里填 frpc 地址'}
+          onClick={() => {
+            if (!frpcUrl) { if (confirm('还没配置公网地址,现在去设置?')) setSettingsOpen(true); return }
+            targets().forEach((id) => sendCmd(id, { cmd: 'switch_conn', text: frpcUrl }))
+          }}>切到公网{frpcUrl ? '' : ' ⚙'}</button>
       </div>
       <h4>文本输入</h4>
       <div className="txt">

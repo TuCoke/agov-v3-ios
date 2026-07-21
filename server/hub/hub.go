@@ -3,6 +3,7 @@
 package hub
 
 import (
+	"net"
 	"sync"
 	"time"
 
@@ -21,6 +22,9 @@ type Device struct {
 	FgApp      string
 	LastSeen   time.Time
 
+	Conn string // 连接类型:adb|lan|wan(按远端地址判定)
+	Addr string // 客户端远端地址 ip:port
+
 	conn *SafeConn
 
 	subscribers map[*Client]bool // 正在看该设备视频的客户端;空=无人看,停编码
@@ -37,12 +41,37 @@ type Device struct {
 	uiWaiters []chan []byte
 }
 
-// NewDevice 由注册帧 + 连接建设备。
+// NewDevice 由注册帧 + 连接建设备。连接类型/远端地址由 WS 远端地址推定。
 func NewDevice(reg proto.AgentMsg, conn *SafeConn) *Device {
+	addr := conn.RemoteAddr()
 	return &Device{
 		ID: reg.DeviceID, Name: reg.Name, Model: reg.Model,
 		Width: reg.Width, Height: reg.Height, AndroidVer: reg.AndroidVer,
 		conn: conn,
+		Addr: addr,
+		Conn: classifyConn(addr),
+	}
+}
+
+// classifyConn 按 agent 连接的远端地址判断连接方式:
+//   - 回环(127.0.0.1/::1)= adb reverse 隧道(USB/本机转发在服务端呈现为回环)
+//   - 私网/链路本地 = 局域网直连(WiFi 直接连 PC 的 LAN IP)
+//   - 其余 = 公网(如日后 frp 穿透后的来源;注:frp 若在本机转发也会呈现回环)
+func classifyConn(addr string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	ip := net.ParseIP(host)
+	switch {
+	case ip == nil:
+		return "?"
+	case ip.IsLoopback():
+		return "adb"
+	case ip.IsPrivate() || ip.IsLinkLocalUnicast():
+		return "lan"
+	default:
+		return "wan"
 	}
 }
 
@@ -108,8 +137,23 @@ func (h *Hub) AddDevice(d *Device) {
 	d.subscribers = make(map[*Client]bool)
 	d.LastSeen = time.Now()
 	h.devices[d.ID] = d
+	// 重连恢复:仍想看该设备的客户端(c.subs 里还记着)重新挂进新连接的订阅表,
+	// 下面据此补发 video_start —— 否则重连(如切换连接方式)后画面不再刷新(点击仍可,命令即发即走)。
+	resub := false
+	for c := range h.clients {
+		if c.subs[d.ID] {
+			d.subscribers[c] = true
+			resub = true
+		}
+	}
+	conn := d.conn
 	h.mu.Unlock()
+
 	h.Logf(d.ID, "ok", "设备上线 %s %dx%d", d.Model, d.Width, d.Height)
+	if resub {
+		h.Logf(d.ID, "info", "重连:恢复投屏")
+		_ = conn.WriteJSON(proto.Cmd{Type: "cmd", Cmd: "video_start"})
+	}
 	h.BroadcastDeviceList()
 }
 
@@ -121,9 +165,8 @@ func (h *Hub) RemoveDevice(dev *Device) {
 		h.mu.Unlock()
 		return // 已被新连接顶替或已移除,跳过
 	}
-	for c := range dev.subscribers {
-		delete(c.subs, dev.ID)
-	}
+	// 注意:不清 c.subs —— 那是"客户端仍想看该设备"的意向,要跨设备重连保留,
+	// 好让重连后的 AddDevice 恢复投屏。c.subs 只在客户端退订/断开时清(见 Unsubscribe / RemoveClient)。
 	delete(h.devices, dev.ID)
 	h.mu.Unlock()
 	h.Logf(dev.ID, "warn", "设备下线")
@@ -180,6 +223,8 @@ func (h *Hub) snapshot() []proto.DeviceInfo {
 			ID: d.ID, Name: d.Name, Model: d.Model,
 			Width: d.Width, Height: d.Height,
 			Online: true, Battery: d.Battery, FgApp: d.FgApp,
+			AndroidVer: d.AndroidVer,
+			Conn:       d.Conn, Addr: d.Addr,
 		})
 	}
 	return list

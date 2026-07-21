@@ -26,3 +26,5 @@
 - [连接健壮性](agent-connection-robustness.md) — agent多端点(adb优先→LAN)+UDP自动发现(9092)+保活可开关;首次adb后不关机拔adb也连
 - [手机屏日志窗待办](on-device-log-ui-todo.md) — 仿AutoGo console(imgui覆盖窗)手机上显示日志;重活待定;暂用agent.log+tail
 - [frp公网穿透待办](frp-tunnel-todo.md) — 异地手机+远程控制台+第三方调MCP;server零改+agent加公网端点(零代码);视频要HTTPS;已设计未动手,等VPS
+- [根仓库git化+记忆搬入项目](repo-git-setup.md) — 根已git init;记忆真身移到docs/memory(.claude侧junction);大二进制/密钥忽略;换机跑_restore-junction.bat
+- [APK壳计划(参考AutoGo)](apk-shell-plan.md) — AutoAgent壳P0~P2已写完+编译+真机验证通过(root部署/拉agent/看护/悬浮窗日志);构建环境已搭(JDK17+SDK在C:\Users\Public);修了pkill-f自杀bug;待做P1免root激活/P3框架注入

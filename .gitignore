@@ -22,6 +22,10 @@ node_modules/
 *.so
 *.a
 
+# ===== 部署用预编译 Linux 二进制(第三方可下载 / 可重编,不入库;脚本+配置仍入库)=====
+/frp/frps
+/deploy-server/autogov-server
+
 # ===== 打包 / 构建输出 =====
 /android-agent/build/
 /autogo-agent-magisk.zip

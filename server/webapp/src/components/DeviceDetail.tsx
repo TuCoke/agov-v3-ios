@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { targets, useStore } from '../store'
+import { connMeta, targets, useStore } from '../store'
 import { useH264 } from '../useH264'
 import { OpsPanel } from './OpsPanel'
 import { LogLine } from './LogLine'
@@ -18,13 +18,16 @@ export function DeviceDetail() {
   const devLogRef = useRef<HTMLDivElement>(null)
   const pressing = useRef(false)
   const { feed, reset, hint } = useH264(screenRef)
+  // curAddr 变化 = 设备换了新连接(重连/切换连接方式)。此时旧解码器可能停在最后一帧或错误态,
+  // 需复位,等服务端补发的新关键帧重建画面(否则出现"点击生效但画面冻结")。
+  const curAddr = useStore((s) => s.devices.find((x) => x.id === s.openId)?.addr)
 
   useEffect(() => {
     if (!openId) return
     reset()
     setVideoSink(feed)
     return () => setVideoSink(null)
-  }, [openId, feed, reset, setVideoSink])
+  }, [openId, curAddr, feed, reset, setVideoSink])
 
   useEffect(() => {
     const el = devLogRef.current
@@ -73,6 +76,18 @@ export function DeviceDetail() {
             <span className="hint" dangerouslySetInnerHTML={{ __html: hint }} />
             <button className="btn" onClick={() => openDetail(null)}>关闭</button>
           </div>
+          {d && (
+            <div className="devinfo">
+              <span className={'cbadge ' + connMeta(d.conn).cls} title={connMeta(d.conn).title}>🔌 {connMeta(d.conn).label}</span>
+              {d.addr && <span className="kv">地址 <span className="ip">{d.addr}</span></span>}
+              <span className="kv">🔋 <b>{d.battery ? d.battery + '%' : '--'}</b></span>
+              <span className="kv">📐 <b>{d.w}×{d.h}</b></span>
+              {d.model && <span className="kv">📱 <b>{d.model}</b></span>}
+              {d.androidVer && <span className="kv">Android <b>{d.androidVer}</b></span>}
+              {d.fgApp && <span className="kv">前台 <b>{d.fgApp}</b></span>}
+              <span className="kv">ID <span className="ip">{d.id}</span></span>
+            </div>
+          )}
           <div className="screenstage">
             <canvas
               id="screen"
