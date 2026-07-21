@@ -1,0 +1,169 @@
+import { create } from 'zustand'
+import type { Conn, DeviceInfo, LogEntry } from './types'
+
+// 全局状态 + WebSocket 连接。WS 单例在模块作用域,消息回来后 set() 进 store。
+// 二进制帧: [type:1][idLen:1][deviceId][payload];type 0x00=视频 0x01=缩略图。
+
+const wsProto = location.protocol === 'https:' ? 'wss' : 'ws'
+const LOG_MAX = 800
+
+let ws: WebSocket | null = null
+let bytesAcc = 0
+let lastBytes = 0
+let videoSink: ((d: Uint8Array) => void) | null = null
+
+interface Store {
+  conn: Conn
+  devices: DeviceInfo[]
+  selected: Set<string>
+  filter: string
+  logs: LogEntry[]
+  devLogs: LogEntry[] // 当前打开设备的本机日志
+  thumbs: Record<string, string> // id -> objectURL
+  traffic: string
+  openId: string | null
+  syncKM: boolean // 键鼠同步:操控当前设备时,同步给所有已选设备
+
+  connect: () => void
+  setSyncKM: (v: boolean) => void
+  send: (o: unknown) => void
+  setFilter: (s: string) => void
+  toggleSel: (id: string, on: boolean) => void
+  selectAll: (on: boolean) => void
+  clearLogs: () => void
+  openDetail: (id: string | null) => void
+  setVideoSink: (fn: ((d: Uint8Array) => void) | null) => void
+}
+
+function pushLog(arr: LogEntry[], e: LogEntry): LogEntry[] {
+  const a = arr.concat(e)
+  return a.length > LOG_MAX ? a.slice(a.length - LOG_MAX) : a
+}
+
+export const useStore = create<Store>((set, get) => ({
+  conn: 'connecting',
+  devices: [],
+  selected: new Set(),
+  filter: '',
+  logs: [],
+  devLogs: [],
+  thumbs: {},
+  traffic: '0.0 KB/s',
+  openId: null,
+  syncKM: false,
+
+  setSyncKM: (v) => set({ syncKM: v }),
+
+  connect: () => {
+    if (ws) return
+    set({ conn: 'connecting' })
+    ws = new WebSocket(`${wsProto}://${location.host}/client`)
+    ws.binaryType = 'arraybuffer'
+    ws.onopen = () => set({ conn: 'open' })
+    ws.onclose = () => {
+      set({ conn: 'closed' })
+      ws = null
+      setTimeout(() => get().connect(), 1500) // 自动重连
+    }
+    ws.onmessage = (ev) => {
+      if (typeof ev.data === 'string') {
+        bytesAcc += ev.data.length
+        handleJSON(JSON.parse(ev.data), set, get)
+      } else {
+        bytesAcc += (ev.data as ArrayBuffer).byteLength
+        handleBinary(new Uint8Array(ev.data as ArrayBuffer), get, set)
+      }
+    }
+    setInterval(() => {
+      const kbps = (bytesAcc - lastBytes) / 1024
+      lastBytes = bytesAcc
+      set({ traffic: kbps > 1024 ? (kbps / 1024).toFixed(2) + ' MB/s' : kbps.toFixed(1) + ' KB/s' })
+    }, 1000)
+  },
+
+  send: (o) => {
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o))
+  },
+  setFilter: (s) => set({ filter: s }),
+  toggleSel: (id, on) =>
+    set((st) => {
+      const n = new Set(st.selected)
+      on ? n.add(id) : n.delete(id)
+      return { selected: n }
+    }),
+  selectAll: (on) =>
+    set((st) => ({ selected: on ? new Set(visibleOf(st.devices, st.filter).map((d) => d.id)) : new Set() })),
+  clearLogs: () => set({ logs: [] }),
+  openDetail: (id) => {
+    const prev = get().openId
+    if (prev && prev !== id) get().send({ type: 'unsubscribe', deviceId: prev })
+    set({ openId: id, devLogs: [] })
+    if (id) get().send({ type: 'subscribe', deviceId: id })
+  },
+  setVideoSink: (fn) => {
+    videoSink = fn
+  },
+}))
+
+export function visibleOf(devices: DeviceInfo[], filter: string): DeviceInfo[] {
+  const f = filter.trim().toLowerCase()
+  return f ? devices.filter((d) => (d.name || d.id).toLowerCase().includes(f)) : devices
+}
+
+// targets 操控目标:键鼠同步开且有选中 → 当前设备 + 所有已选;否则仅当前设备。
+export function targets(): string[] {
+  const st = useStore.getState()
+  if (st.syncKM && st.selected.size) {
+    return [...new Set([st.openId, ...st.selected])].filter(Boolean) as string[]
+  }
+  return st.openId ? [st.openId] : []
+}
+
+function handleJSON(m: any, set: any, get: any) {
+  switch (m.type) {
+    case 'devices':
+      set({ devices: m.devices || [] })
+      break
+    case 'log':
+      if (!m.log) return
+      set((st: Store) => {
+        const logs = pushLog(st.logs, m.log)
+        const devLogs = st.openId && m.log.deviceId === st.openId ? pushLog(st.devLogs, m.log) : st.devLogs
+        return { logs, devLogs }
+      })
+      break
+    case 'logs':
+      set((st: Store) => ({ logs: (m.logs || []).reduce((a: LogEntry[], e: LogEntry) => pushLog(a, e), st.logs) }))
+      break
+    default:
+      // task_result / brain_result / yolo_result / findtap_result / brain_state 等
+      // 交给详情组件通过 msgBus 消费(见下)。
+      msgBus.forEach((fn) => fn(m))
+  }
+}
+
+function handleBinary(bytes: Uint8Array, get: any, set: any) {
+  if (bytes.length < 2) return
+  const type = bytes[0]
+  const idLen = bytes[1]
+  const id = new TextDecoder().decode(bytes.subarray(2, 2 + idLen))
+  const payload = bytes.subarray(2 + idLen)
+  if (type === 0x01) {
+    const url = URL.createObjectURL(new Blob([payload as BlobPart]))
+    set((st: Store) => {
+      const old = st.thumbs[id]
+      if (old) URL.revokeObjectURL(old)
+      return { thumbs: { ...st.thumbs, [id]: url } }
+    })
+  } else if (type === 0x00) {
+    if (id === (get() as Store).openId && videoSink) videoSink(payload)
+  }
+}
+
+// 轻量消息总线:详情面板订阅它拿 task_result/brain_result/yolo_result 等。
+type MsgFn = (m: any) => void
+const msgBus = new Set<MsgFn>()
+export function onServerMsg(fn: MsgFn): () => void {
+  msgBus.add(fn)
+  return () => msgBus.delete(fn)
+}

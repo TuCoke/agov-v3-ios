@@ -1,0 +1,19 @@
+#!/sbin/sh
+#################
+# Magisk 模块安装入口(现代 Magisk v20+)
+#################
+umask 022
+OUTFD=$2
+ZIPFILE=$3
+
+mount /data 2>/dev/null
+
+if [ -f /data/adb/magisk/util_functions.sh ]; then
+  . /data/adb/magisk/util_functions.sh
+else
+  echo "! 未检测到 Magisk,请先安装 Magisk"
+  exit 1
+fi
+
+install_module
+exit 0

@@ -1,0 +1,188 @@
+// Package proto 是服务端各包共享的消息类型(纯数据,无依赖)。
+package proto
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+// 二进制帧类型(帧首字节)。
+// Agent -> Server:  [type:1][payload]
+// Server -> Client: [type:1][idLen:1][deviceId:idLen][payload]
+const (
+	BinVideo      byte = 0x00 // H.264 视频流
+	BinThumbnail  byte = 0x01 // JPEG 缩略图(网格态)
+	BinScreenshot byte = 0x02 // JPEG 按需全屏截图(自动化识别用)
+)
+
+// AgentMsg 是设备端(Agent)通过 JSON 文本帧上报的消息。
+type AgentMsg struct {
+	Type string `json:"type"` // register | heartbeat | result | *_result
+
+	// register
+	DeviceID   string `json:"deviceId,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Model      string `json:"model,omitempty"`
+	Width      int    `json:"w,omitempty"`
+	Height     int    `json:"h,omitempty"`
+	AndroidVer string `json:"androidVer,omitempty"`
+
+	// heartbeat
+	Battery int    `json:"battery,omitempty"`
+	FgApp   string `json:"fgApp,omitempty"`
+
+	// result(命令执行结果)
+	ID   string          `json:"id,omitempty"`
+	OK   bool            `json:"ok,omitempty"`
+	Data json.RawMessage `json:"data,omitempty"`
+
+	// findtap_result
+	Msg   string  `json:"msg,omitempty"`
+	X     float64 `json:"x,omitempty"`
+	Y     float64 `json:"y,omitempty"`
+	Score float64 `json:"score,omitempty"`
+
+	// yolo_result / ui_result:原样透传的数组
+	Boxes json.RawMessage `json:"boxes,omitempty"`
+	Nodes json.RawMessage `json:"nodes,omitempty"`
+}
+
+// Cmd 是下发给 Agent 的命令,也是 Client 发起命令时携带的载荷。
+type Cmd struct {
+	Type string `json:"type"`         // 恒为 "cmd"
+	ID   string `json:"id,omitempty"` // 请求-响应配对用
+
+	Cmd string `json:"cmd"` // touch|tap|swipe|text|key|video_start|video_stop|screenshot|findtap|open_app|yolo|ui_click|ui_dump
+
+	// 坐标一律归一化 0..1,由 Agent 侧乘以真实分辨率
+	X      float64 `json:"x,omitempty"`
+	Y      float64 `json:"y,omitempty"`
+	X2     float64 `json:"x2,omitempty"`
+	Y2     float64 `json:"y2,omitempty"`
+	Dur    int     `json:"dur,omitempty"`    // swipe 时长 ms
+	Action int     `json:"action,omitempty"` // touch: 0=down 1=up 2=move
+
+	Text   string `json:"text,omitempty"`   // text 输入内容
+	Key    int    `json:"key,omitempty"`    // key 键码
+	Script string `json:"script,omitempty"` // script 脚本名/内容
+
+	Tpl    string  `json:"tpl,omitempty"`    // findtap: base64 PNG 模板
+	Thresh float64 `json:"thresh,omitempty"` // findtap/yolo: 阈值
+	Tap    bool    `json:"tap,omitempty"`    // findtap: 命中是否点击
+	Pkg    string  `json:"pkg,omitempty"`    // open_app: 包名
+	By     string  `json:"by,omitempty"`     // ui_click: 选择器类型
+	Val    string  `json:"val,omitempty"`    // ui_click: 选择器值
+	Intent *Intent `json:"intent,omitempty"` // start_activity: Intent 规格
+}
+
+// Intent 是 start_activity 的 Intent 规格(am start)。
+type Intent struct {
+	Action     string            `json:"action,omitempty"`
+	Data       string            `json:"data,omitempty"`
+	Mime       string            `json:"mime,omitempty"`
+	Pkg        string            `json:"pkg,omitempty"`
+	Class      string            `json:"class,omitempty"`
+	Categories []string          `json:"cats,omitempty"`
+	Extras     map[string]string `json:"extras,omitempty"`
+	Flags      []string          `json:"flags,omitempty"`
+}
+
+// ClientMsg 是控制端(Client)发来的消息。
+type ClientMsg struct {
+	Type      string   `json:"type"` // subscribe|unsubscribe|cmd|batch|task|agent|yolo|findtap|launch|ui_click|ui_dump
+	DeviceID  string   `json:"deviceId,omitempty"`
+	DeviceIDs []string `json:"deviceIds,omitempty"`
+	Cmd       *Cmd     `json:"cmd,omitempty"`
+
+	// task/agent: 图片识别→点击 / 多步执行
+	Instruction string `json:"instruction,omitempty"`
+	Periodic    bool   `json:"periodic,omitempty"` // brain: 周期/持续模式(重复动作不中止)
+	Recognizer  string `json:"recognizer,omitempty"`
+	Tap         bool   `json:"tap,omitempty"`
+
+	// findtap: 模板(base64 PNG)
+	Tpl    string  `json:"tpl,omitempty"`
+	Thresh float64 `json:"thresh,omitempty"`
+
+	// launch: App 显示名或包名
+	App string `json:"app,omitempty"`
+	Pkg string `json:"pkg,omitempty"`
+
+	// ui_click / ui_dump: 无障碍选择器
+	By  string `json:"by,omitempty"`
+	Val string `json:"val,omitempty"`
+
+	// start_activity: Intent 规格(open_url 用 Val 传 URL)
+	Intent *Intent `json:"intent,omitempty"`
+}
+
+// DeviceInfo 是下发给 Client 的设备摘要。
+type DeviceInfo struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Model   string `json:"model"`
+	Width   int    `json:"w"`
+	Height  int    `json:"h"`
+	Online  bool   `json:"online"`
+	Battery int    `json:"battery"`
+	FgApp   string `json:"fgApp"`
+}
+
+// LogEntry 是一条后台事件日志。
+type LogEntry struct {
+	Time     string `json:"time"`               // HH:MM:SS
+	Level    string `json:"level"`              // info | ok | warn | err
+	DeviceID string `json:"deviceId,omitempty"` // 关联设备(可空)
+	Text     string `json:"text"`               // 人类可读事件描述
+}
+
+// ServerMsg 是下发给 Client 的 JSON 消息。
+type ServerMsg struct {
+	Type    string       `json:"type"` // devices|result|task_result|agent_result|findtap_result|yolo_result|ui_result|log|logs
+	Devices []DeviceInfo `json:"devices,omitempty"`
+
+	// 事件日志
+	Log  *LogEntry  `json:"log,omitempty"`
+	Logs []LogEntry `json:"logs,omitempty"`
+
+	// result 透传
+	DeviceID string          `json:"deviceId,omitempty"`
+	ID       string          `json:"id,omitempty"`
+	OK       bool            `json:"ok,omitempty"`
+	Data     json.RawMessage `json:"data,omitempty"`
+
+	// task_result / findtap_result: 识别结果
+	Msg   string  `json:"msg,omitempty"`
+	X     float64 `json:"x,omitempty"`
+	Y     float64 `json:"y,omitempty"`
+	Label string  `json:"label,omitempty"`
+	Score float64 `json:"score,omitempty"`
+
+	// yolo_result / ui_result: 原样透传的数组
+	Boxes json.RawMessage `json:"boxes,omitempty"`
+	Nodes json.RawMessage `json:"nodes,omitempty"`
+}
+
+// KeyName 把常见 Android keycode 翻成可读名(日志用)。
+func KeyName(code int) string {
+	switch code {
+	case 3:
+		return "主页(HOME)"
+	case 4:
+		return "返回(BACK)"
+	case 187:
+		return "多任务(RECENTS)"
+	case 26:
+		return "电源(POWER)"
+	case 24:
+		return "音量+"
+	case 25:
+		return "音量-"
+	case 66:
+		return "回车(ENTER)"
+	case 82:
+		return "菜单(MENU)"
+	default:
+		return fmt.Sprintf("keycode %d", code)
+	}
+}

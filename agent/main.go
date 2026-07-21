@@ -1,0 +1,141 @@
+// agent —— 设备端统一二进制(仿 AutoGo 按能力分包)。
+// 分层:core=薄核心(会话+分发) / commands=命令桥接层 / 能力包=纯净能力。
+// main 只做装配:解析参数 → 初始化 → 起会话(命令由 commands 的 init 自注册)。
+// 也支持本地 -find 模式直接验证"找图→点击"闭环。
+package main
+
+import (
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"strings"
+	"time"
+
+	_ "autogov1/agent/commands" // 副作用:各能力在 init() 里把命令注册进 core
+	"autogov1/agent/capture"
+	"autogov1/agent/core"
+	"autogov1/agent/device"
+	"autogov1/agent/discovery"
+	"autogov1/agent/images"
+	"autogov1/agent/keepalive"
+	"autogov1/agent/motion"
+)
+
+const discoveryPort = 9092
+
+const defaultServer = "ws://127.0.0.1:9091/agent"
+
+func main() {
+	// 关键:agent 靠 LD_LIBRARY_PATH 找 libopencv/libyolo,但该变量会被 input/svc 拉起的
+	// app_process 继承,加载到不兼容的 libc++_shared.so 而静默失败。库已在 exec 时加载进内存,
+	// 这里清掉只影响子进程。
+	os.Unsetenv("LD_LIBRARY_PATH")
+
+	def := defaultServer
+	if env := os.Getenv("AGENT_SERVER"); env != "" {
+		def = env
+	}
+	server := flag.String("server", def, "服务端 /agent 端点;可逗号分隔多个(按序尝试,靠前优先)")
+	id := flag.String("id", "", "设备ID(默认序列号)")
+	name := flag.String("name", "", "备注名")
+	keepAlive := flag.Bool("keepalive", false, "启动即开息屏保活(唤醒锁+关doze,费电;也可控制台开关)")
+	findTpl := flag.String("find", "", "本地模式:模板 PNG 路径,找图并打印")
+	doTap := flag.Bool("tap", false, "本地模式:命中后点击")
+	thresh := flag.Float64("thresh", 0.7, "本地模式:置信阈值")
+	flag.Parse()
+
+	device.Wake()
+	w, h := device.Size()
+	motion.Init(w, h)
+
+	// 本地模式:直接验证 找图→点击 闭环
+	if *findTpl != "" {
+		localFind(w, h, *findTpl, *doTap, *thresh)
+		return
+	}
+
+	if *keepAlive {
+		keepalive.On()
+	}
+
+	// 端点列表:逗号分隔,按序尝试(127.0.0.1=adb 优先 → 配置的 LAN IP 兜底)。
+	endpoints := splitEndpoints(*server)
+	s := core.NewSession(endpoints[0], *id, *name, w, h)
+	log.Printf("agent 启动: %s %dx%d 端点=%v", s.Name, w, h, endpoints)
+
+	// 永久重连:静态端点全不通时,UDP 广播自动发现服务端(换网/IP 变也能自己找到)。
+	for {
+		if runEndpoints(s, endpoints) {
+			continue // 曾连上过(掉线)→ 重头再试,仍优先 adb
+		}
+		log.Printf("[conn] 静态端点均未连上,UDP 广播发现服务端…")
+		if url, ok := discovery.Discover(discoveryPort, 1500*time.Millisecond); ok {
+			log.Printf("[conn] UDP 发现服务端: %s", url)
+			if runEndpoints(s, []string{url}) {
+				continue
+			}
+		} else {
+			log.Printf("[conn] UDP 未发现服务端(需与服务端同一局域网)")
+		}
+		time.Sleep(2 * time.Second)
+	}
+}
+
+// splitEndpoints 把逗号分隔的端点串拆成列表(去空白;空则回退默认)。
+func splitEndpoints(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		out = []string{defaultServer}
+	}
+	return out
+}
+
+// runEndpoints 依次尝试每个端点。某端点曾连上过(会话跑了 >5s 才断)返回 true——
+// 让外层重头再试(下次仍先试 adb)。全部快速失败返回 false(交给 UDP 发现兜底)。
+func runEndpoints(s *core.Session, endpoints []string) bool {
+	for _, ep := range endpoints {
+		s.Server = ep
+		log.Printf("[conn] 尝试端点: %s", ep)
+		start := time.Now()
+		err := s.Run()
+		if time.Since(start) > 5*time.Second {
+			log.Printf("[conn] 端点 %s 掉线(将重头再试): %v", ep, err)
+			return true
+		}
+		log.Printf("[conn] 端点 %s 连不上: %v", ep, err)
+	}
+	return false
+}
+
+func localFind(w, h int, tplPath string, tap bool, thresh float64) {
+	tplPNG, err := os.ReadFile(tplPath)
+	if err != nil {
+		log.Fatalf("读模板失败: %v", err)
+	}
+	t0 := time.Now()
+	gray, gw, gh, err := capture.ScreencapGray()
+	if err != nil {
+		log.Fatalf("截图失败: %v", err)
+	}
+	capT := time.Since(t0)
+	t1 := time.Now()
+	m, err := images.FindImage(gray, gw, gh, tplPNG, thresh)
+	if err != nil {
+		log.Fatalf("找图失败: %v", err)
+	}
+	fmt.Printf("屏幕 %dx%d 截图 %v | 找图 %v | 命中(%d,%d) 归一化(%.4f,%.4f) 置信=%.4f found=%v\n",
+		gw, gh, capT.Round(time.Millisecond), time.Since(t1).Round(time.Millisecond),
+		m.X, m.Y, m.NX, m.NY, m.Score, m.Found)
+	if tap && m.Found {
+		motion.Tap(m.NX, m.NY)
+		fmt.Printf("已点击 归一化(%.4f,%.4f)\n", m.NX, m.NY)
+	} else if tap {
+		fmt.Println("未达阈值,不点击")
+	}
+}

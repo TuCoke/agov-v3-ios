@@ -1,0 +1,20 @@
+---
+name: bat-must-be-ascii
+description: run.bat 里有中文注释会在 GBK 代码页 cmd 被拆成乱码当命令执行;.bat 必须纯 ASCII+CRLF+无BOM
+metadata: 
+  node_type: memory
+  type: feedback
+  originSessionId: fff5de95-a81e-46a1-a6fc-067347a06735
+  modified: 2026-07-19T16:58:56.313Z
+---
+
+**现象**:双击 run.bat 报 `'编译' is not recognized`、`'次常见安装路径' is not recognized`、`'CV' ...`,且 `ROOT=` 变空 → `%ADB%` 空 → 误报 "no device"。
+
+**根因**:.bat 里的**中文注释**在中文 Windows 默认 GBK(cp936)代码页的 cmd 下,UTF-8 字节被误解码拆成乱码,当命令执行,还会把相邻的 `set ROOT` 行带崩。
+
+**How to apply**:项目里所有 .bat **只用纯 ASCII**(注释全英文),存成 **CRLF + 无 BOM**。改完用 PowerShell 校验非 ASCII 字节数=0:
+`$b=[IO.File]::ReadAllBytes($p); ($b|?{$_-gt127}).Count`,再 `[IO.File]::WriteAllText($p,$t,[Text.Encoding]::ASCII)`。ROOT 取值用最稳的 `set "ROOT=%~dp0"` 去尾斜杠,别依赖 pushd 链。
+
+**Why**:直接服务"换电脑也能一键跑"的目标 [[compat-first-requirement]]。另注:**别从 MSYS bash 里调 run.bat**——MSYS 的 `find`/`timeout`(Unix 版)会顶掉 Windows 的,导致 root 检测失败、走错分支;要在纯 Windows(双击/PowerShell)跑。相关:.sh 必须 LF、[[adb-must-use-nox]]。run.bat 双击时会加载不入库的 llm.env 起 LLM 适配器,见 [[llm-vision-integration]]。
+
+**又一个坑(2026-07-20)**:`if ... ( echo (no Go/NDK/OpenCV) ... )` —— **echo 文本里的圆括号会被 cmd 当成 if 块的括号提前闭合**,报 `xxx was unexpected at this time`,整脚本 exit 255。修:块内 echo **绝不放裸 `(` `)`**,要么删掉、要么 `^(` `^)` 转义。另外 run.bat 已改成**默认用预编译 agent.bin 秒起**(不每次 cgo 重编,慢又脆);要重编设 `REBUILD=1`。捕获输出跑 .bat 时 `timeout /t` 会报 "Input redirection is not supported"(无害)、`pause` 会一直等——都是非交互假象,双击正常。

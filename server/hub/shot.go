@@ -1,0 +1,75 @@
+package hub
+
+import (
+	"fmt"
+	"time"
+
+	"autogov1/server/proto"
+)
+
+// CaptureScreenshot 向 agent 请求一张按需全屏截图并等待返回。
+func (h *Hub) CaptureScreenshot(deviceID string, timeout time.Duration) ([]byte, error) {
+	h.mu.RLock()
+	d := h.devices[deviceID]
+	h.mu.RUnlock()
+	if d == nil {
+		return nil, fmt.Errorf("设备不在线: %s", deviceID)
+	}
+	ch := make(chan []byte, 1)
+	d.shotMu.Lock()
+	d.shotWaiters = append(d.shotWaiters, ch)
+	d.shotMu.Unlock()
+
+	_ = d.conn.WriteJSON(proto.Cmd{Type: "cmd", Cmd: "screenshot"})
+
+	select {
+	case img := <-ch:
+		return img, nil
+	case <-time.After(timeout):
+		// 超时:把自己从等待队列摘掉,别让陈旧 waiter 卡在队头吃掉别人的帧
+		d.shotMu.Lock()
+		for i, w := range d.shotWaiters {
+			if w == ch {
+				d.shotWaiters = append(d.shotWaiters[:i], d.shotWaiters[i+1:]...)
+				break
+			}
+		}
+		d.shotMu.Unlock()
+		return nil, fmt.Errorf("截图超时")
+	}
+}
+
+// OnScreenshot 收到 agent 的 [0x02] 截图,交给**最老的一个**等待者(FIFO)。
+// 一帧对一个请求,避免旧写法"广播给所有 waiter + 清空"导致的串味/丢帧。
+func (h *Hub) OnScreenshot(deviceID string, img []byte) {
+	h.mu.RLock()
+	d := h.devices[deviceID]
+	h.mu.RUnlock()
+	if d == nil {
+		return
+	}
+	d.shotMu.Lock()
+	if len(d.shotWaiters) == 0 {
+		d.shotMu.Unlock()
+		return
+	}
+	ch := d.shotWaiters[0]
+	d.shotWaiters = d.shotWaiters[1:]
+	d.shotMu.Unlock()
+	select {
+	case ch <- img:
+	default:
+	}
+}
+
+// RelayThumbnail 把某设备的缩略图转发给所有客户端(网格态)。
+func (h *Hub) RelayThumbnail(deviceID string, payload []byte) {
+	h.broadcastBinary(packBinary(proto.BinThumbnail, deviceID, payload))
+}
+
+// HasClients 报告当前是否有控制端在线。
+func (h *Hub) HasClients() bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.clients) > 0
+}

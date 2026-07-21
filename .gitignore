@@ -1,0 +1,40 @@
+# ===== 敏感配置(严禁入库)=====
+/llm.env
+*.env
+!*.env.example
+
+# ===== 依赖 =====
+node_modules/
+
+# ===== 编译产物:Go / 工具二进制 =====
+*.exe
+*.out
+/server/server
+/agent/agent.bin
+/agent/agent-386.bin
+/magisk-module/agent
+/root-agent/rootagent
+# 例外:内置 adb 是随仓库的依赖(别的电脑没装也要能用),不能忽略
+!/tools/adb/adb.exe
+
+# ===== 大原生库(第三方可下载 / 可用 build.bat 重建,不入库;恢复见 docs/BUILD-ARTIFACTS.md)=====
+# 覆盖 libopencv_java4 / libyolo / libncnn / libppocr / libgoeval / libc++_shared 等
+*.so
+*.a
+
+# ===== 打包 / 构建输出 =====
+/android-agent/build/
+/autogo-agent-magisk.zip
+/magisk-module/autogo-agent
+/magisk-module/agent.log
+/server/webapp/dist/
+
+# ===== 单独版本化的子仓库(有自己的 .git + gitee 远程)=====
+/agent-cgo/
+
+# ===== 编辑器 / 系统 / 日志 =====
+.DS_Store
+.idea/
+.vscode/
+*.log
+*~

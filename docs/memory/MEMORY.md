@@ -1,0 +1,28 @@
+- [架构定档](architecture-scope.md) — 不要虚拟屏/一机一实例,自研薄栈不绑AutoGo,识别混合,只自研编排+控制台+LLM
+- [设备端框架](agent-framework.md) — agent/ 按能力分包(motion/images/capture/device,仿AutoGo);cgo-OpenCV找图+ /dev/input点击真机闭环已通;NDK+OpenCV构建法;run.bat+Magisk自启已改新agent
+- [LD_LIBRARY_PATH坑](ldlibrarypath-appprocess-trap.md) — cgo-OpenCV agent的LD_LIBRARY_PATH污染input/svc的app_process致keyevent/text静默失效;修法=启动os.Unsetenv
+- [兼容性硬性要求](compat-first-requirement.md) — 必须跨手机/ROM/环境,不能只在本机跑
+- [AutoGo core 视频被关](autogo-core-video-disabled.md) — 1.16.2 关闭 H.264,改走 adb/scrcpy + WS + frp
+- [必须用 Nox 的 adb](adb-must-use-nox.md) — E:\Program Files\Nox\bin\adb.exe(v1.0.36),否则和插件 adb 冲突
+- [注入免root看ROM](injection-no-root-needed.md) — 老机型shell/dev/input可,HyperOS被SELinux拦需开USB安全设置;纯手机能投屏但控制必须root/adb/Shizuku
+- [投屏静止黑屏根因](video-static-idr-hold.md) — 静止画面IDR被扣留发不出→黑屏;修法=agent空闲刷新+server关键帧缓存;多用户/多设备隔离说明
+- [离线仍显示在线](device-liveness-offline.md) — PC侧桥接替死机发心跳;修法=adbagent自检get-state断连+server心跳超时巡检
+- [WebCodecs需安全上下文](video-static-idr-hold.md) — 视频解码只在 localhost/HTTPS 可用;局域网HTTP打开会 VideoDecoder undefined 黑屏,远程需HTTPS
+- [LLM视觉决策已接通](llm-vision-integration.md) — 模型选qwen3-vl-plus;locate-adapter适配;自然语言→截图→归一化坐标→点击真机验证通过;key只放env勿入库
+- [.bat必须纯ASCII](bat-must-be-ascii.md) — 中文注释在GBK的cmd被拆乱码当命令跑致ROOT空;.bat只用ASCII+CRLF+无BOM;别从MSYS调(find/timeout被顶)
+- [直接拉起App](open-app-direct.md) — 打开App不靠视觉,按包名monkey拉起(仿AutoGo app.launch);agent/app包+服务端名字→包名表;浏览器等秒开
+- [远程剪贴板待实现](remote-clipboard-todo.md) — 复制/粘贴还没做,用户要先记录后实现;含中文输入需求;8.1 shell设不了剪贴板(cmd clipboard需10+),两路:ADBKeyboard / cmd clipboard
+- [YOLO自研so](yolo-ncnn-own-so.md) — YOLO用ncnn但自研libyolo.so(不用AutoGo闭源);三平台自编;全链路接通(agent命令+server转发+控制台叠框)雷电x86真机验证;构建坑(whole-archive/static-openmp/landroid)
+- [触控注入用C修32位](motion-inject-c-32bit.md) — 注入挪到inject.c;根因struct input_event 32位16字节Go硬编码24致雷电写失败;C自动取对;真执行在C/Go只调
+- [前后端分层重构](backend-layering.md) — P1 agent(core/commands/能力包)、P2 server(proto/hub/automation/router 包DAG)、P3 native+magisk同步;加能力只加文件不改核心
+- [免root激活](injection-no-root-needed.md) — activate.bat:adb启动一次拿shell uid(Shizuku式),detached(nohup..& exit)拔线也跑;uiacc/input/截图/YOLO免root可用;重启需重激活
+- [x86模拟器整agent跑通](yolo-ncnn-own-so.md) — 雷电x86:补x86 OpenCV(下OpenCV4.11SDK提取)后完整agent(找图+YOLO+投屏+点击)跑通连控制台
+- [优先成熟方案](prefer-mature-solutions.md) — 标准/生态层先查现成库别手搓(MCP用mcp-go);护城河层才自研;动手前先给结论让用户拍板
+- [MCP服务接入](mcp-server-integration.md) — server/mcp用mark3labs/mcp-go暴露设备能力为工具,与task/agent/agentv2并存;10个工具门面调hub;/mcp挂现有9091
+- [脑/Agent循环](brain-agent-loop.md) — server/brain:一句话→qwen3-vl(OpenAI兼容)→MCP→真机,方案B三角色已端到端跑通;换模型只改llm.env;待优化prompt
+- [AutoGo参考源码](autogo-reference.md) — github.com/Dasongzi1366/AutoGo;拿不准能力(IME/剪贴板/无障碍/HUD)看它;中文输入=剪贴板+粘贴(279)
+- [yolo-log商标检测项目](yolo-log-project.md) — E:\Code\yolo-log:YOLOv8 fork,商标模型wept/last.pt(2992类)+ Nike真假(app.py Streamlit前端)
+- [控制台React重写](react-console.md) — server/webapp:Vite+React+TS+Zustand,构建进web/,legacy备份;WS/视频/MCP协议不变
+- [连接健壮性](agent-connection-robustness.md) — agent多端点(adb优先→LAN)+UDP自动发现(9092)+保活可开关;首次adb后不关机拔adb也连
+- [手机屏日志窗待办](on-device-log-ui-todo.md) — 仿AutoGo console(imgui覆盖窗)手机上显示日志;重活待定;暂用agent.log+tail
+- [frp公网穿透待办](frp-tunnel-todo.md) — 异地手机+远程控制台+第三方调MCP;server零改+agent加公网端点(零代码);视频要HTTPS;已设计未动手,等VPS
