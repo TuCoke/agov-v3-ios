@@ -29,6 +29,12 @@
             </intent-filter>
         </activity>
 
+        <!-- 无线调试免电脑配对界面(仅无 root 新机首次) -->
+        <activity
+            android:name=".activator.PairingActivity"
+            android:exported="false"
+            android:label="免电脑激活" />
+
         <!-- 前台服务:常驻,负责拉起/看护 agent + (以后)本地 socket 桥。
              exported=true:允许 adb `am start-foreground-service` 带参一键激活(免进 App 手点,
              无 root 机也能起);代价是同机其它 app 也能拉起它,对本自动化工具可接受。 -->

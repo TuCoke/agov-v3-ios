@@ -61,16 +61,18 @@ public class AgentService extends Service {
     private void run() {
         Context c = getApplicationContext();
         if (Shell.hasRoot()) {
+            // root:自授权 + 部署 + 起 + 15s 看护(全自动,零点击)
             Shell.selfGrant(getPackageName());
             AgentDeployer.deploy(c);
-        }
-        AgentLauncher.start(c);
-        // 看护:每 15s 检查,死了重拉
-        while (!stopped) {
-            try { Thread.sleep(15000); } catch (InterruptedException e) { break; }
-            if (!stopped && !AgentLauncher.running()) {
-                AgentLauncher.start(c);
+            AgentLauncher.start(c);
+            while (!stopped) {
+                try { Thread.sleep(15000); } catch (InterruptedException e) { break; }
+                if (!stopped && !AgentLauncher.running()) AgentLauncher.start(c);
             }
+        } else {
+            // 无 root:自动免电脑激活(adb-tcp,零点击)。开机自启会再跑,等于开机自动复连。
+            // 若 adb-tcp 端口没开(全新机),tryAuto 返回 null —— 需用户在主界面点一次"无线配对"(安卓强制,仅首次)。
+            com.autoagent.activator.Activator.tryAuto(c, null);
         }
     }
 

@@ -263,6 +263,15 @@
                     android:text="刷新状态"
                     android:textColor="@color/textMain" />
             </LinearLayout>
+
+            <Button
+                android:id="@+id/btnActivate"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/btn_neutral"
+                android:text="无线配对(仅无root新机首次;平时开机自动激活)"
+                android:textColor="@color/textMain" />
         </LinearLayout>
     </ScrollView>
 </LinearLayout>

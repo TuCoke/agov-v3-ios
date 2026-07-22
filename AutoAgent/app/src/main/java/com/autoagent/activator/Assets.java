@@ -1,0 +1,82 @@
+package com.autoagent.activator;
+
+import android.content.Context;
+import android.os.Build;
+
+import com.autoagent.Config;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+
+/**
+ * 免电脑激活用:把 agent.bin + native 库 + 模型 + utils.dex 从 APK assets 铺到
+ * 【外部私有目录】/sdcard/Android/data/<pkg>/files/(app 能写、shell 能读),
+ * 再写一个 start-agent.sh —— 由 adb shell(shell 身份)执行:cp 到 /data/local/tmp + 起 agent。
+ * (对标 AutoGo AssetRuntime 的 shell 可见路径思路;我们跑的是自己的 agent,不是 shell.dex。)
+ */
+public final class Assets {
+    static final String[] LIBS = {"libc++_shared.so", "libopencv_java4.so", "libyolo.so"};
+    static final String[] MODELS = {"yolov8n.bin", "yolov8n.param"};
+
+    private static String abi() {
+        for (String a : Build.SUPPORTED_ABIS) {
+            if (a.equals("arm64-v8a") || a.equals("x86")) return a;
+            if (a.equals("x86_64")) return "x86";
+        }
+        return Build.SUPPORTED_ABIS[0];
+    }
+
+    /** 铺资源 + 生成 start-agent.sh,返回 shell 可见的脚本路径。 */
+    public static String prepare(Context c) throws Exception {
+        File ext = c.getExternalFilesDir(null);
+        if (ext == null) throw new IllegalStateException("外部私有目录不可用");
+        String abi = abi();
+        copy(c, abi + "/agent.bin", new File(ext, "agent.bin"));
+        for (String l : LIBS) copy(c, abi + "/" + l, new File(ext, l));
+        for (String m : MODELS) copy(c, "models/" + m, new File(ext, m));
+        if (has(c, "utils.dex")) copy(c, "utils.dex", new File(ext, "utils.dex"));
+
+        String server = Config.server(c), token = Config.token(c), id = Config.deviceId(c);
+        String args = "-server '" + server + "'";
+        if (!token.isEmpty()) args += " -token '" + token + "'";
+        if (!id.isEmpty()) args += " -id '" + id + "'";
+        if (Config.keepAlive(c)) args += " -keepalive";
+
+        String extPath = ext.getAbsolutePath();          // 如 /storage/emulated/0/Android/data/<pkg>/files
+        String vis = "/sdcard/Android/data/" + c.getPackageName() + "/files"; // shell 侧惯用路径
+        StringBuilder sh = new StringBuilder();
+        sh.append("#!/system/bin/sh\n");
+        sh.append("D=/data/local/tmp\n");
+        sh.append("S=").append(vis).append("\n");
+        sh.append("[ -f $S/agent.bin ] || S=").append(extPath).append("\n"); // 兜底用绝对路径
+        sh.append("cp -f $S/agent.bin $D/agent.bin\n");
+        for (String l : LIBS) sh.append("cp -f $S/").append(l).append(" $D/").append(l).append("\n");
+        for (String m : MODELS) sh.append("cp -f $S/").append(m).append(" $D/").append(m).append("\n");
+        sh.append("[ -f $S/utils.dex ] && cp -f $S/utils.dex $D/utils.dex\n");
+        sh.append("chmod 755 $D/agent.bin\n");
+        sh.append("pkill -f agent.bin 2>/dev/null\n");
+        sh.append("LD_LIBRARY_PATH=$D nohup $D/agent.bin ").append(args).append(" >$D/agent.log 2>&1 &\n");
+        sh.append("echo agent-started\n");
+
+        File script = new File(ext, "start-agent.sh");
+        try (FileOutputStream o = new FileOutputStream(script)) {
+            o.write(sh.toString().getBytes("UTF-8"));
+        }
+        return vis + "/start-agent.sh";
+    }
+
+    static boolean has(Context c, String path) {
+        try (InputStream is = c.getAssets().open(path)) { return true; }
+        catch (Exception e) { return false; }
+    }
+
+    static void copy(Context c, String assetPath, File out) throws Exception {
+        try (InputStream is = c.getAssets().open(assetPath);
+             FileOutputStream os = new FileOutputStream(out)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = is.read(buf)) > 0) os.write(buf, 0, n);
+        }
+    }
+}

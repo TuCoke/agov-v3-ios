@@ -64,6 +64,7 @@ public class MainActivity extends Activity {
             startService(new Intent(this, OverlayService.class));
         });
         ((Button) findViewById(R.id.btnRefresh)).setOnClickListener(v -> refresh());
+        ((Button) findViewById(R.id.btnActivate)).setOnClickListener(v -> activate());
 
         // 悬浮窗滑块:大小 / 字号 / 透明度(拖动即存 Config;悬浮窗每 1.5s 读 Config 近实时跟随)
         SeekBar sbSize = findViewById(R.id.sbSize);
@@ -129,6 +130,25 @@ public class MainActivity extends Activity {
         stopService(new Intent(this, OverlayService.class));
         toast("已停止");
         ui.postDelayed(this::refresh, 1500);
+    }
+
+    /** 免电脑激活:先试 root / adb-tcp(非交互);不行且安卓11+ 则跳无线调试配对页。 */
+    private void activate() {
+        if (etServer.getText().toString().trim().isEmpty()) { toast("先填服务端地址"); return; }
+        saveCfg();
+        toast("激活中…(试 root / adb-tcp)");
+        new Thread(() -> {
+            String route = com.autoagent.activator.Activator.tryAuto(this, s -> ui.post(() -> toast(s)));
+            if (route != null) {
+                ui.post(() -> { toast("已激活(" + route + ")"); refresh(); });
+                return;
+            }
+            if (com.autoagent.activator.Activator.wirelessSupported()) {
+                ui.post(() -> startActivity(new Intent(this, com.autoagent.activator.PairingActivity.class)));
+            } else {
+                ui.post(() -> toast("免电脑激活不可用:需 root、或已开 adb-tcp、或安卓11+ 无线调试"));
+            }
+        }, "activate").start();
     }
 
     /** 悬浮窗权限:root 下 selfGrant 已授;没授就跳系统授权页(引导)。 */
