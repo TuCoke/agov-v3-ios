@@ -5,7 +5,7 @@ metadata:
   node_type: memory
   type: project
   originSessionId: 035c3af9-76aa-4fa3-9587-91d65f37674d
-  modified: 2026-07-22T06:39:57.251Z
+  modified: 2026-07-22T09:55:48.930Z
 ---
 
 **方向定档(用户 2026-07-21):参考 AutoGo 的设计做一个 APK 壳,但"挑着借、不照搬"。** 背景:扒了 AutoGo 真源码([[autogo-reference]]),它是三层——`app`(C++ 启动器)+ `libAutoGo.so`(Go+cgo 引擎,c-shared,`GoMain` 入口,内含 gin/rhino/imgui/uiacc/motion/images)+ `com.autogo.{server,binder}.Main`(Java 助手,app_process 拉起,补框架 API)。壳(APK)另见 `E:\Code\autogov1\AutoGo-APK`,有 `ControlServer`(本地 socket,二进制帧,命令 RUN_JS/SHOW_UI/TOAST 等)、`ActivationManager`(privshell 免PC拿shell + appops/pm grant 自授权)、FloatingBall(overlay)、IME(中文输入)、BootReceiver(自启)。
@@ -21,6 +21,12 @@ metadata:
 **已落地 P0~P2(2026-07-21,源码在 `E:\Code\autogov1\AutoAgent`)**:名字 **AutoAgent**,包名 `com.autoagent`,gradle 工程(AGP 8.8.1/gradle 8.11.1,minSdk24/targetSdk33/compileSdk34,纯原生控件无 appcompat)。已写:MainActivity(配置UI 地址/token/设备名/保活/自启+启停+状态)、Config(SharedPreferences)、Shell(su 执行+selfGrant appops自授权)、AgentDeployer(assets<abi>/agent.bin+libs+models→su cp 到 /data/local/tmp)、AgentLauncher(su nohup 起 agent 传 -server/-token/-keepalive、pkill 停、pgrep 状态、tail 日志)、AgentService(前台服务:自授权+部署+起+15s看护重拉)、BootReceiver(BOOT_COMPLETED自启)、overlay/OverlayService(悬浮球可拖+点开日志窗 tail agent.log)。assets 打了 arm64+x86(x86_64回退x86),108MB,gitignore,`sync-assets.bat` 从 ../agent 同步。**现阶段靠 root(su);未做:P1 免root无线调试激活、P3 本地socket桥+无障碍/IME/剪贴板。**
 
 **⚠️ 无障碍(A11yService)做过又删除(2026-07-22)——别再加回去**:曾加 `A11yService` + 本地 TCP 桥 9099 + `Shell.enableA11y` 做免root注入,验证过桥能连、dispatchGesture 接受。**但用户决定弃用并删干净,和 AutoGo 保持一致**([[autogo-reference]]):①无障碍会被 App/游戏反外挂**检测**;②锁屏受限。**关键纠错**:之前"HyperOS `input` 被封才需无障碍"是**误判**——agent 是 shell uid(在 1004(input) 组),红米 HyperOS 上 `input`/InputManager **实测可用**(`input keyevent 26` 真把屏灭了、`input tap` exit=0)。所以无障碍多余,已删(A11yService.java / motion/a11y.go / res/xml/a11y_config / manifest 服务 / Shell.enableA11y / motion.go 的 a11y 层全删),motion 恢复 `/dev/input`(C)→ `input` 兜底两层。**下一步对齐 AutoGo:把慢的 `input` 命令换成直接 binder `injectInputEvent`(快/多点/丝滑)——动手前先读 [[autogo-reference]]。**
+
+**✅ 设备能力层对标 AutoGo 已落地(2026-07-22,全开源自写、不碰 AutoGo 闭源件)**:
+- **utils.dex**(`agent/utils/Utils.java` = `com.autogov.utils.Utils`,agent 用 app_process 常驻拉起+管道驱动,= 我们版 shell.dex):①**injectInputEvent 注入**(多指+版本安全反射;红米 POWER 键真机验证)②**UiAutomation 控件树**(ui.dump/ui.click(performAction)/ui.settext/**ui.input 中文**/ui.global;Android9+14 双验证,毫秒级、不用无障碍)。agent `motion.go` Tap/Swipe/Touch/Key/Text **优先 utils→/dev/input→input 兜底**;`uiacc.Dump` 优先 utils(base64 JSON)→ sh dump 兜底。
+- **找色**(`agent/images/color.go`):对齐 AutoGo images 完整 API+格式(Pixel/CmpColor/FindColor(dir)/GetColorCount/DetectsMultiColors/FindMultiColors,色串"RRGGBB-偏色|候选")。命令 find_color/find_multi_colors。
+- **activator 免电脑激活**(`AutoAgent/.../activator/`,对标 AutoGo privshell,用开源 **libadb-android(内置adb)+libsu+bcpkix-jdk15to18** via JitPack;APK 已构建 117MB):三路 root/adb-tcp/无线调试(NsdManager 找 `_adb-tls-pairing`→pair→`tcpip:5555`→连5555 跑 `start-agent.sh` 起 agent)。**AgentService 无root时自动 tryAuto(零点击);仅无root新机首次无线配对需人**(安卓强制配对码)。主界面 permBox 显示 adb-tcp端口/无线调试可用。**坑**:bcpkix 要用 `jdk15to18:1.81`(与 libadb 传递的 bcprov 同线,`jdk15on:1.70` 会 Duplicate class)。
+  **待真机验**:红米(Android14)无线配对跑通(需手机交互:开无线调试+输配对码);Android9 模拟器无此功能(需11+)。
 
 **红米锁屏图案盲解失败(2026-07-22)**:dispatchGesture 提交=true、手势完成,但没解开——因为**图案是安全屏,截图返回 0KB,点位只能盲估**,划偏了不对(也可能 keyguard 对 a11y 手势有限制)。看不见就没法调准。**结论:锁屏盲解不可靠,云控设备应直接去掉锁屏**([[injection-no-root-needed]])。
 
