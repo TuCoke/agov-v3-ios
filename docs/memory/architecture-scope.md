@@ -5,7 +5,7 @@ metadata:
   node_type: memory
   type: project
   originSessionId: fff5de95-a81e-46a1-a6fc-067347a06735
-  modified: 2026-07-19T05:41:20.385Z
+  modified: 2026-07-22T06:59:26.770Z
 ---
 
 **2026-07-19 锁定的架构决策:**
@@ -23,3 +23,9 @@ metadata:
 6. **远程**:公网服务端 + TLS(WebCodecs 需安全上下文,见 [[video-static-idr-hold]]);手机端 root-agent + Magisk 开机自启拨公网。
 
 **可行性:高** —— 难的注入/投屏/传输/离线检测/找图这轮都真机验证过,剩下是产品化(鉴权/TLS/编排/低延迟)。相关:[[injection-no-root-needed]] [[autogo-core-video-disabled]] [[compat-first-requirement]]
+
+**2026-07-22 明确"分层照抄 AutoGo"原则(用户:完全参考它、少踩坑)**:把"设备能力层"和"产品拓扑层"分开——
+- **设备能力层 = 完全照抄 AutoGo(成熟、避坑)**:注入=`injectInputEvent`;**控件树=`UiAutomation`(不是无障碍!AutoGo APK 无 a11y 声明,libAutoGo.so 里 UiAutomation 出现23次)**;剪贴板/中文=ime(IClipboard/IME);ROM 兼容兜底照抄。见 [[autogo-reference]]。
+- **产品拓扑层 = 我们自己的,绝不抄**:云端中心 server + LLM+MCP 编排 + React/Tauri 多设备控制台(AutoGo 是手机上 gin/rhino/imgui 自跑被连,那是它的形态,不是我们的)。
+- **实现载体**:凡 Go(shell uid,adb 起,天生免 privshell)干不了的 **Java 框架能力**(injectInputEvent/UiAutomation/剪贴板/中文/通知/SMS),统一放进**一个常驻 Java 助手,命名 `utils`**(`com.autogov.utils`,app_process 起,agent 用管道驱动;= 我们版的 AutoGo shell.dex,但省掉它的提权+binder回传)。Go agent 负责编排 + 能自己做的 `pm/am/settings/dumpsys` + native(OCR/CV/YOLO/截屏/投屏)。
+- **落地顺序**:①注入(injectInputEvent)②控件树(UiAutomation,最该补)③剪贴板/中文。每块动手前先读 AutoGo 对应实现。**我们没考虑到的缺口**:控件树自动化(最大)、injectInputEvent 打不了字(中文须走IME/剪贴板)、通知读取、Helper生命周期、旋转/多分辨率坐标、隐藏API跨版本(安卓14 InputManagerGlobal)。见 [[apk-shell-plan]]、[[motion-inject-c-32bit]]。

@@ -1,0 +1,38 @@
+@echo off
+setlocal enableextensions
+REM Build utils.dex from Utils.java (javac + jar + d8). ASCII only.
+REM utils = the on-device Java framework bridge (shell uid, run by app_process):
+REM   injectInputEvent / UiAutomation control-tree / clipboard / text ... (things Go can't call).
+REM Hidden APIs are reached via reflection, so compiling against public android.jar is enough.
+set "HERE=%~dp0"
+if "%HERE:~-1%"=="\" set "HERE=%HERE:~0,-1%"
+set "SDK=C:\Users\Public\android-sdk"
+set "AJAR=%SDK%\platforms\android-34\android.jar"
+set "D8=%SDK%\build-tools\35.0.0\d8.bat"
+set "JDK=C:\Users\Public\jdk17"
+REM d8.bat finds java via JAVA_HOME; must be JDK11+ (system PATH java may be 8 -> class version 55 error)
+set "JAVA_HOME=%JDK%"
+set "PATH=%JDK%\bin;%PATH%"
+
+if not exist "%AJAR%" ( echo [X] android.jar missing & exit /b 1 )
+if not exist "%D8%" ( echo [X] d8 missing & exit /b 1 )
+if not exist "%HERE%\Utils.java" ( echo [X] Utils.java missing & exit /b 1 )
+
+rmdir /s /q "%HERE%\classes" 2>nul
+mkdir "%HERE%\classes"
+
+echo [1/3] javac...
+"%JDK%\bin\javac.exe" -source 8 -target 8 -nowarn -classpath "%AJAR%" -d "%HERE%\classes" "%HERE%\Utils.java"
+if errorlevel 1 ( echo [X] javac failed & exit /b 1 )
+
+echo [2/3] jar + d8 -> classes.dex (jar covers inner classes)...
+"%JDK%\bin\jar.exe" cf "%HERE%\utils_classes.jar" -C "%HERE%\classes" .
+if errorlevel 1 ( echo [X] jar failed & exit /b 1 )
+call "%D8%" --min-api 24 --lib "%AJAR%" --output "%HERE%" "%HERE%\utils_classes.jar"
+if errorlevel 1 ( echo [X] d8 failed & exit /b 1 )
+
+echo [3/3] place as agent\resources\utils.dex...
+move /y "%HERE%\classes.dex" "%HERE%\..\resources\utils.dex" >nul
+del "%HERE%\utils_classes.jar" 2>nul
+rmdir /s /q "%HERE%\classes" 2>nul
+echo done: agent\resources\utils.dex

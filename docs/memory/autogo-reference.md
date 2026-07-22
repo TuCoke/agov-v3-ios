@@ -4,7 +4,7 @@ description: 参考框架 AutoGo 的源码位置 + 它的注入/提权真相;实
 metadata: 
   node_type: memory
   type: reference
-  modified: 2026-07-22T06:38:51.371Z
+  modified: 2026-07-22T07:48:32.894Z
   originSessionId: 84a6f1e1-82bb-4cbe-b87d-89ef1cc997f3
 ---
 
@@ -19,7 +19,7 @@ metadata:
 
 **AutoGo 注入/提权真相(2026-07-22 扒源码确认)**:
 - **不用无障碍**(AutoGo-APK Manifest 没声明任何 AccessibilityService)。原因:无障碍会被 App/游戏反外挂检测、且锁屏受限。
-- **Shizuku 式提权**:`ActivationManager` 三条路——root / adb-tcp / **安卓11 无线调试配对**(privshell 里 `AdbConnectionManager`+`WirelessDebugFlowController` 做 tcpip/pair,免 PC 免 root)。
+- **提权 privshell(2026-07-22 CFR 反编译实锤,非 Shizuku)**:privshell 是**薄编排 + 3 个成熟开源库**——`io.github.muntashirakon:libadb-android`(App 内自建 ADB 客户端:adb-tcp/无线调试配对 doPairing/shell:/tcpip:)+ `com.topjohnwu.superuser`(libsu,root)+ BouncyCastle(RSA+X.509 给 adb 认证)。三条路 root/adb-tcp/无线调试。**我们要"和 AutoGo 差不多"就用这几个库**(不引闭源 privshell.aar、也不是 Shizuku)。反编译源码在 scratchpad,细节见 `docs/autogo-device-layer.md`。
 - **核心手法**(privshell 的 `assets/run.sh`):`app_process -Djava.class.path=/data/local/tmp/shell.dex / com.activator.Main` 起一个 **shell uid(2000)** 助手,注册 Binder `IMyShellService` 经 `BinderContainer` 递回 App —— 和 Shizuku UserService 一模一样。App 调这 binder 就能以 shell 身份干活 + `ServiceManager.getService` 拿系统服务。
 - **注入**:shell uid + 系统服务 binder → 隐藏 `IInputManager.injectInputEvent`(`input`/uiautomator 那条,跨 ROM 稳、快、多点)。
 
