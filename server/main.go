@@ -153,6 +153,19 @@ func main() {
 	}
 }
 
+// forwardedAddr 取反向代理转发过来的真实客户端地址:优先 X-Forwarded-For 的第一个 IP,
+// 否则 X-Real-IP;都没有(直连,无代理)返回空 → 调用方回退用 WS 远端地址。
+func forwardedAddr(r *http.Request) string {
+	xff := r.Header.Get("X-Forwarded-For")
+	if xff == "" {
+		return strings.TrimSpace(r.Header.Get("X-Real-IP"))
+	}
+	if i := strings.IndexByte(xff, ','); i >= 0 {
+		xff = xff[:i]
+	}
+	return strings.TrimSpace(xff)
+}
+
 // handleAgent 设备端连接:首帧 register,之后持续收心跳/结果/二进制流。
 func handleAgent(w http.ResponseWriter, r *http.Request) {
 	raw, err := upgrader.Upgrade(w, r, nil)
@@ -175,6 +188,12 @@ func handleAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	dev := hub.NewDevice(reg, conn)
+	// 经反向代理(nginx/frp)转发时,WS 远端地址是回环(127.0.0.1)→ 会被误判成 adb。
+	// nginx 已传 X-Forwarded-For/X-Real-IP(见 deploy-server/nginx-autogov.conf),用它重判真实连接类型。
+	if a := forwardedAddr(r); a != "" {
+		dev.Addr = a
+		dev.Conn = hub.ClassifyConn(a)
+	}
 	h.AddDevice(dev)
 	defer h.RemoveDevice(dev)
 

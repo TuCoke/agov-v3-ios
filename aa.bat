@@ -107,8 +107,8 @@ if not "%SERIAL%"=="" set "SFLAG=-s %SERIAL%"
 echo [*] detect root...
 set "ISROOT=0"
 "%ADB%" %SFLAG% shell "su -c id" 2>nul | find "uid=0" >nul && set "ISROOT=1"
-if "%ISROOT%"=="1" ( echo     rooted  -> app-managed path & goto :act_root )
-echo     no root -> adb-direct path
+if "%ISROOT%"=="1" ( echo     rooted: app-managed path & goto :act_root )
+echo     no root: adb-direct path
 goto :act_noroot
 
 :act_root

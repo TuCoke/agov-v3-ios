@@ -75,6 +75,10 @@ func classifyConn(addr string) string {
 	}
 }
 
+// ClassifyConn 导出版:供 main 用反代转发头(X-Forwarded-For/X-Real-IP)重判连接类型
+// (经 nginx/frp 转发时 WS 远端地址是回环 127.0.0.1,直接判会误报 adb)。
+func ClassifyConn(addr string) string { return classifyConn(addr) }
+
 // Client 代表一个已连接的控制端(浏览器)。
 type Client struct {
 	conn *SafeConn
