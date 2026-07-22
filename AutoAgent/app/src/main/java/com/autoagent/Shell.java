@@ -85,7 +85,7 @@ public class Shell {
         return sb.toString();
     }
 
-    /** 拿到 root 后给自己授权(悬浮窗/后台白名单/无障碍等),全程免用户手点。走同一常驻会话。 */
+    /** 拿到 root 后给自己授权(悬浮窗/后台白名单等),全程免用户手点。走同一常驻会话。 */
     public static void selfGrant(String pkg) {
         su("appops set " + pkg + " SYSTEM_ALERT_WINDOW allow");
         su("dumpsys deviceidle whitelist +" + pkg);
@@ -93,23 +93,5 @@ public class Shell {
         su("appops set " + pkg + " RUN_IN_BACKGROUND allow");
         su("appops set " + pkg + " RUN_ANY_IN_BACKGROUND allow");
         su("am set-standby-bucket " + pkg + " active");
-        enableA11y(pkg);
-    }
-
-    /**
-     * root 下自动开启本 app 的无障碍服务,免用户去「设置→无障碍」手点。
-     * 做法:把本服务组件追加进 secure 设置 enabled_accessibility_services(保留已有的其它服务)+ 打开总开关。
-     * root 有 WRITE_SECURE_SETTINGS,可直接写(免 root 时这条会被系统拒,需手动开)。
-     */
-    public static void enableA11y(String pkg) {
-        String svc = pkg + "/" + pkg + ".A11yService";
-        String cur = su("settings get secure enabled_accessibility_services");
-        cur = (cur == null) ? "" : cur.trim();
-        if (cur.equals("null")) cur = "";
-        if (!cur.contains(svc)) {
-            String val = cur.isEmpty() ? svc : cur + ":" + svc;
-            su("settings put secure enabled_accessibility_services " + val);
-        }
-        su("settings put secure accessibility_enabled 1");
     }
 }

@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">AutoAgent</string>
-    <string name="a11y_desc">用于免root注入(点击/滑动/手势)与读取界面控件,供云控自动化使用。</string>
 </resources>
