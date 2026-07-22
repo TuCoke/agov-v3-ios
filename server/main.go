@@ -135,7 +135,7 @@ func main() {
 
 	http.HandleFunc("/agent", withAuth(handleAgent))
 	http.HandleFunc("/client", withAuth(handleClient))
-	http.Handle("/mcp", withAuthH(mcp.Handler(h))) // MCP 工具端点(与 /client 并存,供 LLM 宿主驱动)
+	http.Handle("/mcp", withAuthH(mcp.Handler(h)))       // MCP 工具端点(与 /client 并存,供 LLM 宿主驱动)
 	http.Handle("/", http.FileServer(http.Dir(*webDir))) // 静态控制台页不鉴权(没 token 也只是空壳)
 
 	log.Printf("AutoGo 云控服务端启动: %s", *addr)
@@ -233,11 +233,14 @@ func handleAgent(w http.ResponseWriter, r *http.Request) {
 			case "findtap_result":
 				h.ForwardFindtap(dev.ID, &m)
 			case "op_result":
-				lvl := "ok"
-				if !m.OK {
-					lvl = "warn"
+				// 先看是不是某个查询往返(Query)在等的回执(按 id 配对);是则交付,不再落日志。
+				if !h.OnOpResult(dev.ID, m.ID, m.OK, m.Msg, m.Data) {
+					lvl := "ok"
+					if !m.OK {
+						lvl = "warn"
+					}
+					h.Logf(dev.ID, lvl, "%s", m.Msg)
 				}
-				h.Logf(dev.ID, lvl, "%s", m.Msg)
 			case "yolo_result":
 				h.ForwardYolo(dev.ID, &m)
 			case "ui_result":

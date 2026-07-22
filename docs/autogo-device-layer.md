@@ -140,6 +140,41 @@ ua.waitForIdle(idleMs, timeoutMs);               // 等界面稳定
 **缺**:免PC无线调试自激活、中文输入、剪贴板、injectInputEvent(升级)、UiAutomation(升级控件树,含 waitForIdle/事件)、找色/多点找色、通知读取、device/app 命令补全。
 **顺序建议**(价值/依赖):① injectInputEvent → ② 中文输入+剪贴板 → ③ UiAutomation 控件树 → ④ 找色 → ⑤ device/app 补全 → ⑥ OCR(有 LLM 视觉兜着,最后)。自激活(activator)可作并行独立线;不阻塞上面(现用 PC adb 起 agent 即可开发能力层)。
 
+**进度**:①②③④ 已通;**⑤ device/app 命令补全 + uiacc 选择器/滚动 已实现**(见 §9);剪贴板、通知读取、OCR 待做。
+
+---
+
+## 9. 已实现:app/device 批量命令 + uiacc 选择器/滚动(2026-07)
+
+对标 AutoGo `app`/`device` 包的**函数名/语义**,底层用 shell(agent 为 shell uid,pm/am/settings/media/cmd 免 root 可跑)。AutoGo 源是空实现(API 契约),真实现在其闭源二进制——我们照契约用 shell 自建(护城河)。
+
+**新增能力(agent 侧)**
+- `agent/app/app.go`:`List`(pm list)、`Info`(dumpsys 版本)、`Uninstall`/`Install`/`Clear`/`ForceStop`/`Enable`/`Disable`(disable-user)/`OpenSetting`。
+- `agent/device/device.go`:亮度 `GetBrightness`/`SetBrightness`/模式(settings);音量 `GetVolume`/`SetVolume`、`Vibrate`、`IsScreenOn` **优先走 utils.dex 框架(scrcpy 式 FakeContext),shell 回退**(见下"两条通用路线比较");`Reboot`/`SetDisplayPower`/`GetIp`/`GetWifiMac`/`GetAndroidId`。
+- `agent/uiacc`:选择器补 `textStartsWith`/`textMatches`(正则)/`descContains`/`idContains`;`utils.dex` 加 `ui.scroll`(UiAutomation `ACTION_SCROLL_FORWARD/BACKWARD`,回退整屏滑动)。
+
+**命令名(server→agent,proto.Cmd)**:`app_list`/`app_info`/`app_uninstall`/`app_clear`/`app_stop`/`app_enable`/`app_disable`/`app_setting`/`app_install`;`set_brightness`/`set_volume`/`set_screen`/`reboot`/`vibrate`/`device_info`;`ui_scroll`。
+
+**查询往返**:查询类命令(app_list/app_info/device_info)走 `hub.Query`——按 `cmd.id` 下发、agent 把 id 原样回填到 `op_result{id,data}`、server 按 id 精确配对(仿 uiWaiters 但按 id 不 FIFO,避免和 fire-and-forget 的 op_result 串味)。动作类命令 fire-and-forget(SendCmd)。
+
+**MCP 工具(LLM/brain,= 冻结 API 边界)**:`list_apps`/`app_info`/`uninstall_app`/`clear_app`/`stop_app`/`set_app_enabled`/`install_app`;`device_info`/`set_brightness`/`set_volume`/`set_screen`/`vibrate`/`reboot_device`;`ui_scroll`;`ui_tap` 选择器描述已扩展。
+
+### 两条"通用"路线的比较(实锤,别猜)
+
+**AutoGo 走 shell**:反编译显示 `device`/`app` = shell 命令——`Shell.exec()` → `com.song.privshell.PrivShellManager.exec(cmd)`,以 shell/root 身份跑(libAutoGo.so 有 `dumpsys window | grep mCurrentFocus`/`getprop` 等明文命令串 + os/exec;无 AudioManager/getStreamVolume 框架符号)。它的 `ServiceManager.java` 只是编译期影子类,device 没用。AutoGo `Vibrate` 文档标注"需要 root"。缺点:命令名各 ROM/版本会变、MIUI 无 root 改音量被 AppOps 拦。
+
+**scrcpy 走框架(更通用,我们采用)**:scrcpy 在裸 app_process 里 `Workarounds.getSystemContext()`(反射 `ActivityThread` newInstance + `getSystemContext`)拿系统 Context,包成 `FakeContext` 把包名伪装成 `com.android.shell`(= shell uid 2000 的包名,A12+ 另带 `AttributionSource(SHELL_UID)`),再用标准框架 manager。框架 API 签名跨版本稳定,且 com.android.shell 身份通过 AppOps 校验——**MIUI 也能改音量**。
+
+**我们的选择**:device 的"写"能力走 scrcpy 式框架(见 `agent/utils/Utils.java` 的 `ctx()`/`dev.*`),shell 作回退。**这比 AutoGo 的纯 shell 更通用**(HyperOS/A14 实测:shell 改音量被拦,框架成功 15→95)。
+
+**已实现(HyperOS/A14 实测通过)**:
+- 音量 `dev.volget/volset`(AudioManager)、震动 `dev.vibrate`(Vibrator/VibratorManager)、屏幕态 `dev.screen`(PowerManager.isInteractive)—— 走框架;回退 shell(`cmd media_session volume` / `cmd vibrator_manager` / `dumpsys deviceidle mScreenOn`)。
+- 亮度:`settings put/get system screen_brightness`(AOSP 通用命令,各 ROM 一致、可读可写,无需框架)。
+- pm/am(装卸清停启禁)、getprop、`ip addr`:AOSP 平台命令,各 ROM 一致。
+- **关键坑**:`getSystemContext()` 内部 `new Handler` 需本线程有 Looper,裸 app_process 主线程没有 → 先 `Looper.prepareMainLooper()`(否则 `ctx()` 抛 "Can't create handler ... Looper.prepare()")。`dev.diag` 命令可查 ctx 状态/失败原因。
+
+**仍受限**:WifiMac 被隐私锁(空);`reboot` 需 root/REBOOT;`disable` 只能 `disable-user`(对当前用户)。
+
 ---
 
 ## 7. 我们的模块映射 + 依赖

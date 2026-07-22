@@ -13,20 +13,53 @@ import (
 func init() {
 	core.Register("ui_click", func(ctx *core.Ctx, c core.Cmd) { go uiClick(ctx, c) })
 	core.Register("ui_dump", func(ctx *core.Ctx, c core.Cmd) { go uiDump(ctx, c) })
+	core.Register("ui_scroll", func(ctx *core.Ctx, c core.Cmd) { go uiScroll(ctx, c) })
+	core.Register("ui_long_click", func(ctx *core.Ctx, c core.Cmd) { go uiLongClick(ctx, c) })
+}
+
+// uiLongClick 长按控件(UiAutomation ACTION_LONG_CLICK);桥不可用则读控件树 + 坐标长按兜底。
+func uiLongClick(ctx *core.Ctx, c core.Cmd) {
+	send := func(ok bool, msg string) {
+		_ = ctx.Conn.WriteJSON(map[string]any{"type": "ui_result", "deviceId": ctx.ID, "ok": ok, "msg": msg})
+	}
+	if _, ok := motion.UtilsExec("ui.longclick " + c.By + " " + base64.StdEncoding.EncodeToString([]byte(c.Val))); ok {
+		send(true, fmt.Sprintf("长按控件 [%s=%q]", c.By, c.Val))
+		log.Printf("[uiacc] longclick %s=%q", c.By, c.Val)
+		return
+	}
+	nodes, err := uiacc.Dump()
+	if err != nil {
+		send(false, "读控件树失败: "+err.Error())
+		return
+	}
+	n, found := buildSelector(c.By, c.Val).FindOne(nodes)
+	if !found {
+		send(false, fmt.Sprintf("未找到控件 [%s=%q]", c.By, c.Val))
+		return
+	}
+	motion.LongPress(float64(n.CenterX())/float64(ctx.W), float64(n.CenterY())/float64(ctx.H), 600)
+	send(true, fmt.Sprintf("坐标长按 @(%d,%d)", n.CenterX(), n.CenterY()))
 }
 
 // buildSelector 按 By 类型构造选择器,默认按文字。
+// 支持:text|textContains|textStartsWith|textMatches|desc|descContains|id|idContains|class。
 func buildSelector(by, val string) *uiacc.Selector {
 	s := uiacc.New()
 	switch by {
 	case "textContains":
 		s.TextContains(val)
+	case "textStartsWith":
+		s.TextStartsWith(val)
+	case "textMatches":
+		s.TextMatches(val)
 	case "desc":
 		s.Desc(val)
 	case "descContains":
 		s.DescContains(val)
 	case "id":
 		s.ID(val)
+	case "idContains":
+		s.IDContains(val)
 	case "class":
 		s.Class(val)
 	default:
@@ -92,4 +125,30 @@ func uiDump(ctx *core.Ctx, c core.Cmd) {
 	}
 	send(true, fmt.Sprintf("控件树 %d 个(有效 %d)", len(all), len(out)), out)
 	log.Printf("[uiacc] dump %d nodes (%d 有效)", len(all), len(out))
+}
+
+// uiScroll 滚动:优先 utils.dex 的 UiAutomation ACTION_SCROLL(在可滚动容器上,比盲滑更稳);
+// 不可用则回退整屏滑动。By/Val 可空(空=首个可滚动容器);Action:0=向前/下翻,1=向后/上翻。
+func uiScroll(ctx *core.Ctx, c core.Cmd) {
+	send := func(ok bool, msg string) {
+		_ = ctx.Conn.WriteJSON(map[string]any{"type": "ui_result", "deviceId": ctx.ID, "ok": ok, "msg": msg})
+	}
+	by := c.By
+	if by == "" {
+		by = "-" // 占位:无选择器,滚首个可滚动容器
+	}
+	line := fmt.Sprintf("ui.scroll %s %s %d", by, base64.StdEncoding.EncodeToString([]byte(c.Val)), c.Action)
+	if _, ok := motion.UtilsExec(line); ok {
+		send(true, fmt.Sprintf("已滚动(action=%d)", c.Action))
+		log.Printf("[uiacc] scroll by=%q val=%q dir=%d (UiAutomation)", c.By, c.Val, c.Action)
+		return
+	}
+	// 回退:整屏滑动。向前/下翻=手指上滑(内容上移);向后/上翻=手指下滑。
+	if c.Action == 1 {
+		motion.Swipe(0.5, 0.35, 0.5, 0.7, 300)
+	} else {
+		motion.Swipe(0.5, 0.7, 0.5, 0.35, 300)
+	}
+	send(true, fmt.Sprintf("已滚动(整屏滑动 dir=%d)", c.Action))
+	log.Printf("[uiacc] scroll dir=%d (swipe fallback)", c.Action)
 }

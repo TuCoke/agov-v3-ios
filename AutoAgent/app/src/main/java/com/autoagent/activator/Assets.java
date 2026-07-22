@@ -57,6 +57,9 @@ public final class Assets {
         sh.append("[ -f $S/utils.dex ] && cp -f $S/utils.dex $D/utils.dex\n");
         sh.append("chmod 755 $D/agent.bin\n");
         sh.append("pkill -f agent.bin 2>/dev/null\n");
+        // 顺手清掉可能残留的 utils 桥(app_process):正常情况桥随 agent 退出(stdin EOF 后 System.exit),
+        // 但硬崩/异常可能留孤儿占着 UiAutomation 连接,导致新桥连不上、控件树/滚动失效——这里兜底清一次。
+        sh.append("pkill -f com.autogov.utils.Utils 2>/dev/null\n");
         // 关键:重定向放在 setsid/nohup 最外层(不是内层 sh -c),让 agent 的 fd0/1/2 全脱离 adb 管道 ——
         // 否则 agent 的 stdout 还挂在 adb exec 管道上,PC adb 会挂起、libadb 一断连就把 agent 杀掉。
         // setsid 新建会话逃离 adb 会话的 cgroup 清理;exec 让 agent 直接替换 sh。
@@ -86,6 +89,37 @@ public final class Assets {
         if (ext == null) return false;
         File hb = new File(ext, "agent.alive");
         return hb.exists() && (System.currentTimeMillis() - hb.lastModified() < 20000);
+    }
+
+    /** agent 运行状态:mtime 判活 + 解析心跳文件 JSON 里的 up(是否连上服务端)/server(连到的端点)。 */
+    public static final class Status {
+        public boolean alive;      // 进程活着(心跳新鲜)
+        public boolean up;         // 已连上服务端
+        public String server = ""; // 连到的端点 ws://.../agent
+    }
+
+    /** 读 agent 心跳/状态文件。文件缺或超 20s 未更新返回 null(=未运行)。 */
+    public static Status readStatus(Context c) {
+        File ext = c.getExternalFilesDir(null);
+        if (ext == null) return null;
+        File hb = new File(ext, "agent.alive");
+        if (!hb.exists() || System.currentTimeMillis() - hb.lastModified() >= 20000) return null;
+        Status s = new Status();
+        s.alive = true;
+        try {
+            byte[] b = new byte[(int) Math.min(hb.length(), 4096)];
+            try (java.io.FileInputStream in = new java.io.FileInputStream(hb)) { in.read(b); }
+            String txt = new String(b, "UTF-8");
+            s.up = txt.contains("\"up\":true");
+            int i = txt.indexOf("\"server\":\"");
+            if (i >= 0) {
+                int j = txt.indexOf('"', i + 10);
+                if (j > i) s.server = txt.substring(i + 10, j);
+            }
+        } catch (Exception ignored) {
+            // 老格式(纯时间戳)只判活,up/server 留空
+        }
+        return s;
     }
 
     static boolean has(Context c, String path) {

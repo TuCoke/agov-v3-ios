@@ -3,6 +3,7 @@
 package hub
 
 import (
+	"encoding/json"
 	"net"
 	"sync"
 	"time"
@@ -39,6 +40,17 @@ type Device struct {
 	// 按需控件树:等待 agent 回 ui_result 的请求者(agentv2 编排用)
 	uiMu      sync.Mutex
 	uiWaiters []chan []byte
+
+	// 通用查询往返:按请求 id 等待 agent 回 op_result 的请求者(app_list/device_info 等查询类命令用)
+	opMu      sync.Mutex
+	opWaiters map[string]chan OpReply
+}
+
+// OpReply 是一条 op_result 的回执(查询往返用)。
+type OpReply struct {
+	OK   bool
+	Msg  string
+	Data json.RawMessage
 }
 
 // NewDevice 由注册帧 + 连接建设备。连接类型/远端地址由 WS 远端地址推定。
@@ -234,7 +246,9 @@ func (h *Hub) snapshot() []proto.DeviceInfo {
 	return list
 }
 
-func (h *Hub) BroadcastDeviceList() { h.broadcast(proto.ServerMsg{Type: "devices", Devices: h.snapshot()}) }
+func (h *Hub) BroadcastDeviceList() {
+	h.broadcast(proto.ServerMsg{Type: "devices", Devices: h.snapshot()})
+}
 func (h *Hub) sendDeviceListTo(c *Client) {
 	_ = c.conn.WriteJSON(proto.ServerMsg{Type: "devices", Devices: h.snapshot()})
 }

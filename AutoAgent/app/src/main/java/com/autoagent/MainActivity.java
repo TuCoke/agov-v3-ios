@@ -144,11 +144,42 @@ public class MainActivity extends Activity {
                 return;
             }
             if (com.autoagent.activator.Activator.wirelessSupported()) {
-                ui.post(() -> startActivity(new Intent(this, com.autoagent.activator.PairingActivity.class)));
+                // 通知 RemoteInput 配对(对标 AutoGo/Shizuku):独立 Activity 会被系统配对框遮挡,故走通知栏内联填码。
+                // 填码入口在通知栏,所以必须先有通知权限;没有就先申请+引导,别急着发(否则首条通知被丢)。
+                ui.post(() -> {
+                    if (!notifEnabled()) {
+                        ensureNotifPerm();
+                        toast("填码入口在通知栏——请先允许本应用通知,再点一次「无线配对」");
+                        return;
+                    }
+                    com.autoagent.activator.WirelessPairing.start(this);
+                    toast("已发配对通知:开无线调试→点『使用配对码配对设备』→下拉通知填码");
+                });
             } else {
                 ui.post(() -> toast("免电脑激活不可用:需 root、或已开 adb-tcp、或安卓11+ 无线调试"));
             }
         }, "activate").start();
+    }
+
+    /** 本应用通知是否开着(MIUI 默认可能关;A13+ 还需 POST_NOTIFICATIONS)。 */
+    private boolean notifEnabled() {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            return nm != null && nm.areNotificationsEnabled();
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    /** 安卓13+ 通知需运行时授权;没授就请求(否则无线配对的通知发不出来,填码入口就没了)。 */
+    private void ensureNotifPerm() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            try {
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 1001);
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     /** 悬浮窗权限:root 下 selfGrant 已授;没授就跳系统授权页(引导)。 */
@@ -221,9 +252,30 @@ public class MainActivity extends Activity {
     private void refresh() {
         new Thread(() -> {
             boolean root = Shell.hasRoot();
-            // root 用 su pgrep;无 root 读 agent 心跳文件 mtime(免 adb、可靠,不再误报"未运行")
-            boolean running = root ? AgentLauncher.running() : com.autoagent.activator.Assets.agentAlive(this);
-            String ep = (running && root) ? AgentLauncher.connectedEndpoint() : "";
+            // 运行态 + 连接端点:root 用 su pgrep + 读 agent.log;无 root 读 agent 写的状态文件(mtime 判活 + JSON 里的 up/server)
+            boolean running, up;
+            String ep;
+            if (root) {
+                running = AgentLauncher.running();
+                up = running;
+                ep = running ? AgentLauncher.connectedEndpoint() : "";
+            } else {
+                com.autoagent.activator.Assets.Status st = com.autoagent.activator.Assets.readStatus(this);
+                running = st != null && st.alive;
+                up = st != null && st.up;
+                ep = st != null ? st.server : "";
+            }
+            // 自动加载:agent 真连上的服务端地址回填到输入框(用户没在编辑时),免手输
+            final String connectedServer = ep;
+            if (up && connectedServer != null && !connectedServer.isEmpty()) {
+                runOnUiThread(() -> {
+                    if (!etServer.hasFocus() && !connectedServer.equals(etServer.getText().toString())) {
+                        etServer.setText(connectedServer);
+                        Config.save(this, connectedServer, etToken.getText().toString(),
+                                etDevice.getText().toString(), cbAuto.isChecked(), cbKeep.isChecked());
+                    }
+                });
+            }
             int bat = battery();
             String abi = AgentDeployer.deviceAbi();
             // 权限(读系统状态,可在子线程)
@@ -235,7 +287,7 @@ public class MainActivity extends Activity {
                     + (bat >= 0 ? "   ·   电池 " + bat + "%" : "");
             String conn;
             if (!running) conn = "连接:未运行";
-            else if (ep.isEmpty()) conn = "连接:连接中…";
+            else if (!up || ep.isEmpty()) conn = "连接:连接中…";
             else { String[] ci = connInfo(ep); conn = "连到 " + ci[0] + "  (" + ci[1] + ")"; }
 
             runOnUiThread(() -> {

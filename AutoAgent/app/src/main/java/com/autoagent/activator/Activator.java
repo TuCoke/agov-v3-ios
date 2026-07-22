@@ -113,7 +113,7 @@ public final class Activator {
         }
     }
 
-    // ---- 无线调试配对(由 PairingActivity 驱动)----
+    // ---- 无线调试配对(由 WirelessPairing 通知 + WirelessPairingReceiver 驱动)----
 
     /** mDNS 找 _adb-tls-pairing._tcp,返回 "host:port",超时/失败返回 null。 */
     public static String discoverPairing(Context c, long timeoutMs) {
@@ -157,6 +157,22 @@ public final class Activator {
             try { nsd.stopServiceDiscovery(dl[0]); } catch (Exception ignored) {}
         }
         return result[0];
+    }
+
+    /** 通知 RemoteInput 收到配对码后调用:自己 mDNS 找配对服务(此刻系统配对框开着、服务在广播),再配对+激活。 */
+    public static boolean wirelessPairAndActivate(Context c, String code, Log log) {
+        String hp = discoverPairing(c, 8000);
+        if (hp == null) {
+            say(log, "没找到配对服务——请先在无线调试里点『使用配对码配对设备』");
+            return false;
+        }
+        String[] a = hp.split(":");
+        try {
+            return wirelessActivate(c, a[0], Integer.parseInt(a[1]), code, log);
+        } catch (Exception e) {
+            say(log, "配对失败: " + e.getMessage());
+            return false;
+        }
     }
 
     /** 配对 + 开 tcpip:5555 + 连 5555 跑脚本起 agent。host/port = 配对服务;code = 配对码。 */

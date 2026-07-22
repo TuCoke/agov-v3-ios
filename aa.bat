@@ -149,6 +149,10 @@ if not exist "%BIN%" ( echo [X] binary not built: %BIN% (run: aa build) & goto :
 echo     abi=%ABI%  bin=%BIN%
 echo [2/5] adb reverse (only when server is 127.0.0.1)...
 echo %SERVER% | find "127.0.0.1" >nul && ( "%ADB%" %SFLAG% reverse tcp:9091 tcp:9091 & echo     reverse tcp:9091 set )
+REM Enable adb-tcp so the APK's built-in adb can self-activate later (survives until reboot, no PC needed).
+REM Android never has this on by default (security); we turn it on during this one PC activation.
+REM Skip for 127.0.0.1 dev: `adb tcpip` restarts adbd and would drop the reverse tunnel above.
+echo %SERVER% | find "127.0.0.1" >nul || ( echo [*] enable adb-tcp :5555 for app self-activation... & "%ADB%" %SFLAG% tcpip 5555 >nul 2>&1 & ping -n 3 127.0.0.1 >nul )
 echo [3/5] push agent + libs + models...
 for %%L in (libc++_shared.so libopencv_java4.so libyolo.so) do "%ADB%" %SFLAG% push "%ROOT%\agent\resources\libs\%LIBDIR%\%%L" %TMP%/%%L >nul && echo     lib %%L
 for %%M in (yolov8n.bin yolov8n.param) do "%ADB%" %SFLAG% push "%ROOT%\agent\resources\models\yolo\%%M" %TMP%/%%M >nul && echo     model %%M

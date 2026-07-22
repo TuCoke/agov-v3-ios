@@ -22,4 +22,8 @@ func init() {
 			motion.TouchUp()
 		}
 	})
+	// 长按:x/y 归一化,dur 毫秒(默认 600)
+	core.Register("long_press", func(ctx *core.Ctx, c core.Cmd) { go motion.LongPress(c.X, c.Y, c.Dur) })
+	// 双指缩放:x/y=中心,x2=起始半径,y2=结束半径(均归一化,半径按屏宽),dur 毫秒。y2>x2 放大,y2<x2 缩小
+	core.Register("pinch", func(ctx *core.Ctx, c core.Cmd) { go motion.Pinch(c.X, c.Y, c.X2, c.Y2, c.Dur) })
 }

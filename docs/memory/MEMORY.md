@@ -31,4 +31,9 @@
 - [框架/业务分离](framework-business-separation.md) — 我们已是框架(能力层)+业务(LLM+MCP编排)分层;MCP工具集=冻结API边界,业务只在其上不下沉;学AutoGo分离纪律不抄rhino;待办:边界文档+业务独立层
 - [客户端改Tauri v2](tauri-client.md) — 控制台用React+Tauri一套码出Win+安卓,Go server/agent不变,壳是Rust但基本不写;顺手解决手机视频(本地源=安全上下文);风险:v2手机新、安卓WebView的WebCodecs要真机验
 - [UI/UX准则](ui-ux-principles.md) — ①参考市场成熟交互别乱写(用Mantine)②宗旨=减少人工操作(能自动就别让人点、多设备批量一键)
+- [app/device批量命令+选择器](device-command-batch.md) — 对标AutoGo补app装卸清停/device亮度音量重启震动/uiacc选择器扩展+滚动;MCP新增~14工具;真机HyperOS通
+- [utils桥生命周期](utils-bridge-lifecycle.md) — utils.dex桥必须随agent生死(System.exit on EOF+pkill桥);否则孤儿占UiAutomation致重启后控件树/滚动全废
+- [ROM命令兼容改法](rom-command-compat.md) — HyperOS/A14:media→cmd media_session、vibrator→vibrator_manager、屏幕→deviceidle mScreenOn;音量set/wifiMac被ROM拦
+- [device框架方案(scrcpy式)](device-framework-scrcpy.md) — 音量/震动/屏幕态走FakeContext+框架API(伪装com.android.shell)而非shell,跨ROM更通用、破MIUI音量拦;坑=先Looper.prepareMainLooper
+- [无线激活通知RemoteInput](wireless-activation-notif.md) — 免电脑配对改通知RemoteInput(对标AutoGo/Shizuku);自动开无线调试不可能(谁都不能);待完善端到端+可选Shizuku后端
 - [用户可编程层待定](user-programmability.md) — 对标AutoGo双轨:Go SDK(开发者写Go+编译,我们agent包已是现成SDK,门槛NDK)+ JS脚本(用户不编译);记录待定

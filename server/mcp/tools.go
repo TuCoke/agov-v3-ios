@@ -108,16 +108,91 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub) {
 		return mcp.NewToolResultText("已按键 " + proto.KeyName(k)), nil
 	}))
 
+	uiBy := "选择器类型:text(精确)|textContains(含)|textStartsWith(前缀)|textMatches(正则)|desc|descContains|id|idContains|class"
 	s.AddTool(mcp.NewTool("ui_tap",
-		mcp.WithDescription("按无障碍选择器点击控件。by ∈ text|textContains|desc|id|class;val 为对应值。确定性点击,比坐标更稳。"),
+		mcp.WithDescription("按无障碍选择器点击控件。"+uiBy+";val 为对应值。确定性点击,比坐标更稳。"),
 		deviceID,
-		mcp.WithString("by", mcp.Required(), mcp.Description("选择器类型:text|textContains|desc|id|class")),
+		mcp.WithString("by", mcp.Required(), mcp.Description(uiBy)),
 		mcp.WithString("val", mcp.Required(), mcp.Description("选择器的值")),
 	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		by, _ := r.RequireString("by")
 		val, _ := r.RequireString("val")
 		h.SendCmd(id, &proto.Cmd{Cmd: "ui_click", By: by, Val: val})
 		return mcp.NewToolResultText(fmt.Sprintf("已按控件点击 [%s=%q]", by, val)), nil
+	}))
+
+	s.AddTool(mcp.NewTool("ui_scroll",
+		mcp.WithDescription("滚动列表/页面。direction=down 下翻(看下面内容)/up 上翻。可选 by+val 指定要滚动的容器(留空则滚动屏幕上首个可滚动区域)。走 UiAutomation 滚动,比盲滑更稳。"),
+		deviceID,
+		mcp.WithString("direction", mcp.Description("down=下翻(默认)/up=上翻")),
+		mcp.WithString("by", mcp.Description("可选:限定滚动容器的选择器类型,同 ui_tap")),
+		mcp.WithString("val", mcp.Description("可选:选择器的值")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		action := 0 // 0=向前/下翻
+		dir := r.GetString("direction", "down")
+		if dir == "up" || dir == "backward" {
+			action = 1
+		}
+		h.SendCmd(id, &proto.Cmd{Cmd: "ui_scroll", By: r.GetString("by", ""), Val: r.GetString("val", ""), Action: action})
+		return mcp.NewToolResultText("已滚动 " + dir), nil
+	}))
+
+	s.AddTool(mcp.NewTool("long_press",
+		mcp.WithDescription("在归一化坐标长按。x/y 为 0..1;ms 为时长毫秒(默认 600)。"),
+		deviceID,
+		mcp.WithNumber("x", mcp.Required(), mcp.Description("横向 0..1")),
+		mcp.WithNumber("y", mcp.Required(), mcp.Description("纵向 0..1")),
+		mcp.WithNumber("ms", mcp.Description("时长毫秒,默认 600")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		x, _ := r.RequireFloat("x")
+		y, _ := r.RequireFloat("y")
+		h.SendCmd(id, &proto.Cmd{Cmd: "long_press", X: x, Y: y, Dur: r.GetInt("ms", 600)})
+		return mcp.NewToolResultText(fmt.Sprintf("已长按 (%.3f,%.3f)", x, y)), nil
+	}))
+
+	s.AddTool(mcp.NewTool("ui_long_click",
+		mcp.WithDescription("按无障碍选择器长按控件(ACTION_LONG_CLICK)。"+uiBy+"。"),
+		deviceID,
+		mcp.WithString("by", mcp.Required(), mcp.Description(uiBy)),
+		mcp.WithString("val", mcp.Required(), mcp.Description("选择器的值")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		by, _ := r.RequireString("by")
+		val, _ := r.RequireString("val")
+		h.SendCmd(id, &proto.Cmd{Cmd: "ui_long_click", By: by, Val: val})
+		return mcp.NewToolResultText(fmt.Sprintf("已长按控件 [%s=%q]", by, val)), nil
+	}))
+
+	s.AddTool(mcp.NewTool("pinch",
+		mcp.WithDescription("双指缩放。x/y=中心(0..1);from/to=起止半径(0..1,按屏宽);to>from 放大,to<from 缩小。ms 默认 300。"),
+		deviceID,
+		mcp.WithNumber("x", mcp.Required(), mcp.Description("中心横向 0..1")),
+		mcp.WithNumber("y", mcp.Required(), mcp.Description("中心纵向 0..1")),
+		mcp.WithNumber("from", mcp.Required(), mcp.Description("起始半径 0..1")),
+		mcp.WithNumber("to", mcp.Required(), mcp.Description("结束半径 0..1")),
+		mcp.WithNumber("ms", mcp.Description("时长毫秒,默认 300")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		x, _ := r.RequireFloat("x")
+		y, _ := r.RequireFloat("y")
+		from, _ := r.RequireFloat("from")
+		to, _ := r.RequireFloat("to")
+		h.SendCmd(id, &proto.Cmd{Cmd: "pinch", X: x, Y: y, X2: from, Y2: to, Dur: r.GetInt("ms", 300)})
+		return mcp.NewToolResultText("已缩放"), nil
+	}))
+
+	s.AddTool(mcp.NewTool("notifications",
+		mcp.WithDescription("读取当前通知栏消息(包名/标题/内容),best-effort。适合读验证码、推送内容等。"),
+		deviceID,
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(h, id, &proto.Cmd{Cmd: "notifications"})
+	}))
+
+	s.AddTool(mcp.NewTool("proc_info",
+		mcp.WithDescription("查询某进程/应用的 PID 与内存占用(按包名/进程名)。"),
+		deviceID,
+		mcp.WithString("name", mcp.Required(), mcp.Description("包名或进程名")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		name, _ := r.RequireString("name")
+		return query(h, id, &proto.Cmd{Cmd: "proc_info", Val: name})
 	}))
 
 	s.AddTool(mcp.NewTool("tap_by_vision",
@@ -176,6 +251,158 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub) {
 			Intent: &proto.Intent{Action: "android.intent.action.VIEW", Data: url}})
 		return mcp.NewToolResultText("已打开 " + url), nil
 	}))
+
+	// ---- 应用管理(对标 AutoGo app 包;pm/am,设备端 shell uid 执行)----
+
+	s.AddTool(mcp.NewTool("list_apps",
+		mcp.WithDescription("列出设备已安装应用包名。默认只列第三方应用;include_system=true 含系统应用;filter 按包名子串过滤。"),
+		deviceID,
+		mcp.WithBoolean("include_system", mcp.Description("是否包含系统应用,默认 false")),
+		mcp.WithString("filter", mcp.Description("包名子串过滤,可空")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(h, id, &proto.Cmd{Cmd: "app_list", Sys: r.GetBool("include_system", false), Val: r.GetString("filter", "")})
+	}))
+
+	s.AddTool(mcp.NewTool("app_info",
+		mcp.WithDescription("查询单个应用的版本号/安装时间等信息。"),
+		deviceID,
+		mcp.WithString("package", mcp.Required(), mcp.Description("应用包名")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		pkg, _ := r.RequireString("package")
+		return query(h, id, &proto.Cmd{Cmd: "app_info", Pkg: pkg})
+	}))
+
+	s.AddTool(mcp.NewTool("uninstall_app",
+		mcp.WithDescription("卸载应用(按包名)。不可逆,确认包名无误再调。"),
+		deviceID,
+		mcp.WithString("package", mcp.Required(), mcp.Description("要卸载的应用包名")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		pkg, _ := r.RequireString("package")
+		h.SendCmd(id, &proto.Cmd{Cmd: "app_uninstall", Pkg: pkg})
+		return mcp.NewToolResultText("已下发卸载 " + pkg), nil
+	}))
+
+	s.AddTool(mcp.NewTool("clear_app",
+		mcp.WithDescription("清除应用数据(相当于恢复到刚安装状态,登录态/缓存全清)。"),
+		deviceID,
+		mcp.WithString("package", mcp.Required(), mcp.Description("应用包名")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		pkg, _ := r.RequireString("package")
+		h.SendCmd(id, &proto.Cmd{Cmd: "app_clear", Pkg: pkg})
+		return mcp.NewToolResultText("已下发清数据 " + pkg), nil
+	}))
+
+	s.AddTool(mcp.NewTool("stop_app",
+		mcp.WithDescription("强制停止应用(am force-stop)。"),
+		deviceID,
+		mcp.WithString("package", mcp.Required(), mcp.Description("应用包名")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		pkg, _ := r.RequireString("package")
+		h.SendCmd(id, &proto.Cmd{Cmd: "app_stop", Pkg: pkg})
+		return mcp.NewToolResultText("已下发强停 " + pkg), nil
+	}))
+
+	s.AddTool(mcp.NewTool("set_app_enabled",
+		mcp.WithDescription("启用/禁用应用。enabled=false 会对当前用户禁用该应用(图标消失、无法启动)。"),
+		deviceID,
+		mcp.WithString("package", mcp.Required(), mcp.Description("应用包名")),
+		mcp.WithBoolean("enabled", mcp.Required(), mcp.Description("true=启用,false=禁用")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		pkg, _ := r.RequireString("package")
+		cmd := "app_disable"
+		verb := "禁用"
+		if r.GetBool("enabled", true) {
+			cmd, verb = "app_enable", "启用"
+		}
+		h.SendCmd(id, &proto.Cmd{Cmd: cmd, Pkg: pkg})
+		return mcp.NewToolResultText("已下发" + verb + " " + pkg), nil
+	}))
+
+	s.AddTool(mcp.NewTool("install_app",
+		mcp.WithDescription("安装 APK。path 为【设备上】的 APK 路径(如 /data/local/tmp/x.apk)。"),
+		deviceID,
+		mcp.WithString("path", mcp.Required(), mcp.Description("设备上的 APK 路径")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		path, _ := r.RequireString("path")
+		h.SendCmd(id, &proto.Cmd{Cmd: "app_install", Path: path})
+		return mcp.NewToolResultText("已下发安装 " + path), nil
+	}))
+
+	// ---- 设备控制(对标 AutoGo device 包;settings/media/cmd)----
+
+	s.AddTool(mcp.NewTool("device_info",
+		mcp.WithDescription("查询设备综合状态:型号/系统版本/分辨率/电量/亮度/媒体音量/屏幕开关/IP/前台应用等。"),
+		deviceID,
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(h, id, &proto.Cmd{Cmd: "device_info"})
+	}))
+
+	s.AddTool(mcp.NewTool("set_brightness",
+		mcp.WithDescription("设置屏幕亮度(0~255,会先关自动亮度)。"),
+		deviceID,
+		mcp.WithNumber("value", mcp.Required(), mcp.Description("亮度 0~255")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		v, _ := r.RequireInt("value")
+		h.SendCmd(id, &proto.Cmd{Cmd: "set_brightness", Value: v})
+		return mcp.NewToolResultText(fmt.Sprintf("已设亮度 %d", v)), nil
+	}))
+
+	s.AddTool(mcp.NewTool("set_volume",
+		mcp.WithDescription("设置音量。stream:3=媒体(默认)5=通知 4=闹钟 2=铃声;value=目标值(范围随机型,一般 0~15)。"),
+		deviceID,
+		mcp.WithNumber("value", mcp.Required(), mcp.Description("目标音量值")),
+		mcp.WithNumber("stream", mcp.Description("音量流:3=媒体 5=通知 4=闹钟 2=铃声,默认 3")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		v, _ := r.RequireInt("value")
+		h.SendCmd(id, &proto.Cmd{Cmd: "set_volume", Value: v, Stream: r.GetInt("stream", 3)})
+		return mcp.NewToolResultText(fmt.Sprintf("已设音量 %d", v)), nil
+	}))
+
+	s.AddTool(mcp.NewTool("set_screen",
+		mcp.WithDescription("点亮或熄灭屏幕。on=true 点亮,false 熄屏。"),
+		deviceID,
+		mcp.WithBoolean("on", mcp.Required(), mcp.Description("true=点亮,false=熄屏")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		on := r.GetBool("on", true)
+		h.SendCmd(id, &proto.Cmd{Cmd: "set_screen", On: on})
+		if on {
+			return mcp.NewToolResultText("已点亮屏幕"), nil
+		}
+		return mcp.NewToolResultText("已熄屏"), nil
+	}))
+
+	s.AddTool(mcp.NewTool("vibrate",
+		mcp.WithDescription("让设备震动一段时间(毫秒,默认 300)。安卓11+ 免 root,老系统需 root。"),
+		deviceID,
+		mcp.WithNumber("ms", mcp.Description("震动时长毫秒,默认 300")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		ms := r.GetInt("ms", 300)
+		h.SendCmd(id, &proto.Cmd{Cmd: "vibrate", Value: ms})
+		return mcp.NewToolResultText(fmt.Sprintf("已下发震动 %dms", ms)), nil
+	}))
+
+	s.AddTool(mcp.NewTool("reboot_device",
+		mcp.WithDescription("重启设备。需 root 或 REBOOT 权限,否则会失败。重启后连接会短暂中断。"),
+		deviceID,
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		h.SendCmd(id, &proto.Cmd{Cmd: "reboot"})
+		return mcp.NewToolResultText("已下发重启(需 root/权限;重启后需等待重连)"), nil
+	}))
+}
+
+// query 下发一条查询命令并等待 agent 回执,把结构化 data 作为文本返回给模型。
+func query(h *hub.Hub, id string, cmd *proto.Cmd) (*mcp.CallToolResult, error) {
+	rep, err := h.Query(id, cmd, 8*time.Second)
+	if err != nil {
+		return mcp.NewToolResultErrorFromErr("查询失败", err), nil
+	}
+	if !rep.OK {
+		return mcp.NewToolResultError(rep.Msg), nil
+	}
+	if len(rep.Data) > 0 {
+		return mcp.NewToolResultText(string(rep.Data)), nil
+	}
+	return mcp.NewToolResultText(rep.Msg), nil
 }
 
 // withDevice 包装:取 device_id + 校验在线,再执行 fn。省掉每个 handler 的样板。

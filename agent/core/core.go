@@ -21,6 +21,7 @@ import (
 // Cmd 是服务端下发的命令载荷(各字段按需使用)。
 type Cmd struct {
 	Cmd    string  `json:"cmd"`
+	ID     string  `json:"id"` // 请求-响应配对用(查询类命令原样回填到 op_result.id)
 	X      float64 `json:"x"`
 	Y      float64 `json:"y"`
 	X2     float64 `json:"x2"`
@@ -32,7 +33,13 @@ type Cmd struct {
 	Tpl    string  `json:"tpl"`    // findtap: base64 PNG 模板
 	Thresh float64 `json:"thresh"` // findtap/yolo: 阈值
 	Tap    bool    `json:"tap"`    // findtap: 命中是否点击
-	Pkg    string  `json:"pkg"`    // open_app: 包名
+	Pkg    string  `json:"pkg"`    // open_app/app_*: 包名
+	Path   string  `json:"path"`   // app_install: APK 路径 / 文件路径
+	Value  int     `json:"value"`  // set_brightness/set_volume/vibrate: 数值
+	Stream int     `json:"stream"` // get_volume/set_volume: 音量流 3=媒体 5=通知 4=闹钟 2=铃声
+	On     bool    `json:"on"`     // 开关类(screen 等)
+	Sys    bool    `json:"sys"`    // app_list: 是否含系统应用
+	Status int     `json:"status"` // set_battery: 电池状态 1没充2充3没插4不充5满
 	By     string  `json:"by"`     // ui_click: 选择器类型 text|textContains|desc|id|class
 	Val    string  `json:"val"`    // ui_click: 选择器值
 	Color  string  `json:"color"`  // find_color: 颜色串 "RRGGBB-偏色|..." / 多点色串
@@ -105,6 +112,28 @@ func TakePrefer() string {
 	default:
 		return ""
 	}
+}
+
+// ---- 连接状态(供 -heartbeat 状态文件上报给无 root APK 壳显示真实运行/连接态)----
+
+var (
+	connMu sync.Mutex
+	connUp bool
+	connEP string
+)
+
+// SetConnected 记录当前与服务端的连接状态(会话连上/断开时调用)。
+func SetConnected(up bool, endpoint string) {
+	connMu.Lock()
+	connUp, connEP = up, endpoint
+	connMu.Unlock()
+}
+
+// Connected 返回当前是否已连上服务端 + 连到的端点。
+func Connected() (bool, string) {
+	connMu.Lock()
+	defer connMu.Unlock()
+	return connUp, connEP
 }
 
 // ---- 服务端上报的可达端点(B 方案:免在 APK 写死 IP)----
@@ -213,6 +242,8 @@ func (s *Session) Run() error {
 		return err
 	}
 	log.Printf("已连接并注册: %s", s.ID)
+	SetConnected(true, s.Server)        // 供 APK 壳读状态文件显示"连到 X"
+	defer SetConnected(false, s.Server) // 断开即清
 
 	stop := make(chan struct{})
 	defer close(stop)

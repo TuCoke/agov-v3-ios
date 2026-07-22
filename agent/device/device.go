@@ -2,9 +2,11 @@
 package device
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
+	"autogov1/agent/motion"
 	"autogov1/agent/shell"
 )
 
@@ -74,4 +76,319 @@ func Sleep() { _ = shell.Run("svc power stayon false") }
 func Foreground() string {
 	s, _ := shell.Out("dumpsys window | grep mCurrentFocus")
 	return strings.TrimSpace(s)
+}
+
+// --- 亮度(对标 AutoGo device 亮度族;settings 命令,agent 为 shell uid 可写)---
+
+// GetBrightness 当前手动亮度(0~255)。
+func GetBrightness() int { return atoiSafe(settingGet("system", "screen_brightness")) }
+
+// GetBrightnessMode 亮度模式:0=手动,1=自动。
+func GetBrightnessMode() int { return atoiSafe(settingGet("system", "screen_brightness_mode")) }
+
+// SetBrightness 设置手动亮度(0~255),先关自动亮度以免被系统改回。
+func SetBrightness(v int) {
+	_ = shell.Run("settings put system screen_brightness_mode 0")
+	_ = shell.Run("settings put system screen_brightness " + strconv.Itoa(clampInt(v, 0, 255)))
+}
+
+// SetBrightnessMode 切自动/手动亮度。
+func SetBrightnessMode(auto bool) {
+	m := "0"
+	if auto {
+		m = "1"
+	}
+	_ = shell.Run("settings put system screen_brightness_mode " + m)
+}
+
+// --- 音量(对标 AutoGo 音量族)。stream: 3=媒体 5=通知 4=闹钟 2=铃声 ---
+// 首选 utils.dex 的框架方案(scrcpy 式:AudioManager,伪装 com.android.shell 身份)——跨 ROM 稳、且 set
+// 在 MIUI/HyperOS 也能用(shell 命令会被 AppOps 拦)。桥不可用则回退 `cmd media_session volume`(AOSP 通用,
+// 新系统已移除 `media` 二进制;再回退老 `media volume`)。
+
+// GetVolume 返回某音量流的 (当前值, 最大值)。
+func GetVolume(stream int) (cur, max int) {
+	if reply, ok := motion.UtilsExec(fmt.Sprintf("dev.volget %d", stream)); ok {
+		f := strings.Fields(reply) // "ok <cur> <max>"
+		if len(f) >= 3 {
+			return atoiSafe(f[1]), atoiSafe(f[2])
+		}
+	}
+	s, _ := shell.Out(fmt.Sprintf("cmd media_session volume --stream %d --get 2>&1", stream))
+	if !strings.Contains(s, "volume is") { // 个别老 ROM:回退老 media 命令
+		s, _ = shell.Out(fmt.Sprintf("media volume --stream %d --get 2>&1", stream))
+	}
+	// 典型输出:"[V] volume is 52 in range [0..150]"
+	if i := strings.Index(s, "volume is "); i >= 0 {
+		cur = atoiSafe(firstInt(s[i+len("volume is "):]))
+	}
+	if i := strings.LastIndex(s, ".."); i >= 0 {
+		max = atoiSafe(firstInt(s[i+2:]))
+	}
+	return
+}
+
+// SetVolume 设置某音量流的当前值。优先框架(MIUI 也生效);回退 shell(MIUI 无 root 会被静默拦)。
+func SetVolume(stream, v int) {
+	if _, ok := motion.UtilsExec(fmt.Sprintf("dev.volset %d %d", stream, v)); ok {
+		return
+	}
+	if err := shell.Run(fmt.Sprintf("cmd media_session volume --stream %d --set %d 2>/dev/null", stream, v)); err != nil {
+		_ = shell.Run(fmt.Sprintf("media volume --stream %d --set %d 2>/dev/null", stream, v)) // 老 ROM 回退
+	}
+}
+
+// --- 电源 / 重启 / 震动 / 屏幕(对标 AutoGo device 电源族)---
+
+// Reboot 重启设备(对标 AutoGo device.Reboot;需 root 或 REBOOT 权限,无权限则原样返回错误)。
+func Reboot() error { return shell.Run("svc power reboot 2>/dev/null || reboot") }
+
+// Vibrate 震动 ms 毫秒(对标 AutoGo device.Vibrate)。
+// 首选 utils.dex 框架(Vibrator/VibratorManager,跨 ROM 稳);回退 shell:安卓12+ 服务改名 vibrator_manager
+// (旧 `cmd vibrator` 已不存在,实测 HyperOS/A14),老系统再回退 `cmd vibrator`。
+func Vibrate(ms int) error {
+	if _, ok := motion.UtilsExec(fmt.Sprintf("dev.vibrate %d", ms)); ok {
+		return nil
+	}
+	return shell.Run(fmt.Sprintf(
+		"cmd vibrator_manager synced oneshot %d 2>/dev/null || cmd vibrator vibrate %d 2>/dev/null", ms, ms))
+}
+
+// SetDisplayPower 点亮/熄灭屏幕(对标 AutoGo device.SetDisplayPower;走 keyevent 唤醒/休眠)。
+func SetDisplayPower(on bool) {
+	if on {
+		_ = shell.Run("input keyevent 224") // WAKEUP
+	} else {
+		_ = shell.Run("input keyevent 223") // SLEEP
+	}
+}
+
+// IsScreenOn 屏幕是否亮着(对标 AutoGo device.IsScreenOn)。
+// 首选 utils.dex 框架(PowerManager.isInteractive,跨 ROM 稳);回退 deviceidle 的 mScreenOn,再兜底 power Display state。
+func IsScreenOn() bool {
+	if reply, ok := motion.UtilsExec("dev.screen"); ok {
+		return strings.Contains(reply, "true")
+	}
+	if s, _ := shell.Out("dumpsys deviceidle | grep -m1 mScreenOn"); strings.Contains(s, "mScreenOn=true") {
+		return true
+	}
+	s, _ := shell.Out("dumpsys power | grep -m1 'Display Power'")
+	return strings.Contains(s, "state=ON")
+}
+
+// --- 网络 / 标识(对标 AutoGo device 标识族)---
+
+// GetIp 局域网 IP(对标 AutoGo device.GetIp)。
+func GetIp() string {
+	s, _ := shell.Out("ip -f inet addr show wlan0 2>/dev/null")
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "inet ") {
+			f := strings.Fields(line)
+			if len(f) >= 2 {
+				return strings.SplitN(f[1], "/", 2)[0]
+			}
+		}
+	}
+	return ""
+}
+
+// GetWifiMac WIFI-MAC(对标 AutoGo device.GetWifiMac)。
+func GetWifiMac() string {
+	s, _ := shell.Out("cat /sys/class/net/wlan0/address 2>/dev/null")
+	return strings.TrimSpace(s)
+}
+
+// GetAndroidId 设备 Android ID(对标 AutoGo device.GetAndroidId)。
+func GetAndroidId() string { return settingGet("secure", "android_id") }
+
+// --- 内存 / 显示 / 标识 / 电池模拟 / 锁屏(对标 AutoGo device 其余族)---
+
+// MemInfo 返回 (总内存KB, 可用内存KB),读 /proc/meminfo(对标 GetTotalMem/GetAvailMem)。
+func MemInfo() (total, avail int) {
+	s, _ := shell.Out("cat /proc/meminfo")
+	for _, line := range strings.Split(s, "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 2 {
+			switch f[0] {
+			case "MemTotal:":
+				total = atoiSafe(f[1])
+			case "MemAvailable:":
+				avail = atoiSafe(f[1])
+			}
+		}
+	}
+	return
+}
+
+// Density 屏幕 DPI(wm density 的 Physical/Override)。
+func Density() int {
+	s, _ := shell.Out("wm density")
+	// "Physical density: 440" / "Override density: 400"
+	d := 0
+	for _, line := range strings.Split(s, "\n") {
+		if i := strings.Index(line, "density:"); i >= 0 {
+			if v := atoiSafe(firstInt(strings.TrimSpace(line[i+8:]))); v > 0 {
+				d = v // Override 在后,覆盖 Physical
+			}
+		}
+	}
+	return d
+}
+
+// Rotation 屏幕旋转(0/1/2/3),dumpsys 解析(跨 ROM 取多种字段)。
+func Rotation() int {
+	s, _ := shell.Out("dumpsys window 2>/dev/null | grep -m1 -iE 'mRotation|mCurrentRotation|orientation='")
+	for _, key := range []string{"mRotation=", "mCurrentRotation=", "orientation="} {
+		if i := strings.Index(s, key); i >= 0 {
+			return atoiSafe(firstInt(s[i+len(key):]))
+		}
+	}
+	return 0
+}
+
+// Imei 设备 IMEI(对标 GetImei)。安卓10+ 对普通/shell 身份基本封禁,多半取不到,best-effort。
+func Imei() string {
+	s, _ := shell.Out("service call iphonesubinfo 1 s16 com.android.shell 2>/dev/null")
+	imei := parseServiceCallString(s)
+	return imei
+}
+
+// SetBattery 模拟电量/状态(对标 SetBatteryLevel/SetBatteryStatus)。level 0-100(<0 不改);
+// status:1没充电 2充电中 3没插 4不充 5充满(<=0 不改)。shell 可 `dumpsys battery set`。
+func SetBattery(level, status int) {
+	if level >= 0 {
+		_ = shell.Run("dumpsys battery set level " + strconv.Itoa(level))
+	}
+	if status > 0 {
+		_ = shell.Run("dumpsys battery set status " + strconv.Itoa(status))
+	}
+}
+
+// ResetBattery 取消电池模拟,恢复真实值。
+func ResetBattery() { _ = shell.Run("dumpsys battery reset") }
+
+// ScreenUnlocked 屏幕是否已解锁(!锁屏显示)。走 utils.dex 的 KeyguardManager;桥不可用回退 dumpsys。
+func ScreenUnlocked() bool {
+	if reply, ok := motion.UtilsExec("dev.locked"); ok {
+		return !strings.Contains(reply, "true") // locked=true → 未解锁
+	}
+	s, _ := shell.Out("dumpsys window 2>/dev/null | grep -m1 -iE 'mDreamingLockscreen|keyguardShowing|mKeyguardShowing'")
+	return strings.Contains(strings.ToLower(s), "false") // ...=false → 没锁 = 已解锁
+}
+
+// Notification 一条通知(对标 AutoGo device.Notification)。
+type Notification struct {
+	Pkg   string `json:"pkg"`
+	Title string `json:"title"`
+	Text  string `json:"text"`
+}
+
+// Notifications 读当前通知(对标 GetNotification)。shell 用 `dumpsys notification --noredact` 解析,
+// best-effort(格式随 ROM/版本变;要更全需 NotificationListenerService 授权,待做)。
+func Notifications() []Notification {
+	s, _ := shell.Out("dumpsys notification --noredact 2>/dev/null")
+	var out []Notification
+	var cur *Notification
+	for _, line := range strings.Split(s, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "NotificationRecord(") {
+			if cur != nil && (cur.Title != "" || cur.Text != "") {
+				out = append(out, *cur)
+			}
+			cur = &Notification{Pkg: extractAfter(t, "pkg=")}
+		} else if cur != nil {
+			if v := stringField(t, "android.title="); v != "" {
+				cur.Title = v
+			} else if v := stringField(t, "android.text="); v != "" {
+				cur.Text = v
+			}
+		}
+	}
+	if cur != nil && (cur.Title != "" || cur.Text != "") {
+		out = append(out, *cur)
+	}
+	return out
+}
+
+// extractAfter 取 key 后到下一个空格的 token(如 pkg=com.x)。
+func extractAfter(s, key string) string {
+	if i := strings.Index(s, key); i >= 0 {
+		rest := s[i+len(key):]
+		if j := strings.IndexByte(rest, ' '); j >= 0 {
+			return rest[:j]
+		}
+		return rest
+	}
+	return ""
+}
+
+// stringField 解析 dumpsys 的 `key=String (值)` 或 `key=值`,取括号内/等号后内容。
+func stringField(s, key string) string {
+	i := strings.Index(s, key)
+	if i < 0 {
+		return ""
+	}
+	rest := strings.TrimSpace(s[i+len(key):])
+	if strings.HasPrefix(rest, "String (") {
+		rest = rest[len("String ("):]
+		if j := strings.LastIndexByte(rest, ')'); j >= 0 {
+			return strings.TrimSpace(rest[:j])
+		}
+	}
+	return rest
+}
+
+// parseServiceCallString 从 `service call` 的 Parcel 十六进制输出里拼出字符串(粗解,取可见 ASCII)。
+func parseServiceCallString(s string) string {
+	var b strings.Builder
+	for _, line := range strings.Split(s, "\n") {
+		// 行形如: 0x00000000: 00000000 0038002e ... '.....8.9.8...'
+		if i := strings.LastIndex(line, "'"); i > 0 {
+			if j := strings.Index(line, "'"); j >= 0 && j < i {
+				seg := line[j+1 : i]
+				for _, r := range seg {
+					if r >= '0' && r <= '9' || r >= 'A' && r <= 'F' || r >= 'a' && r <= 'f' {
+						b.WriteRune(r)
+					}
+				}
+			}
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// settingGet 读一条系统设置(settings get <ns> <key>)。
+func settingGet(ns, key string) string {
+	s, _ := shell.Out("settings get " + ns + " " + key)
+	s = strings.TrimSpace(s)
+	if s == "null" {
+		return ""
+	}
+	return s
+}
+
+func atoiSafe(s string) int {
+	n, _ := strconv.Atoi(strings.TrimSpace(s))
+	return n
+}
+
+// firstInt 取字符串开头(跳过空白)的第一段整数文本。
+func firstInt(s string) string {
+	s = strings.TrimSpace(s)
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	return s[:i]
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }

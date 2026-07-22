@@ -69,7 +69,13 @@ type Cmd struct {
 	Tpl    string  `json:"tpl,omitempty"`    // findtap: base64 PNG 模板
 	Thresh float64 `json:"thresh,omitempty"` // findtap/yolo: 阈值
 	Tap    bool    `json:"tap,omitempty"`    // findtap: 命中是否点击
-	Pkg    string  `json:"pkg,omitempty"`    // open_app: 包名
+	Pkg    string  `json:"pkg,omitempty"`    // open_app/app_*: 包名
+	Path   string  `json:"path,omitempty"`   // app_install: APK 路径 / 文件路径
+	Value  int     `json:"value,omitempty"`  // set_brightness/set_volume/vibrate: 数值
+	Stream int     `json:"stream,omitempty"` // get_volume/set_volume: 音量流 3=媒体 5=通知 4=闹钟 2=铃声
+	On     bool    `json:"on,omitempty"`     // 开关类(screen 等)
+	Sys    bool    `json:"sys,omitempty"`    // app_list: 是否含系统应用
+	Status int     `json:"status,omitempty"` // set_battery: 电池状态 1没充2充3没插4不充5满
 	By     string  `json:"by,omitempty"`     // ui_click: 选择器类型
 	Val    string  `json:"val,omitempty"`    // ui_click: 选择器值
 	Intent *Intent `json:"intent,omitempty"` // start_activity: Intent 规格

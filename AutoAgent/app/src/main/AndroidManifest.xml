@@ -29,11 +29,11 @@
             </intent-filter>
         </activity>
 
-        <!-- 无线调试免电脑配对界面(仅无 root 新机首次) -->
-        <activity
-            android:name=".activator.PairingActivity"
-            android:exported="false"
-            android:label="免电脑激活" />
+        <!-- 无线调试免电脑配对:收通知 RemoteInput 内联填的配对码(对标 AutoGo/Shizuku)。
+             独立 Activity 会被系统「与设备配对」框遮挡、填不了码,故改用通知栏内联输入。 -->
+        <receiver
+            android:name=".activator.WirelessPairingReceiver"
+            android:exported="false" />
 
         <!-- 前台服务:常驻,负责拉起/看护 agent + (以后)本地 socket 桥。
              exported=true:允许 adb `am start-foreground-service` 带参一键激活(免进 App 手点,

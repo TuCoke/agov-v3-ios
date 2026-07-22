@@ -115,7 +115,7 @@ var (
 	tlx, tly  float64 // 最新点(归一化)
 	tst       time.Time
 	touchTier int // 本次手势用哪层:1=utils 2=/dev/input 3=input累积
-	uLastX    int  // utils 层最近像素点(TouchUp 用,因 TouchUp 无坐标)
+	uLastX    int // utils 层最近像素点(TouchUp 用,因 TouchUp 无坐标)
 	uLastY    int
 )
 
@@ -196,6 +196,58 @@ func TouchUp() {
 		dur = 50
 	}
 	_ = shell.Run("input swipe " + itoa(ax, ay, bx, by, dur))
+}
+
+// LongPress 归一化长按(默认 600ms)。① utils 按下→保持→抬起;② /dev/input;③ input 同点长 swipe。
+func LongPress(nx, ny float64, durMs int) {
+	if durMs <= 0 {
+		durMs = 600
+	}
+	x, y := px(nx, ny)
+	if utilsPointer("d", 0, x, y) { // ① utils(injectInputEvent),按下后必须走同层抬起
+		time.Sleep(time.Duration(durMs) * time.Millisecond)
+		utilsPointer("u", 0, x, y)
+		return
+	}
+	if haveInj { // ② /dev/input
+		injMu.Lock()
+		C.inj_down(C.double(nx), C.double(ny))
+		time.Sleep(time.Duration(durMs) * time.Millisecond)
+		C.inj_up()
+		injMu.Unlock()
+		return
+	}
+	_ = shell.Run("input swipe " + itoa(x, y, x, y, durMs)) // ③ 同点长 swipe = 长按
+}
+
+// Pinch 双指缩放:两指沿水平轴从 中心±fromR 移到 中心±toR(半径按屏宽比例)。
+// toR<fromR=捏合缩小,toR>fromR=张开放大。仅 utils(多指 injectInputEvent)可用;
+// 无 utils 返回 false(input/dev-input 单指兜底不支持真多点触控)。
+func Pinch(cnx, cny, fromR, toR float64, durMs int) bool {
+	if durMs <= 0 {
+		durMs = 300
+	}
+	cx, cy := px(cnx, cny)
+	fr := int(fromR * float64(scrW))
+	tr := int(toR * float64(scrW))
+	if !utilsPointer("d", 0, cx-fr, cy) { // 首指按下失败=无 utils,放弃
+		return false
+	}
+	utilsPointer("d", 1, cx+fr, cy)
+	steps := durMs / 16
+	if steps < 4 {
+		steps = 4
+	}
+	for i := 1; i <= steps; i++ {
+		t := float64(i) / float64(steps)
+		r := int(float64(fr) + (float64(tr)-float64(fr))*t)
+		utilsPointer("m", 0, cx-r, cy)
+		utilsPointer("m", 1, cx+r, cy)
+		time.Sleep(time.Duration(durMs/steps) * time.Millisecond)
+	}
+	utilsPointer("u", 0, cx-tr, cy)
+	utilsPointer("u", 1, cx+tr, cy)
+	return true
 }
 
 // Key 按键(keyevent)。优先 utils(injectInputEvent),回退 input。

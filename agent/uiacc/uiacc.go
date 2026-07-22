@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -130,18 +131,22 @@ func parseBounds(s string) (x1, y1, x2, y2 int) {
 
 // Selector 选择条件(空条件不参与匹配)。
 type Selector struct {
-	text, textContains, desc, descContains, id, class string
-	clickableOnly                                     bool
+	text, textContains, textStartsWith, textMatches string
+	desc, descContains, id, idContains, class       string
+	clickableOnly                                   bool
 }
 
-func New() *Selector                              { return &Selector{} }
-func (s *Selector) Text(v string) *Selector       { s.text = v; return s }
-func (s *Selector) TextContains(v string) *Selector { s.textContains = v; return s }
-func (s *Selector) Desc(v string) *Selector       { s.desc = v; return s }
-func (s *Selector) DescContains(v string) *Selector { s.descContains = v; return s }
-func (s *Selector) ID(v string) *Selector         { s.id = v; return s }
-func (s *Selector) Class(v string) *Selector      { s.class = v; return s }
-func (s *Selector) Clickable() *Selector          { s.clickableOnly = true; return s }
+func New() *Selector                                  { return &Selector{} }
+func (s *Selector) Text(v string) *Selector           { s.text = v; return s }
+func (s *Selector) TextContains(v string) *Selector   { s.textContains = v; return s }
+func (s *Selector) TextStartsWith(v string) *Selector { s.textStartsWith = v; return s }
+func (s *Selector) TextMatches(v string) *Selector    { s.textMatches = v; return s }
+func (s *Selector) Desc(v string) *Selector           { s.desc = v; return s }
+func (s *Selector) DescContains(v string) *Selector   { s.descContains = v; return s }
+func (s *Selector) ID(v string) *Selector             { s.id = v; return s }
+func (s *Selector) IDContains(v string) *Selector     { s.idContains = v; return s }
+func (s *Selector) Class(v string) *Selector          { s.class = v; return s }
+func (s *Selector) Clickable() *Selector              { s.clickableOnly = true; return s }
 
 func (s *Selector) match(n Node) bool {
 	if s.text != "" && n.Text != s.text {
@@ -150,6 +155,14 @@ func (s *Selector) match(n Node) bool {
 	if s.textContains != "" && !strings.Contains(n.Text, s.textContains) {
 		return false
 	}
+	if s.textStartsWith != "" && !strings.HasPrefix(n.Text, s.textStartsWith) {
+		return false
+	}
+	if s.textMatches != "" {
+		if ok, _ := regexp.MatchString(s.textMatches, n.Text); !ok {
+			return false
+		}
+	}
 	if s.desc != "" && n.Desc != s.desc {
 		return false
 	}
@@ -157,6 +170,9 @@ func (s *Selector) match(n Node) bool {
 		return false
 	}
 	if s.id != "" && n.ID != s.id && !strings.HasSuffix(n.ID, "/"+s.id) {
+		return false
+	}
+	if s.idContains != "" && !strings.Contains(n.ID, s.idContains) {
 		return false
 	}
 	if s.class != "" && !strings.Contains(n.Class, s.class) {

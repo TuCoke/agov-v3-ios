@@ -1,10 +1,24 @@
 package com.autogov.utils;
 
+import android.annotation.TargetApi;
+import android.app.KeyguardManager;
 import android.app.UiAutomation;
+import android.content.AttributionSource;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Rect;
+import android.media.AudioManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.HandlerThread;
+import android.os.PowerManager;
+import android.os.Process;
 import android.os.SystemClock;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.util.Base64;
 import android.view.InputDevice;
 import android.view.InputEvent;
@@ -15,6 +29,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -31,8 +46,14 @@ import java.util.List;
  *     ui.dump                         -> ok &lt;base64(JSON 节点数组)&gt;
  *     ui.click &lt;by&gt; &lt;b64val&gt;          -> 找首个匹配控件 performAction(CLICK)
  *     ui.settext &lt;by&gt; &lt;b64val&gt; &lt;b64text&gt; -> 匹配控件 performAction(SET_TEXT)
+ *     ui.scroll &lt;by|-&gt; &lt;b64val&gt; &lt;dir&gt; -> 滚动可滚动容器(dir:0=向前/下翻 1=向后/上翻)
  *     ui.global &lt;code&gt;                -> 全局键(1=back 2=home 3=recents 4=notifications)
- *     by = text|textContains|desc|id|class
+ *     by = text|textContains|textStartsWith|textMatches|desc|descContains|id|idContains|class
+ *   设备(scrcpy 式:造系统 Context 伪装 com.android.shell,走框架 API,跨 ROM):
+ *     dev.volget &lt;stream&gt;             -> ok &lt;当前&gt; &lt;最大&gt;(stream:3媒体5通知4闹钟2铃声)
+ *     dev.volset &lt;stream&gt; &lt;v&gt;         -> 设音量(MIUI 也能,不像 shell 被拦)
+ *     dev.vibrate &lt;ms&gt;                -> 震动
+ *     dev.screen                      -> ok true/false(屏幕是否亮)
  */
 public final class Utils {
 
@@ -64,12 +85,18 @@ public final class Utils {
             }
         } catch (Throwable ignored) {
         }
+        // 关键:stdin EOF = 父 agent 已退出。UiAutomation 的 binder 线程是非守护线程,会把 JVM 吊住,
+        // 导致本桥变孤儿(PPID→1)且继续占着 UiAutomation 连接——下次 agent 重启的新桥连不上、控件树/滚动全废。
+        // 这里强制退出,保证「桥随 agent 生死」。
+        System.exit(0);
     }
 
     // ---------- 命令分发 ----------
     private static String handle(String line) throws Exception {
         if (line.isEmpty()) return "err";
-        String[] p = line.split("\\s+");
+        // 按单空格切且保留空段(limit=-1):Go 侧参数一律单空格拼接,base64/整数不含空格;
+        // 某个参数为空(如 ui.scroll 无选择器时的空 b64 值)会产生空段,必须保留,否则后续参数错位、越界。
+        String[] p = line.split(" ", -1);
         switch (p[0]) {
             case "ping": return "ok";
             // 注入
@@ -87,6 +114,16 @@ public final class Utils {
             case "ui.settext": return b(uiAct(p[1], d64(p[2]), d64(p[3])));
             case "ui.input":   return b(uiInput(d64(p[1]))); // 往当前焦点输入框写(支持中文)
             case "ui.global":  return b(uiGlobal(i(p[1])));
+            case "ui.scroll":  return b(uiScroll(p[1], d64(p[2]), i(p[3]))); // by(可为"-")/b64val/dir(0前1后)
+            // 设备能力(scrcpy 式:框架 API,跨 ROM 稳、避开 shell 命令改名/权限拦截)
+            case "dev.volget": return devVolGet(i(p[1]));            // -> ok <cur> <max>
+            case "dev.volset": return b(devVolSet(i(p[1]), i(p[2]))); // stream v
+            case "dev.vibrate":return b(devVibrate(i(p[1])));         // ms
+            case "dev.screen": return devScreen();                    // -> ok true/false
+            case "dev.locked": return devLocked();                    // -> ok true/false(锁屏是否显示)
+            case "dev.diag":   return "ok ctx=" + (ctx() != null) + " err=[" + ctxErr + "]";
+            case "ui.longclick": return b(uiAct2(p[1], d64(p[2]), AccessibilityNodeInfo.ACTION_LONG_CLICK)); // 长按控件
+            case "pkg.label":  return pkgLabel(p[1]);                  // -> ok <b64(应用名)>
             default: return "err";
         }
     }
@@ -272,6 +309,21 @@ public final class Utils {
         return target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
     }
 
+    /** 找首个匹配控件,向上取支持该 action 的祖先(长按=climb 到 long-clickable),performAction。 */
+    private static boolean uiAct2(String by, String val, int action) {
+        UiAutomation u = ua();
+        if (u == null) return false;
+        try { u.waitForIdle(400, 3000); } catch (Throwable ignored) {}
+        AccessibilityNodeInfo root = u.getRootInActiveWindow();
+        if (root == null) return false;
+        AccessibilityNodeInfo hit = find(root, by, val);
+        if (hit == null) return false;
+        AccessibilityNodeInfo t = hit;
+        while (t != null && (t.getActions() & action) == 0) t = t.getParent();
+        AccessibilityNodeInfo target = (t != null) ? t : hit;
+        return target.performAction(action);
+    }
+
     private static AccessibilityNodeInfo find(AccessibilityNodeInfo n, String by, String val) {
         if (n == null) return null;
         if (match(n, by, val)) return n;
@@ -287,13 +339,50 @@ public final class Utils {
         switch (by) {
             case "text": return t.equals(val);
             case "textContains": return t.contains(val);
+            case "textStartsWith": return t.startsWith(val);
+            case "textMatches": try { return t.matches(val); } catch (Throwable e) { return false; }
             case "desc": return d.equals(val);
+            case "descContains": return d.contains(val);
             case "id": return id.equals(val) || id.endsWith("/" + val);
+            case "idContains": return id.contains(val);
             case "class": return cl.contains(val);
             default: return t.equals(val);
         }
     }
     private static String s(CharSequence c) { return c == null ? "" : c.toString(); }
+
+    /** 滚动:by 为 "-"/空=首个可滚动容器;否则找匹配控件并向上取可滚动祖先。dir:0=向前/下翻,1=向后/上翻。 */
+    private static boolean uiScroll(String by, String val, int dir) {
+        UiAutomation u = ua();
+        if (u == null) return false;
+        try { u.waitForIdle(300, 2000); } catch (Throwable ignored) {}
+        AccessibilityNodeInfo root = u.getRootInActiveWindow();
+        if (root == null) return false;
+        AccessibilityNodeInfo target;
+        if (by == null || by.isEmpty() || by.equals("-")) {
+            target = findScrollable(root);
+        } else {
+            AccessibilityNodeInfo hit = find(root, by, val);
+            target = hit;
+            while (target != null && !target.isScrollable()) target = target.getParent();
+            if (target == null) target = findScrollable(root);
+        }
+        if (target == null) return false;
+        int action = (dir == 1)
+                ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
+        return target.performAction(action);
+    }
+
+    private static AccessibilityNodeInfo findScrollable(AccessibilityNodeInfo n) {
+        if (n == null) return null;
+        if (n.isScrollable()) return n;
+        for (int k = 0; k < n.getChildCount(); k++) {
+            AccessibilityNodeInfo r = findScrollable(n.getChild(k));
+            if (r != null) return r;
+        }
+        return null;
+    }
 
     /** 往当前输入焦点控件写文本(支持中文/任意字符,走 ACTION_SET_TEXT,不依赖 IME/剪贴板)。 */
     private static boolean uiInput(String text) {
@@ -312,5 +401,169 @@ public final class Utils {
     private static boolean uiGlobal(int code) {
         UiAutomation u = ua();
         return u != null && u.performGlobalAction(code);
+    }
+
+    // ---------- 设备能力(scrcpy 式框架方案)----------
+    // 裸 app_process 无 App、无 Context。这里照 scrcpy(Workarounds+FakeContext)在进程内造一个系统 Context,
+    // 并把包名伪装成 com.android.shell —— 它正是 shell uid(2000)对应的包名,框架 AppOps 校验(uid↔包名一致)
+    // 才会放行"写"类操作(如 MIUI/HyperOS 下用 shell 改音量会被拦,伪装 com.android.shell 后可用)。
+    // 走框架 manager(AudioManager/Vibrator/PowerManager)而非 shell 命令:各 ROM/版本 API 签名稳定,
+    // 不受 media→cmd media_session、vibrator→vibrator_manager 这类命令改名影响。参考 scrcpy 源。
+
+    private static final String SHELL_PKG = "com.android.shell";
+    private static Context fakeCtx;
+    private static String ctxErr = ""; // ctx() 失败原因(dev.diag 查)
+
+    /** 造(并缓存)一个伪装成 com.android.shell 的系统 Context;拿不到返回 null(调用方回退 shell)。 */
+    private static Context ctx() {
+        if (fakeCtx != null) return fakeCtx;
+        try {
+            // getSystemContext 内部会 new Handler,要求本线程有 Looper;裸 app_process 主线程没有,先备一个。
+            if (android.os.Looper.myLooper() == null) {
+                android.os.Looper.prepareMainLooper();
+            }
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Constructor<?> ctor = at.getDeclaredConstructor();
+            ctor.setAccessible(true);
+            Object thread = ctor.newInstance();
+            trySetStatic(at, "sCurrentActivityThread", thread);
+            trySetBool(at, thread, "mSystemThread", true);
+            Method m = at.getDeclaredMethod("getSystemContext");
+            m.setAccessible(true);
+            Context sys = (Context) m.invoke(thread);
+            if (sys == null) {
+                ctxErr = "getSystemContext=null";
+                return null;
+            }
+            fakeCtx = new ContextWrapper(sys) {
+                @Override public String getPackageName() { return SHELL_PKG; }
+                @Override public String getOpPackageName() { return SHELL_PKG; }
+                @Override public Context getApplicationContext() { return this; }
+                @TargetApi(31)
+                @Override public AttributionSource getAttributionSource() {
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        return new AttributionSource.Builder(Process.myUid()).setPackageName(SHELL_PKG).build();
+                    }
+                    return super.getAttributionSource();
+                }
+            };
+        } catch (Throwable e) {
+            Throwable r = e;
+            while (r.getCause() != null && r.getCause() != r) {
+                r = r.getCause();
+            }
+            String where = (r.getStackTrace().length > 0) ? (" @" + r.getStackTrace()[0]) : "";
+            ctxErr = r.getClass().getName() + ": " + r.getMessage() + where;
+            fakeCtx = null;
+        }
+        return fakeCtx;
+    }
+
+    /** 把 manager 内部的 Context/包名字段改成伪装身份,让框架"写"操作的 AppOps 校验用 com.android.shell。 */
+    private static void patchIdentity(Object service) {
+        if (service == null) return;
+        Context c = ctx();
+        for (String fn : new String[]{"mOriginalContext", "mApplicationContext", "mContext"}) {
+            Field f = findField(service.getClass(), fn);
+            if (f != null && Context.class.isAssignableFrom(f.getType())) {
+                try { f.setAccessible(true); f.set(service, c); } catch (Throwable ignore) {}
+            }
+        }
+        for (String fn : new String[]{"mPackageName", "mOpPackageName", "mIdentityPackageName"}) {
+            Field f = findField(service.getClass(), fn);
+            if (f != null && f.getType() == String.class) {
+                try { f.setAccessible(true); f.set(service, SHELL_PKG); } catch (Throwable ignore) {}
+            }
+        }
+    }
+
+    private static Field findField(Class<?> c, String name) {
+        for (; c != null; c = c.getSuperclass()) {
+            try { return c.getDeclaredField(name); } catch (NoSuchFieldException ignore) {}
+        }
+        return null;
+    }
+
+    private static void trySetStatic(Class<?> cls, String name, Object val) {
+        try { Field f = cls.getDeclaredField(name); f.setAccessible(true); f.set(null, val); } catch (Throwable ignore) {}
+    }
+
+    private static void trySetBool(Class<?> cls, Object target, String name, boolean val) {
+        try { Field f = cls.getDeclaredField(name); f.setAccessible(true); f.setBoolean(target, val); } catch (Throwable ignore) {}
+    }
+
+    // stream:3=媒体 5=通知 4=闹钟 2=铃声。
+    private static String devVolGet(int stream) {
+        Context c = ctx();
+        if (c == null) return "err";
+        AudioManager am = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return "err";
+        try { return "ok " + am.getStreamVolume(stream) + " " + am.getStreamMaxVolume(stream); }
+        catch (Throwable e) { return "err"; }
+    }
+
+    private static boolean devVolSet(int stream, int v) {
+        Context c = ctx();
+        if (c == null) return false;
+        AudioManager am = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return false;
+        patchIdentity(am);
+        try { am.setStreamVolume(stream, v, 0); return true; } catch (Throwable e) { return false; }
+    }
+
+    private static boolean devVibrate(int ms) {
+        Context c = ctx();
+        if (c == null) return false;
+        try {
+            Vibrator v;
+            if (Build.VERSION.SDK_INT >= 31) {
+                VibratorManager vm = (VibratorManager) c.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                if (vm == null) return false;
+                patchIdentity(vm);
+                v = vm.getDefaultVibrator();
+            } else {
+                v = (Vibrator) c.getSystemService(Context.VIBRATOR_SERVICE);
+            }
+            if (v == null) return false;
+            patchIdentity(v);
+            if (Build.VERSION.SDK_INT >= 26) {
+                v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE));
+            } else {
+                v.vibrate(ms);
+            }
+            return true;
+        } catch (Throwable e) { return false; }
+    }
+
+    private static String devScreen() {
+        Context c = ctx();
+        if (c == null) return "err";
+        PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
+        if (pm == null) return "err";
+        try {
+            boolean on = (Build.VERSION.SDK_INT >= 20) ? pm.isInteractive() : pm.isScreenOn();
+            return "ok " + on;
+        } catch (Throwable e) { return "err"; }
+    }
+
+    /** 锁屏是否显示(KeyguardManager)。unlocked = !locked。 */
+    private static String devLocked() {
+        Context c = ctx();
+        if (c == null) return "err";
+        KeyguardManager km = (KeyguardManager) c.getSystemService(Context.KEYGUARD_SERVICE);
+        if (km == null) return "err";
+        try { return "ok " + km.isKeyguardLocked(); } catch (Throwable e) { return "err"; }
+    }
+
+    /** 应用显示名(PackageManager.getApplicationLabel);shell 拿不到 label,靠框架。 */
+    private static String pkgLabel(String pkg) {
+        Context c = ctx();
+        if (c == null) return "err";
+        try {
+            PackageManager pm = c.getPackageManager();
+            ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+            CharSequence label = pm.getApplicationLabel(ai);
+            return "ok " + Base64.encodeToString(String.valueOf(label).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+        } catch (Throwable e) { return "err"; }
     }
 }

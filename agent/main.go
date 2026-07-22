@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	_ "autogov1/agent/commands" // 副作用:各能力在 init() 里把命令注册进 core
 	"autogov1/agent/capture"
+	_ "autogov1/agent/commands" // 副作用:各能力在 init() 里把命令注册进 core
 	"autogov1/agent/core"
 	"autogov1/agent/device"
 	"autogov1/agent/discovery"
@@ -64,11 +64,14 @@ func main() {
 		keepalive.On()
 	}
 
-	// 心跳:每 5s 更新心跳文件 mtime。无 root APK 壳读它判活(agent 死了 mtime 就不再更新)→ 看护重拉。
+	// 心跳:每 5s 更新心跳文件。无 root APK 壳读它:mtime 判活(agent 死了就不再更新→看护重拉);
+	// 内容为 JSON,带当前连接态与端点(up/server),供壳显示"运行中 / 连到 X",并据此自动加载服务端地址。
 	if *heartbeat != "" {
 		go func(p string) {
 			for {
-				_ = os.WriteFile(p, []byte(time.Now().Format(time.RFC3339)), 0644)
+				up, ep := core.Connected()
+				_ = os.WriteFile(p, []byte(fmt.Sprintf(`{"ts":%d,"up":%t,"server":%q}`,
+					time.Now().Unix(), up, ep)), 0644)
 				time.Sleep(5 * time.Second)
 			}
 		}(*heartbeat)

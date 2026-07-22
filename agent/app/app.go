@@ -2,9 +2,11 @@
 package app
 
 import (
+	"encoding/base64"
 	"fmt"
 	"strings"
 
+	"autogov1/agent/motion"
 	"autogov1/agent/shell"
 )
 
@@ -104,4 +106,160 @@ func Installed(pkg string) bool {
 		}
 	}
 	return false
+}
+
+// --- 应用管理批量能力(对标 AutoGo app 包;agent 为 shell uid,pm/am 可直接执行,免 root)---
+
+// AppInfo 应用信息(对标 AutoGo app.AppInfo;List 只填包名,版本/时间用 Info 按需取)。
+type AppInfo struct {
+	PackageName string `json:"pkg"`
+	VersionName string `json:"version,omitempty"`
+}
+
+// List 列出已安装应用包名。includeSystem=false 只列第三方(-3);filter 非空按子串过滤。
+func List(includeSystem bool, filter string) []AppInfo {
+	arg := "-3"
+	if includeSystem {
+		arg = ""
+	}
+	out, _ := shell.Out("pm list packages " + arg)
+	var apps []AppInfo
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "package:") {
+			continue
+		}
+		pkg := strings.TrimPrefix(line, "package:")
+		if filter != "" && !strings.Contains(pkg, filter) {
+			continue
+		}
+		apps = append(apps, AppInfo{PackageName: pkg})
+	}
+	return apps
+}
+
+// Name 应用显示名(label)。shell 拿不到 label,走 utils.dex 的 PackageManager;桥不可用返回空。
+func Name(pkg string) string {
+	if reply, ok := motion.UtilsExec("pkg.label " + pkg); ok {
+		if sp := strings.IndexByte(reply, ' '); sp > 0 {
+			if raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(reply[sp+1:])); err == nil {
+				return string(raw)
+			}
+		}
+	}
+	return ""
+}
+
+// intentArgs 构造 am 的 Intent 参数(不含子命令),SendBroadcast/StartService 共用。
+func intentArgs(o IntentOptions) []string {
+	var parts []string
+	if o.Action != "" {
+		parts = append(parts, "-a", shq(o.Action))
+	}
+	if o.Data != "" {
+		parts = append(parts, "-d", shq(o.Data))
+	}
+	if o.Type != "" {
+		parts = append(parts, "-t", shq(o.Type))
+	}
+	for _, c := range o.Categories {
+		parts = append(parts, "-c", shq(c))
+	}
+	if o.PackageName != "" && o.ClassName != "" {
+		parts = append(parts, "-n", shq(o.PackageName+"/"+o.ClassName))
+	} else if o.PackageName != "" {
+		parts = append(parts, "-p", shq(o.PackageName))
+	}
+	for k, v := range o.Extras {
+		parts = append(parts, "--es", shq(k), shq(v))
+	}
+	parts = append(parts, o.Flags...)
+	return parts
+}
+
+// SendBroadcast 发广播(对标 AutoGo app.SendBroadcast;am broadcast)。
+func SendBroadcast(o IntentOptions) (string, error) {
+	out, err := shell.Out("am broadcast " + strings.Join(intentArgs(o), " ") + " 2>&1")
+	return strings.TrimSpace(out), err
+}
+
+// StartService 起服务(对标 AutoGo app.StartService;am startservice)。
+func StartService(o IntentOptions) (string, error) {
+	out, err := shell.Out("am startservice " + strings.Join(intentArgs(o), " ") + " 2>&1")
+	return strings.TrimSpace(out), err
+}
+
+// Info 取单个应用的版本/安装信息(dumpsys package 解析)。
+func Info(pkg string) map[string]string {
+	info := map[string]string{"pkg": pkg, "installed": boolStr(Installed(pkg)), "name": Name(pkg)}
+	out, _ := shell.Out("dumpsys package " + shq(pkg))
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "versionName="):
+			info["versionName"] = strings.TrimPrefix(line, "versionName=")
+		case strings.HasPrefix(line, "versionCode="):
+			info["versionCode"] = strings.Fields(strings.TrimPrefix(line, "versionCode="))[0]
+		case strings.HasPrefix(line, "firstInstallTime="):
+			info["firstInstallTime"] = strings.TrimPrefix(line, "firstInstallTime=")
+		case strings.HasPrefix(line, "lastUpdateTime="):
+			info["lastUpdateTime"] = strings.TrimPrefix(line, "lastUpdateTime=")
+		}
+	}
+	return info
+}
+
+// Uninstall 卸载应用(对标 AutoGo app.Uninstall;shell 可直接 pm uninstall)。
+func Uninstall(pkg string) (string, error) { return runPM("pm uninstall " + shq(pkg)) }
+
+// Install 安装 APK(对标 AutoGo app.Install)。-r 覆盖装、-g 预授运行时权限。
+func Install(path string) (string, error) { return runPM("pm install -r -g " + shq(path)) }
+
+// Clear 清除应用数据(对标 AutoGo app.Clear)。
+func Clear(pkg string) (string, error) { return runPM("pm clear " + shq(pkg)) }
+
+// ForceStop 强制停止应用(对标 AutoGo app.ForceStop;am force-stop 无输出即成功)。
+func ForceStop(pkg string) (string, error) {
+	out, err := shell.Out("am force-stop " + shq(pkg) + " 2>&1")
+	return strings.TrimSpace(out), err
+}
+
+// Enable 启用应用(对标 AutoGo app.Enable)。
+func Enable(pkg string) (string, error) {
+	out, err := shell.Out("pm enable " + shq(pkg) + " 2>&1")
+	return strings.TrimSpace(out), err
+}
+
+// Disable 禁用应用(对标 AutoGo app.Disable)。shell 身份只能 disable-user(对当前用户禁用),非整机禁用。
+func Disable(pkg string) (string, error) {
+	out, err := shell.Out("pm disable-user --user 0 " + shq(pkg) + " 2>&1")
+	return strings.TrimSpace(out), err
+}
+
+// OpenSetting 打开应用详情页(对标 AutoGo app.OpenSetting)。
+func OpenSetting(pkg string) (string, error) {
+	return StartActivity(IntentOptions{
+		Action: "android.settings.APPLICATION_DETAILS_SETTINGS", Data: "package:" + pkg})
+}
+
+// runPM 跑 pm 命令并判定成败(pm 成功输出含 Success,失败含 Failure/Error)。
+func runPM(cmdline string) (string, error) {
+	out, err := shell.Out(cmdline + " 2>&1")
+	out = strings.TrimSpace(out)
+	if err != nil {
+		return out, err
+	}
+	low := strings.ToLower(out)
+	if strings.Contains(low, "failure") || strings.Contains(low, "error") ||
+		strings.Contains(low, "exception") || strings.Contains(low, "denial") {
+		return out, fmt.Errorf("%s", out)
+	}
+	return out, nil
+}
+
+func boolStr(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
 }

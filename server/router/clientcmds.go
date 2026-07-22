@@ -181,6 +181,60 @@ func describeCmd(c *proto.Cmd) string {
 		return "熄屏"
 	case "screenshot":
 		return "截图"
+	case "app_uninstall":
+		return "卸载 " + c.Pkg
+	case "app_clear":
+		return "清数据 " + c.Pkg
+	case "app_stop":
+		return "强停 " + c.Pkg
+	case "app_enable":
+		return "启用 " + c.Pkg
+	case "app_disable":
+		return "禁用 " + c.Pkg
+	case "app_install":
+		return "安装 " + c.Path
+	case "app_setting":
+		return "打开详情页 " + c.Pkg
+	case "app_list":
+		return "列应用"
+	case "app_info":
+		return "应用信息 " + c.Pkg
+	case "set_brightness":
+		return fmt.Sprintf("设亮度 %d", c.Value)
+	case "set_volume":
+		return fmt.Sprintf("设音量 流%d=%d", c.Stream, c.Value)
+	case "set_screen":
+		if c.On {
+			return "点亮屏幕"
+		}
+		return "熄屏"
+	case "reboot":
+		return "重启设备"
+	case "vibrate":
+		return fmt.Sprintf("震动 %dms", c.Value)
+	case "device_info":
+		return "设备信息"
+	case "ui_scroll":
+		if c.Action == 1 {
+			return "上翻滚动"
+		}
+		return "下翻滚动"
+	case "long_press":
+		return fmt.Sprintf("长按 @(%.3f,%.3f)", c.X, c.Y)
+	case "pinch":
+		return "双指缩放"
+	case "ui_long_click":
+		return fmt.Sprintf("长按控件 [%s=%q]", c.By, c.Val)
+	case "set_battery":
+		return fmt.Sprintf("模拟电池 电量%d 状态%d", c.Value, c.Status)
+	case "notifications":
+		return "读通知"
+	case "send_broadcast":
+		return "发广播"
+	case "start_service":
+		return "起服务"
+	case "proc_info":
+		return "进程信息 " + c.Val
 	default:
 		return c.Cmd
 	}
