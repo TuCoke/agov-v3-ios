@@ -226,8 +226,9 @@ public class MainActivity extends Activity {
             int bat = battery();
             String abi = AgentDeployer.deviceAbi();
             // 权限(读系统状态,可在子线程)
-            boolean pOverlay = pOverlay(), pBatt = pBattOpt(), pNotif = pNotif(),
-                    pAcc = pAccessibility(), pSecure = pSecureSettings();
+            boolean pOverlay = pOverlay(), pBatt = pBattOpt(), pNotif = pNotif(), pSecure = pSecureSettings();
+            int tcpPort = com.autoagent.activator.Activator.adbTcpPort();
+            boolean wireless = com.autoagent.activator.Activator.wirelessSupported();
 
             String meta = "root " + (root ? "✓" : "✗") + "   ·   abi " + abi
                     + (bat >= 0 ? "   ·   电池 " + bat + "%" : "");
@@ -251,7 +252,8 @@ public class MainActivity extends Activity {
                 addPerm("电池优化白名单", pBatt);
                 addPerm("通知", pNotif);
                 addPerm("写系统设置 (WRITE_SECURE_SETTINGS)", pSecure);
-                addPerm("无障碍 (P3 未接,注入用)", pAcc);
+                addPerm(tcpPort > 0 ? ("adb-tcp 端口 :" + tcpPort + "(可免电脑直连)") : "adb-tcp 端口(未开)", tcpPort > 0);
+                addPerm("无线调试可用 (安卓11+)", wireless);
             });
         }).start();
     }
