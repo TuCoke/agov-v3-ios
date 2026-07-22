@@ -44,6 +44,7 @@ public final class Assets {
         if (Config.keepAlive(c)) args += " -keepalive";
 
         String extPath = ext.getAbsolutePath();          // 如 /storage/emulated/0/Android/data/<pkg>/files
+        args += " -heartbeat '" + extPath + "/agent.alive'"; // agent 定时写它,APK 壳读 mtime 判活(免 adb)
         String vis = "/sdcard/Android/data/" + c.getPackageName() + "/files"; // shell 侧惯用路径
         StringBuilder sh = new StringBuilder();
         sh.append("#!/system/bin/sh\n");
@@ -74,6 +75,14 @@ public final class Assets {
             o.write(sh.toString().getBytes("UTF-8"));
         }
         return vis + "/start-agent.sh";
+    }
+
+    /** agent 是否活着:读 agent 定时写的心跳文件 mtime(免 adb、可靠)。20s 内更新过=活。 */
+    public static boolean agentAlive(Context c) {
+        File ext = c.getExternalFilesDir(null);
+        if (ext == null) return false;
+        File hb = new File(ext, "agent.alive");
+        return hb.exists() && (System.currentTimeMillis() - hb.lastModified() < 20000);
     }
 
     static boolean has(Context c, String path) {

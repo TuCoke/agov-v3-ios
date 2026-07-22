@@ -70,9 +70,16 @@ public class AgentService extends Service {
                 if (!stopped && !AgentLauncher.running()) AgentLauncher.start(c);
             }
         } else {
-            // 无 root:自动免电脑激活(adb-tcp,零点击)。开机自启会再跑,等于开机自动复连。
-            // 若 adb-tcp 端口没开(全新机),tryAuto 返回 null —— 需用户在主界面点一次"无线配对"(安卓强制,仅首次)。
+            // 无 root:前台服务当【保活锚点】(app uid,常驻抗杀)+ 心跳看护(对标 AutoGo,并更强)。
+            // 自动激活(adb-tcp 零点击);之后每 15s 读 agent 心跳文件判活,停了就重拉。
+            // 全新机(adb-tcp 没开)tryAuto 返回 null → 需用户点一次"无线配对"(安卓强制,仅首次)。
             com.autoagent.activator.Activator.tryAuto(c, null);
+            while (!stopped) {
+                try { Thread.sleep(15000); } catch (InterruptedException e) { break; }
+                if (!stopped && !com.autoagent.activator.Assets.agentAlive(c)) {
+                    com.autoagent.activator.Activator.tryAuto(c, null); // 心跳停=agent 死了 → 重拉
+                }
+            }
         }
     }
 

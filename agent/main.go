@@ -45,6 +45,7 @@ func main() {
 	findTpl := flag.String("find", "", "本地模式:模板 PNG 路径,找图并打印")
 	doTap := flag.Bool("tap", false, "本地模式:命中后点击")
 	thresh := flag.Float64("thresh", 0.7, "本地模式:置信阈值")
+	heartbeat := flag.String("heartbeat", "", "定时写心跳文件(供无root APK壳判活/看护;agent活着才更新其mtime)")
 	flag.Parse()
 
 	transport.SetToken(*token) // 拨号时给每个端点带上 ?token=(公网服务端要求)
@@ -61,6 +62,16 @@ func main() {
 
 	if *keepAlive {
 		keepalive.On()
+	}
+
+	// 心跳:每 5s 更新心跳文件 mtime。无 root APK 壳读它判活(agent 死了 mtime 就不再更新)→ 看护重拉。
+	if *heartbeat != "" {
+		go func(p string) {
+			for {
+				_ = os.WriteFile(p, []byte(time.Now().Format(time.RFC3339)), 0644)
+				time.Sleep(5 * time.Second)
+			}
+		}(*heartbeat)
 	}
 
 	// 端点列表:逗号分隔,按序尝试(127.0.0.1=adb 优先 → 学到的 LAN 端点兜底)。
