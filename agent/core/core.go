@@ -35,6 +35,9 @@ type Cmd struct {
 	Pkg    string  `json:"pkg"`    // open_app: 包名
 	By     string  `json:"by"`     // ui_click: 选择器类型 text|textContains|desc|id|class
 	Val    string  `json:"val"`    // ui_click: 选择器值
+	Color  string  `json:"color"`  // find_color: 颜色串 "RRGGBB-偏色|..." / 多点色串
+	Sim    float64 `json:"sim"`    // find_color: 相似度 0.1..1(默认 0.9)
+	Dir    int     `json:"dir"`    // find_color: 查找方向 0-3
 	Intent *Intent `json:"intent"` // start_activity: Intent 规格
 }
 

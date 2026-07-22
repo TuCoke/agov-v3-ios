@@ -85,6 +85,7 @@ public final class Utils {
             case "ui.dump":    return uiDump();
             case "ui.click":   return b(uiAct(p[1], d64(p[2]), null));
             case "ui.settext": return b(uiAct(p[1], d64(p[2]), d64(p[3])));
+            case "ui.input":   return b(uiInput(d64(p[1]))); // 往当前焦点输入框写(支持中文)
             case "ui.global":  return b(uiGlobal(i(p[1])));
             default: return "err";
         }
@@ -293,6 +294,20 @@ public final class Utils {
         }
     }
     private static String s(CharSequence c) { return c == null ? "" : c.toString(); }
+
+    /** 往当前输入焦点控件写文本(支持中文/任意字符,走 ACTION_SET_TEXT,不依赖 IME/剪贴板)。 */
+    private static boolean uiInput(String text) {
+        UiAutomation u = ua();
+        if (u == null) return false;
+        try { u.waitForIdle(300, 2000); } catch (Throwable ignored) {}
+        AccessibilityNodeInfo root = u.getRootInActiveWindow();
+        if (root == null) return false;
+        AccessibilityNodeInfo focus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (focus == null) return false;
+        Bundle args = new Bundle();
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+        return focus.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+    }
 
     private static boolean uiGlobal(int code) {
         UiAutomation u = ua();

@@ -15,6 +15,7 @@ void inj_close(void);
 import "C"
 
 import (
+	"encoding/base64"
 	"log"
 	"strconv"
 	"strings"
@@ -205,9 +206,12 @@ func Key(code int) {
 	_ = shell.Run("input keyevent " + strconv.Itoa(code))
 }
 
-// Text 输入文本。空格转 %s;整体单引号包裹防 shell 注入/破坏($ ; & ` () 等),
-// 单引号本身用 '\'' 转义。(中文仍受 `input text` 限制,需 IME/剪贴板方案,见 TODO。)
+// Text 输入文本。① 优先 utils.dex 的 UiAutomation ACTION_SET_TEXT(写当前焦点输入框,
+// 支持中文/任意字符);② 回退 `input text`(仅 ASCII:空格转 %s,单引号包裹防注入)。
 func Text(s string) {
+	if utilsCmd("ui.input " + base64.StdEncoding.EncodeToString([]byte(s))) {
+		return
+	}
 	arg := strings.ReplaceAll(s, " ", "%s")
 	arg = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
 	_ = shell.Run("input text " + arg)
