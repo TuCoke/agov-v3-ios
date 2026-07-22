@@ -69,6 +69,9 @@ public final class Assets {
         sh.append("fi\n");
         sh.append("sleep 1\n");
         sh.append("echo agent-started\n");
+        // 注:不设 persist.adb.tcp.port ——实测在雷电上会触发 adbd 重启、把 adb 传输搞断(重启后 offline
+        // 上不来),风险大且设备相关不可靠。无 root 的"重启后自动续上"这条走不通(AutoGo 无 root 也不自启),
+        // 无 root 重启后需重激活;root 重启走 BootReceiver+su 正常自启。
 
         File script = new File(ext, "start-agent.sh");
         try (FileOutputStream o = new FileOutputStream(script)) {
