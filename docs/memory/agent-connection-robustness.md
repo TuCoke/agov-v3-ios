@@ -5,7 +5,7 @@ metadata:
   node_type: memory
   type: project
   originSessionId: 035c3af9-76aa-4fa3-9587-91d65f37674d
-  modified: 2026-07-22T05:05:36.396Z
+  modified: 2026-07-22T05:23:41.860Z
 ---
 
 **目标**(用户 2026-07-21):首次用 adb 把 agent 配好、起来;之后**只要手机不关机,拔掉 adb 也一直能用**(投屏/操控/MCP/远程唤醒)。见 [[injection-no-root-needed]]、[[device-liveness-offline]]、[[agent-framework]]。
@@ -21,7 +21,7 @@ metadata:
 
 **关键前提/坑**:①防火墙首次要管理员放行 9091+9092;②想用新逻辑必须 `set REBUILD=1` 重编 agent(默认用旧 prebuilt agent.bin);**⚠️ run.bat 的 REBUILD 原来漏了 `-lyolo`,`ld.lld: undefined symbol: yolo_load/detect/close` 直接编不过(arm64/x86 都中招)——已修:CGO_LDFLAGS 加 `-L%ROOT%/agent/resources/libs/<abi> -lyolo`(libyolo.so 由 [[yolo-ncnn-own-so]] 的 build.bat 预编到 resources/libs/<abi>/)。x86 手动编:CC/CXX 换 i686-linux-android21-clang(++)、GOARCH=386、libs/x86**;③**雷电模拟器 NAT → 广播发现到不了 PC**,模拟器走 127.0.0.1(adb reverse),**广播发现要真机 WiFi 测**;④关机/重启 agent 没了要重 adb(没上 Magisk 自启,用户说先不管面具)。
 
-**连接类型显示 + 客户端 IP(2026-07-21,纯服务端)**:`proto.DeviceInfo` 加 `conn`(adb|lan|wan)/`addr`(远端 ip:port)/`androidVer`。`hub.classifyConn(addr)` 按 WS `RemoteAddr` 判定:**回环=adb(adb reverse 隧道在服务端呈现为 127.0.0.1)、私网/链路本地=lan、其余=wan**。控制台:网格卡片角上连接徽章+电池;详情顶部信息条(🔌类型·地址·电池·分辨率·型号·Android·前台·ID)。`connMeta()` 在 store.ts 翻译徽章。**坑**:frp 若本机转发也呈回环→会判成 adb,真要分清得让 agent 注册帧上报所连端点(日后 [[frp-tunnel-todo]] 再说)。agent 不用改。
+**连接类型显示 + 客户端 IP(2026-07-21,纯服务端)**:`proto.DeviceInfo` 加 `conn`(adb|lan|wan)/`addr`(远端 ip:port)/`androidVer`。`hub.classifyConn(addr)` 按 WS `RemoteAddr` 判定:**回环=adb(adb reverse 隧道在服务端呈现为 127.0.0.1)、私网/链路本地=lan、其余=wan**。控制台:网格卡片角上连接徽章+电池;详情顶部信息条(🔌类型·地址·电池·分辨率·型号·Android·前台·ID)。`connMeta()` 在 store.ts 翻译徽章。**坑→已修(2026-07-22)**:经 nginx/frp 反代到本机 `127.0.0.1` 时,`classifyConn(conn.RemoteAddr())` 收到回环 → **误判 adb**(公网连上的红米在控制台显示 `conn=adb`,用户发现)。**修法**:`handleAgent` 优先用 nginx 传来的 `X-Forwarded-For`/`X-Real-IP` 头(`nginx-autogov.conf` 本就 `proxy_set_header` 了这些)重判——`main.forwardedAddr(r)` 取 XFF 第一个 IP,非空则 `dev.Addr/Conn = hub.ClassifyConn(它)`(导出了 `ClassifyConn`)。直连(无代理)无该头 → 回退 RemoteAddr,不受影响。**连接一直是公网 wss,只标签判错**(agent 日志 `尝试端点 wss://frpc.api-y.cn/agent→已连接` 为证)。**注:改在 server,需重编 linux/amd64 + 重部署 VPS 才在公网生效**(`deploy-server/autogov-server` 已重编;scp + `install-server.sh` 或替换二进制 `systemctl restart autogo-server`)。见 [[frp-tunnel-todo]]。
 
 **主动切换连接方式(2026-07-21,adb↔ip)**:控制台"切到 ADB/切到 WiFi"按钮 → 走现有 `cmd` 路由发 `{cmd:'switch_conn', text:'adb'|'lan'}`(**服务端零改**)→ agent `switch_conn` 命令(commands/switch_cmds.go)调 `core.RequestSwitch`:记下 via 到 `preferCh` + `ctx.Conn.Close()` 触发 Run() 返回 → main 重连循环 `core.TakePrefer()` 取 via、`reorderPrefer` 把匹配端点(adb=回环/lan=非回环)排到最前重连。**重排是 sticky**(选了 LAN 后自动重连也优先 LAN,直到再切);目标端点不通会**自动退回**另一个(安全不锁死)。雷电实测 adb↔lan 双向通:`conn`+`addr` 实时切(127.0.0.1↔192.168.1.3)。注:`ctx.Conn.Close()` 无返回值别写 `_=`。
 

@@ -68,6 +68,9 @@ func Tap(nx, ny float64) {
 		return
 	}
 	x, y := px(nx, ny)
+	if a11yTap(x, y) { // 免 root:无障碍 dispatchGesture 优先(HyperOS 等 input 被封)
+		return
+	}
 	_ = shell.Run("input tap " + strconv.Itoa(x) + " " + strconv.Itoa(y))
 }
 
@@ -94,6 +97,9 @@ func Swipe(x1, y1, x2, y2 float64, durMs int) {
 	}
 	ax, ay := px(x1, y1)
 	bx, by := px(x2, y2)
+	if a11ySwipe(ax, ay, bx, by, durMs) { // 免 root a11y 优先
+		return
+	}
 	_ = shell.Run("input swipe " + itoa(ax, ay, bx, by, durMs))
 }
 
@@ -108,6 +114,9 @@ var (
 	tsx, tsy float64 // 起点(归一化)
 	tlx, tly float64 // 最新点(归一化)
 	tst      time.Time
+	tPts     []string // 免注入器时累积的绝对像素轨迹点 "x,y"(供 a11y 画完整轨迹,不止起终点)
+	tlastX   int      // 上次入轨的像素点(降采样)
+	tlastY   int
 )
 
 func TouchDown(nx, ny float64) {
@@ -121,6 +130,9 @@ func TouchDown(nx, ny float64) {
 	tActive = true
 	tsx, tsy, tlx, tly = nx, ny, nx, ny
 	tst = time.Now()
+	ax, ay := px(nx, ny)
+	tPts = append(tPts[:0], strconv.Itoa(ax)+","+strconv.Itoa(ay))
+	tlastX, tlastY = ax, ay
 	tMu.Unlock()
 }
 func TouchMove(nx, ny float64) {
@@ -132,6 +144,12 @@ func TouchMove(nx, ny float64) {
 	}
 	tMu.Lock()
 	tlx, tly = nx, ny
+	ax, ay := px(nx, ny)
+	// 降采样:移动 >=6px 才入轨,上限 400 点,避免轨迹过长
+	if (abs(ax-tlastX) >= 6 || abs(ay-tlastY) >= 6) && len(tPts) < 400 {
+		tPts = append(tPts, strconv.Itoa(ax)+","+strconv.Itoa(ay))
+		tlastX, tlastY = ax, ay
+	}
 	tMu.Unlock()
 }
 func TouchUp() {
@@ -148,26 +166,40 @@ func TouchUp() {
 	}
 	tActive = false
 	sx, sy, lx, ly, st := tsx, tsy, tlx, tly, tst
+	pts := append([]string(nil), tPts...)
 	tMu.Unlock()
 	ax, ay := px(sx, sy)
 	bx, by := px(lx, ly)
-	dx := ax - bx
-	if dx < 0 {
-		dx = -dx
-	}
-	dy := ay - by
-	if dy < 0 {
-		dy = -dy
-	}
-	if dx < 12 && dy < 12 { // 几乎没动 = 点击
-		_ = shell.Run("input tap " + strconv.Itoa(ax) + " " + strconv.Itoa(ay))
-		return
-	}
-	dur := int(time.Since(st) / time.Millisecond) // 移动了 = 滑动(起点→终点直线)
+	moved := abs(ax-bx) >= 12 || abs(ay-by) >= 12
+	dur := int(time.Since(st) / time.Millisecond)
 	if dur < 50 {
 		dur = 50
 	}
+	// 免 root a11y 优先:没动=点击;动了=按累积的完整轨迹画(拖拽/图案都准),点太少退化为两点。
+	if !moved {
+		if a11yTap(ax, ay) {
+			return
+		}
+	} else if len(pts) >= 2 {
+		if a11yGesture(strings.Join(pts, " "), dur) {
+			return
+		}
+	} else if a11ySwipe(ax, ay, bx, by, dur) {
+		return
+	}
+	// 回退 input(通用兜底;HyperOS 上会被封,故 a11y 排前面)
+	if !moved {
+		_ = shell.Run("input tap " + strconv.Itoa(ax) + " " + strconv.Itoa(ay))
+		return
+	}
 	_ = shell.Run("input swipe " + itoa(ax, ay, bx, by, dur))
+}
+
+func abs(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 // Key 按键(keyevent)。
