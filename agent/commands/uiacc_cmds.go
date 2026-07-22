@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"encoding/base64"
 	"fmt"
 	"log"
 
@@ -39,6 +40,13 @@ func uiClick(ctx *core.Ctx, c core.Cmd) {
 	send := func(ok bool, msg string) {
 		_ = ctx.Conn.WriteJSON(map[string]any{"type": "ui_result", "deviceId": ctx.ID, "ok": ok, "msg": msg})
 	}
+	// ① 优先 utils.dex 的 UiAutomation performAction(比"点中心"更准:处理可点父容器/ACTION_CLICK)。
+	if _, ok := motion.UtilsExec("ui.click " + c.By + " " + base64.StdEncoding.EncodeToString([]byte(c.Val))); ok {
+		send(true, fmt.Sprintf("performAction 点击 [%s=%q]", c.By, c.Val))
+		log.Printf("[uiacc] performAction click %s=%q", c.By, c.Val)
+		return
+	}
+	// ② 回退:读控件树 → 按选择器找 → 点中心
 	nodes, err := uiacc.Dump()
 	if err != nil {
 		send(false, "读控件树失败: "+err.Error())

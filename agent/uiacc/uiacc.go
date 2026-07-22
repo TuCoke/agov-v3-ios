@@ -5,11 +5,14 @@
 package uiacc
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"strconv"
 	"strings"
 
+	"autogov1/agent/motion"
 	"autogov1/agent/shell"
 )
 
@@ -21,8 +24,10 @@ type Node struct {
 	Class     string `json:"class"`
 	Pkg       string `json:"pkg"`
 	Clickable bool   `json:"clickable"`
-	X1, Y1    int    `json:"-"`
-	X2, Y2    int    `json:"-"`
+	X1        int    `json:"x1"` // utils.dex(UiAutomation)的 dump 直接反序列化到这里
+	Y1        int    `json:"y1"`
+	X2        int    `json:"x2"`
+	Y2        int    `json:"y2"`
 }
 
 // CenterX/CenterY 控件中心像素坐标。
@@ -46,13 +51,40 @@ type hierarchy struct {
 	Nodes []xmlNode `xml:"node"`
 }
 
-// Dump 读当前界面控件树,返回扁平节点列表。无需无障碍;失败会重试一次。
+// Dump 读当前界面控件树,返回扁平节点列表。
+// ① 优先走 utils.dex 的 UiAutomation(毫秒级、可 performAction,= AutoGo 方案);
+// ② 不可用则回退 sh `uiautomator dump`(慢/只读,失败重试一次)。
+// 注:两者底层同一服务,不能并存——utils 通了就不再跑 sh dump。
 func Dump() ([]Node, error) {
+	if nodes, ok := dumpViaUtils(); ok {
+		return nodes, nil
+	}
 	nodes, err := dumpOnce()
 	if err != nil || len(nodes) == 0 {
 		nodes, err = dumpOnce() // 界面未 idle 时首次可能失败,重试一次
 	}
 	return nodes, err
+}
+
+// dumpViaUtils 经 utils.dex(UiAutomation)拿控件树。回执 "ok <base64(JSON 节点数组)>"。
+func dumpViaUtils() ([]Node, bool) {
+	reply, ok := motion.UtilsExec("ui.dump")
+	if !ok {
+		return nil, false
+	}
+	sp := strings.IndexByte(reply, ' ')
+	if sp < 0 {
+		return nil, false
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(reply[sp+1:]))
+	if err != nil {
+		return nil, false
+	}
+	var nodes []Node
+	if json.Unmarshal(raw, &nodes) != nil {
+		return nil, false
+	}
+	return nodes, true
 }
 
 func dumpOnce() ([]Node, error) {

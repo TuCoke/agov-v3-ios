@@ -68,29 +68,37 @@ func utilsStart() bool {
 	return false
 }
 
-// utilsCmd 发一行命令,读一行回执;ok 返回 true。失败标记桥掉线(下次重启一次)。
-func utilsCmd(line string) bool {
+// utilsExec 发一行命令,返回完整回执 + 是否成功(回执以 "ok" 开头)。
+// 带 payload 的命令(如 ui.dump 回 "ok <base64>")用它;注入类用下面的 utilsCmd。
+func utilsExec(line string) (string, bool) {
 	uMu.Lock()
 	defer uMu.Unlock()
 	if !utilsStart() {
-		return false
+		return "", false
 	}
 	if _, err := uIn.Write([]byte(line + "\n")); err != nil {
 		utilsDropLocked()
-		return false
+		return "", false
 	}
 	select {
 	case ack, ok := <-uLines:
 		if !ok {
 			utilsDropLocked()
-			return false
+			return "", false
 		}
-		return strings.TrimSpace(ack) == "ok"
-	case <-time.After(2 * time.Second):
+		ack = strings.TrimSpace(ack)
+		return ack, strings.HasPrefix(ack, "ok")
+	case <-time.After(5 * time.Second): // ui.dump 含 waitForIdle,给宽点
 		utilsDropLocked()
-		return false
+		return "", false
 	}
 }
+
+// utilsCmd 发一行命令,只关心成败(注入类用)。
+func utilsCmd(line string) bool { _, ok := utilsExec(line); return ok }
+
+// UtilsExec 导出给 uiacc 等包:控件树 dump/click 走 utils(UiAutomation)。
+func UtilsExec(line string) (string, bool) { return utilsExec(line) }
 
 // utilsDropLocked 运行中出错:杀掉、置未初始化(下次调用会尝试重启一次;重启失败则永久回退)。
 func utilsDropLocked() {
