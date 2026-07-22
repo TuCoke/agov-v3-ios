@@ -25,4 +25,7 @@ echo [models]
 copy /y "%A%\resources\models\yolo\yolov8n.bin" "%AS%\models\" >nul
 copy /y "%A%\resources\models\yolo\yolov8n.param" "%AS%\models\" >nul
 
+echo [utils.dex]  (Java framework bridge: injectInputEvent/...)
+if exist "%A%\resources\utils.dex" copy /y "%A%\resources\utils.dex" "%AS%\utils.dex" >nul
+
 echo done. assets ready under app\src\main\assets

@@ -20,7 +20,7 @@
 - [优先成熟方案](prefer-mature-solutions.md) — 标准/生态层先查现成库别手搓(MCP用mcp-go);护城河层才自研;动手前先给结论让用户拍板
 - [MCP服务接入](mcp-server-integration.md) — server/mcp用mark3labs/mcp-go暴露设备能力为工具,与task/agent/agentv2并存;10个工具门面调hub;/mcp挂现有9091
 - [脑/Agent循环](brain-agent-loop.md) — server/brain:一句话→qwen3-vl(OpenAI兼容)→MCP→真机,方案B三角色已端到端跑通;换模型只改llm.env;待优化prompt
-- [AutoGo参考源码](autogo-reference.md) — github.com/Dasongzi1366/AutoGo;拿不准能力(IME/剪贴板/无障碍/HUD)看它;中文输入=剪贴板+粘贴(279)
+- [AutoGo参考源码+设备层真相](autogo-reference.md) — 实现功能前必先读它;反编译实锤:注入=injectInputEvent/控件树=UiAutomation(非无障碍)/提权privshell=libadb+libsu+BouncyCastle;蓝图见 docs/autogo-device-layer.md
 - [yolo-log商标检测项目](yolo-log-project.md) — E:\Code\yolo-log:YOLOv8 fork,商标模型wept/last.pt(2992类)+ Nike真假(app.py Streamlit前端)
 - [控制台React重写](react-console.md) — server/webapp:Vite+React+TS+Zustand,构建进web/,legacy备份;WS/视频/MCP协议不变
 - [连接健壮性](agent-connection-robustness.md) — agent多端点(adb优先→LAN)+UDP自动发现(9092)+保活可开关;首次adb后不关机拔adb也连
@@ -31,3 +31,4 @@
 - [框架/业务分离](framework-business-separation.md) — 我们已是框架(能力层)+业务(LLM+MCP编排)分层;MCP工具集=冻结API边界,业务只在其上不下沉;学AutoGo分离纪律不抄rhino;待办:边界文档+业务独立层
 - [客户端改Tauri v2](tauri-client.md) — 控制台用React+Tauri一套码出Win+安卓,Go server/agent不变,壳是Rust但基本不写;顺手解决手机视频(本地源=安全上下文);风险:v2手机新、安卓WebView的WebCodecs要真机验
 - [UI/UX准则](ui-ux-principles.md) — ①参考市场成熟交互别乱写(用Mantine)②宗旨=减少人工操作(能自动就别让人点、多设备批量一键)
+- [用户可编程层待定](user-programmability.md) — 对标AutoGo双轨:Go SDK(开发者写Go+编译,我们agent包已是现成SDK,门槛NDK)+ JS脚本(用户不编译);记录待定

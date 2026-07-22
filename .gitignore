@@ -47,3 +47,6 @@ node_modules/
 .vscode/
 *.log
 *~
+
+# utils.dex 是 build.bat 从 Utils.java 编的产物(和 agent.bin 一样不入库)
+/agent/resources/utils.dex

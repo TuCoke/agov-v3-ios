@@ -152,6 +152,7 @@ echo %SERVER% | find "127.0.0.1" >nul && ( "%ADB%" %SFLAG% reverse tcp:9091 tcp:
 echo [3/5] push agent + libs + models...
 for %%L in (libc++_shared.so libopencv_java4.so libyolo.so) do "%ADB%" %SFLAG% push "%ROOT%\agent\resources\libs\%LIBDIR%\%%L" %TMP%/%%L >nul && echo     lib %%L
 for %%M in (yolov8n.bin yolov8n.param) do "%ADB%" %SFLAG% push "%ROOT%\agent\resources\models\yolo\%%M" %TMP%/%%M >nul && echo     model %%M
+if exist "%ROOT%\agent\resources\utils.dex" "%ADB%" %SFLAG% push "%ROOT%\agent\resources\utils.dex" %TMP%/utils.dex >nul && echo     utils.dex
 "%ADB%" %SFLAG% push "%BIN%" %TMP%/agent.bin >nul && echo     agent.bin
 "%ADB%" %SFLAG% shell "chmod 755 %TMP%/agent.bin"
 echo [4/5] launch (nohup, keepalive)...

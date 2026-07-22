@@ -59,7 +59,11 @@ func px(nx, ny float64) (int, int) { return int(nx * float64(scrW)), int(ny * fl
 
 // Tap 归一化点击(整个点击原子:down+抬起间不容其它手势插入)。
 func Tap(nx, ny float64) {
-	if haveInj {
+	x, y := px(nx, ny)
+	if utilsTap(x, y) { // ① injectInputEvent(utils.dex,AutoGo 方案,首选)
+		return
+	}
+	if haveInj { // ② /dev/input
 		injMu.Lock()
 		C.inj_down(C.double(nx), C.double(ny))
 		time.Sleep(30 * time.Millisecond)
@@ -67,8 +71,7 @@ func Tap(nx, ny float64) {
 		injMu.Unlock()
 		return
 	}
-	x, y := px(nx, ny)
-	_ = shell.Run("input tap " + strconv.Itoa(x) + " " + strconv.Itoa(y))
+	_ = shell.Run("input tap " + strconv.Itoa(x) + " " + strconv.Itoa(y)) // ③ 兜底
 }
 
 // Swipe 归一化滑动(整段原子)。
@@ -76,7 +79,12 @@ func Swipe(x1, y1, x2, y2 float64, durMs int) {
 	if durMs <= 0 {
 		durMs = 300
 	}
-	if haveInj {
+	ax, ay := px(x1, y1)
+	bx, by := px(x2, y2)
+	if utilsSwipe(ax, ay, bx, by, durMs) { // ① injectInputEvent(utils.dex,首选)
+		return
+	}
+	if haveInj { // ② /dev/input
 		steps := durMs / 16
 		if steps < 2 {
 			steps = 2
@@ -92,31 +100,38 @@ func Swipe(x1, y1, x2, y2 float64, durMs int) {
 		injMu.Unlock()
 		return
 	}
-	ax, ay := px(x1, y1)
-	bx, by := px(x2, y2)
-	_ = shell.Run("input swipe " + itoa(ax, ay, bx, by, durMs))
+	_ = shell.Run("input swipe " + itoa(ax, ay, bx, by, durMs)) // ③ 兜底
 }
 
-// TouchDown/Move/Up 供网页鼠标事件连续跟手。
-//   - 有注入器(/dev/input):真·连续触摸,逐事件跟手。
-//   - 无注入器(免 root /dev/input 被 SELinux 封):`input` 命令没有 down/move/up 原语,
-//     故累积 down→(move)→up,抬起时合成一次 `input tap`(几乎没动)或 `input swipe`(移动了,单段直线)。
-//     否则控制台点屏(发的是 touch 事件)在免 root 下会静默无反应。
+// TouchDown/Move/Up 供网页鼠标事件连续跟手。按手势起始选定一层,后续 Move/Up 走同一层:
+//   - ① utils(injectInputEvent):真·逐事件触摸(首选,AutoGo 方案)。
+//   - ② /dev/input(C 注入器):真·逐事件触摸。
+//   - ③ input 命令:无 down/move/up 原语,累积 down→(move)→up,抬起合成一次 tap/swipe(单段直线)。
 var (
-	tMu      sync.Mutex
-	tActive  bool
-	tsx, tsy float64 // 起点(归一化)
-	tlx, tly float64 // 最新点(归一化)
-	tst      time.Time
+	tMu       sync.Mutex
+	tActive   bool
+	tsx, tsy  float64 // 起点(归一化)
+	tlx, tly  float64 // 最新点(归一化)
+	tst       time.Time
+	touchTier int // 本次手势用哪层:1=utils 2=/dev/input 3=input累积
+	uLastX    int  // utils 层最近像素点(TouchUp 用,因 TouchUp 无坐标)
+	uLastY    int
 )
 
 func TouchDown(nx, ny float64) {
-	if haveInj {
+	x, y := px(nx, ny)
+	if utilsPointer("d", 0, x, y) { // ① utils 真按下
+		touchTier, uLastX, uLastY = 1, x, y
+		return
+	}
+	if haveInj { // ② /dev/input
 		injMu.Lock()
 		C.inj_down(C.double(nx), C.double(ny))
 		injMu.Unlock()
+		touchTier = 2
 		return
 	}
+	touchTier = 3 // ③ input 累积
 	tMu.Lock()
 	tActive = true
 	tsx, tsy, tlx, tly = nx, ny, nx, ny
@@ -124,23 +139,35 @@ func TouchDown(nx, ny float64) {
 	tMu.Unlock()
 }
 func TouchMove(nx, ny float64) {
-	if haveInj {
+	switch touchTier {
+	case 1:
+		x, y := px(nx, ny)
+		uLastX, uLastY = x, y
+		utilsPointer("m", 0, x, y)
+	case 2:
 		injMu.Lock()
 		C.inj_move(C.double(nx), C.double(ny))
 		injMu.Unlock()
-		return
+	default:
+		tMu.Lock()
+		tlx, tly = nx, ny
+		tMu.Unlock()
 	}
-	tMu.Lock()
-	tlx, tly = nx, ny
-	tMu.Unlock()
 }
 func TouchUp() {
-	if haveInj {
+	switch touchTier {
+	case 1:
+		utilsPointer("u", 0, uLastX, uLastY)
+		touchTier = 0
+		return
+	case 2:
 		injMu.Lock()
 		C.inj_up()
 		injMu.Unlock()
+		touchTier = 0
 		return
 	}
+	touchTier = 0
 	tMu.Lock()
 	if !tActive {
 		tMu.Unlock()
@@ -170,8 +197,13 @@ func TouchUp() {
 	_ = shell.Run("input swipe " + itoa(ax, ay, bx, by, dur))
 }
 
-// Key 按键(keyevent)。
-func Key(code int) { _ = shell.Run("input keyevent " + strconv.Itoa(code)) }
+// Key 按键(keyevent)。优先 utils(injectInputEvent),回退 input。
+func Key(code int) {
+	if utilsCmd("k " + strconv.Itoa(code)) {
+		return
+	}
+	_ = shell.Run("input keyevent " + strconv.Itoa(code))
+}
 
 // Text 输入文本。空格转 %s;整体单引号包裹防 shell 注入/破坏($ ; & ` () 等),
 // 单引号本身用 '\'' 转义。(中文仍受 `input text` 限制,需 IME/剪贴板方案,见 TODO。)

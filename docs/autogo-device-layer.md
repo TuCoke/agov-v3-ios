@@ -85,7 +85,8 @@ AutoGo 走 `InputManager.injectInputEvent`(**不是** /dev/input、**不是**无
 - `injectInputEvent(InputEvent, int mode)`,mode=0(ASYNC);@hide → 反射 + `setAccessible(true)`(app_process shell 不吃隐藏 API 黑名单)。
 - 触摸:`MotionEvent.obtain(downTime, now, action, pointerCount, PointerProperties[], PointerCoords[], ...)`,source=`SOURCE_TOUCHSCREEN`;多指 `ACTION_POINTER_DOWN/UP | (index<<ACTION_POINTER_INDEX_SHIFT)`,一 gesture 共用 downTime。
 - 按键:`KeyEvent(...)`,source=`SOURCE_KEYBOARD`。
-- 比 `input` 命令快(不每次起 JVM)、多指、跨 ROM 稳。（我们已有一版可参考的多指实现草稿。）
+- 比 `input` 命令快(不每次起 JVM)、多指、跨 ROM 稳。
+- **✅ 已实现并验证(2026-07-22)**:`agent/utils/Utils.java`(com.autogov.utils.Utils,多指 MotionEvent + 版本安全反射)→ `build.bat` 编 `utils.dex`;agent 侧 `agent/motion/utilsbridge.go` 常驻 app_process 拉起、管道发命令;`motion.go` 的 Tap/Swipe/Touch/Key **优先 utils(injectInputEvent)→ /dev/input → input 兜底**。**红米(无root HyperOS)实测:经公网 server→agent→utils.dex→injectInputEvent 发 POWER 键,屏幕真灭(mWakefulness Awake→Asleep)。**
 
 ---
 

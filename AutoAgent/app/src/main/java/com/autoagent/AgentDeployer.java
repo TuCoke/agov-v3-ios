@@ -47,11 +47,13 @@ public class AgentDeployer {
         if (!hasAsset(c, abi + "/agent.bin"))
             return log.append("[X] assets 里没有 ").append(abi).append("/agent.bin(构建时没放进去?)").toString();
 
+        boolean hasDex = hasAsset(c, "utils.dex"); // utils.dex 与 abi 无关(Java 框架桥)
         File dir = c.getFilesDir();
         try {
             copyAsset(c, abi + "/agent.bin", new File(dir, "agent.bin"));
             for (String l : LIBS) copyAsset(c, abi + "/" + l, new File(dir, l));
             for (String m : MODELS) copyAsset(c, "models/" + m, new File(dir, m));
+            if (hasDex) copyAsset(c, "utils.dex", new File(dir, "utils.dex"));
         } catch (IOException e) {
             return log.append("[X] 拷 assets 失败: ").append(e.getMessage()).toString();
         }
@@ -60,6 +62,7 @@ public class AgentDeployer {
         Shell.su("cp -f " + d + "/agent.bin " + TMP + "/agent.bin");
         for (String l : LIBS) Shell.su("cp -f " + d + "/" + l + " " + TMP + "/" + l);
         for (String m : MODELS) Shell.su("cp -f " + d + "/" + m + " " + TMP + "/" + m);
+        if (hasDex) Shell.su("cp -f " + d + "/utils.dex " + TMP + "/utils.dex");
         Shell.su("chmod 755 " + TMP + "/agent.bin");
         return log.append("[OK] 已部署到 ").append(TMP).toString();
     }
