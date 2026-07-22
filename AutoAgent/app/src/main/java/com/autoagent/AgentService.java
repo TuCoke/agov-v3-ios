@@ -24,12 +24,38 @@ public class AgentService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        applyConfigExtras(intent);   // 允许 adb 带参激活,免进 App 手点
         startForeground(NID, notif("运行中"));
         if (worker == null) {
             worker = new Thread(this::run, "autoagent-worker");
             worker.start();
         }
         return START_STICKY;
+    }
+
+    /**
+     * 允许通过 adb 直接带参激活(无需进 App 手点):
+     *   adb shell am start-foreground-service -n com.autoagent/.AgentService \
+     *     --es server ws://127.0.0.1:9091/agent [--es token xx] [--es deviceId emu] \
+     *     [--ez autoStart true] [--ez keepAlive true]
+     * 只要带了 server 就写入配置(其余缺省沿用已存的)。配置经 App 自身 SharedPreferences 写入,
+     * SELinux 标签天然正确——避开"root 直写 shared_prefs/xml 在 MIUI 读不到"的坑。
+     */
+    private void applyConfigExtras(Intent intent) {
+        if (intent == null || !intent.hasExtra("server")) return;
+        Context c = getApplicationContext();
+        boolean autoStart = intent.hasExtra("autoStart") ? intent.getBooleanExtra("autoStart", true) : Config.autoStart(c);
+        boolean keepAlive = intent.hasExtra("keepAlive") ? intent.getBooleanExtra("keepAlive", true) : Config.keepAlive(c);
+        Config.save(c,
+                str(intent, "server", Config.server(c)),
+                str(intent, "token", Config.token(c)),
+                str(intent, "deviceId", Config.deviceId(c)),
+                autoStart, keepAlive);
+    }
+
+    private static String str(Intent i, String k, String dft) {
+        String v = i.getStringExtra(k);
+        return (v == null || v.isEmpty()) ? dft : v;
     }
 
     private void run() {

@@ -72,7 +72,11 @@ func main() {
 
 	// 永久重连:静态端点全不通时,UDP 广播自动发现服务端(换网/IP 变也能自己找到)。
 	for {
+		// 先并入服务端上报的 LAN 端点(默认排静态端点之后:插 USB 仍先走 adb,拔了才用 LAN 兜底)。
+		endpoints = mergeEndpoints(endpoints, core.Learned())
 		// 控制台点了"切到 ADB/WiFi/公网" → switch_conn 命令断连并留下意向,这里据此调整端点。
+		// 关键:重排必须在合并 learned 之后——否则"切到 WiFi"时学到的 LAN 端点还没进列表,
+		// 会被漏掉(表里只剩 127.0.0.1,重排了个寂寞,又连回 adb)。
 		if via := core.TakePrefer(); via != "" {
 			if strings.HasPrefix(via, "ws://") || strings.HasPrefix(via, "wss://") {
 				endpoints = prependEndpoint(endpoints, via) // 切到公网:下发的地址加到最前
@@ -82,8 +86,6 @@ func main() {
 				log.Printf("[conn] 按切换请求重排端点(优先 %s): %v", via, endpoints)
 			}
 		}
-		// 并入服务端上报的 LAN 端点(排在静态端点之后:插 USB 仍先走 adb,拔了才用 LAN 兜底)。
-		endpoints = mergeEndpoints(endpoints, core.Learned())
 		if runEndpoints(s, endpoints) {
 			continue // 曾连上过(掉线)→ 重头再试
 		}

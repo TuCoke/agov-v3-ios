@@ -5,7 +5,7 @@ metadata:
   node_type: memory
   type: project
   originSessionId: 035c3af9-76aa-4fa3-9587-91d65f37674d
-  modified: 2026-07-21T11:18:12.809Z
+  modified: 2026-07-22T04:32:31.707Z
 ---
 
 **方向定档(用户 2026-07-21):参考 AutoGo 的设计做一个 APK 壳,但"挑着借、不照搬"。** 背景:扒了 AutoGo 真源码([[autogo-reference]]),它是三层——`app`(C++ 启动器)+ `libAutoGo.so`(Go+cgo 引擎,c-shared,`GoMain` 入口,内含 gin/rhino/imgui/uiacc/motion/images)+ `com.autogo.{server,binder}.Main`(Java 助手,app_process 拉起,补框架 API)。壳(APK)另见 `E:\Code\autogov1\AutoGo-APK`,有 `ControlServer`(本地 socket,二进制帧,命令 RUN_JS/SHOW_UI/TOAST 等)、`ActivationManager`(privshell 免PC拿shell + appops/pm grant 自授权)、FloatingBall(overlay)、IME(中文输入)、BootReceiver(自启)。
@@ -19,6 +19,12 @@ metadata:
 **分期**:P1 自激活+自授权+自启(privshell,免PC/扛重启);P2 悬浮窗+手机端配置UI;P3 框架注入(InputManager)+剪贴板/中文(IME)+无障碍。privshell 用现成库(Shizuku式,[[prefer-mature-solutions]])。构建多一条 Android SDK+gradle 线,agent.bin 的 Go 不动。
 
 **已落地 P0~P2(2026-07-21,源码在 `E:\Code\autogov1\AutoAgent`)**:名字 **AutoAgent**,包名 `com.autoagent`,gradle 工程(AGP 8.8.1/gradle 8.11.1,minSdk24/targetSdk33/compileSdk34,纯原生控件无 appcompat)。已写:MainActivity(配置UI 地址/token/设备名/保活/自启+启停+状态)、Config(SharedPreferences)、Shell(su 执行+selfGrant appops自授权)、AgentDeployer(assets<abi>/agent.bin+libs+models→su cp 到 /data/local/tmp)、AgentLauncher(su nohup 起 agent 传 -server/-token/-keepalive、pkill 停、pgrep 状态、tail 日志)、AgentService(前台服务:自授权+部署+起+15s看护重拉)、BootReceiver(BOOT_COMPLETED自启)、overlay/OverlayService(悬浮球可拖+点开日志窗 tail agent.log)。assets 打了 arm64+x86(x86_64回退x86),108MB,gitignore,`sync-assets.bat` 从 ../agent 同步。**现阶段靠 root(su);未做:P1 免root无线调试激活、P3 本地socket桥+无障碍/IME/剪贴板。**
+
+**P3 起步——无障碍 + root 自动开启(2026-07-22,雷电 x86_64 Android9 root 验证通过)**:AutoAgent 加了 `A11yService`(AccessibilityService,`res/xml/a11y_config.xml`:canPerformGestures+canRetrieveWindowContent;manifest 注册 BIND_ACCESSIBILITY_SERVICE)。**root 下自动开启无需手点**:`Shell.enableA11y(pkg)` 在 selfGrant 里被调——读现有 `settings get secure enabled_accessibility_services`、追加 `com.autoagent/com.autoagent.A11yService`、`settings put secure accessibility_enabled 1`(root 有 WRITE_SECURE_SETTINGS,免root写不了会被拒,需开关/手动)。实测:清空后重启 AgentService → 设置被自动写上 + `accessibility_enabled=1` + logcat `[a11y] 无障碍服务已连接`(onServiceConnected 真触发)。**A11yService 加了广播临时入口**(`am broadcast -a com.autoagent.GESTURE --es path "x1,y1 x2,y2 ..." --ei dur 800` → `dispatchGesture` 一笔连成手势)。**免root a11y 注入已验证通过(2026-07-22,雷电 x86_64)**:广播下滑手势 → 通知栏被拉出来(可见铁证)→ 说明 `广播→A11yService→dispatchGesture→真实UI` 全通,不吃 INJECT_EVENTS。**红米(无root/HyperOS)也把 A11yService 装+开了**(adb `settings put secure`,因开了"USB安全设置"shell 有 WRITE_SECURE_SETTINGS;`[a11y]已连接`)。
+
+**红米锁屏图案盲解失败(2026-07-22)**:dispatchGesture 提交=true、手势完成,但没解开——因为**图案是安全屏,截图返回 0KB,点位只能盲估**,划偏了不对(也可能 keyguard 对 a11y 手势有限制)。看不见就没法调准。**结论:锁屏盲解不可靠,云控设备应直接去掉锁屏**([[injection-no-root-needed]])。
+
+**下一步(正式接线)**:agent→本地TCP桥(127.0.0.1:9099,见 [[framework-business-separation]] 的边界)→ `A11yService.instance.dispatchGesture`,把控制台的 touch/滑动在无 root 机上路由到 a11y(现在 motion 的 `input` 回退在 HyperOS 被 INJECT_EVENTS 封;a11y 是正解)。广播入口是临时调试用,正式走桥。
 
 **构建环境已搭好(2026-07-21,本机 win)**:JDK17 在 `C:\Users\Public\jdk17`(Temurin 17.0.19),Android SDK 在 `C:\Users\Public\android-sdk`(cmdline-tools/latest + platform-tools + platforms;android-34 + build-tools 34/35,许可已接受),`AutoAgent/local.properties` 写了 `sdk.dir=C:\\Users\\Public\\android-sdk`。**构建命令**:`$env:JAVA_HOME='C:\Users\Public\jdk17'; $env:ANDROID_HOME='C:\Users\Public\android-sdk'; .\gradlew.bat assembleDebug`(gradle 8.11.1 首次自下发行包,~40s)。产物 `app/build/outputs/apk/debug/app-debug.apk`(~109MB,含 assets)。
 
