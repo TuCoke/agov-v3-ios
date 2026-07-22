@@ -56,7 +56,17 @@ public final class Assets {
         sh.append("[ -f $S/utils.dex ] && cp -f $S/utils.dex $D/utils.dex\n");
         sh.append("chmod 755 $D/agent.bin\n");
         sh.append("pkill -f agent.bin 2>/dev/null\n");
-        sh.append("LD_LIBRARY_PATH=$D nohup $D/agent.bin ").append(args).append(" >$D/agent.log 2>&1 &\n");
+        // 关键:重定向放在 setsid/nohup 最外层(不是内层 sh -c),让 agent 的 fd0/1/2 全脱离 adb 管道 ——
+        // 否则 agent 的 stdout 还挂在 adb exec 管道上,PC adb 会挂起、libadb 一断连就把 agent 杀掉。
+        // setsid 新建会话逃离 adb 会话的 cgroup 清理;exec 让 agent 直接替换 sh。
+        sh.append("if command -v setsid >/dev/null 2>&1; then\n");
+        sh.append("  setsid sh -c \"LD_LIBRARY_PATH=$D exec $D/agent.bin ").append(args)
+          .append("\" </dev/null >$D/agent.log 2>&1 &\n");
+        sh.append("else\n");
+        sh.append("  LD_LIBRARY_PATH=$D nohup $D/agent.bin ").append(args)
+          .append(" </dev/null >$D/agent.log 2>&1 &\n");
+        sh.append("fi\n");
+        sh.append("sleep 1\n");
         sh.append("echo agent-started\n");
 
         File script = new File(ext, "start-agent.sh");

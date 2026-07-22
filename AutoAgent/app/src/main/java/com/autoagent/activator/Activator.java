@@ -64,6 +64,25 @@ public final class Activator {
         return null;
     }
 
+    /** agent 是否在跑:root 用 su pgrep;无 root 用内置 adb(adb-tcp)pgrep —— 解决无root误报"未运行"。 */
+    public static boolean agentRunning(Context c) {
+        try {
+            if (Shell.getShell().isRoot()) {
+                return !Shell.cmd("pgrep -f /data/local/tmp/agent.bin").exec().getOut().isEmpty();
+            }
+        } catch (Throwable ignored) {
+        }
+        int port = adbTcpPort();
+        if (port > 0) {
+            try {
+                // -f 匹配完整路径(setsid exec 后 comm 未必是 agent.bin,-x 会漏);路径足够specific避免误匹配
+                return AdbConnectionManager.get(c).exec("127.0.0.1", port, "pgrep -f /data/local/tmp/agent.bin").trim().length() > 0;
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
+    }
+
     /** 无线调试是否可用(安卓11+ 且 ARM)。 */
     public static boolean wirelessSupported() {
         if (Build.VERSION.SDK_INT < 30) return false;

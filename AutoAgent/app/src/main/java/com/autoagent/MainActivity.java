@@ -221,8 +221,8 @@ public class MainActivity extends Activity {
     private void refresh() {
         new Thread(() -> {
             boolean root = Shell.hasRoot();
-            boolean running = AgentLauncher.running();
-            String ep = running ? AgentLauncher.connectedEndpoint() : "";
+            boolean running = com.autoagent.activator.Activator.agentRunning(this); // 无root经内置adb查,不再误报
+            String ep = (running && root) ? AgentLauncher.connectedEndpoint() : "";
             int bat = battery();
             String abi = AgentDeployer.deviceAbi();
             // 权限(读系统状态,可在子线程)
