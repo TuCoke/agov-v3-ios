@@ -4,6 +4,8 @@
 package system
 
 import (
+	"fmt"
+	"os"
 	"strconv"
 	"strings"
 
@@ -20,6 +22,28 @@ func Pid(name string) int {
 	}
 	return 0
 }
+
+// CpuUsage 进程 CPU 占用百分比(对标 AutoGo system.GetCpuUsage:top -b -n 1 解析第 9 列)。
+// 注:top 列布局随 toybox 版本有差异,第 9 列(%CPU)在部分 ROM 可能偏移;取不到返回 0。
+func CpuUsage(pid int) float64 {
+	if pid <= 0 {
+		return 0
+	}
+	out, _ := shell.Out(fmt.Sprintf("top -b -n 1 2>/dev/null | grep '^ *%d '", pid))
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) > 8 {
+			if v, err := strconv.ParseFloat(f[8], 64); err == nil {
+				return v
+			}
+		}
+	}
+	return 0
+}
+
+// RestartSelf 重启 agent(对标 AutoGo system.RestartSelf:直接退出,由外层重新拉起)。
+// 我们的 run.bat / APK 看护 / Magisk 都会在 agent 退出后重拉,故 os.Exit 即可。
+func RestartSelf() { os.Exit(123) }
 
 // MemKB 进程占用物理内存 KB(/proc/<pid>/status 的 VmRSS);取不到返回 0。
 func MemKB(pid int) int {

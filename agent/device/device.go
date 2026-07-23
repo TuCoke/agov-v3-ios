@@ -185,6 +185,47 @@ func Vibrate(ms int) error {
 		"cmd vibrator_manager synced oneshot %d 2>/dev/null || cmd vibrator vibrate %d 2>/dev/null", ms, ms))
 }
 
+// CancelVibration 取消震动(对标 AutoGo device.CancelVibration)。
+// AutoGo 原做法是 Vibrate(0) 写 /sys/.../timed_output/vibrator/enable —— 该 sysfs 节点 Android 8+ 已废弃、多数机没有;
+// 我们走 utils.dex 的框架 Vibrator.cancel(和本包 Vibrate 一致,更现代跨 ROM),回退 cmd。
+func CancelVibration() error {
+	if _, ok := motion.UtilsExec("dev.vibcancel"); ok {
+		return nil
+	}
+	return shell.Run("cmd vibrator_manager cancel 2>/dev/null || cmd vibrator cancel 2>/dev/null")
+}
+
+// BatteryStatus 电池状态码(对标 AutoGo device.GetBatteryStatus:dumpsys battery|grep status 取码)。
+// 码义:1未知 2充电 3放电 4不充 5满;取不到返回 0。
+func BatteryStatus() int {
+	s, _ := shell.Out("dumpsys battery 2>/dev/null | grep status")
+	for _, line := range strings.Split(s, "\n") {
+		if i := strings.Index(line, "status:"); i >= 0 {
+			return atoiSafe(firstInt(line[i+len("status:"):]))
+		}
+	}
+	return 0
+}
+
+// IMEList 已安装输入法 id 列表(对标 AutoGo ime.GetIMEList:ime list -a 解析 mId=)。
+func IMEList() []string {
+	s, _ := shell.Out("ime list -a 2>/dev/null | grep mId")
+	var out []string
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "mId=") {
+			out = append(out, strings.SplitN(strings.TrimPrefix(line, "mId="), " ", 2)[0])
+		}
+	}
+	return out
+}
+
+// SetIME 切换当前输入法(对标 AutoGo ime.SetCurrentIME:ime enable + ime set)。
+func SetIME(id string) error {
+	_ = shell.Run("ime enable " + id + " 2>/dev/null")
+	return shell.Run("ime set " + id + " 2>/dev/null")
+}
+
 // SetDisplayPower 点亮/熄灭屏幕(对标 AutoGo device.SetDisplayPower;走 keyevent 唤醒/休眠)。
 func SetDisplayPower(on bool) {
 	if on {

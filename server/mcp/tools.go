@@ -608,6 +608,42 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub) {
 	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return query(h, id, &proto.Cmd{Cmd: "http_post", Val: r.GetString("url", ""), Text: r.GetString("body", ""), Value: r.GetInt("timeout_sec", 15)})
 	}))
+
+	// ---- P2 补齐(对标 AutoGo media/ime/system/device)。batteryStatus/currentActivity/browserPackage 已并入 device_info ----
+
+	s.AddTool(mcp.NewTool("scan_media", mcp.WithDescription("把文件加入媒体库(相册立刻可见)。对标 AutoGo media.ScanFile。"), deviceID,
+		mcp.WithString("path", mcp.Required(), mcp.Description("媒体文件绝对路径")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(h, id, &proto.Cmd{Cmd: "scan_media", Path: r.GetString("path", "")})
+	}))
+
+	s.AddTool(mcp.NewTool("get_ime_list", mcp.WithDescription("列出已安装输入法 id。"), deviceID),
+		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return query(h, id, &proto.Cmd{Cmd: "get_ime_list"})
+		}))
+
+	s.AddTool(mcp.NewTool("set_ime", mcp.WithDescription("切换当前输入法(id 用 get_ime_list 获取)。"), deviceID,
+		mcp.WithString("ime_id", mcp.Required(), mcp.Description("输入法 id,如 com.x/.InputService")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(h, id, &proto.Cmd{Cmd: "set_ime", Val: r.GetString("ime_id", "")})
+	}))
+
+	s.AddTool(mcp.NewTool("cancel_vibration", mcp.WithDescription("取消正在进行的震动。"), deviceID),
+		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return query(h, id, &proto.Cmd{Cmd: "cancel_vibration"})
+		}))
+
+	s.AddTool(mcp.NewTool("cpu_usage", mcp.WithDescription("查进程 CPU 占用(%)与内存(KB)。对标 AutoGo system.GetCpuUsage。"), deviceID,
+		mcp.WithNumber("pid", mcp.Required(), mcp.Description("进程 PID")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(h, id, &proto.Cmd{Cmd: "cpu_usage", Value: r.GetInt("pid", 0)})
+	}))
+
+	s.AddTool(mcp.NewTool("restart_agent", mcp.WithDescription("重启设备端 agent(退出由看护重拉)。连接会短暂中断。"), deviceID),
+		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			h.SendCmd(id, &proto.Cmd{Cmd: "restart_agent"}) // fire-and-forget:agent 会退出,不等回执
+			return mcp.NewToolResultText("已下发 agent 重启(短暂断连后自动重连)"), nil
+		}))
 }
 
 // query 下发一条查询命令并等待 agent 回执,把结构化 data 作为文本返回给模型。

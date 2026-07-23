@@ -262,6 +262,27 @@ func ViewFile(path, mime string) (string, error) {
 	})
 }
 
+// CurrentActivity 当前前台 pkg/Activity(对标 AutoGo app.CurrentActivity:解析 dumpsys window 的 mCurrentFocus)。
+// AutoGo 只返回 activity 部分;这里返回完整 "pkg/act"(更有用,是它的超集)。
+func CurrentActivity() string {
+	s, _ := shell.Out("dumpsys window | grep -m1 mCurrentFocus")
+	for _, tok := range strings.Fields(s) {
+		if strings.Contains(tok, "/") {
+			return strings.TrimRight(tok, "},")
+		}
+	}
+	return ""
+}
+
+// GetBrowserPackage 默认浏览器包名(对标 AutoGo app.GetBrowserPackage:pm resolve-activity + 取 packageName)。
+func GetBrowserPackage() string {
+	out, _ := shell.Out("pm resolve-activity -a android.intent.action.VIEW -d http://example.com 2>/dev/null")
+	if i := strings.Index(out, "packageName="); i >= 0 {
+		return strings.TrimSpace(strings.SplitN(out[i+len("packageName="):], "\n", 2)[0])
+	}
+	return ""
+}
+
 // runPM 跑 pm 命令并判定成败(pm 成功输出含 Success,失败含 Failure/Error)。
 func runPM(cmdline string) (string, error) {
 	out, err := shell.Out(cmdline + " 2>&1")

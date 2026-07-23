@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"sync"
 
+	"autogov1/agent/app"
 	"autogov1/agent/core"
 	"autogov1/agent/device"
 )
@@ -127,9 +128,28 @@ func deviceInfo(ctx *core.Ctx, c core.Cmd) {
 	run(func() { set(map[string]any{"androidId": device.GetAndroidId()}) })
 	run(func() { set(map[string]any{"imei": device.Imei()}) }) // 已带超时(见 device.Imei)
 	run(func() { set(map[string]any{"foreground": device.Foreground()}) })
+	run(func() { st := device.BatteryStatus(); set(map[string]any{"batteryStatus": st, "batteryStatusText": batteryStatusText(st)}) })
+	run(func() { set(map[string]any{"currentActivity": app.CurrentActivity()}) })
+	run(func() { set(map[string]any{"browserPackage": app.GetBrowserPackage()}) })
 	wg.Wait()
 
 	opResult(ctx, c.ID, true, fmt.Sprintf("%v / Android %v", info["model"], info["androidVer"]), info)
+}
+
+// batteryStatusText 把电池状态码译成可读文本(码义见 device.BatteryStatus)。
+func batteryStatusText(code int) string {
+	switch code {
+	case 2:
+		return "充电中"
+	case 3:
+		return "放电中"
+	case 4:
+		return "未充电"
+	case 5:
+		return "已充满"
+	default:
+		return "未知"
+	}
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

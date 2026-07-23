@@ -1,0 +1,71 @@
+package commands
+
+import (
+	"fmt"
+	"time"
+
+	"autogov1/agent/core"
+	"autogov1/agent/device"
+	"autogov1/agent/media"
+	"autogov1/agent/system"
+)
+
+// P2 补齐命令(对标 AutoGo media/ime/system/device 真源码):字段复用 Path/Val/Value。
+func init() {
+	core.Register("scan_media", func(ctx *core.Ctx, c core.Cmd) { go scanMedia(ctx, c) })      // Path
+	core.Register("get_ime_list", func(ctx *core.Ctx, c core.Cmd) { go getIMEList(ctx, c) })    //
+	core.Register("set_ime", func(ctx *core.Ctx, c core.Cmd) { go setIME(ctx, c) })             // Val=ime id
+	core.Register("cancel_vibration", func(ctx *core.Ctx, c core.Cmd) { go cancelVib(ctx, c) }) //
+	core.Register("cpu_usage", func(ctx *core.Ctx, c core.Cmd) { go cpuUsage(ctx, c) })         // Value=pid
+	core.Register("restart_agent", func(ctx *core.Ctx, c core.Cmd) { go restartAgent(ctx, c) }) //
+}
+
+// scanMedia 扫描媒体文件进媒体库(对标 AutoGo media.ScanFile)。
+func scanMedia(ctx *core.Ctx, c core.Cmd) {
+	out, err := media.ScanFile(c.Path)
+	if err != nil {
+		opResult(ctx, c.ID, false, "扫描失败: "+out, nil)
+		return
+	}
+	opResult(ctx, c.ID, true, "已扫描 "+c.Path, map[string]any{"out": out})
+}
+
+// getIMEList 已安装输入法列表(对标 AutoGo ime.GetIMEList)。
+func getIMEList(ctx *core.Ctx, c core.Cmd) {
+	opResult(ctx, c.ID, true, "输入法列表", map[string]any{"imes": device.IMEList()})
+}
+
+// setIME 切换当前输入法(对标 AutoGo ime.SetCurrentIME)。Val=输入法 id。
+func setIME(ctx *core.Ctx, c core.Cmd) {
+	if err := device.SetIME(c.Val); err != nil {
+		opResult(ctx, c.ID, false, "切换输入法失败: "+err.Error(), nil)
+		return
+	}
+	opResult(ctx, c.ID, true, "已切换输入法: "+c.Val, nil)
+}
+
+// cancelVib 取消震动(对标 AutoGo device.CancelVibration)。
+func cancelVib(ctx *core.Ctx, c core.Cmd) {
+	if err := device.CancelVibration(); err != nil {
+		opResult(ctx, c.ID, false, "取消震动失败: "+err.Error(), nil)
+		return
+	}
+	opResult(ctx, c.ID, true, "已取消震动", nil)
+}
+
+// cpuUsage 进程 CPU 占用(对标 AutoGo system.GetCpuUsage)。Value=pid。
+func cpuUsage(ctx *core.Ctx, c core.Cmd) {
+	pid := c.Value
+	cpu := system.CpuUsage(pid)
+	opResult(ctx, c.ID, true, fmt.Sprintf("pid %d CPU %.1f%%", pid, cpu),
+		map[string]any{"pid": pid, "cpu": cpu, "memKB": system.MemKB(pid)})
+}
+
+// restartAgent 重启 agent(对标 AutoGo system.RestartSelf:退出由看护重拉)。先回执再延时退出。
+func restartAgent(ctx *core.Ctx, c core.Cmd) {
+	opResult(ctx, c.ID, true, "agent 重启中(由看护重拉)", nil)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		system.RestartSelf()
+	}()
+}

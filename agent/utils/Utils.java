@@ -142,6 +142,7 @@ public final class Utils {
             case "dev.volget": return devVolGet(i(p[1]));            // -> ok <cur> <max>
             case "dev.volset": return b(devVolSet(i(p[1]), i(p[2]))); // stream v
             case "dev.vibrate":return b(devVibrate(i(p[1])));         // ms
+            case "dev.vibcancel": return b(devVibCancel());           // 取消震动
             case "dev.screen": return devScreen();                    // -> ok true/false
             case "dev.locked": return devLocked();                    // -> ok true/false(锁屏是否显示)
             case "dev.diag":   return "ok ctx=" + (ctx() != null) + " err=[" + ctxErr + "]";
@@ -578,6 +579,27 @@ public final class Utils {
             } else {
                 v.vibrate(ms);
             }
+            return true;
+        } catch (Throwable e) { return false; }
+    }
+
+    /** 取消震动(框架 Vibrator.cancel;对标 AutoGo CancelVibration,但用框架而非已废弃的 sysfs timed_output)。 */
+    private static boolean devVibCancel() {
+        Context c = ctx();
+        if (c == null) return false;
+        try {
+            Vibrator v;
+            if (Build.VERSION.SDK_INT >= 31) {
+                VibratorManager vm = (VibratorManager) c.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                if (vm == null) return false;
+                patchIdentity(vm);
+                v = vm.getDefaultVibrator();
+            } else {
+                v = (Vibrator) c.getSystemService(Context.VIBRATOR_SERVICE);
+            }
+            if (v == null) return false;
+            patchIdentity(v);
+            v.cancel();
             return true;
         } catch (Throwable e) { return false; }
     }
