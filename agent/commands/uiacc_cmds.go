@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"log"
+	"strconv"
 	"time"
 
 	"autogov1/agent/core"
@@ -99,27 +100,75 @@ func uiLongClick(ctx *core.Ctx, c core.Cmd) {
 	send(true, fmt.Sprintf("坐标长按 @(%d,%d)", n.CenterX(), n.CenterY()))
 }
 
-// buildSelector 按 By 类型构造选择器,默认按文字。
-// 支持:text|textContains|textStartsWith|textMatches|desc|descContains|id|idContains|class。
+// buildSelector 按 By 类型构造单条件选择器,默认按文字。全量对标 AutoGo uiacc 选择器:
+//   文本/描述/id/类:{text|desc|id|class}{|Contains|StartsWith|EndsWith|Matches}(desc/id/class 无 StartsWith)+ pkg
+//   状态位:clickable|longClickable|checkable|checked|scrollable|editable|enabled|selected|focusable|focused|password
+//           (val 为 "false" 表示要求该状态=false,否则=true)
+//   层级:index(val 为整数)
 func buildSelector(by, val string) *uiacc.Selector {
 	s := uiacc.New()
+	tb := val != "false" // 状态位:除显式 "false" 外都当 true(便于 by=scrollable 直接用)
 	switch by {
+	case "text":
+		s.Text(val)
 	case "textContains":
 		s.TextContains(val)
 	case "textStartsWith":
 		s.TextStartsWith(val)
+	case "textEndsWith":
+		s.TextEndsWith(val)
 	case "textMatches":
 		s.TextMatches(val)
 	case "desc":
 		s.Desc(val)
 	case "descContains":
 		s.DescContains(val)
+	case "descEndsWith":
+		s.DescEndsWith(val)
+	case "descMatches":
+		s.DescMatches(val)
 	case "id":
 		s.ID(val)
 	case "idContains":
 		s.IDContains(val)
+	case "idEndsWith":
+		s.IDEndsWith(val)
+	case "idMatches":
+		s.IDMatches(val)
 	case "class":
 		s.Class(val)
+	case "classEndsWith":
+		s.ClassEndsWith(val)
+	case "classMatches":
+		s.ClassMatches(val)
+	case "pkg":
+		s.Pkg(val)
+	case "clickable":
+		s.Clickable(tb)
+	case "longClickable":
+		s.LongClickable(tb)
+	case "checkable":
+		s.Checkable(tb)
+	case "checked":
+		s.Checked(tb)
+	case "scrollable":
+		s.Scrollable(tb)
+	case "editable":
+		s.Editable(tb)
+	case "enabled":
+		s.Enabled(tb)
+	case "selected":
+		s.Selected(tb)
+	case "focusable":
+		s.Focusable(tb)
+	case "focused":
+		s.Focused(tb)
+	case "password":
+		s.Password(tb)
+	case "index":
+		if i, e := strconv.Atoi(val); e == nil {
+			s.Index(i)
+		}
 	default:
 		s.Text(val)
 	}

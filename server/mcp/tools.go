@@ -108,7 +108,11 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub) {
 		return mcp.NewToolResultText("已按键 " + proto.KeyName(k)), nil
 	}))
 
-	uiBy := "选择器类型:text(精确)|textContains(含)|textStartsWith(前缀)|textMatches(正则)|desc|descContains|id|idContains|class"
+	uiBy := "选择器类型(单条件):文本 text|textContains|textStartsWith|textEndsWith|textMatches;" +
+		"描述 desc|descContains|descEndsWith|descMatches;id id|idContains|idEndsWith|idMatches;" +
+		"类 class|classEndsWith|classMatches;包 pkg;" +
+		"状态位(val 传 true/false)clickable|longClickable|checkable|checked|scrollable|editable|enabled|selected|focusable|focused|password;" +
+		"层级 index(val 传整数)"
 	s.AddTool(mcp.NewTool("ui_tap",
 		mcp.WithDescription("按无障碍选择器点击控件。"+uiBy+";val 为对应值。确定性点击,比坐标更稳。"),
 		deviceID,
@@ -506,6 +510,103 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub) {
 		mcp.WithString("mime", mcp.Description("可选 MIME 类型,如 image/png、application/pdf")),
 	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return query(h, id, &proto.Cmd{Cmd: "view_file", Path: r.GetString("path", ""), Text: r.GetString("mime", "")})
+	}))
+
+	// ---- 文件系统(对标 AutoGo files 包)----
+	path := mcp.WithString("path", mcp.Required(), mcp.Description("设备上的绝对路径"))
+
+	s.AddTool(mcp.NewTool("read_file", mcp.WithDescription("读取设备上文本文件内容。"), deviceID, path),
+		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return query(h, id, &proto.Cmd{Cmd: "file_read", Path: r.GetString("path", "")})
+		}))
+
+	s.AddTool(mcp.NewTool("write_file", mcp.WithDescription("覆盖写文本到设备文件(自动建父目录)。"), deviceID, path,
+		mcp.WithString("content", mcp.Required(), mcp.Description("要写入的文本")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(h, id, &proto.Cmd{Cmd: "file_write", Path: r.GetString("path", ""), Text: r.GetString("content", "")})
+	}))
+
+	s.AddTool(mcp.NewTool("append_file", mcp.WithDescription("追加文本到设备文件。"), deviceID, path,
+		mcp.WithString("content", mcp.Required(), mcp.Description("要追加的文本")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(h, id, &proto.Cmd{Cmd: "file_append", Path: r.GetString("path", ""), Text: r.GetString("content", "")})
+	}))
+
+	s.AddTool(mcp.NewTool("list_dir", mcp.WithDescription("列目录(一级),返回每项 name/isDir/size。"), deviceID, path),
+		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return query(h, id, &proto.Cmd{Cmd: "file_list", Path: r.GetString("path", "")})
+		}))
+
+	s.AddTool(mcp.NewTool("delete_file", mcp.WithDescription("删除文件或目录(目录递归删)。"), deviceID, path),
+		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return query(h, id, &proto.Cmd{Cmd: "file_delete", Path: r.GetString("path", "")})
+		}))
+
+	s.AddTool(mcp.NewTool("file_info", mcp.WithDescription("文件信息:是否存在/名字/扩展名/目录?/md5。"), deviceID, path),
+		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return query(h, id, &proto.Cmd{Cmd: "file_info", Path: r.GetString("path", "")})
+		}))
+
+	s.AddTool(mcp.NewTool("copy_file", mcp.WithDescription("复制文件。"), deviceID,
+		mcp.WithString("from", mcp.Required(), mcp.Description("源路径")),
+		mcp.WithString("to", mcp.Required(), mcp.Description("目标路径")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(h, id, &proto.Cmd{Cmd: "file_copy", Path: r.GetString("from", ""), Val: r.GetString("to", "")})
+	}))
+
+	s.AddTool(mcp.NewTool("move_file", mcp.WithDescription("移动/重命名文件。"), deviceID,
+		mcp.WithString("from", mcp.Required(), mcp.Description("源路径")),
+		mcp.WithString("to", mcp.Required(), mcp.Description("目标路径")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(h, id, &proto.Cmd{Cmd: "file_move", Path: r.GetString("from", ""), Val: r.GetString("to", "")})
+	}))
+
+	// ---- KV 存储(对标 AutoGo storages 包)----
+	kvTable := mcp.WithString("table", mcp.Required(), mcp.Description("表名(命名空间)"))
+
+	s.AddTool(mcp.NewTool("kv_get", mcp.WithDescription("读 KV 值(不存在返回空)。"), deviceID, kvTable,
+		mcp.WithString("key", mcp.Required(), mcp.Description("键")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(h, id, &proto.Cmd{Cmd: "kv_get", By: r.GetString("table", ""), Val: r.GetString("key", "")})
+	}))
+
+	s.AddTool(mcp.NewTool("kv_put", mcp.WithDescription("写 KV 值(持久化到设备)。"), deviceID, kvTable,
+		mcp.WithString("key", mcp.Required(), mcp.Description("键")),
+		mcp.WithString("value", mcp.Required(), mcp.Description("值")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(h, id, &proto.Cmd{Cmd: "kv_put", By: r.GetString("table", ""), Val: r.GetString("key", ""), Text: r.GetString("value", "")})
+	}))
+
+	s.AddTool(mcp.NewTool("kv_delete", mcp.WithDescription("删 KV 键。"), deviceID, kvTable,
+		mcp.WithString("key", mcp.Required(), mcp.Description("键")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(h, id, &proto.Cmd{Cmd: "kv_delete", By: r.GetString("table", ""), Val: r.GetString("key", "")})
+	}))
+
+	s.AddTool(mcp.NewTool("kv_list", mcp.WithDescription("列出整表所有键值。"), deviceID, kvTable),
+		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return query(h, id, &proto.Cmd{Cmd: "kv_list", By: r.GetString("table", "")})
+		}))
+
+	s.AddTool(mcp.NewTool("kv_clear", mcp.WithDescription("清空整表。"), deviceID, kvTable),
+		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return query(h, id, &proto.Cmd{Cmd: "kv_clear", By: r.GetString("table", "")})
+		}))
+
+	// ---- HTTP 客户端(对标 AutoGo https 包;设备侧发起)----
+	s.AddTool(mcp.NewTool("http_get", mcp.WithDescription("设备侧发 HTTP GET,返回状态码+响应体。"), deviceID,
+		mcp.WithString("url", mcp.Required(), mcp.Description("URL")),
+		mcp.WithNumber("timeout_sec", mcp.Description("超时秒,默认 15")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(h, id, &proto.Cmd{Cmd: "http_get", Val: r.GetString("url", ""), Value: r.GetInt("timeout_sec", 15)})
+	}))
+
+	s.AddTool(mcp.NewTool("http_post", mcp.WithDescription("设备侧发 HTTP POST(body 文本),返回状态码+响应体。"), deviceID,
+		mcp.WithString("url", mcp.Required(), mcp.Description("URL")),
+		mcp.WithString("body", mcp.Description("请求体(默认表单类型)")),
+		mcp.WithNumber("timeout_sec", mcp.Description("超时秒,默认 15")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(h, id, &proto.Cmd{Cmd: "http_post", Val: r.GetString("url", ""), Text: r.GetString("body", ""), Value: r.GetInt("timeout_sec", 15)})
 	}))
 }
 
