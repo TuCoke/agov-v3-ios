@@ -107,6 +107,30 @@ func downscaleJPEG(pngData []byte, targetW, quality int) []byte {
 	return buf.Bytes()
 }
 
+// VideoSource 是投屏视频源的抽象(【留好的升级位】)。
+// 后期把 screenrecord 换成 MediaCodec+VirtualDisplay 时,只需:①新写一个实现本接口的类型;
+// ②改 NewVideoSource 这一处工厂返回它——上层(core.Session / video_start 命令)零改动。
+type VideoSource interface {
+	// Start 开始出流。size 如 "720x1280";onChunk 收到每段(起始码对齐的)H.264 数据。
+	Start(size string, bitRate int, onChunk func([]byte))
+	// Stop 停止出流。
+	Stop()
+	// Running 是否正在出流(缩略图循环据此避让)。
+	Running() bool
+}
+
+// NewVideoSource 返回当前视频源实现(【唯一切换点】)。
+//
+// 现状:screenrecord(H264Stream)——零依赖、真机稳。局限:180s 硬上限须重启、仅主屏、
+// 延迟偏高、--output-format=h264 是隐藏 flag(个别 ROM/模拟器可能没有或出不了帧)。
+//
+// TODO(视频升级,后期大概率要做):需要「多屏 / 低延迟 / 按需关键帧 / 模拟器也稳」时,
+// 新增 mediacodecStream(VirtualDisplay + MediaCodec,自研,对标 AutoGo 闭源那套),
+// 实现 VideoSource 后把下面这行换成它即可。方案见 docs/memory/video-capture-todo.md。
+func NewVideoSource() VideoSource {
+	return &H264Stream{}
+}
+
 // H264Stream 用 screenrecord 出 H.264,按 NAL 边界把整段交给 onChunk。
 type H264Stream struct {
 	mu      sync.Mutex

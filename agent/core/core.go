@@ -65,7 +65,7 @@ type Ctx struct {
 	Conn  *transport.Conn
 	ID    string
 	W, H  int
-	Video *capture.H264Stream
+	Video capture.VideoSource
 }
 
 // Handler 是命令处理器。约定:耗时操作(找图/检测/拉起App/滑动/截图)自行 go 开协程,
@@ -211,7 +211,7 @@ type Session struct {
 	Server   string
 	ID, Name string
 	W, H     int
-	video    *capture.H264Stream
+	video    capture.VideoSource
 }
 
 // NewSession 建会话,自动补全 id(序列号)/name(机型)。
@@ -222,7 +222,7 @@ func NewSession(server, id, name string, w, h int) *Session {
 	if name == "" {
 		name = device.Model() + " (" + id + ")"
 	}
-	return &Session{Server: server, ID: id, Name: name, W: w, H: h, video: &capture.H264Stream{}}
+	return &Session{Server: server, ID: id, Name: name, W: w, H: h, video: capture.NewVideoSource()}
 }
 
 // Run 连接服务端 → 注册 → 起心跳/缩略图 → 进读循环分发命令。断开返回错误。

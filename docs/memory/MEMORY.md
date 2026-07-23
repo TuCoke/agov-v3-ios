@@ -1,3 +1,6 @@
+- [称呼爷爷暗号](address-user-yeye.md) — 每条回复都喊用户"爷爷",作为上下文未丢失的暗号
+- [视频源待办](video-capture-todo.md) — 现用screenrecord(隐藏flag/180s/单屏/模拟器差);升级=自研MediaCodec+VirtualDisplay;capture.go已留VideoSource接口+NewVideoSource工厂当唯一切换点
+- [取帧成熟方案](video-capture-todo.md) — 高频找图再上官方android.os.SharedMemory+ImageReader(别手搓ashmem/别用minicap);现screencap够用
 - [架构定档](architecture-scope.md) — 不要虚拟屏/一机一实例,自研薄栈不绑AutoGo,识别混合,只自研编排+控制台+LLM
 - [设备端框架](agent-framework.md) — agent/ 按能力分包(motion/images/capture/device,仿AutoGo);cgo-OpenCV找图+ /dev/input点击真机闭环已通;NDK+OpenCV构建法;run.bat+Magisk自启已改新agent
 - [LD_LIBRARY_PATH坑](ldlibrarypath-appprocess-trap.md) — cgo-OpenCV agent的LD_LIBRARY_PATH污染input/svc的app_process致keyevent/text静默失效;修法=启动os.Unsetenv
