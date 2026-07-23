@@ -10,7 +10,12 @@ REM ROOT = folder of this .bat (drop trailing backslash). Most robust form.
 set "ROOT=%~dp0"
 if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
 
+REM Bundled adb (tools\adb = platform-tools v1.0.41, ships with the repo so any PC works
+REM without installing Android SDK). Keep it v41 to match modern IDE adb and avoid the
+REM "adb server version mismatch, killing" daemon war that breaks device detection.
+REM Relative path -> portable: copy the whole folder to another PC and run.bat just works.
 set "ADB=%ROOT%\tools\adb\adb.exe"
+if not exist "%ADB%" for /f "delims=" %%g in ('where adb 2^>nul') do set "ADB=%%g"
 set "PORT=9091"
 set "WSURL=ws://127.0.0.1:%PORT%/agent"
 REM PC LAN IP (WiFi fallback: after USB unplug the agent uses this). Take the IP of the NIC with a default gateway.
@@ -47,6 +52,10 @@ echo ============================================
 if not exist "%ADB%" ( echo    [X] bundled adb not found at "%ADB%" & pause & exit /b 1 )
 
 echo [1/6] waiting for device...
+REM Clean slate: kill any already-running (possibly other-version) adb server first, so our
+REM bundled v41 becomes the sole adb daemon. Prevents the "server version mismatch, killing"
+REM churn that silently breaks reverse/push and leaves the phone unable to connect.
+"%ADB%" kill-server >nul 2>&1
 "%ADB%" start-server >nul 2>&1
 "%ADB%" wait-for-device
 set "SERIAL="
@@ -102,7 +111,9 @@ timeout /t 1 >nul
 if "%HASLLM%"=="1" (
   if defined PY (
     echo    LLM adapter on :8010 ^(model=%LLM_MODEL%^)
-    start "AutoGo LLM :8010" /d "%ROOT%\locate-adapter" cmd /k "%PY%" app.py
+    REM Force PORT=8010 for app.py: it reads env PORT, else inherits this script's PORT=9091
+    REM and grabs 9091 (IPv4 0.0.0.0 beats Go's :: for loopback) -> console root 404.
+    start "AutoGo LLM :8010" /d "%ROOT%\locate-adapter" cmd /k "set PORT=8010&& "%PY%" app.py"
     timeout /t 1 >nul
   ) else (
     echo    [!] llm.env found but Python missing -- AI step disabled
@@ -110,12 +121,14 @@ if "%HASLLM%"=="1" (
 ) else (
   echo    ^(no llm.env -- AI multi-step disabled; screen/inject/findtap still work^)
 )
-start "AutoGo Server %PORT%" /d "%ROOT%\server" cmd /k server.exe -addr :%PORT% -web web
-timeout /t 2 >nul
+start "AutoGo Server %PORT%" /d "%ROOT%\server" cmd /k .\server.exe -addr :%PORT% -web web
+timeout /t 3 >nul
+REM Verify the server is really listening on %PORT% (else the agent just gets connection refused).
+netstat -ano | findstr ":%PORT%" | find "LISTENING" >nul && (echo    server up on :%PORT%) || (echo    [!] server NOT up on :%PORT% -- check the "AutoGo Server" window for the error)
 
 echo [5/6] deploying agent...
 if "%ISROOT%"=="1" goto agent_root
-start "AutoGo Agent adb %SERIAL%" /d "%ROOT%\adbagent" cmd /k adbagent.exe -adb "%ADB%" -s %SERIAL% -server %WSURL%
+start "AutoGo Agent adb %SERIAL%" /d "%ROOT%\adbagent" cmd /k .\adbagent.exe -adb "%ADB%" -s %SERIAL% -server %WSURL%
 goto agent_done
 :agent_root
 "%ADB%" -s %SERIAL% reverse tcp:%PORT% tcp:%PORT% >nul
