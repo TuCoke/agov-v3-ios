@@ -4,7 +4,7 @@ description: 参考框架 AutoGo 的源码位置 + 它的注入/提权真相;实
 metadata: 
   node_type: memory
   type: reference
-  modified: 2026-07-22T07:48:32.894Z
+  modified: 2026-07-23T06:46:58.451Z
   originSessionId: 84a6f1e1-82bb-4cbe-b87d-89ef1cc997f3
 ---
 
@@ -12,8 +12,13 @@ metadata:
 
 **⭐ 用户明确要求(2026-07-22,feedback):以后要实现任何功能,先阅读 AutoGo 看它怎么做——它比较成熟。** 别自己乱想乱实现;拿不准/实现错了要删掉重来,保持我们框架。**How to apply**:动手前先在下面三处本地源码里找 AutoGo 对应实现,读懂它的手段再动手([[prefer-mature-solutions]] 同理:成熟方案优先)。
 
-**本地源码三处**:
-- `android-agent/AutoGo/`(motion/uiacc/ime/images/opencv/rhino/…)—— **只是 API 桩**(函数体空),真实现编在闭源 `libAutoGo.so`(10MB Go+cgo,binder 用整数事务码,无明文方法名字符串,静态扒不出细节)。
+**⭐ 架构全解见 `docs/autogo-architecture.md`(2026-07-23,git clone 上游源码 + 4 子代理实证,标注实锤/推测)。要点:AutoGo = 独立 Go 二进制 + Java 助手 `com.ags.Main` + Unix 抽象 socket `@ags.socket` + ashmem + Rhino JS 框架桥;我们已对标做了内嵌 dex + socket 桥。**
+
+**本地/上游源码**:
+- **`AutoGo-src/`(git clone 的上游真源码,已 .gitignore)** —— **是能跑的真 Go 代码**(不是桩!):`utils/utils.go` `#cgo -lAutoGo` + `char* shell()`,分发 = 真 Go SDK + cgo 链接闭源 `libs/<abi>/libAutoGo.a`;device/ime/motion 真实现(shell/net/rhino.Eval/utils.Send)。**更正**:早先说的"android-agent/AutoGo 只是空桩"是因为那份是**本地 mock 副本**,上游不是。
+- `AutoGo-APK/`(壳,**Java 开源**,包名 `com.auto.go`)—— ActivationManager / infra/shell/Shell / control/ControlServer(TCP 8989 长度前缀+HTTP)/ IME / overlay/FloatingBall / entry/BootReceiver + RhinoJavaScriptEngine。
+- `AutoGo-APK/app/libs/privshell.aar`(第三方 `com.song.privshell`)—— 提权本体。
+- `libAutoGo.so`(仓库根,x86,另一较老 JNI 版旁证:`com.autogo.GoJni` + 反调 Java + gin HTTP;`go tool nm` 可读)。
 - `AutoGo-APK/`(壳,**Java 开源**)—— ActivationManager / infra/shell/Shell / control/ControlServer / IME / overlay/FloatingBall / entry/BootReceiver;还有 `android/os/ServiceManager.java` 桩(为编译时拿隐藏系统服务 binder)。
 - `AutoGo-APK/app/libs/privshell.aar`(第三方 `com.song.privshell`)—— 提权本体。
 

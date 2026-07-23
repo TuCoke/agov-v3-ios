@@ -25,7 +25,7 @@
 - [控制台React重写](react-console.md) — server/webapp:Vite+React+TS+Zustand,构建进web/,legacy备份;WS/视频/MCP协议不变
 - [连接健壮性](agent-connection-robustness.md) — agent多端点(adb优先→LAN)+UDP自动发现(9092)+保活可开关;首次adb后不关机拔adb也连
 - [手机屏日志窗待办](on-device-log-ui-todo.md) — 仿AutoGo console(imgui覆盖窗)手机上显示日志;重活待定;暂用agent.log+tail
-- [frp公网穿透待办](frp-tunnel-todo.md) — 异地手机+远程控制台+第三方调MCP;server零改+agent加公网端点(零代码);视频要HTTPS;已设计未动手,等VPS
+- [frp公网穿透待办+部署拓扑](frp-tunnel-todo.md) — 服务端拓扑A(VPS跑server,现状)/B(frp中转,后端本机,文档设计,疑AutoGo走法)/C(后端跑手机里)待拍板;远程已通(token=xx123);APK连远程持久化卡在MIUI service-intent extras不生效(修法=MainActivity intent)
 - [根仓库git化+记忆搬入项目](repo-git-setup.md) — 根已git init;记忆真身移到docs/memory(.claude侧junction);大二进制/密钥忽略;换机跑_restore-junction.bat
 - [APK壳计划(参考AutoGo)](apk-shell-plan.md) — AutoAgent壳P0~P2已写完+编译+真机验证通过(root部署/拉agent/看护/悬浮窗日志);构建环境已搭(JDK17+SDK在C:\Users\Public);修了pkill-f自杀bug;待做P1免root激活/P3框架注入
 - [框架/业务分离](framework-business-separation.md) — 我们已是框架(能力层)+业务(LLM+MCP编排)分层;MCP工具集=冻结API边界,业务只在其上不下沉;学AutoGo分离纪律不抄rhino;待办:边界文档+业务独立层
@@ -37,3 +37,4 @@
 - [device框架方案(scrcpy式)](device-framework-scrcpy.md) — 音量/震动/屏幕态走FakeContext+框架API(伪装com.android.shell)而非shell,跨ROM更通用、破MIUI音量拦;坑=先Looper.prepareMainLooper
 - [无线激活通知RemoteInput](wireless-activation-notif.md) — 免电脑配对改通知RemoteInput(对标AutoGo/Shizuku);自动开无线调试不可能(谁都不能);待完善端到端+可选Shizuku后端
 - [用户可编程层待定](user-programmability.md) — 对标AutoGo双轨:Go SDK(开发者写Go+编译,我们agent包已是现成SDK,门槛NDK)+ JS脚本(用户不编译);记录待定
+- [空壳SDK闭源分发模型](closed-sdk-stub-model.md) — 对外/护城河模型=空壳公开SDK+闭源真身(同import路径)+独占go-mod-replace重编;AutoGo实锤(能力包纯空壳非cgo)+纯Go PoC已验证;后期开发者轨用,现不拆

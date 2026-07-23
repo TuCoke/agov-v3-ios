@@ -5,13 +5,13 @@ metadata:
   node_type: memory
   type: project
   originSessionId: 84a6f1e1-82bb-4cbe-b87d-89ef1cc997f3
-  modified: 2026-07-22T08:27:41.095Z
+  modified: 2026-07-23T04:45:48.231Z
 ---
 
 **问题(用户 2026-07-22 提出,待定)**:我们要不要像 AutoGo 一样,给用户一个"可编程"层,让用户自己写自动化逻辑?
 
 **AutoGo 的双轨(已核实源码)**:
-- **Go SDK**:`android-agent/AutoGo` 的 motion/device/uiacc… 是**给用户写 Go 的 API(空桩)**,真实现在 `libAutoGo.so`(cgo),**用户写 Go → 编译 → 跑二进制**(README 的"无需 APK 的二进制"模式)。给开发者。
+- **Go SDK**:`android-agent/AutoGo` 的 motion/device/uiacc… 是**给用户写 Go 的 API(纯空壳,函数体空/返回零值,无 cgo)**;用户自建工程 `go mod replace => ./AutoGo` 内置空壳本地开发,**真身由 AutoGo 用同 import 路径换成闭源实现重编**(不是我原来记的"真实现在 libAutoGo.so cgo、用户自己编译跑" —— 更正:能力包是空壳,靠 replace 换真身;分发机制详见 [[closed-sdk-stub-model]],已 PoC 验证)。给开发者。
 - **JS 脚本(rhino)**:`apkctl.Eval` 执行 **JavaScript**、能 `importClass` 调 Java,**不编译、写完即跑**。给终端用户。(go.mod 无 yaegi,故"写 Go"那条确实要编译。)
 
 **对我们的可行性结论**:
