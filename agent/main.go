@@ -5,11 +5,14 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"autogov1/agent/capture"
@@ -27,11 +30,32 @@ const discoveryPort = 9092
 
 const defaultServer = "ws://127.0.0.1:9091/agent"
 
+// agentLock 单例锁:占着抽象命名空间 socket,进程存活期间一直持有(不可被 GC/关闭)。
+var agentLock net.Listener
+
+// singleton 抢占同机单例锁(抽象命名空间 unix socket,系统级、跨 uid、进程退出内核自动释放)。
+// 抢到=本机唯一 agent;抢不到分两种:
+//   - 地址已占用(EADDRINUSE):确有 agent 在跑 → 返回 (false, err) 让调用方退出;
+//   - 其它错误(部分 ROM/SELinux 禁抽象 socket、权限不足):**不能据此判定重复** →
+//     返回 (false, err) 但调用方会 fail-open 继续跑。否则一旦某 ROM 绑不了 socket,
+//     就会把"绑定失败"误判成"已有实例"从而每次都退出 → 整机 agent 起不来(brick)。
+func singleton() (bool, error) {
+	ln, err := net.Listen("unix", "@autogov1-agent") // 前导 @ = Linux 抽象命名空间,无文件残留
+	if err != nil {
+		return false, err
+	}
+	agentLock = ln
+	return true, nil
+}
+
 func main() {
 	// 关键:agent 靠 LD_LIBRARY_PATH 找 libopencv/libyolo,但该变量会被 input/svc 拉起的
 	// app_process 继承,加载到不兼容的 libc++_shared.so 而静默失败。库已在 exec 时加载进内存,
 	// 这里清掉只影响子进程。
 	os.Unsetenv("LD_LIBRARY_PATH")
+
+	// 释放内嵌的 utils.dex(框架桥)到固定路径,保证 dex 与本二进制配套(对标 AutoGo 内嵌 ags.dex)。
+	ensureUtilsDex()
 
 	def := defaultServer
 	if env := os.Getenv("AGENT_SERVER"); env != "" {
@@ -54,10 +78,21 @@ func main() {
 	w, h := device.Size()
 	motion.Init(w, h)
 
-	// 本地模式:直接验证 找图→点击 闭环
+	// 本地模式:直接验证 找图→点击 闭环(一次性,不联网,不占单例锁)
 	if *findTpl != "" {
 		localFind(w, h, *findTpl, *doTap, *thresh)
 		return
+	}
+
+	// 单例:同机只允许一个联网 agent。只有"地址已占用"才算已有 agent 在跑 → 退出,
+	// 避免重复注册(控制台多出一台)。要换配置重启,请先杀掉旧 agent(launcher 会 pkill)。
+	// 其它绑定错误(某些 ROM 禁抽象 socket)不能当重复 —— fail-open 继续跑,否则会误判 brick。
+	if ok, err := singleton(); !ok {
+		if errors.Is(err, syscall.EADDRINUSE) {
+			log.Printf("已有 agent 在运行(单例锁被占用),本次退出。重启请先杀旧 agent。")
+			return
+		}
+		log.Printf("[singleton] 抢锁异常(非地址占用),忽略并继续运行: %v", err)
 	}
 
 	if *keepAlive {

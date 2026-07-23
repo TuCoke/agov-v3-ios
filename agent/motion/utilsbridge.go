@@ -1,9 +1,10 @@
 package motion
 
 import (
-	"bufio"
+	"encoding/binary"
 	"io"
 	"log"
+	"net"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -11,23 +12,34 @@ import (
 	"time"
 )
 
-// utils 框架桥:agent(shell 身份)用 app_process 常驻拉起 utils.dex(com.autogov.utils.Utils),
-// 经管道发注入命令、读一行 ok/err。注入走 InputManager.injectInputEvent(= AutoGo 方案:
-// 快、多指、不吃 INJECT_EVENTS、不用无障碍、跨 ROM)。桥不可用(没部署 utils.dex / app_process 起不来)
-// 则各注入函数回退到 /dev/input 或 input 命令。
+// maxFrameBytes 单帧上限(对标 AutoGo ControlServer 的 MAX_BODY_BYTES 校验):
+// 超过=流错位/污染,断桥重来而非盲读。控件树再大也远不到 32MB。
+const maxFrameBytes = 32 * 1024 * 1024
+
+// bridgeSocket 桥的抽象命名空间 socket 名(对标 AutoGo 的 @ags.socket)。
+// Java 侧 LocalServerSocket("autogov-bridge") 监听,Go 侧 DialUnix("@autogov-bridge") 连。
+const bridgeSocket = "@autogov-bridge"
+
+// utils 框架桥:agent(shell 身份)用 app_process 拉起 utils.dex(com.autogov.utils.Utils),
+// 该进程 LocalServerSocket 监听 @autogov-bridge;agent 连上后经 socket 发命令、读回执。
+// 注入走 InputManager.injectInputEvent(= AutoGo 方案:快、多指、不吃 INJECT_EVENTS、不用无障碍、跨 ROM);
+// UiAutomation 走同一桥。桥不可用则各能力回退到 /dev/input 或 input 命令。
 //
+// 传输为什么用 Unix 抽象 socket(对标 AutoGo,取代原 stdin/stdout 管道):
+//   - 不依赖子进程 stdio 是否可用;帧化(4 字节长度前缀)无行长/64KB 限制;
+//   - 断连(agent 退出)Java 侧 read 得 EOF 自行退出,桥随 agent 生死(防孤儿占 UiAutomation)。
 // LD_LIBRARY_PATH 已在 main 启动时 Unsetenv(见 main.go),故这里起 app_process 不会被污染。
-const utilsDex = "/data/local/tmp/utils.dex"
+// UtilsDexPath 导出:main 启动时把内嵌 utils.dex 释放到这里(对标 AutoGo //go:embed ags.dex)。
+const UtilsDexPath = "/data/local/tmp/utils.dex"
 
 var (
 	uMu    sync.Mutex
-	uIn    io.WriteCloser
-	uLines chan string
+	uConn  net.Conn // 到桥的 socket 连接
 	uProc  *exec.Cmd
 	uState int // 0=未初始化 1=就绪 2=不可用(不再重试)
 )
 
-// utilsStart 确保 utils.dex 助手在跑(懒启动)。返回是否可用。调用方须持 uMu。
+// utilsStart 确保 utils.dex 助手在跑且已连上(懒启动)。返回是否可用。调用方须持 uMu。
 func utilsStart() bool {
 	if uState == 1 {
 		return true
@@ -35,77 +47,94 @@ func utilsStart() bool {
 	if uState == 2 {
 		return false
 	}
-	cmd := exec.Command("sh", "-c", "app_process -Djava.class.path="+utilsDex+" / com.autogov.utils.Utils")
-	stdin, e1 := cmd.StdinPipe()
-	stdout, e2 := cmd.StdoutPipe()
-	if e1 != nil || e2 != nil || cmd.Start() != nil {
+	// 先杀旧桥,防孤儿占着 UiAutomation 连接(对标 AutoGo 启动时 pkill com.ags.Main)。
+	_ = exec.Command("sh", "-c", "pkill -f com.autogov.utils.Utils >/dev/null 2>&1").Run()
+	// 拉起桥进程(它自己 LocalServerSocket 监听);stdio 丢弃,通信全走 socket。
+	cmd := exec.Command("sh", "-c", "app_process -Djava.class.path="+UtilsDexPath+" / com.autogov.utils.Utils >/dev/null 2>&1")
+	if err := cmd.Start(); err != nil {
 		uState = 2
-		log.Printf("[utils] 框架桥起不来,回退 input/dev-input")
+		log.Printf("[utils] 框架桥起不来: %v,回退 input/dev-input", err)
 		return false
 	}
-	lines := make(chan string, 16)
-	go func() {
-		sc := bufio.NewScanner(stdout)
-		for sc.Scan() {
-			lines <- sc.Text()
+	uProc = cmd
+	// 连它监听的抽象 socket;桥 initInjector + bind 需要点时间,重试最多 ~5s。
+	addr := &net.UnixAddr{Name: bridgeSocket, Net: "unix"}
+	var conn net.Conn
+	for i := 0; i < 100; i++ {
+		c, err := net.DialUnix("unix", nil, addr)
+		if err == nil {
+			conn = c
+			break
 		}
-		close(lines)
-	}()
-	select {
-	case l, ok := <-lines:
-		if ok && strings.TrimSpace(l) == "ready" {
-			uIn, uLines, uProc, uState = stdin, lines, cmd, 1
-			log.Printf("[utils] 框架桥就绪(injectInputEvent)")
-			return true
+		time.Sleep(50 * time.Millisecond)
+	}
+	if conn == nil {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
 		}
-	case <-time.After(3 * time.Second):
+		uProc, uState = nil, 2
+		log.Printf("[utils] 框架桥 socket 连不上,回退 input/dev-input")
+		return false
 	}
-	if cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
-	uState = 2
-	log.Printf("[utils] 框架桥无 ready 应答,回退 input/dev-input")
-	return false
+	uConn, uState = conn, 1
+	log.Printf("[utils] 框架桥就绪(socket %s)", bridgeSocket)
+	return true
 }
 
-// utilsExec 发一行命令,返回完整回执 + 是否成功(回执以 "ok" 开头)。
-// 带 payload 的命令(如 ui.dump 回 "ok <base64>")用它;注入类用下面的 utilsCmd。
+// utilsExec 发一条命令,返回完整回执 + 是否成功(回执以 "ok" 开头)。
+// 帧化:请求 [4 字节大端长度][UTF-8 body];回执同格式。串行(uMu),一问一答。
 func utilsExec(line string) (string, bool) {
 	uMu.Lock()
 	defer uMu.Unlock()
 	if !utilsStart() {
 		return "", false
 	}
-	if _, err := uIn.Write([]byte(line + "\n")); err != nil {
+	_ = uConn.SetDeadline(time.Now().Add(6 * time.Second)) // ui.dump 含 waitForIdle,给宽点
+	// 写请求帧
+	body := []byte(line)
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(body)))
+	if _, err := uConn.Write(append(hdr[:], body...)); err != nil {
 		utilsDropLocked()
 		return "", false
 	}
-	select {
-	case ack, ok := <-uLines:
-		if !ok {
-			utilsDropLocked()
-			return "", false
-		}
-		ack = strings.TrimSpace(ack)
-		return ack, strings.HasPrefix(ack, "ok")
-	case <-time.After(5 * time.Second): // ui.dump 含 waitForIdle,给宽点
+	// 读回执帧
+	var rh [4]byte
+	if _, err := io.ReadFull(uConn, rh[:]); err != nil {
 		utilsDropLocked()
 		return "", false
 	}
+	n := binary.BigEndian.Uint32(rh[:])
+	if n > maxFrameBytes {
+		log.Printf("[utils] 回执帧长度异常 %d,断桥", n)
+		utilsDropLocked()
+		return "", false
+	}
+	buf := make([]byte, n)
+	if _, err := io.ReadFull(uConn, buf); err != nil {
+		utilsDropLocked()
+		return "", false
+	}
+	ack := strings.TrimSpace(string(buf))
+	return ack, strings.HasPrefix(ack, "ok")
 }
 
-// utilsCmd 发一行命令,只关心成败(注入类用)。
+// utilsCmd 发一条命令,只关心成败(注入类用)。
 func utilsCmd(line string) bool { _, ok := utilsExec(line); return ok }
 
 // UtilsExec 导出给 uiacc 等包:控件树 dump/click 走 utils(UiAutomation)。
 func UtilsExec(line string) (string, bool) { return utilsExec(line) }
 
-// utilsDropLocked 运行中出错:杀掉、置未初始化(下次调用会尝试重启一次;重启失败则永久回退)。
+// utilsDropLocked 运行中出错:关连接、杀桥、置未初始化(下次调用会尝试重启一次;失败则永久回退)。
 func utilsDropLocked() {
+	if uConn != nil {
+		_ = uConn.Close()
+		uConn = nil
+	}
 	if uProc != nil && uProc.Process != nil {
 		_ = uProc.Process.Kill()
 	}
-	uIn, uProc = nil, nil
+	uProc = nil
 	uState = 0
 }
 

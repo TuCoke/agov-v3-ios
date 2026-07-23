@@ -10,6 +10,8 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Rect;
 import android.media.AudioManager;
+import android.net.LocalServerSocket;
+import android.net.LocalSocket;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.HandlerThread;
@@ -26,8 +28,11 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -37,13 +42,15 @@ import java.util.List;
 
 /**
  * utils —— 设备端 Java 框架桥(对标 AutoGo,只做 Go 调不到的 Java 框架能力)。
- * shell 身份的 agent 用 app_process 常驻拉起:
+ * shell 身份的 agent 用 app_process 拉起:
  *   app_process -Djava.class.path=/data/local/tmp/utils.dex / com.autogov.utils.Utils
- * agent 经 stdin 逐行发命令,stdout 每条回一行(ok / err / "ok &lt;base64&gt;")。协议:
+ * 本进程 LocalServerSocket("autogov-bridge") 监听 Unix 抽象 socket,agent 连上后【帧化一问一答】:
+ *   请求/回执均 [4 字节大端长度][UTF-8 body](对标 AutoGo @ags.socket + 长度前缀,无 base64、无行长上限)。
+ *   body 文本 = ok / err / "ok &lt;payload&gt;"。命令协议:
  *   注入(injectInputEvent,绝对像素 int):
  *     ping | t x y | d fid x y | m fid x y | u fid x y | s x1 y1 x2 y2 dur | k/kd/ku code
  *   控件树(UiAutomation,毫秒级、可 performAction、不用无障碍服务):
- *     ui.dump                         -> ok &lt;base64(JSON 节点数组)&gt;
+ *     ui.dump                         -> ok &lt;JSON 节点数组(原始,分帧传输)&gt;
  *     ui.click &lt;by&gt; &lt;b64val&gt;          -> 找首个匹配控件 performAction(CLICK)
  *     ui.settext &lt;by&gt; &lt;b64val&gt; &lt;b64text&gt; -> 匹配控件 performAction(SET_TEXT)
  *     ui.scroll &lt;by|-&gt; &lt;b64val&gt; &lt;dir&gt; -> 滚动可滚动容器(dir:0=向前/下翻 1=向后/上翻)
@@ -63,32 +70,48 @@ public final class Utils {
 
     private static UiAutomation ua; // 懒连接
 
+    // 桥用 Unix 抽象 socket 与 agent 通信(对标 AutoGo @ags.socket,取代原 stdin/stdout 管道):
+    // Java 侧 LocalServerSocket("autogov-bridge") 监听,agent DialUnix("@autogov-bridge") 连。
+    // 只服务 agent 这一个客户端;它断开(read 得 EOF)即整进程退出,保证「桥随 agent 生死」,
+    // 防止 UiAutomation 的非守护 binder 线程把本进程吊成孤儿、占死 UiAutomation 连接。
     public static void main(String[] args) {
         try {
             initInjector();
         } catch (Throwable e) {
-            System.out.println("err init " + e);
-            System.out.flush();
+            return; // 注入器起不来:直接退,agent 连不上会回退 input/dev-input
+        }
+        LocalServerSocket server;
+        try {
+            server = new LocalServerSocket("autogov-bridge");
+        } catch (Throwable e) {
             return;
         }
-        System.out.println("ready");
-        System.out.flush();
         try {
-            BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
-            String line;
-            while ((line = in.readLine()) != null) {
-                String resp;
-                try { resp = handle(line.trim()); }
-                catch (Throwable e) { resp = "err"; }
-                System.out.println(resp);
-                System.out.flush();
-            }
+            LocalSocket client = server.accept();
+            serve(client);
         } catch (Throwable ignored) {
         }
-        // 关键:stdin EOF = 父 agent 已退出。UiAutomation 的 binder 线程是非守护线程,会把 JVM 吊住,
-        // 导致本桥变孤儿(PPID→1)且继续占着 UiAutomation 连接——下次 agent 重启的新桥连不上、控件树/滚动全废。
-        // 这里强制退出,保证「桥随 agent 生死」。
         System.exit(0);
+    }
+
+    /** 一问一答:读 [4 字节大端长度][UTF-8 body] 请求 → handle → 写同格式回执。
+     * agent 断开时 readInt 抛 EOF → 上抛 → main 退出。协议对标 AutoGo(长度前缀,无 base64、无行长上限)。 */
+    private static void serve(LocalSocket client) throws IOException {
+        DataInputStream in = new DataInputStream(new BufferedInputStream(client.getInputStream()));
+        DataOutputStream out = new DataOutputStream(new BufferedOutputStream(client.getOutputStream()));
+        while (true) {
+            int len = in.readInt();
+            if (len < 0 || len > 32 * 1024 * 1024) throw new IOException("bad frame len " + len);
+            byte[] body = new byte[len];
+            in.readFully(body);
+            String resp;
+            try { resp = handle(new String(body, StandardCharsets.UTF_8).trim()); }
+            catch (Throwable e) { resp = "err"; }
+            byte[] rb = resp.getBytes(StandardCharsets.UTF_8);
+            out.writeInt(rb.length);
+            out.write(rb);
+            out.flush();
+        }
     }
 
     // ---------- 命令分发 ----------
@@ -123,6 +146,14 @@ public final class Utils {
             case "dev.locked": return devLocked();                    // -> ok true/false(锁屏是否显示)
             case "dev.diag":   return "ok ctx=" + (ctx() != null) + " err=[" + ctxErr + "]";
             case "ui.longclick": return b(uiAct2(p[1], d64(p[2]), AccessibilityNodeInfo.ACTION_LONG_CLICK)); // 长按控件
+            case "ui.collapse":  return b(uiAct2(p[1], d64(p[2]), AccessibilityNodeInfo.ACTION_COLLAPSE));   // 折叠
+            case "ui.expand":    return b(uiAct2(p[1], d64(p[2]), AccessibilityNodeInfo.ACTION_EXPAND));     // 展开
+            case "ui.copy":      return b(uiFocusAction(AccessibilityNodeInfo.ACTION_COPY));  // 复制焦点输入框选中文本
+            case "ui.cut":       return b(uiFocusAction(AccessibilityNodeInfo.ACTION_CUT));   // 剪切
+            case "ui.paste":     return b(uiFocusAction(AccessibilityNodeInfo.ACTION_PASTE)); // 粘贴到焦点输入框
+            case "ui.setsel":    return b(uiSetSelection(p[1], d64(p[2]), i(p[3]), i(p[4]))); // 设选区(by/b64val 空=焦点框)
+            case "dev.clipget":  return devClipGet();                  // -> ok <b64(剪贴板文本)>
+            case "dev.clipset":  return b(devClipSet(d64(p[1])));      // 设剪贴板(b64)
             case "pkg.label":  return pkgLabel(p[1]);                  // -> ok <b64(应用名)>
             default: return "err";
         }
@@ -248,15 +279,19 @@ public final class Utils {
         if (root == null) return "err";
         StringBuilder sb = new StringBuilder("[");
         int[] cnt = {0};
-        walk(root, sb, cnt);
+        walk(root, sb, cnt, -1, 0);
         sb.append("]");
-        return "ok " + Base64.encodeToString(sb.toString().getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+        // 原始 JSON 直接回,不再 base64:长度前缀分帧天然支持任意大小(对标 AutoGo,去掉自找的 64KB/×1.33 坑)。
+        return "ok " + sb.toString();
     }
 
-    private static void walk(AccessibilityNodeInfo n, StringBuilder sb, int[] cnt) {
+    // walk 前序 DFS 扁平化。cnt[0]=下一个扁平索引;parentIdx=父节点扁平索引(-1=根);childIndex=在父中的序号。
+    // 除坐标/文本外,补齐【状态位】(供状态选择器)+【parent/index】(供树导航 GetParent/Children)。
+    private static void walk(AccessibilityNodeInfo n, StringBuilder sb, int[] cnt, int parentIdx, int childIndex) {
         if (n == null) return;
         Rect r = new Rect();
         n.getBoundsInScreen(r);
+        int self = cnt[0];
         if (cnt[0]++ > 0) sb.append(',');
         sb.append('{')
           .append("\"text\":\"").append(esc(n.getText())).append("\",")
@@ -265,10 +300,22 @@ public final class Utils {
           .append("\"class\":\"").append(esc(n.getClassName())).append("\",")
           .append("\"pkg\":\"").append(esc(n.getPackageName())).append("\",")
           .append("\"clickable\":").append(n.isClickable()).append(',')
+          .append("\"longClickable\":").append(n.isLongClickable()).append(',')
+          .append("\"checkable\":").append(n.isCheckable()).append(',')
+          .append("\"checked\":").append(n.isChecked()).append(',')
+          .append("\"scrollable\":").append(n.isScrollable()).append(',')
+          .append("\"editable\":").append(n.isEditable()).append(',')
+          .append("\"enabled\":").append(n.isEnabled()).append(',')
+          .append("\"selected\":").append(n.isSelected()).append(',')
+          .append("\"focusable\":").append(n.isFocusable()).append(',')
+          .append("\"focused\":").append(n.isFocused()).append(',')
+          .append("\"password\":").append(n.isPassword()).append(',')
+          .append("\"index\":").append(childIndex).append(',')
+          .append("\"parent\":").append(parentIdx).append(',')
           .append("\"x1\":").append(r.left).append(',').append("\"y1\":").append(r.top).append(',')
           .append("\"x2\":").append(r.right).append(',').append("\"y2\":").append(r.bottom)
           .append('}');
-        for (int k = 0; k < n.getChildCount(); k++) walk(n.getChild(k), sb, cnt);
+        for (int k = 0; k < n.getChildCount(); k++) walk(n.getChild(k), sb, cnt, self, k);
     }
 
     private static String esc(CharSequence cs) {
@@ -553,6 +600,75 @@ public final class Utils {
         KeyguardManager km = (KeyguardManager) c.getSystemService(Context.KEYGUARD_SERVICE);
         if (km == null) return "err";
         try { return "ok " + km.isKeyguardLocked(); } catch (Throwable e) { return "err"; }
+    }
+
+    /** 在当前焦点输入框上执行 action(复制/剪切/粘贴)。粘贴用系统剪贴板,复制/剪切作用于已选中文本。 */
+    private static boolean uiFocusAction(int action) {
+        UiAutomation u = ua();
+        if (u == null) return false;
+        try { u.waitForIdle(300, 2000); } catch (Throwable ignored) {}
+        AccessibilityNodeInfo root = u.getRootInActiveWindow();
+        if (root == null) return false;
+        AccessibilityNodeInfo focus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (focus == null) return false;
+        return focus.performAction(action);
+    }
+
+    /** 设置输入框选区(ACTION_SET_SELECTION)。by/val 为空则作用于当前焦点输入框。 */
+    private static boolean uiSetSelection(String by, String val, int start, int end) {
+        UiAutomation u = ua();
+        if (u == null) return false;
+        try { u.waitForIdle(300, 2000); } catch (Throwable ignored) {}
+        AccessibilityNodeInfo root = u.getRootInActiveWindow();
+        if (root == null) return false;
+        AccessibilityNodeInfo hit = val.isEmpty()
+                ? root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                : find(root, by, val);
+        if (hit == null) return false;
+        Bundle args = new Bundle();
+        args.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start);
+        args.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end);
+        return hit.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args);
+    }
+
+    /** 读系统剪贴板文本(ClipboardManager + patchIdentity 伪装 com.android.shell)。-> ok <b64>。
+     * 剪贴板【读】走 AppOps OP_READ_CLIPBOARD 严格校验"调用 uid 拥有该包":
+     *   - 无root/shell 路径(uid 2000 拥有 com.android.shell):patchIdentity 后可读(通用场景)。
+     *   - root 路径(uid 0 不拥有任何应用包):系统必拒,无解——属预期,非 bug。 */
+    private static String devClipGet() {
+        Context c = ctx();
+        if (c == null) return "err";
+        try {
+            android.content.ClipboardManager cm =
+                    (android.content.ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) return "err";
+            patchIdentity(cm); // AppOps 用 com.android.shell 校验(shell 路径必需)
+            android.content.ClipData clip = cm.getPrimaryClip();
+            String s = "";
+            if (clip != null && clip.getItemCount() > 0) {
+                CharSequence t = clip.getItemAt(0).coerceToText(c);
+                if (t != null) s = t.toString();
+            }
+            return "ok " + Base64.encodeToString(s.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+        } catch (Throwable e) {
+            return "err";
+        }
+    }
+
+    /** 写系统剪贴板文本(setPrimaryClip 较宽松,root/shell 都可)。 */
+    private static boolean devClipSet(String text) {
+        Context c = ctx();
+        if (c == null) return false;
+        try {
+            android.content.ClipboardManager cm =
+                    (android.content.ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) return false;
+            patchIdentity(cm);
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("", text));
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
     }
 
     /** 应用显示名(PackageManager.getApplicationLabel);shell 拿不到 label,靠框架。 */
