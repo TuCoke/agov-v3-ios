@@ -37,9 +37,11 @@ type Device struct {
 	shotMu      sync.Mutex
 	shotWaiters []chan []byte
 
-	// 按需控件树:等待 agent 回 ui_result 的请求者(agentv2 编排用)
+	// 按需控件树:按请求 id 等待 agent 回 ui_result 的请求者(agentv2/brain/MCP 编排用)。
+	// 用 map 按 id 精确配对(照 opWaiters 的做法),而非 FIFO —— 否则 ui_click/ui_scroll 等
+	// 动作类 ui_result(无 nodes)会被 dump 等待者误消费成空树。
 	uiMu      sync.Mutex
-	uiWaiters []chan []byte
+	uiWaiters map[string]chan []byte
 
 	// 通用查询往返:按请求 id 等待 agent 回 op_result 的请求者(app_list/device_info 等查询类命令用)
 	opMu      sync.Mutex

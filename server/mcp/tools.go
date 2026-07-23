@@ -388,6 +388,125 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub) {
 		h.SendCmd(id, &proto.Cmd{Cmd: "reboot"})
 		return mcp.NewToolResultText("已下发重启(需 root/权限;重启后需等待重连)"), nil
 	}))
+
+	// ---- 等待 / 剪贴板 / 节点动作(对标 AutoGo uiacc.WaitFor + ime + UiObject)----
+
+	s.AddTool(mcp.NewTool("wait_for",
+		mcp.WithDescription("等待某控件出现(轮询,替代盲 sleep,自动化健壮性关键)。"+uiBy+";timeout_ms 默认 5000。返回是否出现及其归一化中心坐标(cx/cy)。"),
+		deviceID,
+		mcp.WithString("by", mcp.Required(), mcp.Description(uiBy)),
+		mcp.WithString("val", mcp.Required(), mcp.Description("选择器的值")),
+		mcp.WithNumber("timeout_ms", mcp.Description("超时毫秒,默认 5000")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		by, _ := r.RequireString("by")
+		val, _ := r.RequireString("val")
+		to := r.GetInt("timeout_ms", 5000)
+		// 查询超时给足 = 等待时长 + 3s 缓冲(dump 本身也耗时)
+		rep, err := h.Query(id, &proto.Cmd{Cmd: "ui_wait", By: by, Val: val, Value: to}, time.Duration(to+3000)*time.Millisecond)
+		if err != nil {
+			return mcp.NewToolResultErrorFromErr("等待失败", err), nil
+		}
+		if len(rep.Data) > 0 {
+			return mcp.NewToolResultText(string(rep.Data)), nil // {found:true/false, cx, cy, ...}
+		}
+		return mcp.NewToolResultText(rep.Msg), nil
+	}))
+
+	s.AddTool(mcp.NewTool("get_clipboard",
+		mcp.WithDescription("读取设备系统剪贴板文本。"),
+		deviceID,
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(h, id, &proto.Cmd{Cmd: "get_clipboard"})
+	}))
+
+	s.AddTool(mcp.NewTool("set_clipboard",
+		mcp.WithDescription("设置设备系统剪贴板文本(支持中文)。配合 ui_paste 可实现远程粘贴任意文本。"),
+		deviceID,
+		mcp.WithString("text", mcp.Required(), mcp.Description("要写入剪贴板的文本")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		text, err := r.RequireString("text")
+		if err != nil {
+			return mcp.NewToolResultError("缺少 text 参数"), nil
+		}
+		return query(h, id, &proto.Cmd{Cmd: "set_clipboard", Text: text})
+	}))
+
+	s.AddTool(mcp.NewTool("ui_paste",
+		mcp.WithDescription("把系统剪贴板内容粘贴到当前焦点输入框(ACTION_PASTE)。常配合 set_clipboard 使用。"),
+		deviceID,
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		h.SendCmd(id, &proto.Cmd{Cmd: "ui_paste"})
+		return mcp.NewToolResultText("已下发粘贴"), nil
+	}))
+
+	s.AddTool(mcp.NewTool("ui_copy",
+		mcp.WithDescription("复制当前焦点输入框中已选中的文本到剪贴板(ACTION_COPY)。"),
+		deviceID,
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		h.SendCmd(id, &proto.Cmd{Cmd: "ui_copy"})
+		return mcp.NewToolResultText("已下发复制"), nil
+	}))
+
+	s.AddTool(mcp.NewTool("ui_cut",
+		mcp.WithDescription("剪切当前焦点输入框中已选中的文本到剪贴板(ACTION_CUT)。"),
+		deviceID,
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		h.SendCmd(id, &proto.Cmd{Cmd: "ui_cut"})
+		return mcp.NewToolResultText("已下发剪切"), nil
+	}))
+
+	s.AddTool(mcp.NewTool("ui_collapse",
+		mcp.WithDescription("折叠可折叠控件(ACTION_COLLAPSE)。"+uiBy+"。"),
+		deviceID,
+		mcp.WithString("by", mcp.Required(), mcp.Description(uiBy)),
+		mcp.WithString("val", mcp.Required(), mcp.Description("选择器的值")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		h.SendCmd(id, &proto.Cmd{Cmd: "ui_collapse", By: r.GetString("by", ""), Val: r.GetString("val", "")})
+		return mcp.NewToolResultText("已下发折叠"), nil
+	}))
+
+	s.AddTool(mcp.NewTool("ui_expand",
+		mcp.WithDescription("展开可展开控件(ACTION_EXPAND)。"+uiBy+"。"),
+		deviceID,
+		mcp.WithString("by", mcp.Required(), mcp.Description(uiBy)),
+		mcp.WithString("val", mcp.Required(), mcp.Description("选择器的值")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		h.SendCmd(id, &proto.Cmd{Cmd: "ui_expand", By: r.GetString("by", ""), Val: r.GetString("val", "")})
+		return mcp.NewToolResultText("已下发展开"), nil
+	}))
+
+	s.AddTool(mcp.NewTool("ui_set_selection",
+		mcp.WithDescription("设置输入框选区(ACTION_SET_SELECTION)。by/val 留空则作用于当前焦点输入框;start/end 为字符下标。可配合 ui_copy/ui_cut 选中并复制。"),
+		deviceID,
+		mcp.WithString("by", mcp.Description("可选:选择器类型,同 ui_tap(留空=焦点框)")),
+		mcp.WithString("val", mcp.Description("可选:选择器的值")),
+		mcp.WithNumber("start", mcp.Required(), mcp.Description("选区起始字符下标")),
+		mcp.WithNumber("end", mcp.Required(), mcp.Description("选区结束字符下标")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		// start/end 复用 Value/Dur 承载(见 agent ui_setsel)
+		h.SendCmd(id, &proto.Cmd{Cmd: "ui_setsel", By: r.GetString("by", ""), Val: r.GetString("val", ""),
+			Value: r.GetInt("start", 0), Dur: r.GetInt("end", 0)})
+		return mcp.NewToolResultText("已下发设选区"), nil
+	}))
+
+	// ---- app 补全(对标 AutoGo app.IgnoreBattOpt/ViewFile)----
+
+	s.AddTool(mcp.NewTool("ignore_batt_opt",
+		mcp.WithDescription("把应用加入电池优化白名单(deviceidle whitelist),提升后台保活稳定性。需 shell/root。"),
+		deviceID,
+		mcp.WithString("pkg", mcp.Required(), mcp.Description("应用包名")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(h, id, &proto.Cmd{Cmd: "ignore_batt_opt", Pkg: r.GetString("pkg", "")})
+	}))
+
+	s.AddTool(mcp.NewTool("view_file",
+		mcp.WithDescription("用默认应用打开设备上的一个文件(am start VIEW file://path)。mime 可空(让系统推断)。"),
+		deviceID,
+		mcp.WithString("path", mcp.Required(), mcp.Description("设备上的文件绝对路径")),
+		mcp.WithString("mime", mcp.Description("可选 MIME 类型,如 image/png、application/pdf")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(h, id, &proto.Cmd{Cmd: "view_file", Path: r.GetString("path", ""), Text: r.GetString("mime", "")})
+	}))
 }
 
 // query 下发一条查询命令并等待 agent 回执,把结构化 data 作为文本返回给模型。

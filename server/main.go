@@ -244,8 +244,9 @@ func handleAgent(w http.ResponseWriter, r *http.Request) {
 			case "yolo_result":
 				h.ForwardYolo(dev.ID, &m)
 			case "ui_result":
-				// 先看是不是 agentv2 内部请求的控件树;不是才广播给控制台
-				if !h.OnUITree(dev.ID, m.Nodes) {
+				// 先看是不是 agentv2/brain/MCP 内部请求的控件树(按 id 精确配对);不是才广播给控制台。
+				// 动作类 ui_result(ui_click/ui_scroll/ui_long_click)无 id → 一律走广播,不会误消费 dump 等待者。
+				if !h.OnUITree(dev.ID, m.ID, m.Nodes) {
 					h.ForwardUI(dev.ID, &m)
 				}
 			}
