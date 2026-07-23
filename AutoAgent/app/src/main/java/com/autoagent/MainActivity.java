@@ -57,6 +57,11 @@ public class MainActivity extends Activity {
         cbKeep.setChecked(Config.keepAlive(this));
         cbAuto.setChecked(Config.autoStart(this));
 
+        // adb 带参配置走【Activity】而非后台 Service:MIUI 会剥离后台 Service 启动 intent 的 extras
+        // (实测 am start-foreground-service --es server 不生效),但 Activity 的 extras 不被剥、还会唤起应用。
+        //   adb shell am start -n com.autoagent/.MainActivity --es server ws://ip:9091/agent [--es token x] [--es deviceId y] [--ez start true]
+        maybeApplyIntentConfig(getIntent());
+
         ((Button) findViewById(R.id.btnStart)).setOnClickListener(v -> start());
         ((Button) findViewById(R.id.btnStop)).setOnClickListener(v -> stop());
         ((Button) findViewById(R.id.btnOverlay)).setOnClickListener(v -> {
@@ -107,6 +112,36 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         if (autoRefresh != null) ui.removeCallbacks(autoRefresh);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        maybeApplyIntentConfig(intent);
+    }
+
+    /** adb 带参配置(Activity extras 在 MIUI 上可靠):有 server 就写入 Config + 回填输入框;带 start=true 则直接启动。 */
+    private void maybeApplyIntentConfig(Intent it) {
+        if (it == null || !it.hasExtra("server")) return;
+        String server = strExtra(it, "server", Config.server(this));
+        String token = strExtra(it, "token", Config.token(this));
+        String dev = strExtra(it, "deviceId", Config.deviceId(this));
+        boolean auto = it.hasExtra("autoStart") ? it.getBooleanExtra("autoStart", true) : cbAuto.isChecked();
+        boolean keep = it.hasExtra("keepAlive") ? it.getBooleanExtra("keepAlive", true) : cbKeep.isChecked();
+        Config.save(this, server, token, dev, auto, keep);
+        etServer.setText(server);
+        etToken.setText(token);
+        etDevice.setText(dev);
+        cbAuto.setChecked(auto);
+        cbKeep.setChecked(keep);
+        toast("已配置: " + server);
+        if (it.getBooleanExtra("start", false)) start();
+    }
+
+    private static String strExtra(Intent i, String k, String dft) {
+        String v = i.getStringExtra(k);
+        return (v == null || v.isEmpty()) ? dft : v;
     }
 
     private void saveCfg() {
@@ -265,17 +300,8 @@ public class MainActivity extends Activity {
                 up = st != null && st.up;
                 ep = st != null ? st.server : "";
             }
-            // 自动加载:agent 真连上的服务端地址回填到输入框(用户没在编辑时),免手输
-            final String connectedServer = ep;
-            if (up && connectedServer != null && !connectedServer.isEmpty()) {
-                runOnUiThread(() -> {
-                    if (!etServer.hasFocus() && !connectedServer.equals(etServer.getText().toString())) {
-                        etServer.setText(connectedServer);
-                        Config.save(this, connectedServer, etToken.getText().toString(),
-                                etDevice.getText().toString(), cbAuto.isChecked(), cbKeep.isChecked());
-                    }
-                });
-            }
+            // 注:不再"自动回填 + 覆盖 Config"——配置以用户显式设置为准(对标 AutoGo 的 server.txt 显式配置)。
+            // 之前那样每 3s 用当前连上的端点覆盖 Config,会把用户填的公网地址冲成回环/LAN。连接端点只在下方"连到 X"行展示。
             int bat = battery();
             String abi = AgentDeployer.deviceAbi();
             // 权限(读系统状态,可在子线程)

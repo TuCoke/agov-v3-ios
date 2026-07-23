@@ -17,7 +17,10 @@ public class AgentLauncher {
 
         // 按进程名(comm)精确匹配,不能用 -f:su -c "pkill -f agent.bin" 这条命令行
         // 本身含 "agent.bin",-f 会命中/杀掉自己那条 su,pgrep -f 则永远误报存活。
-        Shell.su("pkill -x agent.bin");
+        // 杀完必须【等旧进程真正退出】再起新的:agent 有单例锁(抢抽象 socket @autogov1-agent),
+        // 旧进程没死透锁还占着,新进程会撞 EADDRINUSE 立即退出 → 新配置不生效 / 看护抖动。
+        // 轮询 pgrep 最多 ~3s(sleep 0.1 * 30;toybox 支持小数秒)。
+        Shell.su("pkill -x agent.bin; i=0; while pgrep -x agent.bin >/dev/null 2>&1 && [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done");
         String cmd = "LD_LIBRARY_PATH=" + TMP + " nohup " + TMP + "/agent.bin " + args
                 + " >" + TMP + "/agent.log 2>&1 &";
         Shell.su(cmd);
