@@ -30,6 +30,16 @@ func (h *Hub) ForwardYolo(deviceID string, m *proto.AgentMsg) {
 	h.broadcast(proto.ServerMsg{Type: "yolo_result", DeviceID: deviceID, OK: m.OK, Msg: m.Msg, Boxes: m.Boxes})
 }
 
+// ForwardOCR 广播端上 OCR 结果(boxes:label=文字/score=置信度/归一化坐标),供控制台实时叠框。
+func (h *Hub) ForwardOCR(deviceID string, m *proto.AgentMsg) {
+	if m.OK {
+		h.Logf(deviceID, "ok", "OCR %s", m.Msg)
+	} else {
+		h.Logf(deviceID, "warn", "OCR 失败: %s", m.Msg)
+	}
+	h.broadcast(proto.ServerMsg{Type: "ocr_result", DeviceID: deviceID, OK: m.OK, Msg: m.Msg, Boxes: m.Boxes})
+}
+
 func (h *Hub) ForwardUI(deviceID string, m *proto.AgentMsg) {
 	if m.OK {
 		h.Logf(deviceID, "ok", "控件 %s", m.Msg)

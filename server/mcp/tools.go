@@ -128,6 +128,109 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub) {
 		return mcp.NewToolResultText("已按键 " + proto.KeyName(k)), nil
 	}))
 
+	s.AddTool(mcp.NewTool("find_text",
+		mcp.WithDescription("OCR 找屏上文字并(可选)点击 —— 跨版本定位:认屏幕上【写着的字】,不依赖控件 id。"+
+			"val=目标文字(先精确后包含匹配);tap=命中是否点击(默认 true)。返回 {found, cx, cy, text}。"),
+		deviceID,
+		mcp.WithString("val", mcp.Required(), mcp.Description("要找的文字")),
+		mcp.WithBoolean("tap", mcp.Description("命中是否点击,默认 true")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		val, _ := r.RequireString("val")
+		return queryT(h, id, &proto.Cmd{Cmd: "find_text", Val: val, Tap: r.GetBool("tap", true)}, 15*time.Second)
+	}))
+
+	// ---- 识别(CV)工具:找图/找色/OCR/YOLO —— 端上 native,含截屏+匹配,超时给足 15s ----
+
+	s.AddTool(mcp.NewTool("find_image",
+		mcp.WithDescription("端上模板找图(OpenCV,跨分辨率多尺度)。template=模板图片 base64(PNG);thresh 置信阈值默认 0.7;tap 命中是否点击默认 false。返回 {found,cx,cy,score}(cx/cy 归一化)。"),
+		deviceID,
+		mcp.WithString("template", mcp.Required(), mcp.Description("模板图片 base64(PNG)")),
+		mcp.WithNumber("thresh", mcp.Description("置信阈值 0..1,默认 0.7")),
+		mcp.WithBoolean("tap", mcp.Description("命中是否点击,默认 false")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		tpl, _ := r.RequireString("template")
+		return queryT(h, id, &proto.Cmd{Cmd: "findtap", Tpl: tpl, Thresh: r.GetFloat("thresh", 0.7), Tap: r.GetBool("tap", false)}, 15*time.Second)
+	}))
+
+	regionArgs := func() []mcp.ToolOption {
+		return []mcp.ToolOption{
+			mcp.WithNumber("x1", mcp.Description("区域左上 x 归一化 0..1(默认 0=全屏)")),
+			mcp.WithNumber("y1", mcp.Description("区域左上 y 0..1")),
+			mcp.WithNumber("x2", mcp.Description("区域右下 x 0..1(0=到边)")),
+			mcp.WithNumber("y2", mcp.Description("区域右下 y 0..1(0=到边)")),
+		}
+	}
+	colorFindOpts := append([]mcp.ToolOption{
+		mcp.WithDescription("端上找色。color=颜色串(\"RRGGBB\" 或 \"RRGGBB-偏色\",'|' 分隔多候选);sim 相似度默认 0.9;dir 方向 0-3;区域 x1/y1/x2/y2 归一化(全 0=全屏);tap 命中是否点击。返回 {found,cx,cy}。"),
+		deviceID,
+		mcp.WithString("color", mcp.Required(), mcp.Description("颜色串,如 FF0000 或 FF0000-101010")),
+		mcp.WithNumber("sim", mcp.Description("相似度 0.1..1,默认 0.9")),
+		mcp.WithNumber("dir", mcp.Description("查找方向 0-3")),
+		mcp.WithBoolean("tap", mcp.Description("命中是否点击,默认 false")),
+	}, regionArgs()...)
+	colorFind := func(cmd string) mcpserver.ToolHandlerFunc {
+		return withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			color, _ := r.RequireString("color")
+			return queryT(h, id, &proto.Cmd{Cmd: cmd, Color: color, Sim: r.GetFloat("sim", 0.9),
+				Dir: r.GetInt("dir", 0), X: r.GetFloat("x1", 0), Y: r.GetFloat("y1", 0),
+				X2: r.GetFloat("x2", 0), Y2: r.GetFloat("y2", 0), Tap: r.GetBool("tap", false)}, 15*time.Second)
+		})
+	}
+	s.AddTool(mcp.NewTool("find_color", colorFindOpts...), colorFind("find_color"))
+	s.AddTool(mcp.NewTool("find_multi_colors", append([]mcp.ToolOption{
+		mcp.WithDescription("端上相对多点找色。color=\"锚色,dx,dy,色,dx,dy,色…\";其余同 find_color。返回 {found,cx,cy}。"),
+		deviceID,
+		mcp.WithString("color", mcp.Required(), mcp.Description("锚色,dx,dy,色,…")),
+		mcp.WithNumber("sim"), mcp.WithNumber("dir"), mcp.WithBoolean("tap"),
+	}, regionArgs()...)...), colorFind("find_multi_colors"))
+
+	s.AddTool(mcp.NewTool("cmp_color",
+		mcp.WithDescription("比对某点颜色是否匹配。x/y 归一化 0..1;color 颜色串;sim 默认 0.9。返回 {match}。"),
+		deviceID,
+		mcp.WithNumber("x", mcp.Required(), mcp.Description("横向 0..1")),
+		mcp.WithNumber("y", mcp.Required(), mcp.Description("纵向 0..1")),
+		mcp.WithString("color", mcp.Required(), mcp.Description("颜色串")),
+		mcp.WithNumber("sim", mcp.Description("相似度,默认 0.9")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		color, _ := r.RequireString("color")
+		return queryT(h, id, &proto.Cmd{Cmd: "cmp_color", X: r.GetFloat("x", 0), Y: r.GetFloat("y", 0), Color: color, Sim: r.GetFloat("sim", 0.9)}, 12*time.Second)
+	}))
+
+	s.AddTool(mcp.NewTool("pixel",
+		mcp.WithDescription("取某点像素颜色。x/y 归一化 0..1。返回 {color:\"RRGGBB\", x, y}。"),
+		deviceID,
+		mcp.WithNumber("x", mcp.Required(), mcp.Description("横向 0..1")),
+		mcp.WithNumber("y", mcp.Required(), mcp.Description("纵向 0..1")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return queryT(h, id, &proto.Cmd{Cmd: "pixel", X: r.GetFloat("x", 0), Y: r.GetFloat("y", 0)}, 12*time.Second)
+	}))
+
+	s.AddTool(mcp.NewTool("color_count", append([]mcp.ToolOption{
+		mcp.WithDescription("统计区域内命中某颜色的像素数(判断进度条/状态等)。color 颜色串;sim 默认 0.9;区域 x1/y1/x2/y2 归一化。返回 {count}。"),
+		deviceID,
+		mcp.WithString("color", mcp.Required(), mcp.Description("颜色串")),
+		mcp.WithNumber("sim", mcp.Description("相似度,默认 0.9")),
+	}, regionArgs()...)...), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		color, _ := r.RequireString("color")
+		return queryT(h, id, &proto.Cmd{Cmd: "color_count", Color: color, Sim: r.GetFloat("sim", 0.9),
+			X: r.GetFloat("x1", 0), Y: r.GetFloat("y1", 0), X2: r.GetFloat("x2", 0), Y2: r.GetFloat("y2", 0)}, 12*time.Second)
+	}))
+
+	s.AddTool(mcp.NewTool("ocr",
+		mcp.WithDescription("整屏 OCR(PP-OCRv5),返回所有文字块 [{text,score,cx,cy,x,y,w,h}](cx/cy 归一化中心,用于点击)。要找特定文字并点用 find_text 更直接。"),
+		deviceID,
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return queryT(h, id, &proto.Cmd{Cmd: "ocr"}, 15*time.Second)
+	}))
+
+	s.AddTool(mcp.NewTool("yolo",
+		mcp.WithDescription("端上 YOLO 目标检测(COCO 80 类),返回 [{label,score,x,y,w,h,cx,cy}](归一化)。thresh 置信阈值默认 0.25。"),
+		deviceID,
+		mcp.WithNumber("thresh", mcp.Description("置信阈值,默认 0.25")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return queryT(h, id, &proto.Cmd{Cmd: "yolo", Thresh: r.GetFloat("thresh", 0.25)}, 15*time.Second)
+	}))
+
 	uiBy := "选择器类型(单条件):文本 text|textContains|textStartsWith|textEndsWith|textMatches;" +
 		"描述 desc|descContains|descEndsWith|descMatches;id id|idContains|idEndsWith|idMatches;" +
 		"类 class|classEndsWith|classMatches;包 pkg;" +
@@ -666,9 +769,14 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub) {
 		}))
 }
 
-// query 下发一条查询命令并等待 agent 回执,把结构化 data 作为文本返回给模型。
+// query 下发一条查询命令并等待 agent 回执(默认 8s),把结构化 data 作为文本返回给模型。
 func query(h *hub.Hub, id string, cmd *proto.Cmd) (*mcp.CallToolResult, error) {
-	rep, err := h.Query(id, cmd, 8*time.Second)
+	return queryT(h, id, cmd, 8*time.Second)
+}
+
+// queryT 同 query,但自定义超时。识别类(找图/OCR/YOLO/找色,含截屏+匹配,慢)用 ~15s。
+func queryT(h *hub.Hub, id string, cmd *proto.Cmd, timeout time.Duration) (*mcp.CallToolResult, error) {
+	rep, err := h.Query(id, cmd, timeout)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("查询失败", err), nil
 	}

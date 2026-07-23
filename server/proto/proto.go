@@ -77,7 +77,10 @@ type Cmd struct {
 	Sys    bool    `json:"sys,omitempty"`    // app_list: 是否含系统应用
 	Status int     `json:"status,omitempty"` // set_battery: 电池状态 1没充2充3没插4不充5满
 	By     string  `json:"by,omitempty"`     // ui_click: 选择器类型
-	Val    string  `json:"val,omitempty"`    // ui_click: 选择器值
+	Val    string  `json:"val,omitempty"`    // ui_click: 选择器值 / find_text: 目标文字
+	Color  string  `json:"color,omitempty"`  // find_color/cmp_color/color_count: 颜色串
+	Sim    float64 `json:"sim,omitempty"`    // find_color 等: 相似度 0.1..1
+	Dir    int     `json:"dir,omitempty"`    // find_color: 查找方向 0-3
 	Intent *Intent `json:"intent,omitempty"` // start_activity: Intent 规格
 }
 

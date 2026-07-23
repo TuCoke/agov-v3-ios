@@ -113,6 +113,11 @@ func (r *Router) registerAll() {
 			h.Logf(m.DeviceID, "info", "下发端上找图(阈值%.2f)→ %d 台", m.Thresh, n)
 		}
 	}
+	r.routes["ocr"] = func(c *hub.Client, m *proto.ClientMsg) {
+		if n := r.fanout(m, &proto.Cmd{Cmd: "ocr"}); n > 0 {
+			h.Logf(m.DeviceID, "info", "下发端上 OCR → %d 台", n)
+		}
+	}
 	ui := func(c *hub.Client, m *proto.ClientMsg) {
 		n := r.fanout(m, &proto.Cmd{Cmd: m.Type, By: m.By, Val: m.Val})
 		if n == 0 {

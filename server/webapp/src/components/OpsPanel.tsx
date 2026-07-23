@@ -31,6 +31,8 @@ export function OpsPanel({
   const [keepAlive, setKeepAlive] = useState(false)
   const [yoloResult, setYoloResult] = useState('实时检测:你操作屏幕,框会跟着刷新')
   const [yoloLive, setYoloLive] = useState(false)
+  const [ocrResult, setOcrResult] = useState('实时 OCR:识别屏上文字,框+文字跟着刷新')
+  const [ocrLive, setOcrLive] = useState(false)
   const [ftThresh, setFtThresh] = useState('0.65')
   const [ftBatch, setFtBatch] = useState(false)
   const [ftResult, setFtResult] = useState('')
@@ -38,6 +40,8 @@ export function OpsPanel({
 
   const yoloLiveRef = useRef(false)
   yoloLiveRef.current = yoloLive
+  const ocrLiveRef = useRef(false)
+  ocrLiveRef.current = ocrLive
 
   const sendCmd = (id: string, cmd: unknown) => send({ type: 'cmd', deviceId: id, cmd })
 
@@ -65,6 +69,7 @@ export function OpsPanel({
     if (ov) ov.getContext('2d')!.clearRect(0, 0, ov.width, ov.height)
   }
   const sendYolo = () => { if (openId) send({ type: 'yolo', deviceId: openId }) }
+  const sendOcr = () => { if (openId) send({ type: 'ocr', deviceId: openId }) }
 
   // 订阅服务端结果消息
   useEffect(() => {
@@ -94,6 +99,13 @@ export function OpsPanel({
             if (yoloLiveRef.current && m.deviceId === cur) setTimeout(sendYolo, 400)
           }
           break
+        case 'ocr_result':
+          setOcrResult((m.ok ? '✅ ' : '❌ ') + (m.msg || ''))
+          if (!m.deviceId || m.deviceId === cur) {
+            drawYolo(m.boxes || []) // 复用同一叠框画布(label=文字,score=置信度)
+            if (ocrLiveRef.current && m.deviceId === cur) setTimeout(sendOcr, 200)
+          }
+          break
       }
     })
     return off
@@ -103,6 +115,7 @@ export function OpsPanel({
   // 切换设备时,复位实时检测与框
   useEffect(() => {
     setYoloLive(false)
+    setOcrLive(false)
     clearYolo()
     setBrainState('idle')
     setKeepAlive(false)
@@ -110,6 +123,7 @@ export function OpsPanel({
   }, [openId])
 
   const setLive = (on: boolean) => { setYoloLive(on); if (on) sendYolo() }
+  const setLiveOcr = (on: boolean) => { setOcrLive(on); if (on) sendOcr() }
 
   const runBrain = () => {
     const g = aiInput.trim()
@@ -245,6 +259,18 @@ export function OpsPanel({
             <button className="opbtn" onClick={() => { clearYolo(); setYoloResult('') }}>清框</button>
           </div>
           <div className="hint">{yoloResult}</div>
+        </div>
+      </details>
+
+      <details className="acc">
+        <summary>🔤 OCR 文字识别(端上 PP-OCRv5)</summary>
+        <div className="acc-body">
+          <div className="row">
+            <button className="opbtn" onClick={() => { if (openId) { setOcrResult('识别中…'); sendOcr() } }}>识别一次</button>
+            <button className={'opbtn' + (ocrLive ? ' on' : '')} onClick={() => { if (!openId) { alert('先打开一台设备'); return } setLiveOcr(!ocrLive) }}>{ocrLive ? '停止实时' : '开启实时'}</button>
+            <button className="opbtn" onClick={() => { clearYolo(); setOcrResult('') }}>清框</button>
+          </div>
+          <div className="hint">{ocrResult}</div>
         </div>
       </details>
 
