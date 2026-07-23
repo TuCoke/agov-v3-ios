@@ -49,12 +49,20 @@ echo [1/3] pushing agent + libs + model...
 "%ADB%" -s %SERIAL% push "%LIBS%\libc++_shared.so" %T%/libc++_shared.so
 "%ADB%" -s %SERIAL% push "%ROOT%\agent\resources\models\yolo\yolov8n.param" %T%/yolov8n.param
 "%ADB%" -s %SERIAL% push "%ROOT%\agent\resources\models\yolo\yolov8n.bin" %T%/yolov8n.bin
+REM OCR: libppocr.so + PP-OCRv5 models (device uses ocr_ prefix). x86 libppocr may not exist yet -> push fails silently.
+"%ADB%" -s %SERIAL% push "%LIBS%\libppocr.so" %T%/libppocr.so
+"%ADB%" -s %SERIAL% push "%ROOT%\agent\resources\models\ocr\det.param" %T%/ocr_det.param
+"%ADB%" -s %SERIAL% push "%ROOT%\agent\resources\models\ocr\det.bin" %T%/ocr_det.bin
+"%ADB%" -s %SERIAL% push "%ROOT%\agent\resources\models\ocr\rec.param" %T%/ocr_rec.param
+"%ADB%" -s %SERIAL% push "%ROOT%\agent\resources\models\ocr\rec.bin" %T%/ocr_rec.bin
 "%ADB%" -s %SERIAL% shell "chmod 755 %T%/agent.bin"
 
-echo [2/3] stopping old + starting DETACHED (shell uid, survives unplug)...
+echo [2/3] stopping old + starting DETACHED under watchdog (shell uid, survives unplug)...
 "%ADB%" -s %SERIAL% shell "pkill -f agent.bin" >nul 2>&1
-REM `& exit` makes adb return immediately; nohup ignores SIGHUP so it survives unplug/adb-disconnect (reparented to init)
-"%ADB%" -s %SERIAL% shell "cd %T%; LD_LIBRARY_PATH=%T% nohup ./agent.bin -server %WSURL% </dev/null >%T%/agent.log 2>&1 & exit"
+REM Watchdog respawn loop: restarts agent 2s after the OS (LMK) kills it (heavy app + OCR spikes can kill a
+REM low-priority non-root agent). The tiny sh survives where the agent gets killed. `& exit` returns adb now;
+REM nohup + reparent-to-init keeps it running after USB unplug. Durable fix = root APK foreground service.
+"%ADB%" -s %SERIAL% shell "nohup sh -c ': >%T%/agent.log; cd %T%; while true; do LD_LIBRARY_PATH=%T% ./agent.bin -server %WSURL% >>%T%/agent.log 2>&1; echo [watchdog] agent exited, restart in 2s >>%T%/agent.log; sleep 2; done' </dev/null >/dev/null 2>&1 & exit"
 
 echo [3/3] done.
 echo    Agent is running detached; you can unplug USB now.

@@ -115,16 +115,22 @@ func yoloDetect(ctx *core.Ctx, c core.Cmd) {
 			"type": "yolo_result", "deviceId": ctx.ID, "ok": ok, "msg": msg, "boxes": boxes,
 		})
 	}
+	if !acquireFind() { // 与找图找色/OCR 共用同一识别闸:同时只一个识别在跑,防并发撞崩
+		send(false, "忙(已跳过)", nil)
+		return
+	}
+	defer releaseFind()
 	det, err := ensureYolo()
 	if err != nil {
 		send(false, "模型加载失败: "+err.Error(), nil)
 		return
 	}
-	rgb, w, h, err := capture.ScreencapRGB()
+	f, err := capture.Grab()
 	if err != nil {
 		send(false, "截图失败: "+err.Error(), nil)
 		return
 	}
+	rgb, w, h := f.RGB, f.W, f.H
 	t0 := time.Now()
 	results := det.DetectRGB(rgb, w, h)
 	dur := time.Since(t0).Milliseconds()

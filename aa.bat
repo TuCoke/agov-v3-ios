@@ -55,21 +55,28 @@ set "GOOS=android"
 set "GOARCH=arm64"
 set "CGO_CPPFLAGS=-I%OCV%/jni/include"
 set "CGO_CXXFLAGS=-I%OCV%/jni/include -std=c++11"
-set "CGO_LDFLAGS=-L%OCV%/libs/arm64-v8a -lopencv_java4 -L%YROOT%/arm64-v8a -lyolo -llog"
+REM -lppocr: agent ppocr package always cgo-links libppocr.so (OCR); without it ld errors undefined ppocr_*.
+set "CGO_LDFLAGS=-L%OCV%/libs/arm64-v8a -lopencv_java4 -L%YROOT%/arm64-v8a -lyolo -lppocr -llog"
 pushd "%ROOT%\agent"
 "%GO%" build -o agent.bin .
 if errorlevel 1 ( popd & echo [X] arm64 build failed & exit /b 1 )
 popd
 
 echo === [2/4] build x86 agent (agent-386.bin) ===
+REM x86 OCR TODO: skip x86 when x86 libppocr.so is not built (emulator only; real phones are arm64). Do not fail the whole build here.
+if not exist "%ROOT%\agent\resources\libs\x86\libppocr.so" (
+  echo     [!] skip x86: agent\resources\libs\x86\libppocr.so missing ^(build via agent\ppocr\native\build.bat^)
+  goto :after_x86
+)
 set "CC=%TC%\i686-linux-android21-clang.cmd"
 set "CXX=%TC%\i686-linux-android21-clang++.cmd"
 set "GOARCH=386"
-set "CGO_LDFLAGS=-L%OCV%/libs/x86 -lopencv_java4 -L%YROOT%/x86 -lyolo -llog"
+set "CGO_LDFLAGS=-L%OCV%/libs/x86 -lopencv_java4 -L%YROOT%/x86 -lyolo -lppocr -llog"
 pushd "%ROOT%\agent"
 "%GO%" build -o agent-386.bin .
 if errorlevel 1 ( popd & echo [X] x86 build failed & exit /b 1 )
 popd
+:after_x86
 set "CC=" & set "CXX=" & set "CGO_ENABLED=" & set "GOOS=" & set "GOARCH="
 set "CGO_CPPFLAGS=" & set "CGO_CXXFLAGS=" & set "CGO_LDFLAGS="
 
@@ -156,6 +163,12 @@ echo %SERVER% | find "127.0.0.1" >nul || ( echo [*] enable adb-tcp :5555 for app
 echo [3/5] push agent + libs + models...
 for %%L in (libc++_shared.so libopencv_java4.so libyolo.so) do "%ADB%" %SFLAG% push "%ROOT%\agent\resources\libs\%LIBDIR%\%%L" %TMP%/%%L >nul && echo     lib %%L
 for %%M in (yolov8n.bin yolov8n.param) do "%ADB%" %SFLAG% push "%ROOT%\agent\resources\models\yolo\%%M" %TMP%/%%M >nul && echo     model %%M
+REM OCR: libppocr.so (x86 push fails silently if not built) + PP-OCRv5 models (device uses ocr_ prefix)
+"%ADB%" %SFLAG% push "%ROOT%\agent\resources\libs\%LIBDIR%\libppocr.so" %TMP%/libppocr.so >nul 2>&1 && echo     lib libppocr.so
+"%ADB%" %SFLAG% push "%ROOT%\agent\resources\models\ocr\det.param" %TMP%/ocr_det.param >nul && echo     model ocr_det.param
+"%ADB%" %SFLAG% push "%ROOT%\agent\resources\models\ocr\det.bin" %TMP%/ocr_det.bin >nul && echo     model ocr_det.bin
+"%ADB%" %SFLAG% push "%ROOT%\agent\resources\models\ocr\rec.param" %TMP%/ocr_rec.param >nul && echo     model ocr_rec.param
+"%ADB%" %SFLAG% push "%ROOT%\agent\resources\models\ocr\rec.bin" %TMP%/ocr_rec.bin >nul && echo     model ocr_rec.bin
 if exist "%ROOT%\agent\resources\utils.dex" "%ADB%" %SFLAG% push "%ROOT%\agent\resources\utils.dex" %TMP%/utils.dex >nul && echo     utils.dex
 "%ADB%" %SFLAG% push "%BIN%" %TMP%/agent.bin >nul && echo     agent.bin
 "%ADB%" %SFLAG% shell "chmod 755 %TMP%/agent.bin"
@@ -165,8 +178,10 @@ if not "%TOKEN%"=="" set "AARGS=%AARGS% -token %TOKEN%"
 if not "%DEVID%"=="" set "AARGS=%AARGS% -id %DEVID%"
 set "AARGS=%AARGS% -keepalive"
 "%ADB%" %SFLAG% shell "pkill -f agent.bin" >nul 2>&1
-"%ADB%" %SFLAG% shell "echo '' > %TMP%/agent.log"
-"%ADB%" %SFLAG% shell "LD_LIBRARY_PATH=%TMP% nohup %TMP%/agent.bin %AARGS% >%TMP%/agent.log 2>&1 &"
+REM Watchdog respawn: a tiny sh loop restarts agent 2s after the OS (LMK) kills it. sh is far smaller than
+REM agent, so much less likely to be killed. Heavy foreground app + OCR memory spikes can kill a non-root
+REM agent; the durable fix is the root APK foreground service.
+"%ADB%" %SFLAG% shell "nohup sh -c ': >%TMP%/agent.log; cd %TMP%; while true; do LD_LIBRARY_PATH=%TMP% ./agent.bin %AARGS% >>%TMP%/agent.log 2>&1; echo [watchdog] agent exited, restart in 2s >>%TMP%/agent.log; sleep 2; done' </dev/null >/dev/null 2>&1 &"
 echo [5/5] wait then tail log...
 ping -n 6 127.0.0.1 >nul
 "%ADB%" %SFLAG% shell "tail -n 12 %TMP%/agent.log"
