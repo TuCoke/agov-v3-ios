@@ -8,6 +8,8 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Point;
 import android.graphics.Rect;
 import android.media.AudioManager;
 import android.net.LocalServerSocket;
@@ -25,7 +27,9 @@ import android.util.Base64;
 import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyEvent;
+import android.view.Display;
 import android.view.MotionEvent;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import java.io.BufferedInputStream;
@@ -36,6 +40,7 @@ import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -104,14 +109,71 @@ public final class Utils {
             if (len < 0 || len > 32 * 1024 * 1024) throw new IOException("bad frame len " + len);
             byte[] body = new byte[len];
             in.readFully(body);
+            String req = new String(body, StandardCharsets.UTF_8).trim();
+            // cap.grab 特判:回执体是二进制帧 [4:w LE][4:h LE][w*h*4 RGBA],不走文本路径。
+            // 供 Go 侧找图找色进程内取帧(避开 screencap 起进程 ~150ms)。失败回 "err"。
+            if (req.equals("cap.grab")) {
+                byte[] frame;
+                try { frame = capGrab(); } catch (Throwable e) { frame = null; }
+                if (frame == null) frame = "err".getBytes(StandardCharsets.UTF_8);
+                out.writeInt(frame.length);
+                out.write(frame);
+                out.flush();
+                continue;
+            }
             String resp;
-            try { resp = handle(new String(body, StandardCharsets.UTF_8).trim()); }
+            try { resp = handle(req); }
             catch (Throwable e) { resp = "err"; }
             byte[] rb = resp.getBytes(StandardCharsets.UTF_8);
             out.writeInt(rb.length);
             out.write(rb);
             out.flush();
         }
+    }
+
+    // ---------- 屏幕采集(in-process 截屏;给 Go 侧找图找色进程内取帧,避开 screencap 起进程)----------
+    // 以 shell/system 身份反射调 SurfaceControl.screenshot(w,h) 拿整屏 Bitmap(免 MediaProjection 授权)。
+    // 帧字节 = [4:w LE][4:h LE][w*h*4 RGBA]。抓不到(如安全内容/该版本无此签名)返回 null,Go 回退 screencap。
+    private static Method scScreenshot; // 反射缓存
+
+    private static byte[] capGrab() throws Exception {
+        int[] wh = displaySize();
+        int w = wh[0], h = wh[1];
+        if (w <= 0 || h <= 0) return null;
+        if (scScreenshot == null) {
+            Class<?> sc = Class.forName("android.view.SurfaceControl");
+            scScreenshot = sc.getMethod("screenshot", int.class, int.class);
+        }
+        Bitmap bmp = (Bitmap) scScreenshot.invoke(null, w, h);
+        if (bmp == null) return null;
+        int bw = bmp.getWidth(), bh = bmp.getHeight();
+        ByteBuffer px = ByteBuffer.allocate(bw * bh * 4);
+        bmp.copyPixelsToBuffer(px); // ARGB_8888 → 内存 RGBA 字节序(R 在字节 0),与 screencap 一致
+        bmp.recycle();
+        byte[] pix = px.array();
+        byte[] out = new byte[8 + pix.length];
+        out[0] = (byte) bw; out[1] = (byte) (bw >> 8); out[2] = (byte) (bw >> 16); out[3] = (byte) (bw >> 24);
+        out[4] = (byte) bh; out[5] = (byte) (bh >> 8); out[6] = (byte) (bh >> 16); out[7] = (byte) (bh >> 24);
+        System.arraycopy(pix, 0, out, 8, pix.length);
+        return out;
+    }
+
+    /** 真实显示分辨率(WindowManager.getDefaultDisplay().getRealSize);拿不到返回 {0,0}。 */
+    private static int[] displaySize() {
+        try {
+            Context c = ctx();
+            if (c != null) {
+                WindowManager wm = (WindowManager) c.getSystemService(Context.WINDOW_SERVICE);
+                if (wm != null) {
+                    Display d = wm.getDefaultDisplay();
+                    Point p = new Point();
+                    d.getRealSize(p);
+                    if (p.x > 0 && p.y > 0) return new int[]{p.x, p.y};
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+        return new int[]{0, 0};
     }
 
     // ---------- 命令分发 ----------

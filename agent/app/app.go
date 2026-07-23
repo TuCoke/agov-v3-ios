@@ -17,6 +17,21 @@ func Open(pkg string) (string, error) {
 	if pkg == "" {
 		return "", fmt.Errorf("包名为空")
 	}
+	// 优先:解析主 Activity + am start —— 在 MIUI 等 ROM 上比 monkey 稳,
+	// 直达应用主页(monkey 会被自启限制弹回桌面 / 恢复到陈旧栈顶)。
+	if act, e := shell.Out("cmd package resolve-activity --brief " + pkg + " 2>/dev/null"); e == nil {
+		// resolve-activity --brief 末行 = "包名/Activity"
+		lines := strings.Split(strings.TrimSpace(act), "\n")
+		comp := strings.TrimSpace(lines[len(lines)-1])
+		if strings.Contains(comp, "/") && !strings.Contains(strings.ToLower(comp), "no ") {
+			out, err := shell.Out("am start -n " + comp + " 2>&1")
+			low := strings.ToLower(out)
+			if err == nil && !strings.Contains(low, "error") && !strings.Contains(low, "exception") {
+				return out, nil
+			}
+		}
+	}
+	// 回退:monkey 走 LAUNCHER 分类(只需包名)。
 	out, err := shell.Out("monkey -p " + pkg + " -c android.intent.category.LAUNCHER 1 2>&1")
 	if err != nil {
 		return out, err

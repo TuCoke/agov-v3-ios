@@ -30,35 +30,49 @@ func init() {
 	core.Register("yolo", func(ctx *core.Ctx, c core.Cmd) { go yoloDetect(ctx, c) })
 }
 
-// findtap 端上找图 + 命中点击。结果回传 findtap_result。
+// findtap 端上找图 + 命中点击。结果回传 findtap_result(带请求 id,供高频下结果对应,改进#2)。
+// 取帧走 capture.Grab(串行,改进#1);模板灰度走缓存(改进#3);区域走 c.X/Y/X2/Y2 归一化(改进#4)。
 func findtap(ctx *core.Ctx, c core.Cmd) {
 	res := func(ok bool, msg string, m images.Match) {
-		_ = ctx.Conn.WriteJSON(map[string]any{
+		if c.ID != "" { // MCP 查询往返:回 op_result(按 id 配对)
+			opResult(ctx, c.ID, ok, msg, map[string]any{"found": m.Found, "cx": m.NX, "cy": m.NY, "score": m.Score})
+			return
+		}
+		_ = ctx.Conn.WriteJSON(map[string]any{ // 控制台:广播 findtap_result
 			"type": "findtap_result", "deviceId": ctx.ID,
 			"ok": ok, "msg": msg, "x": m.NX, "y": m.NY, "score": m.Score,
 		})
 	}
+	if !acquireFind() {
+		res(false, "忙(上一次找图未完成,已跳过)", images.Match{})
+		return
+	}
+	defer releaseFind()
 	tplPNG, err := base64.StdEncoding.DecodeString(c.Tpl)
 	if err != nil || len(tplPNG) == 0 {
 		res(false, "模板无效", images.Match{})
 		return
 	}
-	gray, gw, gh, err := capture.ScreencapGray()
+	f, err := capture.Grab()
 	if err != nil {
 		res(false, "截图失败: "+err.Error(), images.Match{})
 		return
 	}
+	gray, gw, gh := f.Gray(), f.W, f.H
 	th := c.Thresh
 	if th <= 0 {
 		th = 0.7
 	}
-	// 先单尺度(快);不中再多尺度(模板尺寸与屏上不一致时靠它)。
-	m, err := images.FindImage(gray, gw, gh, tplPNG, th)
+	// 区域(归一化→像素);全 0 = 全屏。区域限定更快、避免别处误命中。
+	x1, y1 := int(c.X*float64(gw)), int(c.Y*float64(gh))
+	x2, y2 := int(c.X2*float64(gw)), int(c.Y2*float64(gh))
+	m, err := images.FindImageRegion(gray, gw, gh, x1, y1, x2, y2, tplPNG, th)
 	if err != nil {
 		res(false, "找图失败: "+err.Error(), images.Match{})
 		return
 	}
-	if !m.Found {
+	// 未限定区域且没中 → 多尺度兜底(模板尺寸与屏上不一致时靠它)。
+	if !m.Found && c.X2 <= 0 && c.Y2 <= 0 {
 		if m2, e2 := images.FindImageScaled(gray, gw, gh, tplPNG, th); e2 == nil && m2.Score > m.Score {
 			m = m2
 		}
@@ -93,7 +107,11 @@ func ensureYolo() (*yolo.Yolo, error) {
 // yoloDetect 截图 → YOLO 检测 → 回传归一化框(控制台叠加显示)。
 func yoloDetect(ctx *core.Ctx, c core.Cmd) {
 	send := func(ok bool, msg string, boxes []map[string]any) {
-		_ = ctx.Conn.WriteJSON(map[string]any{
+		if c.ID != "" { // MCP 查询往返
+			opResult(ctx, c.ID, ok, msg, boxes)
+			return
+		}
+		_ = ctx.Conn.WriteJSON(map[string]any{ // 控制台广播
 			"type": "yolo_result", "deviceId": ctx.ID, "ok": ok, "msg": msg, "boxes": boxes,
 		})
 	}

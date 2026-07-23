@@ -56,7 +56,7 @@ func FindImage(screenGray []byte, w, h int, tplPNG []byte, thresh float64) (Matc
 	if len(screenGray) < w*h {
 		return Match{}, fmt.Errorf("屏幕灰度缓冲过小")
 	}
-	tpl, tw, th, err := pngToGray(tplPNG)
+	tpl, tw, th, err := GrayTemplate(tplPNG)
 	if err != nil {
 		return Match{}, fmt.Errorf("模板解码失败: %v", err)
 	}
@@ -85,7 +85,7 @@ func FindImageScaled(screenGray []byte, w, h int, tplPNG []byte, thresh float64)
 	if len(screenGray) < w*h || w <= 0 || h <= 0 {
 		return Match{}, fmt.Errorf("屏幕灰度缓冲过小")
 	}
-	tpl, tw, th, err := pngToGray(tplPNG)
+	tpl, tw, th, err := GrayTemplate(tplPNG)
 	if err != nil {
 		return Match{}, fmt.Errorf("模板解码失败: %v", err)
 	}
@@ -110,7 +110,7 @@ func FindImageMultiScale(screenGray []byte, w, h int, tplPNG []byte, smin, smax 
 	if len(screenGray) < w*h || w <= 0 || h <= 0 {
 		return Match{}, fmt.Errorf("屏幕灰度缓冲过小")
 	}
-	tpl, tw, th, err := pngToGray(tplPNG)
+	tpl, tw, th, err := GrayTemplate(tplPNG)
 	if err != nil {
 		return Match{}, err
 	}

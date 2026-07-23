@@ -8,6 +8,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"image"
+	"image/png"
 	"log"
 	"net"
 	"os"
@@ -23,6 +25,7 @@ import (
 	"autogov1/agent/images"
 	"autogov1/agent/keepalive"
 	"autogov1/agent/motion"
+	"autogov1/agent/ppocr"
 	"autogov1/agent/transport"
 )
 
@@ -57,6 +60,10 @@ func main() {
 	// 释放内嵌的 utils.dex(框架桥)到固定路径,保证 dex 与本二进制配套(对标 AutoGo 内嵌 ags.dex)。
 	ensureUtilsDex()
 
+	// 找图找色取帧优先走 utils 桥的进程内截屏(pull,避开 screencap 起进程 ~150ms);
+	// 桥不可用/截屏失败时 capture.Grab 自动回退 screencap(见 capture/frame.go)。
+	capture.LiveGrab = motion.UtilsGrabFrame
+
 	def := defaultServer
 	if env := os.Getenv("AGENT_SERVER"); env != "" {
 		def = env
@@ -69,6 +76,8 @@ func main() {
 	findTpl := flag.String("find", "", "本地模式:模板 PNG 路径,找图并打印")
 	doTap := flag.Bool("tap", false, "本地模式:命中后点击")
 	thresh := flag.Float64("thresh", 0.7, "本地模式:置信阈值")
+	ocrMode := flag.Bool("ocr", false, "本地模式:整屏 OCR 并打印(验证 libppocr)")
+	ocrDraw := flag.Int("ocrdraw", 0, "本地模式:循环 N 次整屏 OCR,画标注框存 PNG(实时可视化验证)")
 	heartbeat := flag.String("heartbeat", "", "定时写心跳文件(供无root APK壳判活/看护;agent活着才更新其mtime)")
 	flag.Parse()
 
@@ -81,6 +90,16 @@ func main() {
 	// 本地模式:直接验证 找图→点击 闭环(一次性,不联网,不占单例锁)
 	if *findTpl != "" {
 		localFind(w, h, *findTpl, *doTap, *thresh)
+		return
+	}
+	// 本地模式:整屏 OCR(验证 libppocr + 模型)
+	if *ocrMode {
+		localOCR()
+		return
+	}
+	// 本地模式:循环 OCR + 画标注框存 PNG(实时可视化)
+	if *ocrDraw > 0 {
+		localOCRDraw(*ocrDraw)
 		return
 	}
 
@@ -264,5 +283,82 @@ func localFind(w, h int, tplPath string, tap bool, thresh float64) {
 		fmt.Printf("已点击 归一化(%.4f,%.4f)\n", m.NX, m.NY)
 	} else if tap {
 		fmt.Println("未达阈值,不点击")
+	}
+}
+
+// localOCR 本地一次性验证 OCR:载模型 → screencap → 整屏识别 → 打印文字/坐标/耗时。
+func localOCR() {
+	const (
+		dp = "/data/local/tmp/ocr_det.param"
+		db = "/data/local/tmp/ocr_det.bin"
+		rp = "/data/local/tmp/ocr_rec.param"
+		rb = "/data/local/tmp/ocr_rec.bin"
+	)
+	t0 := time.Now()
+	if err := ppocr.Load(dp, db, rp, rb, 640); err != nil {
+		log.Fatalf("OCR 模型加载失败: %v", err)
+	}
+	loadT := time.Since(t0)
+	t1 := time.Now()
+	rgb, w, h, err := capture.ScreencapRGB()
+	if err != nil {
+		log.Fatalf("截图失败: %v", err)
+	}
+	capT := time.Since(t1)
+	t2 := time.Now()
+	res, err := ppocr.Detect(rgb, w, h)
+	if err != nil {
+		log.Fatalf("OCR 失败: %v", err)
+	}
+	fmt.Printf("屏 %dx%d | 载模型 %v | 截图 %v | OCR %v | %d 段文字\n",
+		w, h, loadT.Round(time.Millisecond), capT.Round(time.Millisecond),
+		time.Since(t2).Round(time.Millisecond), len(res))
+	for _, r := range res {
+		fmt.Printf("  (%.3f,%.3f) 分%.2f  %q\n", r.CX, r.CY, r.Score, r.Text)
+	}
+}
+
+// localOCRDraw 循环 N 次:截屏 → OCR + 画标注框(序号:置信度)→ 存 PNG 到 /data/local/tmp/ocr_annot_i.png。
+// 供"实时识别 + 标注框 + 可信度 + 坐标"可视化验证(拉回 PNG 看)。
+func localOCRDraw(n int) {
+	const (
+		dp = "/data/local/tmp/ocr_det.param"
+		db = "/data/local/tmp/ocr_det.bin"
+		rp = "/data/local/tmp/ocr_rec.param"
+		rb = "/data/local/tmp/ocr_rec.bin"
+	)
+	if err := ppocr.Load(dp, db, rp, rb, 640); err != nil {
+		log.Fatalf("OCR 模型加载失败: %v", err)
+	}
+	for i := 0; i < n; i++ {
+		rgb, w, h, err := capture.ScreencapRGB()
+		if err != nil {
+			log.Printf("帧%d 截图失败: %v", i, err)
+			continue
+		}
+		t := time.Now()
+		res, err := ppocr.Annotate(rgb, w, h) // 就地在 rgb 上画框
+		if err != nil {
+			log.Printf("帧%d OCR 失败: %v", i, err)
+			continue
+		}
+		// rgb(w*h*3)→ RGBA → PNG
+		img := image.NewRGBA(image.Rect(0, 0, w, h))
+		for p := 0; p < w*h; p++ {
+			img.Pix[p*4] = rgb[p*3]
+			img.Pix[p*4+1] = rgb[p*3+1]
+			img.Pix[p*4+2] = rgb[p*3+2]
+			img.Pix[p*4+3] = 255
+		}
+		path := fmt.Sprintf("/data/local/tmp/ocr_annot_%d.png", i)
+		f, err := os.Create(path)
+		if err == nil {
+			_ = png.Encode(f, img)
+			_ = f.Close()
+		}
+		fmt.Printf("帧%d: %d 段文字, OCR %v -> %s\n", i, len(res), time.Since(t).Round(time.Millisecond), path)
+		for _, r := range res {
+			fmt.Printf("   [%.3f,%.3f] 分%.2f  %q\n", r.CX, r.CY, r.Score, r.Text)
+		}
 	}
 }

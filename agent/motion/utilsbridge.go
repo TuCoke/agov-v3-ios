@@ -125,6 +125,54 @@ func utilsCmd(line string) bool { _, ok := utilsExec(line); return ok }
 // UtilsExec 导出给 uiacc 等包:控件树 dump/click 走 utils(UiAutomation)。
 func UtilsExec(line string) (string, bool) { return utilsExec(line) }
 
+// UtilsGrabFrame 经桥让 Java 侧【进程内】截屏(SurfaceControl.screenshot),避开 screencap 起进程(~150ms)。
+// 回执体是二进制帧 [4:w LE][4:h LE][w*h*4 RGBA],这里读原始字节(不当文本)。
+// 返回像素区(RGBA,w*h*4)+ 宽高;桥不可用/截屏失败(如安全内容)返回 ok=false,调用方回退 screencap。
+// 同步一问一答(uMu 串行),无并发 → 无需共享内存/防撕裂。
+func UtilsGrabFrame() (rgba []byte, w, h int, ok bool) {
+	uMu.Lock()
+	defer uMu.Unlock()
+	// 只在桥【已经连着】时才走 pull;没连就别为一帧去启动它 —— 启动+连接最多 5s,
+	// 在 A14 等机型上桥可能慢/挂,会把每次找图找色/OCR 拖到超时。直接返回 false 让上层回退 screencap
+	// (现代机 screencap ~200-300ms,够快)。桥由注入/控件树按需启动;起来了 pull 自然启用。
+	if uState != 1 {
+		return nil, 0, 0, false
+	}
+	_ = uConn.SetDeadline(time.Now().Add(6 * time.Second))
+	body := []byte("cap.grab")
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(body)))
+	if _, err := uConn.Write(append(hdr[:], body...)); err != nil {
+		utilsDropLocked()
+		return nil, 0, 0, false
+	}
+	var rh [4]byte
+	if _, err := io.ReadFull(uConn, rh[:]); err != nil {
+		utilsDropLocked()
+		return nil, 0, 0, false
+	}
+	n := binary.BigEndian.Uint32(rh[:])
+	if n > maxFrameBytes {
+		log.Printf("[utils] cap.grab 帧长度异常 %d,断桥", n)
+		utilsDropLocked()
+		return nil, 0, 0, false
+	}
+	buf := make([]byte, n)
+	if _, err := io.ReadFull(uConn, buf); err != nil {
+		utilsDropLocked()
+		return nil, 0, 0, false
+	}
+	if n < 8 { // "err" 或异常 → 回退
+		return nil, 0, 0, false
+	}
+	fw := int(buf[0]) | int(buf[1])<<8 | int(buf[2])<<16 | int(buf[3])<<24
+	fh := int(buf[4]) | int(buf[5])<<8 | int(buf[6])<<16 | int(buf[7])<<24
+	if fw <= 0 || fh <= 0 || len(buf) != 8+fw*fh*4 {
+		return nil, 0, 0, false
+	}
+	return buf[8:], fw, fh, true
+}
+
 // utilsDropLocked 运行中出错:关连接、杀桥、置未初始化(下次调用会尝试重启一次;失败则永久回退)。
 func utilsDropLocked() {
 	if uConn != nil {
