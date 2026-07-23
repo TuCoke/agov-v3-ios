@@ -250,13 +250,18 @@ func Pinch(cnx, cny, fromR, toR float64, durMs int) bool {
 	return true
 }
 
-// Key 按键。系统导航键(HOME=3/BACK=4/最近任务=187)用 injectInputEvent 常被系统策略层
-// (PhoneWindowManager)拦截——注入返回"成功"却不生效(实测 MI5X:HOME 注入无反应);
-// UiAutomation performGlobalAction 在部分 ROM 又会跳错(实测 MIUI:HOME 跳成最近任务)。
-// 故这三个导航键直接走 `input keyevent`(实测有效、跨 ROM 稳)。其它键走 injectInputEvent,回退 input。
+// Key 按键。**系统/物理键**(导航 HOME/BACK/最近任务、电源、音量、静音、相机、菜单)由系统策略层
+// (PhoneWindowManager)处理,injectInputEvent 常"返回成功却不生效"——实测 MI5X:HOME/电源/音量
+// 注入无反应,且因注入"返回成功"→ 不再回退 → 彻底失效(控制台 音量/电源/亮屏 键点了没反应就是这个坑,
+// socket 桥修稳后暴露)。故这些键直接走 `input keyevent`(实测有效、跨 ROM 稳:input keyevent 26 真切屏)。
+// 其它键(字母/回车/媒体等)走 injectInputEvent 快,失败回退 input。
 func Key(code int) {
 	switch code {
-	case 3, 4, 187: // 导航键:直接 input keyevent(最稳)
+	case 3, 4, 187, // HOME / BACK / 最近任务
+		24, 25, 164, // 音量+ / 音量- / 静音
+		26, // 电源
+		27, // 相机
+		82: // 菜单
 		_ = shell.Run("input keyevent " + strconv.Itoa(code))
 		return
 	default:

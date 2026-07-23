@@ -93,7 +93,12 @@ func Battery() int {
 }
 
 // Wake 亮屏并常亮(svc power 免 INJECT_EVENTS,无 root 也能唤醒;插 USB 时保持常亮)。
-func Wake() { _ = shell.Run("svc power stayon true") }
+func Wake() {
+	// 真·点亮:KEYCODE_WAKEUP(224)灭屏时唤醒(不像 POWER 26 会来回切),再置充电常亮。
+	// 控制台"亮屏"按钮走这:原来只 svc stayon 不能把灭的屏点亮。
+	_ = shell.Run("input keyevent 224")
+	_ = shell.Run("svc power stayon true")
+}
 
 // Sleep 取消常亮(让其按超时自然熄屏)。
 func Sleep() { _ = shell.Run("svc power stayon false") }
