@@ -50,3 +50,9 @@ node_modules/
 
 # utils.dex 是 build.bat 从 Utils.java 编的产物(和 agent.bin 一样不入库)
 /agent/resources/utils.dex
+
+# ===== 参考/考古用外部物,不入库 =====
+# AutoGo 上游源码(git clone 的参考仓,只读对标用,勿入库)
+/AutoGo-src/
+# 散落的 dex 构建产物(app_process 编译临时物)
+classes.dex
