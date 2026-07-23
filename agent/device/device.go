@@ -2,13 +2,39 @@
 package device
 
 import (
+	"encoding/base64"
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"autogov1/agent/motion"
 	"autogov1/agent/shell"
 )
+
+// GetClip 读系统剪贴板文本(对标 AutoGo ime.GetClipText;走 utils.dex 的 ClipboardManager)。
+// 返回 (文本, 是否成功)。桥不可用/无权限返回 ("", false)。
+func GetClip() (string, bool) {
+	reply, ok := motion.UtilsExec("dev.clipget")
+	if !ok {
+		return "", false
+	}
+	sp := strings.IndexByte(reply, ' ')
+	if sp < 0 {
+		return "", true // "ok" 无内容 = 剪贴板为空
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(reply[sp+1:]))
+	if err != nil {
+		return "", false
+	}
+	return string(raw), true
+}
+
+// SetClip 写系统剪贴板文本(对标 AutoGo ime.SetClipText)。
+func SetClip(text string) bool {
+	_, ok := motion.UtilsExec("dev.clipset " + base64.StdEncoding.EncodeToString([]byte(text)))
+	return ok
+}
 
 // Size 返回物理屏幕分辨率(优先 Override,否则 Physical)。
 func Size() (int, int) {
@@ -249,9 +275,10 @@ func Rotation() int {
 
 // Imei 设备 IMEI(对标 GetImei)。安卓10+ 对普通/shell 身份基本封禁,多半取不到,best-effort。
 func Imei() string {
-	s, _ := shell.Out("service call iphonesubinfo 1 s16 com.android.shell 2>/dev/null")
-	imei := parseServiceCallString(s)
-	return imei
+	// iphonesubinfo 在部分 ROM 会卡住(binder 等待 telephony 服务),必须带超时,
+	// 否则聚合查询(device_info)被它一个拖死。取不到就算了(安卓10+ 本就多半封禁)。
+	s, _ := shell.OutCtx("service call iphonesubinfo 1 s16 com.android.shell 2>/dev/null", 1500*time.Millisecond)
+	return parseServiceCallString(s)
 }
 
 // SetBattery 模拟电量/状态(对标 SetBatteryLevel/SetBatteryStatus)。level 0-100(<0 不改);

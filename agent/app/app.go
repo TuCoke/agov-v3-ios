@@ -242,6 +242,26 @@ func OpenSetting(pkg string) (string, error) {
 		Action: "android.settings.APPLICATION_DETAILS_SETTINGS", Data: "package:" + pkg})
 }
 
+// Version 应用版本名(对标 AutoGo app.GetVersion;复用 Info 的 dumpsys 解析)。
+func Version(pkg string) string { return Info(pkg)["versionName"] }
+
+// IgnoreBattOpt 把应用加入电池优化白名单(对标 AutoGo app.IgnoreBattOpt;shell 可,免 root)。
+// 白名单后系统不再对其做 doze/后台限制,保活更稳。
+func IgnoreBattOpt(pkg string) (string, error) {
+	out, err := shell.Out("dumpsys deviceidle whitelist +" + shq(pkg) + " 2>&1")
+	return strings.TrimSpace(out), err
+}
+
+// ViewFile 用默认应用打开文件(对标 AutoGo app.ViewFile;am start VIEW file://path [-t mime])。
+func ViewFile(path, mime string) (string, error) {
+	return StartActivity(IntentOptions{
+		Action: "android.intent.action.VIEW",
+		Data:   "file://" + path,
+		Type:   mime,
+		Flags:  []string{"--grant-read-uri-permission"},
+	})
+}
+
 // runPM 跑 pm 命令并判定成败(pm 成功输出含 Success,失败含 Failure/Error)。
 func runPM(cmdline string) (string, error) {
 	out, err := shell.Out(cmdline + " 2>&1")

@@ -4,13 +4,25 @@
 package shell
 
 import (
+	"context"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // Out 执行命令并返回标准输出(文本)。
 func Out(cmdline string) (string, error) {
 	b, err := exec.Command("sh", "-c", cmdline).Output()
+	return string(b), err
+}
+
+// OutCtx 带超时执行命令:超时则杀掉子进程并返回错误。用于易挂死的系统调用
+// (如 `service call iphonesubinfo` 在部分 ROM 会永久卡住),避免拖垮聚合查询(device_info)
+// 或看护线程。普通命令仍用 Out(不设超时,兼容 screencap/am start 等慢但正常的命令)。
+func OutCtx(cmdline string, timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	b, err := exec.CommandContext(ctx, "sh", "-c", cmdline).Output()
 	return string(b), err
 }
 

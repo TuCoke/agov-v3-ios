@@ -245,6 +245,37 @@ func parseRelMulti(s string) ([]colorSpec, []mcPoint, error) {
 }
 
 // FindMultiColors 相对多点找色:区域内按 dir 找参考色,且各相对偏移点都命中 → 返回参考点。
+// FindMultiColorsAll 多点找色的"找全部"版(对标 AutoGo FindMultiColorsAll)。
+// 返回区域内所有命中的锚点像素坐标(光栅顺序,不受 dir 影响)。无命中返回 nil。
+func FindMultiColorsAll(rgb []byte, w, h, x1, y1, x2, y2 int, colors string, sim float64) [][2]int {
+	anchor, rel, err := parseRelMulti(colors)
+	if err != nil {
+		return nil
+	}
+	base := simBase(sim)
+	x1, y1, x2, y2 = clampRegion(w, h, x1, y1, x2, y2)
+	var out [][2]int
+	for py := y1; py <= y2; py++ {
+		for px := x1; px <= x2; px++ {
+			if !matchPx(rgb, (py*w+px)*3, anchor, base) {
+				continue
+			}
+			ok := true
+			for _, r := range rel {
+				ax, ay := px+r.x, py+r.y
+				if ax < 0 || ay < 0 || ax >= w || ay >= h || !matchPx(rgb, (ay*w+ax)*3, r.specs, base) {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				out = append(out, [2]int{px, py})
+			}
+		}
+	}
+	return out
+}
+
 func FindMultiColors(rgb []byte, w, h, x1, y1, x2, y2 int, colors string, sim, _dir float64) (int, int) {
 	anchor, rel, err := parseRelMulti(colors)
 	if err != nil {

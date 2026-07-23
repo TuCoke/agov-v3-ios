@@ -3,6 +3,7 @@ package commands
 import (
 	"fmt"
 	"strconv"
+	"sync"
 
 	"autogov1/agent/core"
 	"autogov1/agent/device"
@@ -89,34 +90,46 @@ func vibrate(ctx *core.Ctx, c core.Cmd) {
 }
 
 // deviceInfo 汇总设备状态(型号/系统/分辨率/电量/亮度/音量/IP/屏幕等)。查询类,回 data。
+// 关键:~20 个字段各要一次 shell/桥调用,串行会累加到超过服务端查询超时(实测个别 dumpsys/
+// service call 达数百 ms,叠加破 8s)。故【并行】采集——总延迟≈最慢一项,而非累加。
+// (对标 AutoGo:它 device.* 是各自按需单独调、不聚合,所以没这问题;我们既要一次快照,就得并行。)
 func deviceInfo(ctx *core.Ctx, c core.Cmd) {
-	w, h := device.Size()
-	mediaCur, mediaMax := device.GetVolume(3)
-	memTotal, memAvail := device.MemInfo()
-	info := map[string]any{
-		"model":       device.Model(),
-		"androidVer":  device.AndroidVersion(),
-		"serial":      device.Serial(),
-		"width":       w,
-		"height":      h,
-		"dpi":         device.Density(),
-		"rotation":    device.Rotation(),
-		"battery":     device.Battery(),
-		"brightness":  device.GetBrightness(),
-		"brightAuto":  device.GetBrightnessMode() == 1,
-		"volumeMedia": mediaCur,
-		"volumeMax":   mediaMax,
-		"screenOn":    device.IsScreenOn(),
-		"unlocked":    device.ScreenUnlocked(),
-		"memTotalKB":  memTotal,
-		"memAvailKB":  memAvail,
-		"ip":          device.GetIp(),
-		"wifiMac":     device.GetWifiMac(),
-		"androidId":   device.GetAndroidId(),
-		"imei":        device.Imei(),
-		"foreground":  device.Foreground(),
+	info := make(map[string]any, 24)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	set := func(kv map[string]any) {
+		mu.Lock()
+		for k, v := range kv {
+			info[k] = v
+		}
+		mu.Unlock()
 	}
-	opResult(ctx, c.ID, true, device.Model()+" / Android "+device.AndroidVersion(), info)
+	run := func(f func()) {
+		wg.Add(1)
+		go func() { defer wg.Done(); f() }()
+	}
+
+	run(func() { w, h := device.Size(); set(map[string]any{"width": w, "height": h}) })
+	run(func() { cur, max := device.GetVolume(3); set(map[string]any{"volumeMedia": cur, "volumeMax": max}) })
+	run(func() { t, a := device.MemInfo(); set(map[string]any{"memTotalKB": t, "memAvailKB": a}) })
+	run(func() { set(map[string]any{"model": device.Model()}) })
+	run(func() { set(map[string]any{"androidVer": device.AndroidVersion()}) })
+	run(func() { set(map[string]any{"serial": device.Serial()}) })
+	run(func() { set(map[string]any{"dpi": device.Density()}) })
+	run(func() { set(map[string]any{"rotation": device.Rotation()}) })
+	run(func() { set(map[string]any{"battery": device.Battery()}) })
+	run(func() { set(map[string]any{"brightness": device.GetBrightness()}) })
+	run(func() { set(map[string]any{"brightAuto": device.GetBrightnessMode() == 1}) })
+	run(func() { set(map[string]any{"screenOn": device.IsScreenOn()}) })
+	run(func() { set(map[string]any{"unlocked": device.ScreenUnlocked()}) })
+	run(func() { set(map[string]any{"ip": device.GetIp()}) })
+	run(func() { set(map[string]any{"wifiMac": device.GetWifiMac()}) })
+	run(func() { set(map[string]any{"androidId": device.GetAndroidId()}) })
+	run(func() { set(map[string]any{"imei": device.Imei()}) }) // 已带超时(见 device.Imei)
+	run(func() { set(map[string]any{"foreground": device.Foreground()}) })
+	wg.Wait()
+
+	opResult(ctx, c.ID, true, fmt.Sprintf("%v / Android %v", info["model"], info["androidVer"]), info)
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"log"
+	"time"
 
 	"autogov1/agent/core"
 	"autogov1/agent/motion"
@@ -15,6 +16,63 @@ func init() {
 	core.Register("ui_dump", func(ctx *core.Ctx, c core.Cmd) { go uiDump(ctx, c) })
 	core.Register("ui_scroll", func(ctx *core.Ctx, c core.Cmd) { go uiScroll(ctx, c) })
 	core.Register("ui_long_click", func(ctx *core.Ctx, c core.Cmd) { go uiLongClick(ctx, c) })
+	core.Register("ui_wait", func(ctx *core.Ctx, c core.Cmd) { go uiWait(ctx, c) })
+	// 节点动作 / 剪贴板配套(对标 AutoGo UiObject.Copy/Cut/Paste/Collapse/Expand/SetSelection)
+	core.Register("ui_paste", func(ctx *core.Ctx, c core.Cmd) { go uiActResult(ctx, c, "ui.paste", "粘贴") })
+	core.Register("ui_copy", func(ctx *core.Ctx, c core.Cmd) { go uiActResult(ctx, c, "ui.copy", "复制") })
+	core.Register("ui_cut", func(ctx *core.Ctx, c core.Cmd) { go uiActResult(ctx, c, "ui.cut", "剪切") })
+	core.Register("ui_collapse", func(ctx *core.Ctx, c core.Cmd) {
+		go uiActResult(ctx, c, "ui.collapse "+c.By+" "+b64(c.Val), "折叠")
+	})
+	core.Register("ui_expand", func(ctx *core.Ctx, c core.Cmd) {
+		go uiActResult(ctx, c, "ui.expand "+c.By+" "+b64(c.Val), "展开")
+	})
+	core.Register("ui_setsel", func(ctx *core.Ctx, c core.Cmd) {
+		// 选区起止复用 Value(start)/Dur(end);By/Val 空则作用于当前焦点输入框
+		go uiActResult(ctx, c, fmt.Sprintf("ui.setsel %s %s %d %d", by0(c.By), b64(c.Val), c.Value, c.Dur), "设选区")
+	})
+}
+
+func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+// by0:选择器类型为空时占位 "-"(utils.dex 侧空 val 会走焦点框)。
+func by0(by string) string {
+	if by == "" {
+		return "-"
+	}
+	return by
+}
+
+// uiActResult 发一条 utils.dex 动作命令,把成败作为 ui_result 回(动作类,和 ui_click 同信封)。
+func uiActResult(ctx *core.Ctx, c core.Cmd, line, label string) {
+	_, ok := motion.UtilsExec(line)
+	msg := "成功"
+	if !ok {
+		msg = "失败(桥不可用 / 无匹配控件 / 无输入焦点)"
+	}
+	_ = ctx.Conn.WriteJSON(map[string]any{"type": "ui_result", "deviceId": ctx.ID, "id": c.ID, "ok": ok, "msg": label + ": " + msg})
+}
+
+// uiWait 轮询等待控件出现(对标 AutoGo uiacc.WaitFor)。By/Val 为选择器,Value=超时 ms(默认 5000)。
+// 查询类:回 op_result,data={found, cx, cy(归一化), text/desc/id}。
+func uiWait(ctx *core.Ctx, c core.Cmd) {
+	to := c.Value
+	if to <= 0 {
+		to = 5000
+	}
+	n, ok := uiacc.WaitFor(buildSelector(c.By, c.Val), time.Duration(to)*time.Millisecond)
+	if !ok {
+		opResult(ctx, c.ID, false, fmt.Sprintf("等待超时(%dms): [%s=%q]", to, c.By, c.Val), map[string]any{"found": false})
+		return
+	}
+	opResult(ctx, c.ID, true,
+		fmt.Sprintf("控件已出现 [%s=%q] @(%d,%d)", c.By, c.Val, n.CenterX(), n.CenterY()),
+		map[string]any{
+			"found": true,
+			"cx":    float64(n.CenterX()) / float64(ctx.W),
+			"cy":    float64(n.CenterY()) / float64(ctx.H),
+			"text":  n.Text, "desc": n.Desc, "id": n.ID,
+		})
 }
 
 // uiLongClick 长按控件(UiAutomation ACTION_LONG_CLICK);桥不可用则读控件树 + 坐标长按兜底。
@@ -103,8 +161,10 @@ func uiClick(ctx *core.Ctx, c core.Cmd) {
 
 // uiDump 读控件树 → 回传有意义的控件(有文字/描述/可点),归一化坐标,供控制台展示/挑选。
 func uiDump(ctx *core.Ctx, c core.Cmd) {
+	// 回填 c.ID:server 的 CaptureUITree 下发 ui_dump 时带唯一 id,这里原样带回,
+	// 让 server 按 id 精确配对回执(避免与动作类 ui_result 串味)。控制台/MCP 主动 dump 时 id 为空 → 走广播。
 	send := func(ok bool, msg string, nodes []map[string]any) {
-		_ = ctx.Conn.WriteJSON(map[string]any{"type": "ui_result", "deviceId": ctx.ID, "ok": ok, "msg": msg, "nodes": nodes})
+		_ = ctx.Conn.WriteJSON(map[string]any{"type": "ui_result", "deviceId": ctx.ID, "id": c.ID, "ok": ok, "msg": msg, "nodes": nodes})
 	}
 	all, err := uiacc.Dump()
 	if err != nil {
@@ -113,11 +173,17 @@ func uiDump(ctx *core.Ctx, c core.Cmd) {
 	}
 	out := make([]map[string]any, 0, len(all))
 	for _, n := range all {
-		if n.Text == "" && n.Desc == "" && !n.Clickable {
+		// 保留"可交互/有信息"的控件:有文字/描述,或可点/可滚/可编辑/可勾选(无文字容器也可能是滚动区/开关)
+		if n.Text == "" && n.Desc == "" && !n.Clickable && !n.Scrollable && !n.Editable && !n.Checkable {
 			continue // 跳过纯布局容器,减噪
 		}
 		out = append(out, map[string]any{
-			"text": n.Text, "desc": n.Desc, "id": n.ID, "class": n.Class, "clickable": n.Clickable,
+			"text": n.Text, "desc": n.Desc, "id": n.ID, "class": n.Class,
+			// 状态位(LLM 据此判断控件性质:可点/可滚/勾选框/密码框/开关…)。parent/index 为全树语义,
+			// 过滤子集里会失真,故不放这里(树导航用 agent 侧 uiacc 全树 API)。
+			"clickable": n.Clickable, "scrollable": n.Scrollable, "checkable": n.Checkable,
+			"checked": n.Checked, "editable": n.Editable, "selected": n.Selected,
+			"focused": n.Focused, "enabled": n.Enabled, "password": n.Password,
 			"x": float64(n.X1) / float64(ctx.W), "y": float64(n.Y1) / float64(ctx.H),
 			"w": float64(n.X2-n.X1) / float64(ctx.W), "h": float64(n.Y2-n.Y1) / float64(ctx.H),
 			"cx": float64(n.CenterX()) / float64(ctx.W), "cy": float64(n.CenterY()) / float64(ctx.H),

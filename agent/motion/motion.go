@@ -250,12 +250,21 @@ func Pinch(cnx, cny, fromR, toR float64, durMs int) bool {
 	return true
 }
 
-// Key 按键(keyevent)。优先 utils(injectInputEvent),回退 input。
+// Key 按键。系统导航键(HOME=3/BACK=4/最近任务=187)用 injectInputEvent 常被系统策略层
+// (PhoneWindowManager)拦截——注入返回"成功"却不生效(实测 MI5X:HOME 注入无反应);
+// UiAutomation performGlobalAction 在部分 ROM 又会跳错(实测 MIUI:HOME 跳成最近任务)。
+// 故这三个导航键直接走 `input keyevent`(实测有效、跨 ROM 稳)。其它键走 injectInputEvent,回退 input。
 func Key(code int) {
-	if utilsCmd("k " + strconv.Itoa(code)) {
+	switch code {
+	case 3, 4, 187: // 导航键:直接 input keyevent(最稳)
+		_ = shell.Run("input keyevent " + strconv.Itoa(code))
 		return
+	default:
+		if utilsCmd("k " + strconv.Itoa(code)) {
+			return
+		}
+		_ = shell.Run("input keyevent " + strconv.Itoa(code))
 	}
-	_ = shell.Run("input keyevent " + strconv.Itoa(code))
 }
 
 // Text 输入文本。① 优先 utils.dex 的 UiAutomation ACTION_SET_TEXT(写当前焦点输入框,
