@@ -98,8 +98,9 @@ func fileCopyMove(ctx *core.Ctx, c core.Cmd, move bool) {
 }
 
 func fileInfo(ctx *core.Ctx, c core.Cmd) {
+	// 存在性查询:不存在也算查询成功(exists:false),不当错误——否则 LLM 收到"错误"而非干净结果。
 	if !files.Exists(c.Path) {
-		opResult(ctx, c.ID, false, "不存在: "+c.Path, map[string]any{"exists": false})
+		opResult(ctx, c.ID, true, "不存在: "+c.Path, map[string]any{"path": c.Path, "exists": false})
 		return
 	}
 	md5, _ := files.GetMd5(c.Path)
