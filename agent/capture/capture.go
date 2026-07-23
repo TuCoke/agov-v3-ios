@@ -107,6 +107,56 @@ func downscaleJPEG(pngData []byte, targetW, quality int) []byte {
 	return buf.Bytes()
 }
 
+// ScreenshotRegion 区域截图(对标 AutoGo images.CaptureScreen(x1,y1,x2,y2))。
+// 坐标归一化 0..1(和 tap 等一致);nx2/ny2<=0 表示到边。screencap 全屏 RGB 后裁剪 → JPEG。
+// 注:AutoGo 从 ashmem 常驻帧裁(零拷贝);我们无常驻帧,按需 screencap 再裁——功能等价,慢一点(可接受)。
+func ScreenshotRegion(nx1, ny1, nx2, ny2 float64, quality int) []byte {
+	rgb, w, h, err := ScreencapRGB()
+	if err != nil || w <= 0 || h <= 0 {
+		return nil
+	}
+	x1 := clampi(int(nx1*float64(w)), 0, w)
+	y1 := clampi(int(ny1*float64(h)), 0, h)
+	x2 := clampi(int(nx2*float64(w)), 0, w)
+	y2 := clampi(int(ny2*float64(h)), 0, h)
+	if nx2 <= 0 {
+		x2 = w
+	}
+	if ny2 <= 0 {
+		y2 = h
+	}
+	if x1 >= x2 || y1 >= y2 {
+		return nil
+	}
+	cw, ch := x2-x1, y2-y1
+	img := image.NewNRGBA(image.Rect(0, 0, cw, ch))
+	for y := 0; y < ch; y++ {
+		for x := 0; x < cw; x++ {
+			si := ((y1+y)*w + (x1 + x)) * 3
+			di := y*img.Stride + x*4
+			img.Pix[di], img.Pix[di+1], img.Pix[di+2], img.Pix[di+3] = rgb[si], rgb[si+1], rgb[si+2], 255
+		}
+	}
+	if quality <= 0 {
+		quality = 80
+	}
+	var buf bytes.Buffer
+	if jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}) != nil {
+		return nil
+	}
+	return buf.Bytes()
+}
+
+func clampi(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
 // VideoSource 是投屏视频源的抽象(【留好的升级位】)。
 // 后期把 screenrecord 换成 MediaCodec+VirtualDisplay 时,只需:①新写一个实现本接口的类型;
 // ②改 NewVideoSource 这一处工厂返回它——上层(core.Session / video_start 命令)零改动。

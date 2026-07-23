@@ -14,7 +14,13 @@ func init() {
 	core.Register("video_stop", func(ctx *core.Ctx, c core.Cmd) { ctx.Video.Stop() })
 	core.Register("screenshot", func(ctx *core.Ctx, c core.Cmd) {
 		go func() {
-			if jpg := capture.Screenshot(720, 75); jpg != nil {
+			var jpg []byte
+			if c.X2 > 0 || c.Y2 > 0 { // 带了区域(归一化)→ 区域截图;否则全屏
+				jpg = capture.ScreenshotRegion(c.X, c.Y, c.X2, c.Y2, 80)
+			} else {
+				jpg = capture.Screenshot(720, 75)
+			}
+			if jpg != nil {
 				_ = ctx.Conn.WriteBinary(transport.BinScreenshot, jpg)
 			}
 		}()

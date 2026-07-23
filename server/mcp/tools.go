@@ -42,6 +42,26 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub) {
 		return mcp.NewToolResultImage("当前屏幕", base64.StdEncoding.EncodeToString(img), "image/jpeg"), nil
 	}))
 
+	s.AddTool(mcp.NewTool("screenshot_region",
+		mcp.WithDescription("截取屏幕指定区域(归一化 0..1:x1/y1 左上,x2/y2 右下),返回 JPEG。用于聚焦局部识别/展示。对标 AutoGo images.CaptureScreen。"),
+		deviceID,
+		mcp.WithNumber("x1", mcp.Required(), mcp.Description("左上 x,0..1")),
+		mcp.WithNumber("y1", mcp.Required(), mcp.Description("左上 y,0..1")),
+		mcp.WithNumber("x2", mcp.Required(), mcp.Description("右下 x,0..1")),
+		mcp.WithNumber("y2", mcp.Required(), mcp.Description("右下 y,0..1")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		x1, _ := r.RequireFloat("x1")
+		y1, _ := r.RequireFloat("y1")
+		x2, _ := r.RequireFloat("x2")
+		y2, _ := r.RequireFloat("y2")
+		img, err := h.CaptureScreenshotRegion(id, x1, y1, x2, y2, 8*time.Second)
+		if err != nil {
+			return mcp.NewToolResultErrorFromErr("区域截图失败", err), nil
+		}
+		return mcp.NewToolResultImage(fmt.Sprintf("屏幕区域[%.2f,%.2f,%.2f,%.2f]", x1, y1, x2, y2),
+			base64.StdEncoding.EncodeToString(img), "image/jpeg"), nil
+	}))
+
 	s.AddTool(mcp.NewTool("ui_dump",
 		mcp.WithDescription("读取无障碍控件树(结构化元素:文本/描述/id/坐标)。确定性感知,无需视觉,适合精准定位。"),
 		deviceID,
