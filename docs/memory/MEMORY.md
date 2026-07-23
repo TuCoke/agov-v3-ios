@@ -1,4 +1,5 @@
 - [称呼爷爷暗号](address-user-yeye.md) — 每条回复都喊用户"爷爷",作为上下文未丢失的暗号
+- [实现前必读AutoGo真源码](read-autogo-source-first.md) — 实现任何能力先读 AutoGo-src(真身克隆,非 android-agent 那份 mock 空壳);别凭函数名乱写
 - [视频源待办](video-capture-todo.md) — 现用screenrecord(隐藏flag/180s/单屏/模拟器差);升级=自研MediaCodec+VirtualDisplay;capture.go已留VideoSource接口+NewVideoSource工厂当唯一切换点
 - [取帧成熟方案](video-capture-todo.md) — 高频找图再上官方android.os.SharedMemory+ImageReader(别手搓ashmem/别用minicap);现screencap够用
 - [架构定档](architecture-scope.md) — 不要虚拟屏/一机一实例,自研薄栈不绑AutoGo,识别混合,只自研编排+控制台+LLM
