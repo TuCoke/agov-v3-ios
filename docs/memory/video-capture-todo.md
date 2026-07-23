@@ -5,7 +5,7 @@ metadata:
   node_type: memory
   type: project
   originSessionId: 84a6f1e1-82bb-4cbe-b87d-89ef1cc997f3
-  modified: 2026-07-23T07:09:56.308Z
+  modified: 2026-07-23T09:01:01.965Z
 ---
 
 **决定(用户 2026-07-23):视频源现用 `screenrecord`,大概率后期要改;先记录 + 代码留好切换位,方便快速换。**
@@ -24,6 +24,16 @@ metadata:
 
 ## 另:找图取帧(不同于投屏,别混)
 "投屏视频"是给人看(H264);"找图取帧"是给 CV 用(原始 RGBA)。二者需求不同。
-- **现状**:找图走 `capture.ScreencapGray/RGB`(`/system/bin/screencap` 一次性截图,~150ms/次)。偶发找图够用。
-- **AutoGo 做法**:Java 侧连续抓帧 → **ashmem 共享内存** → Go 零拷贝读最新帧(`[宽][高][RGBA]`)。写入侧闭源(`libashmem.so`),不可抄。
-- **成熟升级方案(高频找图/连续识别时再上)**:**官方 `android.os.SharedMemory`(API27+)+ Java `ImageReader` 连续抓帧**,fd 经桥 socket 传(SCM_RIGHTS),Go cgo `mmap` 读。**别手搓 ashmem、别用 minicap(老化+按版本配.so)、CV 不必解 H264。** 核心仍在 bin(mmap 读),不违背"核心在 bin"。API<27 用 `MemoryFile` 兜底。
+
+**AutoGo 高频秘密(源码实锤,核心原理)**:后台常驻一块「活帧」,所有识别都从活帧裁,不各自截屏。
+- 调用链:`images.init` → `utils.Send("screenShotInit")` 让 Java 侧持续抓屏 + Go `readImage()` 每 10ms 从 **ashmem** 读最新帧 → `capimg`(零拷贝)。
+- 所有识别读同一块 `capimg`:`Pixel/CmpColor = capimg.At(x,y)` 瞬时;`FindColor / opencv.FindImage / ppocr.Ocr = CaptureScreen(区域)` 从 `capimg` 零拷贝裁——**不是 screencap**。
+- ⟹ 每次识别都是"读内存里那张永远最新的帧",几乎零延迟——这才撑得起高频(游戏/连续识别)。写入侧闭源(`libashmem.so`),不可抄。
+
+**我们的现状 + 差距**:
+- 每次找图/找色/截图都现 `screencap`(起进程 ~150ms,`capture.ScreencapGray/RGB`),**无活帧**。偶发识别够用,高频循环会被 screencap 拖死。
+- **好消息(优势)**:我们的 `FindColor/FindImage/Pixel/CmpColor` 全**无状态**(第一参传 rgb/gray buffer,见 `agent/images/color.go`、`images.go`),天生适合接活帧——有活帧喂进去即可,**识别算法一行不改**。
+
+**成熟升级方案(高频找图/连续识别时再上)**:**官方 `android.os.SharedMemory`(API27+)+ Java `ImageReader` 连续抓帧**,fd 经桥 socket 传(SCM_RIGHTS),Go cgo `mmap` 读;Go 侧后台 reader 维护活帧 buffer,`find_*/screenshot` 改读活帧(带"没开活帧回退 screencap"兜底)+ `start_capture/stop_capture` 开关省电。**别手搓 ashmem、别用 minicap(老化+按版本配.so)、CV 不必解 H264。** 核心仍在 bin(mmap 读),不违背"核心在 bin"。API<27 用 `MemoryFile` 兜底。
+
+**决定(用户 2026-07-23,已反转 → 现在要做):** 用户明确要"高性能找图找色 = Scope B,连活帧一起上",目标游戏级高频(30+/秒)。之前的"先不做"作废。落地按上述成熟方案(SharedMemory API27+ + ImageReader,别手搓 ashmem/别用 minicap)。⚠️仍**不许用"截图短时缓存"充数**——循环里屏在变,缓存帧会陈旧误判,是正确性 bug;活帧是"永远最新的帧"才对。分阶段:P1 匹配层(region/mask/彩色/NEON)+ 接 MCP(用现有按需 screencap 就能测);P2 活帧管线(Java ImageReader→SharedMemory→fd 过 socket→Go mmap,find_* 读活帧带 screencap 回退 + start/stop_capture 开关);P3 高频找图循环/wait-for-image。见 [[architecture-scope]]。

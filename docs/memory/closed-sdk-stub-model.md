@@ -1,11 +1,11 @@
 ---
 name: closed-sdk-stub-model
-description: 对外分发/护城河模型=空壳公开SDK+闭源真身(同import路径)+独占go-mod-replace重编;对标AutoGo实锤+纯Go PoC已验证
+description: 我们自研的空壳SDK分发模型(空壳公开包+闭源真身同import路径+go-mod-replace重编,纯Go PoC已验证)。⚠️AutoGo本身【不用空壳】——公开仓是完整真cgo+闭源libAutoGo(2026-07-23二次git clone公开仓与AutoGo-src逐字一致复核)
 metadata:
   node_type: memory
   type: project
   originSessionId: 84a6f1e1-82bb-4cbe-b87d-89ef1cc997f3
-  modified: 2026-07-23T06:46:13.233Z
+  modified: 2026-07-23T12:00:54.632Z
 ---
 
 **决定(用户 2026-07-23):后期要"把能力给别人用/开发者写自己的自动化逻辑"时,走这套「空壳 + 闭源真身 + 独占构建」模型。现在只记录,不拆分。**
