@@ -56,3 +56,4 @@ node_modules/
 /AutoGo-src/
 # 散落的 dex 构建产物(app_process 编译临时物)
 classes.dex
+biz/llm.env

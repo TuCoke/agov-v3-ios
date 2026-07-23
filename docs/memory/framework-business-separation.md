@@ -5,7 +5,7 @@ metadata:
   node_type: memory
   type: project
   originSessionId: 035c3af9-76aa-4fa3-9587-91d65f37674d
-  modified: 2026-07-21T15:00:27.394Z
+  modified: 2026-07-23T15:06:08.885Z
 ---
 
 **用户提的架构关切(2026-07-21):像 AutoGo 那样先做一个"框架"再在上面扩业务,别让业务写完把框架污染了。讨论结论——我们其实已经是"框架+业务"分层,不用再造框架,要做的是把边界显式化 + 给业务一个独立的家。**
@@ -19,4 +19,4 @@ metadata:
 
 **防污染铁律**:①新**能力**→扩框架(能力包+命令+MCP工具,通用、无 app 专属逻辑);②新**业务**→只在 MCP 之上组合(prompt/workflow),框架一行不动。反例(=污染):把"点设置里账号那行"这种具体流程写进 agent/commands/core。**判断标准**:凡是"某 app 某步骤"的具体流程,都属业务、不许下沉到能力层。(例:刚修的 touch `input` 回退是**补框架能力**,不是污染。)
 
-**待办(讨论中,用户先去做移动端控制台,回头再定)**:①把边界写成约定文档(agent命令集+MCP工具集=冻结API);②给业务独立目录 `server/workflows/`(或 playbooks:prompt+工具组合,甚至小 DSL 串 MCP 工具)——给"可复用确定性流程"落脚点,补 LLM 不确定性,且完全在框架之上不污染。
+**待办**:①把边界写成约定文档(agent命令集+MCP工具集=冻结API)。②"可复用确定性流程"落脚点——**已交付**:不是 server/workflows,而是独立 module `biz/`(只经 MCP、不污染框架),内含遥控器(dev.go 中文人话方法)+ DeepSeek 编排(llm.go)+ **录制→回放**(flow.go,见 [[flow-record-replay]])。补 LLM 不确定性、完全在框架之上。
