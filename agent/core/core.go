@@ -146,7 +146,18 @@ var (
 	learned   []string
 )
 
+// EndpointsDir 端点文件的存放目录,由 main 注入(通常 = -heartbeat 文件所在目录,
+// 即 APK 壳的外部私有目录)。为空则退回二进制同目录。
+//
+// 为什么要能改:默认落在 /data/local/tmp —— 那是 shell 私有目录,root 跑过一次会把
+// agent_endpoints.txt 留成 600 root:root,之后以 shell uid 跑就读不了也写不了,
+// 已学到的 LAN 端点每次重启凭空消失(实测踩过)。写到 app 外部私有目录就没这个死结。
+var EndpointsDir string
+
 func endpointsFile() string {
+	if EndpointsDir != "" {
+		return filepath.Join(EndpointsDir, "agent_endpoints.txt")
+	}
 	if exe, err := os.Executable(); err == nil {
 		return filepath.Join(filepath.Dir(exe), "agent_endpoints.txt")
 	}
@@ -177,7 +188,11 @@ func AddLearnedEndpoints(eps []string) {
 	learnedMu.Unlock()
 	if changed {
 		log.Printf("[conn] 记下服务端可达端点: %v", snap)
-		_ = os.WriteFile(endpointsFile(), []byte(strings.Join(snap, "\n")), 0644)
+		// 必须报错:root 跑过一次会把该文件留成 600 root:root,之后以 shell uid 跑就写不进去。
+		// 原来这里静默吞掉,现象是"学到的 LAN 端点重启后凭空消失",极难查。
+		if err := os.WriteFile(endpointsFile(), []byte(strings.Join(snap, "\n")), 0644); err != nil {
+			log.Printf("[conn] 持久化端点失败(重启后将丢失已学到的地址): %v", err)
+		}
 	}
 }
 
@@ -192,6 +207,9 @@ func Learned() []string {
 func LoadPersistedEndpoints() []string {
 	b, err := os.ReadFile(endpointsFile())
 	if err != nil {
+		if !os.IsNotExist(err) { // 文件不存在是正常的(首次跑);读不动才是问题,别再静默
+			log.Printf("[conn] 读端点文件失败(本次只用命令行给的端点): %v", err)
+		}
 		return nil
 	}
 	var out []string
@@ -286,6 +304,11 @@ func dispatch(ctx *Ctx, c Cmd) {
 	log.Printf("未知命令: %s", c.Cmd)
 }
 
+// ForegroundApp 取当前前台应用包名。由 main 注入(核心不直接依赖能力包,同 capture.LiveGrab 的做法)。
+// 心跳每 5s 上报一次:编排/LLM 据此知道"现在在哪个 App",
+// 也是"打开 X"这类任务唯一能【客观】验收的依据(否则只能听模型自称完成)。
+var ForegroundApp func() string
+
 func (s *Session) heartbeat(conn *transport.Conn, stop <-chan struct{}) {
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
@@ -294,7 +317,11 @@ func (s *Session) heartbeat(conn *transport.Conn, stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-t.C:
-			_ = conn.WriteJSON(map[string]any{"type": "heartbeat", "battery": device.Battery(), "fgApp": ""})
+			fg := ""
+			if ForegroundApp != nil {
+				fg = ForegroundApp()
+			}
+			_ = conn.WriteJSON(map[string]any{"type": "heartbeat", "battery": device.Battery(), "fgApp": fg})
 		}
 	}
 }

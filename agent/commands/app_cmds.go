@@ -16,6 +16,7 @@ func init() {
 	// 应用管理批量命令(对标 AutoGo app 包;pm/am,agent 为 shell uid 可直接执行,免 root)
 	core.Register("app_list", func(ctx *core.Ctx, c core.Cmd) { go appList(ctx, c) })
 	core.Register("app_info", func(ctx *core.Ctx, c core.Cmd) { go appInfo(ctx, c) })
+	core.Register("current_app", func(ctx *core.Ctx, c core.Cmd) { go currentApp(ctx, c) })
 	core.Register("app_uninstall", func(ctx *core.Ctx, c core.Cmd) { go appAction(ctx, c, "卸载", app.Uninstall) })
 	core.Register("app_clear", func(ctx *core.Ctx, c core.Cmd) { go appAction(ctx, c, "清数据", app.Clear) })
 	core.Register("app_stop", func(ctx *core.Ctx, c core.Cmd) { go appAction(ctx, c, "强停", app.ForceStop) })
@@ -51,6 +52,19 @@ func amIntent(ctx *core.Ctx, c core.Cmd, verb string, fn func(app.IntentOptions)
 func appList(ctx *core.Ctx, c core.Cmd) {
 	apps := app.List(c.Sys, c.Val)
 	opResult(ctx, c.ID, true, fmt.Sprintf("共 %d 个应用", len(apps)), apps)
+}
+
+// currentApp 取当前前台应用包名(current_app)。查询类,包名直接放 msg 回传。
+//
+// 为什么要【实时】查而不是读心跳:心跳 5s 才上报一次,而编排拉起 App 后约 1.5s 就要判断
+// 是否生效,那时心跳还停在上一个 App —— 会误判。对标 AutoGLM 每步 get_current_app。
+func currentApp(ctx *core.Ctx, c core.Cmd) {
+	pkg := app.Foreground()
+	if pkg == "" {
+		opResult(ctx, c.ID, false, "取前台应用失败", nil)
+		return
+	}
+	opResult(ctx, c.ID, true, pkg, nil)
 }
 
 // appInfo 取单个应用版本/安装信息(app_info;pkg=包名)。查询类,回 data。
@@ -98,9 +112,7 @@ func appInstall(ctx *core.Ctx, c core.Cmd) {
 
 // startActivity 按 Intent 打开指定 Activity/深链(am start),结果回 op_result。
 func startActivity(ctx *core.Ctx, c core.Cmd) {
-	send := func(ok bool, msg string) {
-		_ = ctx.Conn.WriteJSON(map[string]any{"type": "op_result", "deviceId": ctx.ID, "ok": ok, "msg": msg})
-	}
+	send := func(ok bool, msg string) { opResult(ctx, c.ID, ok, msg, nil) } // 同 openApp:必须回填 id
 	in := c.Intent
 	if in == nil {
 		send(false, "start_activity 缺少 intent")
@@ -128,9 +140,9 @@ func startActivity(ctx *core.Ctx, c core.Cmd) {
 
 // openApp 按包名直接拉起 App(免视觉),校验前台后回传 op_result。
 func openApp(ctx *core.Ctx, c core.Cmd) {
-	send := func(ok bool, msg string) {
-		_ = ctx.Conn.WriteJSON(map[string]any{"type": "op_result", "deviceId": ctx.ID, "ok": ok, "msg": msg})
-	}
+	// 必须走 opResult 回填 c.ID —— 服务端按 id 配对这次请求的回执,不带 id 的 op_result
+	// 会被当成无主广播,调用方一直等到超时。
+	send := func(ok bool, msg string) { opResult(ctx, c.ID, ok, msg, nil) }
 	if _, err := app.Open(c.Pkg); err != nil {
 		send(false, "打开 "+c.Pkg+" 失败: "+err.Error())
 		return
@@ -140,7 +152,8 @@ func openApp(ctx *core.Ctx, c core.Cmd) {
 	if fg == c.Pkg {
 		send(true, "已打开 "+c.Pkg)
 	} else {
-		send(true, "已拉起 "+c.Pkg+"(当前前台 "+fg+")")
+		// 前台没变成目标包 = 这次拉起就是失败的。报成功会让上层(和模型)以为已经进去了。
+		send(false, "拉起 "+c.Pkg+" 后前台仍是 "+fg+"(可能未安装/闪退/被拦截)")
 	}
 	log.Printf("[open_app] %s -> 前台 %s", c.Pkg, fg)
 }

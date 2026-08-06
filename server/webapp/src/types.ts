@@ -12,6 +12,8 @@ export interface DeviceInfo {
   androidVer?: string
   conn?: string // adb | lan | wan
   addr?: string // 远端地址 ip:port
+  group?: string // 分组(设备档案)
+  note?: string // 备注(设备档案)
 }
 
 export interface LogEntry {

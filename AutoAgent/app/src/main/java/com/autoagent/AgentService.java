@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
 
 /**
  * 前台常驻服务:壳的"发动机舱"。
@@ -21,6 +22,7 @@ public class AgentService extends Service {
     static final int NID = 1;
     private volatile boolean stopped = false;
     private Thread worker;
+    private PowerManager.WakeLock wakeLock;
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -58,8 +60,34 @@ public class AgentService extends Service {
         return (v == null || v.isEmpty()) ? dft : v;
     }
 
+    /**
+     * CPU 唤醒锁。agent 侧走的是 /sys/power/wake_lock —— 内核节点,只有 root 写得进去,
+     * 无 root 机上必然失败(日志里那条 "拿唤醒锁失败: permission denied" 就是它)。
+     * 这里用标准的 PARTIAL_WAKE_LOCK 顶上:WAKE_LOCK 是普通权限(manifest 早已声明),
+     * 前台服务持锁合法且不会被回收;CPU 不休眠是【全局】的,对 shell 身份跑的 agent 一样有效。
+     * 只在用户开了"息屏保活"时才拿 —— 常醒费电,不能默认。
+     */
+    private void acquireWakeLock(Context c) {
+        if (wakeLock != null || !Config.keepAlive(c)) return;
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (pm == null) return;
+            PowerManager.WakeLock wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AutoAgent::keepalive");
+            wl.setReferenceCounted(false);
+            wl.acquire();
+            wakeLock = wl;
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void releaseWakeLock() {
+        try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Exception ignored) {}
+        wakeLock = null;
+    }
+
     private void run() {
         Context c = getApplicationContext();
+        acquireWakeLock(c);
         if (Shell.hasRoot()) {
             // root:自授权 + 部署 + 起 + 15s 看护(全自动,零点击)
             Shell.selfGrant(getPackageName());
@@ -83,7 +111,12 @@ public class AgentService extends Service {
         }
     }
 
-    @Override public void onDestroy() { stopped = true; if (worker != null) worker.interrupt(); super.onDestroy(); }
+    @Override public void onDestroy() {
+        stopped = true;
+        releaseWakeLock();
+        if (worker != null) worker.interrupt();
+        super.onDestroy();
+    }
     @Override public IBinder onBind(Intent intent) { return null; }
 
     private Notification notif(String text) {

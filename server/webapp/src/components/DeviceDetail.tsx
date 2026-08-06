@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '@mantine/core'
 import { useMediaQuery } from '@mantine/hooks'
 import { connMeta, targets, useStore } from '../store'
@@ -17,6 +17,15 @@ export function DeviceDetail() {
   const send = useStore((s) => s.send)
   const isMobile = useMediaQuery('(max-width: 720px)') ?? false
 
+  const [showDevLog, setShowDevLog] = useState<boolean>(() => localStorage.getItem('autogov.showdevlog') === '1')
+  const toggleDevLog = (v: boolean) => {
+    setShowDevLog(v)
+    try {
+      localStorage.setItem('autogov.showdevlog', v ? '1' : '0')
+    } catch {
+      /* ignore */
+    }
+  }
   const screenRef = useRef<HTMLCanvasElement>(null)
   const yoloOverlayRef = useRef<HTMLCanvasElement>(null)
   const devLogRef = useRef<HTMLDivElement>(null)
@@ -32,9 +41,10 @@ export function DeviceDetail() {
   }, [openId, curAddr, feed, reset, setVideoSink])
 
   useEffect(() => {
+    if (!showDevLog) return
     const el = devLogRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [devLogs])
+  }, [devLogs, showDevLog])
 
   if (!openId) return null
   const d = devices.find((x) => x.id === openId)
@@ -71,17 +81,23 @@ export function DeviceDetail() {
         style={isMobile ? { flexDirection: 'column', width: '100vw', height: '100%', maxHeight: '100vh', borderRadius: 0, overflowY: 'auto', padding: 8 } : undefined}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="devlog" style={isMobile ? { order: 3, width: '100%', maxHeight: '30vh' } : undefined}>
+        <div className="devlog" style={isMobile ? { order: 3, width: '100%', maxHeight: showDevLog ? '30vh' : undefined } : undefined}>
           <div className="dlbar">
             <span>📄 本机日志</span>
+            <label className="chk" style={{ marginLeft: 8 }}>
+              <input type="checkbox" checked={showDevLog} onChange={(e) => toggleDevLog(e.target.checked)} />
+              显示
+            </label>
             <span className="spacer" />
           </div>
-          <div className="devloglist" ref={devLogRef}>
-            {devLogs.length === 0 && <div className="empty2">该设备暂无动作日志</div>}
-            {devLogs.map((e, i) => (
-              <LogLine key={i} e={e} />
-            ))}
-          </div>
+          {showDevLog && (
+            <div className="devloglist" ref={devLogRef}>
+              {devLogs.length === 0 && <div className="empty2">该设备暂无动作日志</div>}
+              {devLogs.slice(-15).map((e, i) => (
+                <LogLine key={i} e={e} />
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="screenwrap" style={isMobile ? { order: 1 } : undefined}>

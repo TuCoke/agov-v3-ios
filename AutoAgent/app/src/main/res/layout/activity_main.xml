@@ -151,7 +151,36 @@
                 android:padding="16dp"
                 android:layout_marginBottom="14dp">
 
-                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="服务端地址" android:textColor="@color/muted" android:textSize="12sp" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <TextView android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="服务端地址" android:textColor="@color/muted" android:textSize="12sp" />
+                    <Button
+                        android:id="@+id/btnLocal"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:minWidth="0dp"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/btn_neutral"
+                        android:text="本地"
+                        android:textSize="12sp"
+                        android:textColor="@color/textMain" />
+                    <Button
+                        android:id="@+id/btnPublic"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:minWidth="0dp"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:background="@drawable/btn_primary"
+                        android:text="连公网"
+                        android:textSize="12sp"
+                        android:textColor="#FFFFFFFF" />
+                </LinearLayout>
                 <EditText
                     android:id="@+id/etServer"
                     android:layout_width="match_parent"

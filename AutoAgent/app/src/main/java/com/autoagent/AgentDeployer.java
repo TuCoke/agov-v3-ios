@@ -15,8 +15,9 @@ import java.io.InputStream;
  */
 public class AgentDeployer {
     public static final String TMP = "/data/local/tmp";
-    static final String[] LIBS = {"libc++_shared.so", "libopencv_java4.so", "libyolo.so"};
-    static final String[] MODELS = {"yolov8n.bin", "yolov8n.param"};
+    static final String[] LIBS = {"libc++_shared.so", "libopencv_java4.so", "libyolo.so", "libppocr.so"};
+    static final String[] MODELS = {"yolov8n.bin", "yolov8n.param",
+            "ocr_det.bin", "ocr_det.param", "ocr_rec.bin", "ocr_rec.param"};
 
     /** 设备主 abi。 */
     public static String deviceAbi() {
@@ -64,7 +65,14 @@ public class AgentDeployer {
         for (String m : MODELS) Shell.su("cp -f " + d + "/" + m + " " + TMP + "/" + m);
         if (hasDex) Shell.su("cp -f " + d + "/utils.dex " + TMP + "/utils.dex");
         Shell.su("chmod 755 " + TMP + "/agent.bin");
-        return log.append("[OK] 已部署到 ").append(TMP).toString();
+        // verify:上面每条 su 的返回都没人看,su 会话若失效就是一条没执行。
+        // 无条件返回 [OK] 会把"其实什么都没拷"显示成部署成功。
+        String probe = Shell.su("ls -l " + TMP + "/agent.bin").trim();
+        if (probe.isEmpty() || probe.contains("No such file")) {
+            return log.append("[X] 部署失败:").append(TMP)
+                    .append("/agent.bin 不存在(su 不可用?无 root 请走「激活」)").toString();
+        }
+        return log.append("[OK] 已部署到 ").append(TMP).append("\n").append(probe).toString();
     }
 
     static void copyAsset(Context c, String assetPath, File out) throws IOException {

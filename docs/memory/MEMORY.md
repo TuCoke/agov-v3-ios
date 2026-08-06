@@ -43,3 +43,6 @@
 - [空壳SDK闭源分发模型](closed-sdk-stub-model.md) — 对外/护城河模型=空壳公开SDK+闭源真身(同import路径)+独占go-mod-replace重编;AutoGo实锤(能力包纯空壳非cgo)+纯Go PoC已验证;后期开发者轨用,现不拆
 - [非root agent被LMK杀](nonroot-agent-lmk-oom.md) — 重App前台+反复OCR内存峰值→非root agent静默被杀(无panic);已修:releaseFind FreeOSMemory压RSS+看护重启;构建补-lppocr;重起带-id phone
 - [录制器/回放](flow-record-replay.md) — biz已实现录制→flow.json→无LLM确定性免费回放(LLM当编译器);人话方法自录、随机滑回放重随机;盲操作免OCR顺带躲OOM;key在gitignored llm.env
+- [后台管理3期规划](admin-console-plan.md) — 运营层四块(设备/脚本/内容/任务);①批量动作条+②脚本管理(server/flows+回放引擎+变量槽)已建验证;authoring=录制/LLM生成(Qwen-VL眼睛+DeepSeek大脑,DeepSeek无API视觉)/拖拽三合一到同一flow.json;多租户先自用预留
+- [APK瘦身+热更新](apk-size-hotupdate.md) — APK 170MB(x86占57%、libopencv完整JNI包白带)且agent与APK焊死;方案B=assets外置按需下载→~5MB并解耦热更新;strip实测无效;待实施
+- [动手前先对齐](align-before-building.md) — 用户偏好:实现前先探讨拍板;别用Claude手写抄近路绕过产品机制(真实用户没Claude,产品authoring须由出货LLM/录制/可视编辑完成);边做边记

@@ -13,10 +13,12 @@ import (
 	"log"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
+	"autogov1/agent/app"
 	"autogov1/agent/capture"
 	_ "autogov1/agent/commands" // 副作用:各能力在 init() 里把命令注册进 core
 	"autogov1/agent/core"
@@ -64,6 +66,9 @@ func main() {
 	// 桥不可用/截屏失败时 capture.Grab 自动回退 screencap(见 capture/frame.go)。
 	capture.LiveGrab = motion.UtilsGrabFrame
 
+	// 心跳带上前台应用包名(核心不依赖能力包,这里注入)。服务端/编排据此判断"现在在哪个 App"。
+	core.ForegroundApp = app.Foreground
+
 	def := defaultServer
 	if env := os.Getenv("AGENT_SERVER"); env != "" {
 		def = env
@@ -79,13 +84,15 @@ func main() {
 	ocrMode := flag.Bool("ocr", false, "本地模式:整屏 OCR 并打印(验证 libppocr)")
 	ocrDraw := flag.Int("ocrdraw", 0, "本地模式:循环 N 次整屏 OCR,画标注框存 PNG(实时可视化验证)")
 	heartbeat := flag.String("heartbeat", "", "定时写心跳文件(供无root APK壳判活/看护;agent活着才更新其mtime)")
+	humanize := flag.Bool("humanize", true, "拟人化点击/滑动(曲线轨迹+速度缓动+时长与落点抖动);关掉走确定性直线,点小控件更准、可复现")
 	flag.Parse()
 
 	transport.SetToken(*token) // 拨号时给每个端点带上 ?token=(公网服务端要求)
 
 	device.Wake()
 	w, h := device.Size()
-	motion.Init(w, h)
+	motion.Init(w, h, device.Density()) // 传 dpi:抖动幅度按 dp 算,跨分辨率才一致
+	motion.Humanize = *humanize
 
 	// 本地模式:直接验证 找图→点击 闭环(一次性,不联网,不占单例锁)
 	if *findTpl != "" {
@@ -121,6 +128,9 @@ func main() {
 	// 心跳:每 5s 更新心跳文件。无 root APK 壳读它:mtime 判活(agent 死了就不再更新→看护重拉);
 	// 内容为 JSON,带当前连接态与端点(up/server),供壳显示"运行中 / 连到 X",并据此自动加载服务端地址。
 	if *heartbeat != "" {
+		// 端点文件跟心跳文件放同一个目录(APK 壳给的是 app 外部私有目录,读写都不受
+		// /data/local/tmp 的 shell 私有权限限制 —— root 跑过一次就会把那儿的文件锁死)。
+		core.EndpointsDir = filepath.Dir(*heartbeat)
 		go func(p string) {
 			for {
 				up, ep := core.Connected()
@@ -137,6 +147,13 @@ func main() {
 	endpoints = mergeEndpoints(endpoints, core.LoadPersistedEndpoints())
 	s := core.NewSession(endpoints[0], *id, *name, w, h)
 	log.Printf("agent 启动: %s %dx%d 端点=%v", s.Name, w, h, endpoints)
+	// 打印自身指纹:APK 每次启动都会用 assets 里的 agent 覆盖 /data/local/tmp,
+	// 手动 push 的新版会被悄悄换回旧版,而日志一模一样 —— 只能靠比对文件大小才发现。
+	if exe, e := os.Executable(); e == nil {
+		if fi, e := os.Stat(exe); e == nil {
+			log.Printf("[build] 本体 %d 字节, mtime %s", fi.Size(), fi.ModTime().Format("2006-01-02 15:04:05"))
+		}
+	}
 
 	// 永久重连:静态端点全不通时,UDP 广播自动发现服务端(换网/IP 变也能自己找到)。
 	for {

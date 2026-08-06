@@ -15,8 +15,11 @@ const lockName = "autogov"
 
 // On 开启保活:拿唤醒锁 + 关 doze。
 func On() {
+	// /sys/power/wake_lock 是内核节点,只有 root 写得进去。无 root 时这条走不通,
+	// 但 CPU 保活由 APK 壳的前台服务持 PARTIAL_WAKE_LOCK 顶上(效果等价:CPU 不休眠是全局的),
+	// 所以这里失败不是故障,别再打成刺眼的"失败"——否则每次启动都像出了错。
 	if err := os.WriteFile("/sys/power/wake_lock", []byte(lockName), 0644); err != nil {
-		log.Printf("[keepalive] 拿唤醒锁失败(可能非 root 或无该节点): %v", err)
+		log.Printf("[keepalive] 内核唤醒锁不可用(非 root),CPU 保活由 APK 前台服务接管")
 	} else {
 		log.Printf("[keepalive] 唤醒锁已获取(息屏 CPU 不睡)")
 	}
@@ -33,7 +36,7 @@ func On() {
 // Off 关闭保活:释放唤醒锁 + 恢复 doze。
 func Off() {
 	if err := os.WriteFile("/sys/power/wake_unlock", []byte(lockName), 0644); err != nil {
-		log.Printf("[keepalive] 释放唤醒锁失败: %v", err)
+		log.Printf("[keepalive] 内核唤醒锁本就未持有(非 root),跳过释放")
 	} else {
 		log.Printf("[keepalive] 唤醒锁已释放")
 	}

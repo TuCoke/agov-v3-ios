@@ -232,18 +232,33 @@ func (h *Hub) SendCmd(deviceID string, cmd *proto.Cmd) {
 
 // ---------- 设备列表广播 ----------
 
+// ProfileResolver 由 main 注入(指向 devices 档案查询),快照广播时套用备注名/分组/备注。
+// 用注入而非直接 import,保持 hub 只依赖 proto。返回 ok=false 表示该设备无档案。
+var ProfileResolver func(id string) (name, group, note string, ok bool)
+
 func (h *Hub) snapshot() []proto.DeviceInfo {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	list := make([]proto.DeviceInfo, 0, len(h.devices))
 	for _, d := range h.devices {
-		list = append(list, proto.DeviceInfo{
+		info := proto.DeviceInfo{
 			ID: d.ID, Name: d.Name, Model: d.Model,
 			Width: d.Width, Height: d.Height,
 			Online: true, Battery: d.Battery, FgApp: d.FgApp,
 			AndroidVer: d.AndroidVer,
 			Conn:       d.Conn, Addr: d.Addr,
-		})
+		}
+		// 套用设备档案:备注名覆盖显示名,补分组/备注(重连不丢)。
+		// 用注入的 ProfileResolver,保持 hub 只依赖 proto(见包注释)。
+		if ProfileResolver != nil {
+			if name, group, note, ok := ProfileResolver(d.ID); ok {
+				if name != "" {
+					info.Name = name
+				}
+				info.Group, info.Note = group, note
+			}
+		}
+		list = append(list, info)
 	}
 	return list
 }

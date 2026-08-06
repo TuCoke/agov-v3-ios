@@ -77,6 +77,12 @@ func (b *mcpBridge) Perceive(ctx context.Context, deviceID string) (Observation,
 	if res, err := b.call(ctx, "ui_dump", map[string]any{"device_id": deviceID}); err == nil {
 		obs.UITree = resultText(res)
 	}
+	// 前台应用包名:让决策者知道"现在在哪个 App",也是"打开 X"这类目标的客观验收依据
+	// (否则只能听模型自称完成)。对标 AutoGLM 每步 get_current_app 塞进 screen info。
+	// 必须【实时】查:hub 的心跳快照 5s 才刷新一次,拉起 App 后 1.5s 就判断会读到过期值。
+	if res, err := b.call(ctx, "current_app", map[string]any{"device_id": deviceID}); err == nil {
+		obs.FgApp = strings.TrimSpace(resultText(res))
+	}
 	return obs, nil
 }
 
@@ -89,7 +95,16 @@ func (b *mcpBridge) CallAction(ctx context.Context, deviceID, tool string, args 
 	if err != nil {
 		return "", err
 	}
-	return resultText(res), nil
+	// MCP 的业务错误不是 Go error,而是带 IsError 标记的正常返回(工具自己 NewToolResultError)。
+	// 不在这里提成 error,编排器就永远走"成功"分支 —— 日志不报错、失败原因也混在正常结果里。
+	txt := resultText(res)
+	if res != nil && res.IsError {
+		if txt == "" {
+			txt = "工具返回错误"
+		}
+		return txt, fmt.Errorf("%s", txt)
+	}
+	return txt, nil
 }
 
 func (b *mcpBridge) call(ctx context.Context, name string, args map[string]any) (*mcp.CallToolResult, error) {

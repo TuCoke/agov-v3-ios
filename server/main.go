@@ -17,7 +17,9 @@ import (
 	"github.com/gorilla/websocket"
 
 	"autogov1/server/brain"
+	"autogov1/server/devices"
 	"autogov1/server/discovery"
+	"autogov1/server/flows"
 	"autogov1/server/hub"
 	"autogov1/server/mcp"
 	"autogov1/server/proto"
@@ -133,8 +135,22 @@ func main() {
 		}
 	}
 
+	flows.SeedDefaults() // 首次启动写入内置脚本模板(小红书发文等)
+
+	// 设备档案:加载 + 注入 hub 快照解析器(备注名覆盖显示名/补分组/备注,重连不丢)
+	devices.Load()
+	hub.ProfileResolver = func(id string) (string, string, string, bool) {
+		p := devices.Get(id)
+		if p == nil {
+			return "", "", "", false
+		}
+		return p.Name, p.Group, p.Note, true
+	}
+
 	http.HandleFunc("/agent", withAuth(handleAgent))
 	http.HandleFunc("/client", withAuth(handleClient))
+	http.HandleFunc("/api/flows", withAuth(handleFlows))     // 脚本管理 CRUD
+	http.HandleFunc("/api/devices", withAuth(handleDevices)) // 设备档案 CRUD
 	http.Handle("/mcp", withAuthH(mcp.Handler(h)))       // MCP 工具端点(与 /client 并存,供 LLM 宿主驱动)
 	http.Handle("/", http.FileServer(http.Dir(*webDir))) // 静态控制台页不鉴权(没 token 也只是空壳)
 
@@ -283,5 +299,76 @@ func handleClient(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		rtr.Dispatch(c, &m)
+	}
+}
+
+// handleFlows 脚本管理 CRUD(REST):
+//   GET  /api/flows            列出全部
+//   GET  /api/flows?name=X     取一个
+//   POST /api/flows            保存(body=Flow JSON)
+//   DELETE /api/flows?name=X   删除
+func handleFlows(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	switch r.Method {
+	case http.MethodGet:
+		if name := r.URL.Query().Get("name"); name != "" {
+			f, err := flows.Get(name)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(f)
+			return
+		}
+		list, err := flows.List()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(list)
+	case http.MethodPost:
+		var f flows.Flow
+		if err := json.NewDecoder(r.Body).Decode(&f); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := flows.Save(&f); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	case http.MethodDelete:
+		if err := flows.Delete(r.URL.Query().Get("name")); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleDevices 设备档案(重命名/分组/备注):
+//   GET  /api/devices    列出全部档案
+//   POST /api/devices    保存一台(body=Profile JSON),存后立即重广播设备列表
+func handleDevices(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	switch r.Method {
+	case http.MethodGet:
+		_ = json.NewEncoder(w).Encode(devices.List())
+	case http.MethodPost:
+		var p devices.Profile
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil || p.ID == "" {
+			http.Error(w, "bad profile", http.StatusBadRequest)
+			return
+		}
+		if err := devices.Save(&p); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		h.BroadcastDeviceList() // 立即让控制台看到新名字/分组
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }

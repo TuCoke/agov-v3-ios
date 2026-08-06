@@ -16,7 +16,11 @@ import "C"
 
 import (
 	"encoding/base64"
+	"fmt"
 	"log"
+	"math"
+	"math/rand"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,14 +32,21 @@ import (
 
 var (
 	scrW, scrH = 1080, 1920
+	// dpPx 1dp 对应多少像素(= dpi/160)。抖动幅度必须按 dp 而不是像素定义:
+	// 手指落点误差是【物理量】,同样的像素数在 1080p 和 2K 屏上物理大小差一倍。
+	dpPx = 3.0
 	haveInj    bool       // C 注入器可用(打开且探针写成功)
 	injMu      sync.Mutex // 串行化注入器访问:C inj_* 用全局状态,并发手势会交错错乱
 )
 
-// Init 记录屏幕尺寸,打开并探测 /dev/input 注入器。返回是否拿到低延迟注入器。
-func Init(screenW, screenH int) bool {
+// Init 记录屏幕尺寸与像素密度,打开并探测 /dev/input 注入器。返回是否拿到低延迟注入器。
+// dpi 传 0 表示未知,按 xxhdpi(480)估。
+func Init(screenW, screenH, dpi int) bool {
 	if screenW > 0 && screenH > 0 {
 		scrW, scrH = screenW, screenH
+	}
+	if dpi > 0 {
+		dpPx = float64(dpi) / 160 // Android 定义:1dp = dpi/160 像素
 	}
 	dev, mx, my := findTouchDevice()
 	if dev != "" {
@@ -59,15 +70,172 @@ func HasInjector() bool { return haveInj }
 func px(nx, ny float64) (int, int) { return int(nx * float64(scrW)), int(ny * float64(scrH)) }
 
 // Tap 归一化点击(整个点击原子:down+抬起间不容其它手势插入)。
+// ---- 拟人化(轨迹与节奏)----
+//
+// 机器注入和真人手指的差别,统计上最容易被抓的是【轨迹形状】和【速度分布】:
+// 我们原来是直线 + 匀速 + 等间隔采样 + 固定按压时长 + 每次点同一像素,
+// 这几项连起来是极强的自动化特征。这里补上曲线、缓动、抖动。
+//
+// 只做"怎么动",不做"停多久" —— 随机停顿属于语义层(biz 的随机下滑已在做),
+// 下沉到这里会让每个调用平白慢几百毫秒。
+var (
+	// Humanize 拟人化开关。关掉走原来的确定性直线路径:点小控件更准、调试可复现。
+	Humanize = true
+	// traceOn 逐点轨迹输出(环境变量 MOTION_TRACE=1)。只用于验证轨迹模型,默认关。
+	traceOn = os.Getenv("MOTION_TRACE") == "1"
+	rngMu    sync.Mutex // math/rand 全局源非并发安全,注入可能并发进来
+)
+
+func rnd() float64 {
+	rngMu.Lock()
+	defer rngMu.Unlock()
+	return rand.Float64()
+}
+
+// rndRange 返回 [lo, hi) 内的随机整数。
+func rndRange(lo, hi int) int {
+	if hi <= lo {
+		return lo
+	}
+	return lo + int(rnd()*float64(hi-lo))
+}
+
+// ease 速度剖面:最小急动度(minimum jerk)—— 人类点到点运动的经典模型,
+// 是"最小化 jerk(加加速度)积分"的解,速度曲线呈钟形。
+//
+//	s(t) = 10t³ - 15t⁴ + 6t⁵
+//
+// 相比原先的二次缓动:两端的速度【和加速度】都归零,起停才是真人手的样子;
+// 二次式在端点加速度不连续,动起来是"一顿一顿"的。
+func ease(t float64) float64 {
+	return t * t * t * (10 - 15*t + 6*t*t)
+}
+
+// humanPath 生成拟人化轨迹(二阶贝塞尔 + 缓动采样)。
+// 控制点取中点沿垂线偏移 3%~8% 距离、方向随机 —— 手指绕关节运动本来就走弧线,
+// 直线反而是不自然的。返回归一化坐标点序列。
+func humanPath(x1, y1, x2, y2 float64, steps, durMs int) [][2]float64 {
+	dx, dy := x2-x1, y2-y1
+	dist := math.Hypot(dx, dy)
+	cx, cy := (x1+x2)/2, (y1+y2)/2
+	var nvx, nvy float64 // 垂线单位向量:控制点偏移和手部震颤都沿它
+	if dist > 1e-6 {     // 同点滑动(长按)没有垂线可言,退化成直线
+		nvx, nvy = -dy/dist, dx/dist
+		off := dist * (0.03 + rnd()*0.05)
+		if rnd() < 0.5 {
+			off = -off
+		}
+		cx += nvx * off
+		cy += nvy * off
+	}
+	// 生理震颤:人手有 8~12Hz 的微幅抖动。这一条来自一个反直觉的研究结论 ——
+	// 人偏好的运动是"略粗糙于最小急动度"的,数学上完美平滑的轨迹反而不像人手。
+	// 沿【垂线】方向叠加,避免干扰主方向上的进度分布。
+	tremAmp := 0.35 * dpPx / float64(scrW) // 0.35dp,同样按物理尺寸而非固定像素
+	tremFreq := 8 + rnd()*4
+	tremPhase := rnd() * 2 * math.Pi
+	durSec := float64(durMs) / 1000
+
+	pts := make([][2]float64, 0, steps)
+	for i := 1; i <= steps; i++ {
+		p := float64(i) / float64(steps) // 时间进度(线性)
+		t := ease(p)                     // 位移进度(最小急动度)
+		u := 1 - t
+		x := u*u*x1 + 2*u*t*cx + t*t*x2
+		y := u*u*y1 + 2*u*t*cy + t*t*y2
+		trem := math.Sin(2*math.Pi*tremFreq*p*durSec+tremPhase) * tremAmp
+		pts = append(pts, [2]float64{x + nvx*trem, y + nvy*trem})
+	}
+	return pts
+}
+
+// gauss 标准正态随机数,截断到 ±2σ。
+// 为什么用正态而不是均匀:FFitts law(Fitts 定律的手指触摸版)指出,手指点击存在
+// 一个【与目标大小无关的绝对误差项】,且近似正态分布 —— 真人落点的散布本来就是这个形状。
+// 截断是为了掐掉长尾:偶发的大偏移会把小控件点飞。
+func gauss() float64 {
+	rngMu.Lock()
+	defer rngMu.Unlock()
+	for i := 0; i < 8; i++ {
+		if v := rand.NormFloat64(); math.Abs(v) <= 2 {
+			return v
+		}
+	}
+	return 0
+}
+
+// jitterPoint 落点散布:目标点 + N(0,σ),σ 按【像素】定义。
+//
+// 必须按像素而不是归一化:屏幕不是正方形,同一个归一化 σ 在 1440×2560 上
+// 会让纵向偏移是横向的 1.8 倍(原来 σ=0.002 → 横 2.9px / 纵 5.1px),
+// 纵向密排的列表项很容易被点到隔壁行。
+//
+// σ=0.5dp 配 ±2σ 截断 ⇒ 最大偏移 1dp。按 dp 定义才能跨分辨率一致:
+// 1080p(≈2x)约 ±2px、2K(≈3x)约 ±3px —— 物理尺寸相同,而不是像素数相同。
+// 这个量级足够消除"每次点同一像素",又远小于任何可点控件(最小可点区通常 48dp)。
+func jitterPoint(nx, ny float64) (float64, float64) {
+	const sigmaDp = 0.5
+	s := sigmaDp * dpPx
+	return clamp01(nx + gauss()*s/float64(scrW)),
+		clamp01(ny + gauss()*s/float64(scrH))
+}
+
+// microMove 抬手位置相对按下点的微移(真人按下到抬起,手指会轻微滑动)。
+// 幅度压到 0.3dp:down 与 up 距离一旦接近系统 touch slop(通常 8dp),
+// 点击会被判成拖动。
+func microMove(nx, ny float64) (float64, float64) {
+	const dDp = 0.3
+	s := dDp * dpPx
+	return clamp01(nx + gauss()*s/float64(scrW)),
+		clamp01(ny + gauss()*s/float64(scrH))
+}
+
+func clamp01(v float64) float64 { return math.Max(0, math.Min(1, v)) }
+
+// tapHoldMs 按压时长:真人 tap 大致 45~130ms,原来恒定 30ms。
+func tapHoldMs() int { return rndRange(45, 130) }
+
+// stepDelay 采样间隔加 ±25% 抖动:真实触摸事件受系统调度影响,间隔不可能齐整。
+func stepDelay(base int) time.Duration {
+	if base < 1 {
+		base = 1
+	}
+	d := base + rndRange(-base/4, base/4+1)
+	if d < 1 {
+		d = 1
+	}
+	return time.Duration(d) * time.Millisecond
+}
+
 func Tap(nx, ny float64) {
+	hold := 30
+	if Humanize {
+		nx, ny = jitterPoint(nx, ny) // 落点微抖
+		hold = tapHoldMs()
+	}
 	x, y := px(nx, ny)
-	if utilsTap(x, y) { // ① injectInputEvent(utils.dex,AutoGo 方案,首选)
+	// ① injectInputEvent(utils.dex,AutoGo 方案,首选)
+	if Humanize {
+		// 必须走逐点接口:桥内置的 tap 把按压时长写死了,控制不了
+		if utilsPointer("d", 0, x, y) {
+			time.Sleep(time.Duration(hold) * time.Millisecond)
+			// 抬手位置在按下点上做亚像素微移。不能再调 jitterPoint —— 那是在已抖过的点上
+			// 再抖一次,down/up 距离会翻倍并逼近 touch slop,点击可能被系统判成拖动。
+			ux, uy := px(microMove(nx, ny))
+			utilsPointer("u", 0, ux, uy)
+			return
+		}
+	} else if utilsTap(x, y) {
 		return
 	}
 	if haveInj { // ② /dev/input
 		injMu.Lock()
 		C.inj_down(C.double(nx), C.double(ny))
-		time.Sleep(30 * time.Millisecond)
+		time.Sleep(time.Duration(hold) * time.Millisecond)
+		if Humanize {
+			jx, jy := microMove(nx, ny) // 同上:抬手前的微移,不是二次抖动
+			C.inj_move(C.double(jx), C.double(jy))
+		}
 		C.inj_up()
 		injMu.Unlock()
 		return
@@ -80,26 +248,75 @@ func Swipe(x1, y1, x2, y2 float64, durMs int) {
 	if durMs <= 0 {
 		durMs = 300
 	}
+	if Humanize {
+		durMs += rndRange(-durMs/6, durMs/6+1) // 时长本身也别每次一模一样
+	}
 	ax, ay := px(x1, y1)
 	bx, by := px(x2, y2)
-	if utilsSwipe(ax, ay, bx, by, durMs) { // ① injectInputEvent(utils.dex,首选)
-		return
-	}
-	if haveInj { // ② /dev/input
+
+	if Humanize {
 		steps := durMs / 16
-		if steps < 2 {
-			steps = 2
+		if steps < 6 { // 点太少画不出曲线,反而更像折线
+			steps = 6
 		}
-		injMu.Lock()
-		C.inj_down(C.double(x1), C.double(y1))
-		for i := 1; i <= steps; i++ {
-			t := float64(i) / float64(steps)
-			C.inj_move(C.double(x1+(x2-x1)*t), C.double(y1+(y2-y1)*t))
-			time.Sleep(time.Duration(durMs/steps) * time.Millisecond)
+		pts := humanPath(x1, y1, x2, y2, steps, durMs)
+		base := durMs / steps
+		// 打中点坐标:轨迹是曲线时它会偏离两端连线(垂直滑动尤其明显 —— 中点 x 不等于起点 x)。
+		// 走桥注入时事件不经过 /dev/input,getevent 抓不到,这行是唯一能看见轨迹的地方。
+		if m := pts[len(pts)/2]; true {
+			log.Printf("[motion] 拟人滑动 %d点/%dms 起(%.3f,%.3f) 中(%.3f,%.3f) 末(%.3f,%.3f)",
+				len(pts), durMs, x1, y1, m[0], m[1], x2, y2)
 		}
-		C.inj_up()
-		injMu.Unlock()
-		return
+		// MOTION_TRACE=1 时打完整轨迹。中点那行看不出最小急动度(它和二次缓动在中段几乎重合,
+		// 差异在两端的加减速)也看不出 1px 级的震颤,只有逐点序列能验。默认不开,免得刷屏。
+		if traceOn {
+			var sb strings.Builder
+			for _, p := range pts {
+				fmt.Fprintf(&sb, "%.4f/%.4f ", p[0], p[1])
+			}
+			log.Printf("[motion] trace %s", sb.String())
+		}
+		// ① 桥:必须逐点发,桥内置的 swipe 是直线匀速插值,曲线走不了
+		if utilsPointer("d", 0, ax, ay) {
+			for _, p := range pts {
+				mx, my := px(p[0], p[1])
+				utilsPointer("m", 0, mx, my)
+				time.Sleep(stepDelay(base))
+			}
+			utilsPointer("u", 0, bx, by)
+			return
+		}
+		if haveInj { // ② /dev/input
+			injMu.Lock()
+			C.inj_down(C.double(x1), C.double(y1))
+			for _, p := range pts {
+				C.inj_move(C.double(p[0]), C.double(p[1]))
+				time.Sleep(stepDelay(base))
+			}
+			C.inj_up()
+			injMu.Unlock()
+			return
+		}
+	} else {
+		if utilsSwipe(ax, ay, bx, by, durMs) { // ① injectInputEvent(utils.dex,首选)
+			return
+		}
+		if haveInj { // ② /dev/input:直线匀速
+			steps := durMs / 16
+			if steps < 2 {
+				steps = 2
+			}
+			injMu.Lock()
+			C.inj_down(C.double(x1), C.double(y1))
+			for i := 1; i <= steps; i++ {
+				t := float64(i) / float64(steps)
+				C.inj_move(C.double(x1+(x2-x1)*t), C.double(y1+(y2-y1)*t))
+				time.Sleep(time.Duration(durMs/steps) * time.Millisecond)
+			}
+			C.inj_up()
+			injMu.Unlock()
+			return
+		}
 	}
 	_ = shell.Run("input swipe " + itoa(ax, ay, bx, by, durMs)) // ③ 兜底
 }
@@ -203,6 +420,10 @@ func LongPress(nx, ny float64, durMs int) {
 	if durMs <= 0 {
 		durMs = 600
 	}
+	if Humanize {
+		nx, ny = jitterPoint(nx, ny)
+		durMs += rndRange(-durMs/8, durMs/8+1) // 长按时长也别每次分毫不差
+	}
 	x, y := px(nx, ny)
 	if utilsPointer("d", 0, x, y) { // ① utils(injectInputEvent),按下后必须走同层抬起
 		time.Sleep(time.Duration(durMs) * time.Millisecond)
@@ -274,13 +495,23 @@ func Key(code int) {
 
 // Text 输入文本。① 优先 utils.dex 的 UiAutomation ACTION_SET_TEXT(写当前焦点输入框,
 // 支持中文/任意字符);② 回退 `input text`(仅 ASCII:空格转 %s,单引号包裹防注入)。
-func Text(s string) {
+// Text 输入文字。优先 utils 桥的 ui.input(走框架 API,中文可用、自动找焦点),
+// 桥不可用再回退 shell 的 input text。
+//
+// 返回实际生效的方式;两条路都不通返回 error —— 没有输入焦点、输入法被 ROM 拦
+// 都是真实会发生的故障,原来是 `_ = shell.Run(...)` 把错误吞掉,
+// 调用方只能一律假设"输入成功",错了也不知道。
+func Text(s string) (string, error) {
 	if utilsCmd("ui.input " + base64.StdEncoding.EncodeToString([]byte(s))) {
-		return
+		return "桥 ui.input", nil
 	}
+	// 兜底:shell input text 不支持非 ASCII,中文会丢字符,只在桥不可用时用
 	arg := strings.ReplaceAll(s, " ", "%s")
 	arg = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
-	_ = shell.Run("input text " + arg)
+	if out, err := shell.Out("input text " + arg); err != nil {
+		return "", fmt.Errorf("桥不可用,input text 也失败: %v %s", err, strings.TrimSpace(out))
+	}
+	return "shell input text", nil
 }
 
 func itoa(v ...int) string {

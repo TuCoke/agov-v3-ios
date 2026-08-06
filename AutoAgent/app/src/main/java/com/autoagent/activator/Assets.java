@@ -16,8 +16,10 @@ import java.io.InputStream;
  * (对标 AutoGo AssetRuntime 的 shell 可见路径思路;我们跑的是自己的 agent,不是 shell.dex。)
  */
 public final class Assets {
-    static final String[] LIBS = {"libc++_shared.so", "libopencv_java4.so", "libyolo.so"};
-    static final String[] MODELS = {"yolov8n.bin", "yolov8n.param"};
+    static final String[] LIBS = {"libc++_shared.so", "libopencv_java4.so", "libyolo.so", "libppocr.so"};
+    // 新 agent 链了 -lppocr,运行时必须有 libppocr.so;OCR 模型按 agent 预期名(ocr_det/ocr_rec)铺到 /data/local/tmp。
+    static final String[] MODELS = {"yolov8n.bin", "yolov8n.param",
+            "ocr_det.bin", "ocr_det.param", "ocr_rec.bin", "ocr_rec.param"};
 
     private static String abi() {
         for (String a : Build.SUPPORTED_ABIS) {
@@ -63,13 +65,17 @@ public final class Assets {
         // 关键:重定向放在 setsid/nohup 最外层(不是内层 sh -c),让 agent 的 fd0/1/2 全脱离 adb 管道 ——
         // 否则 agent 的 stdout 还挂在 adb exec 管道上,PC adb 会挂起、libadb 一断连就把 agent 杀掉。
         // setsid 新建会话逃离 adb 会话的 cgroup 清理;exec 让 agent 直接替换 sh。
+        // 日志写到【外部私有目录】而不是 /data/local/tmp:后者 app 读不了(shell 私有),
+        // 悬浮窗只能靠 su tail —— 无 root 就永远是空白。写到这里 app 可直接读,
+        // 并在 /data/local/tmp 留一个软链接,adb 调试时老路径照样能看。
         sh.append("if command -v setsid >/dev/null 2>&1; then\n");
         sh.append("  setsid sh -c \"LD_LIBRARY_PATH=$D exec $D/agent.bin ").append(args)
-          .append("\" </dev/null >$D/agent.log 2>&1 &\n");
+          .append("\" </dev/null >$S/agent.log 2>&1 &\n");
         sh.append("else\n");
         sh.append("  LD_LIBRARY_PATH=$D nohup $D/agent.bin ").append(args)
-          .append(" </dev/null >$D/agent.log 2>&1 &\n");
+          .append(" </dev/null >$S/agent.log 2>&1 &\n");
         sh.append("fi\n");
+        sh.append("ln -sf $S/agent.log $D/agent.log 2>/dev/null\n");
         sh.append("sleep 1\n");
         sh.append("echo agent-started\n");
         // 注:不设 persist.adb.tcp.port ——实测在雷电上会触发 adbd 重启、把 adb 传输搞断(重启后 offline

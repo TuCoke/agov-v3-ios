@@ -25,4 +25,13 @@ func init() {
 			}
 		}()
 	})
+	// snap:立即推一张缩略图(网格用),供后台"批量截屏/刷新快照墙"按需触发。
+	// 与 core 里的定时缩略图循环同走 BinThumbnail,服务端零改动即广播到网格。
+	core.Register("snap", func(ctx *core.Ctx, c core.Cmd) {
+		go func() {
+			if jpg := capture.Thumbnail(240, 45); jpg != nil {
+				_ = ctx.Conn.WriteBinary(transport.BinThumbnail, jpg)
+			}
+		}()
+	})
 }

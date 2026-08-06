@@ -1,0 +1,166 @@
+// Package flows —— 服务端 flow 模板库 + 回放引擎(带变量替换)。
+//
+// 设计(与 biz 录制器同一份 flow.json 互通):
+//   - flow = 结构骨架 + 变量槽;内容(变量值)运行时注入,每次可不同。
+//   - 输入类动作用「变量」字段引用变量名(内容槽);导航类用字面值(固定结构)。
+//   - 回放引擎经 hub 下发到设备,不调 LLM、确定性。多租户预留 owner 字段(现恒 default)。
+package flows
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+)
+
+// Step 一步动作。JSON tag 用中文,和 biz/flow.go 的「动作」互通;额外加 变量/可选。
+type Step struct {
+	Do  string  `json:"动作"`           // 打开App|点坐标|找字点|输入中文|输入|滑动坐标|随机下滑|随机上滑|按键|等
+	Val string  `json:"值,omitempty"`   // 字面值(导航步)
+	Var string  `json:"变量,omitempty"`  // 引用变量名(内容槽);非空时优先取 params[Var]
+	X   float64 `json:"x,omitempty"`
+	Y   float64 `json:"y,omitempty"`
+	X2  float64 `json:"x2,omitempty"`
+	Y2  float64 `json:"y2,omitempty"`
+	Sec float64 `json:"秒,omitempty"`
+	Opt bool    `json:"可选,omitempty"` // true=找不到/失败不中断(如权限框"取消")
+}
+
+// Flow 一个流程模板。
+type Flow struct {
+	Name  string   `json:"名称"`
+	App   string   `json:"应用,omitempty"`
+	Owner string   `json:"owner,omitempty"` // 多租户预留;现恒 "default"
+	Vars  []string `json:"变量,omitempty"`   // 变量槽名(供 UI 生成填写表单)
+	Steps []Step   `json:"步骤"`
+}
+
+var (
+	mu      sync.RWMutex
+	dataDir = "./data/flows" // 相对服务端工作目录
+)
+
+// SetDir 覆盖存储目录(测试/部署用)。
+func SetDir(d string) { mu.Lock(); dataDir = d; mu.Unlock() }
+
+func path(name string) string {
+	safe := strings.NewReplacer("/", "_", "\\", "_", "..", "_").Replace(name)
+	return filepath.Join(dataDir, safe+".json")
+}
+
+// List 列出全部流程(按名称排序)。owner 过滤预留(现全返回)。
+func List() ([]*Flow, error) {
+	mu.RLock()
+	dir := dataDir
+	mu.RUnlock()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return []*Flow{}, nil
+		}
+		return nil, err
+	}
+	var out []*Flow
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		var f Flow
+		if json.Unmarshal(b, &f) == nil {
+			out = append(out, &f)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// Get 读一个流程。
+func Get(name string) (*Flow, error) {
+	mu.RLock()
+	p := path(name)
+	mu.RUnlock()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return nil, err
+	}
+	var f Flow
+	if err := json.Unmarshal(b, &f); err != nil {
+		return nil, err
+	}
+	return &f, nil
+}
+
+// Save 写一个流程(名称为主键)。
+func Save(f *Flow) error {
+	if f.Name == "" {
+		return fmt.Errorf("流程缺少名称")
+	}
+	if f.Owner == "" {
+		f.Owner = "default"
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if err := os.MkdirAll(dataDir, 0755); err != nil {
+		return err
+	}
+	b, _ := json.MarshalIndent(f, "", "  ")
+	return os.WriteFile(path(f.Name), b, 0644)
+}
+
+// Delete 删一个流程。
+func Delete(name string) error {
+	mu.Lock()
+	defer mu.Unlock()
+	return os.Remove(path(name))
+}
+
+// SeedDefaults 首次启动时,若库为空则写入内置示例模板(小红书发文)。
+func SeedDefaults() {
+	list, _ := List()
+	if len(list) > 0 {
+		return
+	}
+	_ = Save(xhsTextFlow())
+}
+
+// xhsTextFlow 小红书"写想法"纯文字帖模板(正文/标题为变量槽)。
+// 步骤实机验证过;导航步固定,输入步用变量。发布步默认带上(供真跑)。
+func xhsTextFlow() *Flow {
+	return &Flow{
+		Name:  "小红书发文字",
+		App:   "com.xingin.xhs",
+		Owner: "default",
+		Vars:  []string{"正文", "标题"},
+		Steps: []Step{
+			{Do: "亮屏"},                       // 先点亮(否则黑屏上跑、OCR 全黑)
+			{Do: "等", Sec: 1},
+			{Do: "强停App", Val: "com.xingin.xhs"}, // 杀掉旧任务,保证冷启到首页
+			{Do: "等", Sec: 1},
+			{Do: "打开App", Val: "com.xingin.xhs"},
+			{Do: "等", Sec: 6},
+			{Do: "点坐标", X: 0.5, Y: 0.955}, // + 发布
+			{Do: "等", Sec: 3},
+			{Do: "找字点", Val: "写文字"},
+			{Do: "等", Sec: 3},
+			{Do: "点坐标", X: 0.5, Y: 0.4}, // 聚焦正文
+			{Do: "等", Sec: 1},
+			{Do: "输入中文", Var: "正文"}, // ← 变量槽
+			{Do: "等", Sec: 1},
+			{Do: "找字点", Val: "下一步"}, // → 卡片预览
+			{Do: "等", Sec: 3},
+			{Do: "找字点", Val: "下一步"}, // → 发布页
+			{Do: "等", Sec: 3},
+			{Do: "找字点", Val: "取消", Opt: true}, // 关权限框(仅首次;没有则跳过)
+			{Do: "等", Sec: 1},
+			// ⚠️ 安全起见种子模板到"发布页"即止(不含"发布笔记",避免误发真账号)。
+			// 需真发布时,在此追加一步:{Do:"找字点", Val:"发布笔记"}。
+		},
+	}
+}

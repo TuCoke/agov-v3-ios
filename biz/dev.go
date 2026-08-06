@@ -70,6 +70,19 @@ func (d *Dev) 输入(文本 string) {
 	d.记(动作{Do: "输入", Val: 文本})
 	d.do("input_text", args{"text": 文本}, "输入:"+文本)
 }
+
+// 输入中文 中文/emoji 走"设剪贴板→ACTION_PASTE 粘贴到焦点框"(input text 只认 ASCII,打不了中文)。
+// 录成单个动作;内部 set_clipboard/ui_paste 不单独记。调用前需先聚焦目标输入框。
+func (d *Dev) 输入中文(文本 string) {
+	d.记(动作{Do: "输入中文", Val: 文本})
+	d.do("set_clipboard", args{"text": 文本}, "设剪贴板")
+	time.Sleep(400 * time.Millisecond)
+	d.do("ui_paste", args{}, "粘贴")
+}
+
+// 设剪贴板/粘贴:未录制的低层工具(需要单独用时)。
+func (d *Dev) 设剪贴板(文本 string) { d.do("set_clipboard", args{"text": 文本}, "设剪贴板") }
+func (d *Dev) 粘贴()             { d.do("ui_paste", args{}, "粘贴") }
 func (d *Dev) 点坐标(x, y float64) {
 	d.记(动作{Do: "点坐标", X: x, Y: y})
 	d.do("tap", args{"x": x, "y": y}, fmt.Sprintf("点(%.2f,%.2f)", x, y))
@@ -127,8 +140,9 @@ func (d *Dev) 找图(模板Base64 string) string {
 }
 
 // 文字块:OCR 一段文字 + 归一化中心坐标。
+// ⚠️ 文字在 label 字段(服务端 OCR 复用 YOLO 框格式 {label,score,cx,cy,...}),不是 text!
 type 文字块 struct {
-	Text string  `json:"text"`
+	Text string  `json:"label"`
 	CX   float64 `json:"cx"`
 	CY   float64 `json:"cy"`
 }

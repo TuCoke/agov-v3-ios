@@ -5,10 +5,12 @@ metadata:
   node_type: memory
   type: project
   originSessionId: fff5de95-a81e-46a1-a6fc-067347a06735
-  modified: 2026-07-20T07:36:06.378Z
+  modified: 2026-07-24T03:36:12.397Z
 ---
 
-**待实现**(用户 2026-07-20 提出,明确"先记录这个,我们后面再实现",勿现在动手)。
+**已实现(2026-07-24,中文输入这块)**:agent 有 `set_clipboard`/`get_clipboard`(走 utils.dex ClipboardManager,支持中文)+ `ui_paste`(ACTION_PASTE 到焦点框);MCP 工具 `set_clipboard`/`ui_paste` 已暴露;biz `输入中文()` = set_clipboard + ui_paste。**A14(2206122SC)真机验证:小红书发文,中文+emoji+#话题 全部正确落入焦点框**。⚠️ `input text`(motion.Text 的回退)和 utils 桥的 `ui.input` 都**打不了中文**(实测空),必须走剪贴板粘贴。用前先点一下目标输入框聚焦。(下面老 8.1 探测结论仍适用于低版本机型。)
+
+**仍待实现**:控制台/群控的远程剪贴板 UI(PC打字→设手机剪贴板/读回);ADBKeyboard 兜底(低版本或无桥时)。
 
 需求:群控远程剪贴板——PC 打字 → 设手机剪贴板 / 粘贴到输入框(批量填账号/消息/中文);读手机剪贴板 → PC。**顺带解决中文输入**:现有 `text` 走 `input text` 只支持 ASCII,中文进不去(这也是"打开浏览器搜今天天气" demo 中文卡壳的原因之一,见 [[llm-vision-integration]])。
 

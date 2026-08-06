@@ -123,6 +123,10 @@ type ClientMsg struct {
 
 	// start_activity: Intent 规格(open_url 用 Val 传 URL)
 	Intent *Intent `json:"intent,omitempty"`
+
+	// flow_run: 回放脚本模板名 + 变量槽的值(内容)
+	Flow   string            `json:"flow,omitempty"`
+	Params map[string]string `json:"params,omitempty"`
 }
 
 // DeviceInfo 是下发给 Client 的设备摘要。
@@ -138,6 +142,8 @@ type DeviceInfo struct {
 	AndroidVer string `json:"androidVer,omitempty"` // 安卓版本(register 上报)
 	Conn       string `json:"conn,omitempty"`       // 连接类型:adb|lan|wan
 	Addr       string `json:"addr,omitempty"`       // 客户端远端地址 ip:port
+	Group      string `json:"group,omitempty"`      // 分组(来自设备档案)
+	Note       string `json:"note,omitempty"`       // 备注(来自设备档案)
 }
 
 // LogEntry 是一条后台事件日志。

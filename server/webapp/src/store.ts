@@ -12,7 +12,10 @@ function loadSettings(): Settings {
 
 // 是否运行在 Tauri 壳里(桌面/手机客户端);浏览器里则为 false。
 function inTauri(): boolean {
-  return typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)
+  if (typeof window === 'undefined') return false
+  // Tauri v2 安卓 webview 未必注入 __TAURI__/__TAURI_INTERNALS__(或时机晚),
+  // 但 host 恒为 tauri.localhost —— 用它兜底判定。
+  return '__TAURI_INTERNALS__' in window || '__TAURI__' in window || location.hostname === 'tauri.localhost'
 }
 
 // serverBase 算出要连的 WS 基址:
@@ -22,6 +25,8 @@ function inTauri(): boolean {
 function serverBase(settings: Settings): string {
   const cfg = (settings.serverUrl || '').trim().replace(/\/+$/, '')
   if (cfg) return /^wss?:\/\//i.test(cfg) ? cfg : `${wsProto}://${cfg}`
+  // 手机版默认走 127.0.0.1 —— 配合 adb reverse tcp:9091 隧道(和 agent 一样),USB 连着即可,不受网段影响。
+  // 若走 WiFi 直连(手机与 PC 同网段),在【设置】里把服务端改成 PC 的 LAN IP。
   if (inTauri()) return 'ws://127.0.0.1:9091'
   return `${wsProto}://${location.host}`
 }
@@ -37,8 +42,11 @@ let bytesAcc = 0
 let lastBytes = 0
 let videoSink: ((d: Uint8Array) => void) | null = null
 
+export type View = 'devices' | 'scripts' | 'content' | 'tasks'
+
 interface Store {
   conn: Conn
+  view: View
   devices: DeviceInfo[]
   selected: Set<string>
   filter: string
@@ -51,6 +59,7 @@ interface Store {
   settings: Settings
   settingsOpen: boolean
 
+  setView: (v: View) => void
   connect: () => void
   reconnect: () => void
   setSyncKM: (v: boolean) => void
@@ -72,6 +81,7 @@ function pushLog(arr: LogEntry[], e: LogEntry): LogEntry[] {
 
 export const useStore = create<Store>((set, get) => ({
   conn: 'connecting',
+  view: 'devices',
   devices: [],
   selected: new Set(),
   filter: '',
@@ -84,6 +94,7 @@ export const useStore = create<Store>((set, get) => ({
   settings: loadSettings(),
   settingsOpen: false,
 
+  setView: (v) => set({ view: v }),
   setSyncKM: (v) => set({ syncKM: v }),
   // 改了 token 等要重连:关掉当前 WS,onclose 会用新设置自动重连。
   reconnect: () => {

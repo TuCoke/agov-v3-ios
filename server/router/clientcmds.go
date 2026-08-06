@@ -6,6 +6,7 @@ import (
 	"autogov1/server/agentv2"
 	"autogov1/server/automation"
 	"autogov1/server/brain"
+	"autogov1/server/flows"
 	"autogov1/server/hub"
 	"autogov1/server/proto"
 )
@@ -148,6 +149,26 @@ func (r *Router) registerAll() {
 		if n := r.fanout(m, &proto.Cmd{Cmd: "start_activity", Intent: it}); n > 0 {
 			h.Logf(m.DeviceID, "info", "打开 URL %s → %d 台", m.Val, n)
 		}
+	}
+
+	// 回放脚本模板(带变量槽):flow=模板名,params=变量值(内容),下发到主设备+批量设备
+	r.routes["flow_run"] = func(c *hub.Client, m *proto.ClientMsg) {
+		if m.Flow == "" {
+			return
+		}
+		f, err := flows.Get(m.Flow)
+		if err != nil {
+			h.Logf(m.DeviceID, "err", "脚本「%s」读取失败: %v", m.Flow, err)
+			return
+		}
+		ids := m.DeviceIDs
+		if len(ids) == 0 && m.DeviceID != "" {
+			ids = []string{m.DeviceID}
+		}
+		for _, id := range ids {
+			go flows.Run(h, f, id, m.Params) // 每台独立回放,互不阻塞
+		}
+		h.Logf("", "info", "▶ 脚本「%s」下发回放 → %d 台", m.Flow, len(ids))
 	}
 
 	// 直接拉起 App

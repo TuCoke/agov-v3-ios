@@ -24,12 +24,18 @@ public final class Activator {
     }
 
     private static void say(Log l, String s) {
+        // 无论调用方给不给回调,都往 logcat 留一份。
+        // AgentService 的看护是 tryAuto(c, null) —— 回调为 null 时,原来所有失败原因
+        // (adb-tcp 连不上、需点允许调试、脚本无回应…)全部凭空消失,每 15s 重试一次
+        // 却查无实据。激活失败是无 root 路径最常见的故障点,必须留痕。
+        android.util.Log.i("AutoAgent", s);
         if (l != null) l.log(s);
     }
 
     /** 非交互激活:先 root,再 adb-tcp。成功返回路径名,失败返回 null(需走无线调试)。 */
     public static String tryAuto(Context c, Log log) {
         String script;
+        say(log, "激活开始:root → adb-tcp(端口 " + adbTcpPort() + ")");
         try {
             script = Assets.prepare(c);
         } catch (Exception e) {

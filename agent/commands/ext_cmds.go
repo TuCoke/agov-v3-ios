@@ -6,6 +6,7 @@ import (
 	"autogov1/agent/core"
 	"autogov1/agent/files"
 	"autogov1/agent/https"
+	"autogov1/agent/media"
 	"autogov1/agent/storages"
 )
 
@@ -32,6 +33,7 @@ func init() {
 	core.Register("kv_clear", func(ctx *core.Ctx, c core.Cmd) { go kvClear(ctx, c) })
 	// ---- https ----
 	core.Register("http_get", func(ctx *core.Ctx, c core.Cmd) { go httpGet(ctx, c) })
+	core.Register("download", func(ctx *core.Ctx, c core.Cmd) { go download(ctx, c) })
 	core.Register("http_post", func(ctx *core.Ctx, c core.Cmd) { go httpPost(ctx, c) })
 }
 
@@ -147,6 +149,34 @@ func kvClear(ctx *core.Ctx, c core.Cmd) {
 }
 
 // ---- https ----
+
+// download 设备侧下载文件落地。Val=url,Path=保存路径,Value=超时秒,On=下载后是否入媒体库。
+//
+// 为什么不能用 http_get 顶替:那条把响应体转成 string 走 JSON 回传给服务端 ——
+// 二进制会被 UTF-8 编码毁掉,而且几百 KB 的图片传回服务端再喂给模型也毫无意义。
+// 下载这件事的产物应该留在设备上,回传的只是"多大、存哪了"。
+func download(ctx *core.Ctx, c core.Cmd) {
+	if c.Val == "" || c.Path == "" {
+		opResult(ctx, c.ID, false, "download 需要 url 与 path", nil)
+		return
+	}
+	code, n, err := https.Download(c.Val, c.Path, c.Value)
+	if err != nil {
+		opResult(ctx, c.ID, false, fmt.Sprintf("下载失败(HTTP %d): %v", code, err), nil)
+		return
+	}
+	msg := fmt.Sprintf("已下载 %d 字节 -> %s", n, c.Path)
+	data := map[string]any{"code": code, "size": n, "path": c.Path}
+	if c.On { // 入媒体库:不扫的话文件在那儿但相册看不见
+		if out, e := media.ScanFile(c.Path); e == nil {
+			msg += "(已加入媒体库)"
+			data["scan"] = out
+		} else {
+			msg += "(入媒体库失败: " + e.Error() + ")"
+		}
+	}
+	opResult(ctx, c.ID, true, msg, data)
+}
 
 func httpGet(ctx *core.Ctx, c core.Cmd) {
 	code, body, err := https.Get(c.Val, c.Value)

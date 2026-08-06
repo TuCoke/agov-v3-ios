@@ -125,32 +125,79 @@ func Installed(pkg string) bool {
 
 // --- 应用管理批量能力(对标 AutoGo app 包;agent 为 shell uid,pm/am 可直接执行,免 root)---
 
-// AppInfo 应用信息(对标 AutoGo app.AppInfo;List 只填包名,版本/时间用 Info 按需取)。
+// AppInfo 应用信息(对标 AutoGo app.AppInfo;版本/时间用 Info 按需取)。
 type AppInfo struct {
 	PackageName string `json:"pkg"`
+	Label       string `json:"label,omitempty"` // 显示名(中文),经 utils 桥的 PackageManager 取
 	VersionName string `json:"version,omitempty"`
 }
 
-// List 列出已安装应用包名。includeSystem=false 只列第三方(-3);filter 非空按子串过滤。
+// List 列出应用。两种口径:
+//
+//	includeSystem=false(默认):只列【能打开的】应用 —— 桌面上看得见的那些,并带中文显示名。
+//	  这是给编排/LLM 用的口径:它要回答的是"能打开哪个 App",而不是"装了哪些包"。
+//	  按"是不是第三方"筛是错的 —— 浏览器/设置/相机在多数 ROM 上都算系统应用,
+//	  却恰恰是最常要打开的;模拟器上更是几乎全部预装应用都被筛掉。
+//	includeSystem=true:列全部已安装包(含无启动入口的纯系统组件),不取 label(包多,取名慢)。
+//
+// filter 非空按包名子串过滤。
 func List(includeSystem bool, filter string) []AppInfo {
-	arg := "-3"
+	var pkgs []string
+	withLabel := !includeSystem
 	if includeSystem {
-		arg = ""
+		pkgs = pmPackages("")
+	} else if pkgs = launchablePackages(); len(pkgs) == 0 {
+		pkgs = pmPackages("-3") // 老 ROM 没有 cmd package:退回第三方包,至少不空手
 	}
-	out, _ := shell.Out("pm list packages " + arg)
-	var apps []AppInfo
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "package:") {
-			continue
-		}
-		pkg := strings.TrimPrefix(line, "package:")
+	apps := make([]AppInfo, 0, len(pkgs))
+	for _, pkg := range pkgs {
 		if filter != "" && !strings.Contains(pkg, filter) {
 			continue
 		}
-		apps = append(apps, AppInfo{PackageName: pkg})
+		a := AppInfo{PackageName: pkg}
+		if withLabel {
+			a.Label = Name(pkg) // 每个约 0.1s,可启动应用一般十几个,可接受
+		}
+		apps = append(apps, a)
 	}
 	return apps
+}
+
+// launchablePackages 取有桌面启动入口(MAIN/LAUNCHER)的包名,保序去重。
+// --brief 的输出里,目标行形如 "    com.android.browser/.BrowserActivity";
+// 其余行(计数行/Activity #N/priority=... )都含空格或等号,据此排除。
+// 老 ROM 没有 cmd package 时返回 nil,由调用方回退。
+func launchablePackages() []string {
+	out, _ := shell.Out("cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER")
+	seen := map[string]bool{}
+	var pkgs []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.ContainsAny(line, " =") {
+			continue
+		}
+		i := strings.IndexByte(line, '/')
+		if i <= 0 {
+			continue
+		}
+		if pkg := line[:i]; !seen[pkg] {
+			seen[pkg] = true
+			pkgs = append(pkgs, pkg)
+		}
+	}
+	return pkgs
+}
+
+// pmPackages 跑 pm list packages [arg],返回包名列表。
+func pmPackages(arg string) []string {
+	out, _ := shell.Out("pm list packages " + arg)
+	var pkgs []string
+	for _, line := range strings.Split(out, "\n") {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "package:") {
+			pkgs = append(pkgs, strings.TrimPrefix(line, "package:"))
+		}
+	}
+	return pkgs
 }
 
 // Name 应用显示名(label)。shell 拿不到 label,走 utils.dex 的 PackageManager;桥不可用返回空。

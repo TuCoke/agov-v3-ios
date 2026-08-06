@@ -114,8 +114,9 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub) {
 		mcp.WithString("text", mcp.Required(), mcp.Description("要输入的文本")),
 	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		text, _ := r.RequireString("text")
-		h.SendCmd(id, &proto.Cmd{Cmd: "text", Text: text})
-		return mcp.NewToolResultText(fmt.Sprintf("已输入 %q", text)), nil
+		// 等真实回执:没有输入焦点 / 输入法被 ROM 拦 / 中文走 shell 丢字符,都会真失败。
+		// 原来发完就报"已输入",模型以为填好了继续往下走,错到后面才发现。
+		return query(h, id, &proto.Cmd{Cmd: "text", Text: text})
 	}))
 
 	s.AddTool(mcp.NewTool("press_key",
@@ -244,8 +245,10 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub) {
 	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		by, _ := r.RequireString("by")
 		val, _ := r.RequireString("val")
-		h.SendCmd(id, &proto.Cmd{Cmd: "ui_click", By: by, Val: val})
-		return mcp.NewToolResultText(fmt.Sprintf("已按控件点击 [%s=%q]", by, val)), nil
+		// 等 agent 的真实回执:控件找不到 / 桥不可用时它会明确回失败。
+		// 原来发完就返回"已按控件点击",没点着也报成功 —— 而这是编排最常用的点击方式,
+		// 假成功会让模型以为点过了,接着走下去,整轮都错。
+		return query(h, id, &proto.Cmd{Cmd: "ui_click", By: by, Val: val})
 	}))
 
 	s.AddTool(mcp.NewTool("ui_scroll",
@@ -260,8 +263,7 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub) {
 		if dir == "up" || dir == "backward" {
 			action = 1
 		}
-		h.SendCmd(id, &proto.Cmd{Cmd: "ui_scroll", By: r.GetString("by", ""), Val: r.GetString("val", ""), Action: action})
-		return mcp.NewToolResultText("已滚动 " + dir), nil
+		return query(h, id, &proto.Cmd{Cmd: "ui_scroll", By: r.GetString("by", ""), Val: r.GetString("val", ""), Action: action})
 	}))
 
 	s.AddTool(mcp.NewTool("long_press",
@@ -285,8 +287,7 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub) {
 	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		by, _ := r.RequireString("by")
 		val, _ := r.RequireString("val")
-		h.SendCmd(id, &proto.Cmd{Cmd: "ui_long_click", By: by, Val: val})
-		return mcp.NewToolResultText(fmt.Sprintf("已长按控件 [%s=%q]", by, val)), nil
+		return query(h, id, &proto.Cmd{Cmd: "ui_long_click", By: by, Val: val})
 	}))
 
 	s.AddTool(mcp.NewTool("pinch",
@@ -364,8 +365,12 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub) {
 		if !ok {
 			return mcp.NewToolResultError(fmt.Sprintf("无法识别应用 %q(别名表里没有,请直接填包名)", name)), nil
 		}
-		h.SendCmd(id, &proto.Cmd{Cmd: "open_app", Pkg: pkg})
-		return mcp.NewToolResultText(fmt.Sprintf("已拉起 %s (%s)", name, pkg)), nil
+		// 等 agent 校验前台后再回:agent 侧 openApp 会等 ~1.2s 看前台是不是真变成了该包,
+		// 把真实结果放进 op_result。原来 SendCmd 发完就返回"已拉起",App 没装或闪退时
+		// 同样报成功 —— 模型据此以为拉起成功,后面全乱(实测抖音闪退时就是这样)。
+		// 15s:agent 侧要 am start + 等 1.2s + dumpsys 查前台,重 App(微信/抖音)冷启动更慢,
+		// 默认 8s 在真机上会边缘超时 —— 超时会被模型当成失败而重试,白跑一轮。
+		return queryT(h, id, &proto.Cmd{Cmd: "open_app", Pkg: pkg}, 15*time.Second)
 	}))
 
 	s.AddTool(mcp.NewTool("open_url",
@@ -382,12 +387,19 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub) {
 	// ---- 应用管理(对标 AutoGo app 包;pm/am,设备端 shell uid 执行)----
 
 	s.AddTool(mcp.NewTool("list_apps",
-		mcp.WithDescription("列出设备已安装应用包名。默认只列第三方应用;include_system=true 含系统应用;filter 按包名子串过滤。"),
+		mcp.WithDescription("列出设备上【能打开的】应用,每项含中文显示名 label 与包名 pkg。要决定打开哪个 App 时先调它,再把 pkg 交给 launch_app。include_system=true 改列全部已安装包(含无启动入口的系统组件,不带 label);filter 按包名子串过滤。"),
 		deviceID,
-		mcp.WithBoolean("include_system", mcp.Description("是否包含系统应用,默认 false")),
+		mcp.WithBoolean("include_system", mcp.Description("true=列全部已安装包(不带 label);默认 false=只列能打开的应用")),
 		mcp.WithString("filter", mcp.Description("包名子串过滤,可空")),
 	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return query(h, id, &proto.Cmd{Cmd: "app_list", Sys: r.GetBool("include_system", false), Val: r.GetString("filter", "")})
+	}))
+
+	s.AddTool(mcp.NewTool("current_app",
+		mcp.WithDescription("取当前前台应用包名。用于判断「现在在哪个 App」,也是「打开 X」这类目标的客观验收依据(实时查询,不是缓存)。"),
+		deviceID,
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(h, id, &proto.Cmd{Cmd: "current_app"})
 	}))
 
 	s.AddTool(mcp.NewTool("app_info",
@@ -562,24 +574,21 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub) {
 		mcp.WithDescription("把系统剪贴板内容粘贴到当前焦点输入框(ACTION_PASTE)。常配合 set_clipboard 使用。"),
 		deviceID,
 	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		h.SendCmd(id, &proto.Cmd{Cmd: "ui_paste"})
-		return mcp.NewToolResultText("已下发粘贴"), nil
+		return query(h, id, &proto.Cmd{Cmd: "ui_paste"})
 	}))
 
 	s.AddTool(mcp.NewTool("ui_copy",
 		mcp.WithDescription("复制当前焦点输入框中已选中的文本到剪贴板(ACTION_COPY)。"),
 		deviceID,
 	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		h.SendCmd(id, &proto.Cmd{Cmd: "ui_copy"})
-		return mcp.NewToolResultText("已下发复制"), nil
+		return query(h, id, &proto.Cmd{Cmd: "ui_copy"})
 	}))
 
 	s.AddTool(mcp.NewTool("ui_cut",
 		mcp.WithDescription("剪切当前焦点输入框中已选中的文本到剪贴板(ACTION_CUT)。"),
 		deviceID,
 	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		h.SendCmd(id, &proto.Cmd{Cmd: "ui_cut"})
-		return mcp.NewToolResultText("已下发剪切"), nil
+		return query(h, id, &proto.Cmd{Cmd: "ui_cut"})
 	}))
 
 	s.AddTool(mcp.NewTool("ui_collapse",
@@ -588,8 +597,7 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub) {
 		mcp.WithString("by", mcp.Required(), mcp.Description(uiBy)),
 		mcp.WithString("val", mcp.Required(), mcp.Description("选择器的值")),
 	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		h.SendCmd(id, &proto.Cmd{Cmd: "ui_collapse", By: r.GetString("by", ""), Val: r.GetString("val", "")})
-		return mcp.NewToolResultText("已下发折叠"), nil
+		return query(h, id, &proto.Cmd{Cmd: "ui_collapse", By: r.GetString("by", ""), Val: r.GetString("val", "")})
 	}))
 
 	s.AddTool(mcp.NewTool("ui_expand",
@@ -598,8 +606,7 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub) {
 		mcp.WithString("by", mcp.Required(), mcp.Description(uiBy)),
 		mcp.WithString("val", mcp.Required(), mcp.Description("选择器的值")),
 	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		h.SendCmd(id, &proto.Cmd{Cmd: "ui_expand", By: r.GetString("by", ""), Val: r.GetString("val", "")})
-		return mcp.NewToolResultText("已下发展开"), nil
+		return query(h, id, &proto.Cmd{Cmd: "ui_expand", By: r.GetString("by", ""), Val: r.GetString("val", "")})
 	}))
 
 	s.AddTool(mcp.NewTool("ui_set_selection",
@@ -722,6 +729,22 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub) {
 		mcp.WithNumber("timeout_sec", mcp.Description("超时秒,默认 15")),
 	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return query(h, id, &proto.Cmd{Cmd: "http_get", Val: r.GetString("url", ""), Value: r.GetInt("timeout_sec", 15)})
+	}))
+
+	s.AddTool(mcp.NewTool("download_file",
+		mcp.WithDescription("让设备自己把 URL 下载到本机文件(图片/视频等二进制必须用这个,不要用 http_get —— 那个按文本回传会毁掉二进制)。"+
+			"scan=true 下载后加入媒体库,相册/文件管理器立刻可见。"),
+		deviceID,
+		mcp.WithString("url", mcp.Required(), mcp.Description("要下载的 URL")),
+		mcp.WithString("path", mcp.Required(), mcp.Description("设备上的保存路径,如 /sdcard/Pictures/a.jpg")),
+		mcp.WithBoolean("scan", mcp.Description("下载后是否加入媒体库(图片/视频建议 true)")),
+		mcp.WithNumber("timeout_sec", mcp.Description("超时秒,默认 30")),
+	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		// 60s:下载耗时取决于文件大小和网络,比一般查询宽松
+		return queryT(h, id, &proto.Cmd{Cmd: "download",
+			Val: r.GetString("url", ""), Path: r.GetString("path", ""),
+			On: r.GetBool("scan", false), Value: r.GetInt("timeout_sec", 30),
+		}, 60*time.Second)
 	}))
 
 	s.AddTool(mcp.NewTool("http_post", mcp.WithDescription("设备侧发 HTTP POST(body 文本),返回状态码+响应体。"), deviceID,

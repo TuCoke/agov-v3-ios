@@ -51,7 +51,7 @@ func uiActResult(ctx *core.Ctx, c core.Cmd, line, label string) {
 	if !ok {
 		msg = "失败(桥不可用 / 无匹配控件 / 无输入焦点)"
 	}
-	_ = ctx.Conn.WriteJSON(map[string]any{"type": "ui_result", "deviceId": ctx.ID, "id": c.ID, "ok": ok, "msg": label + ": " + msg})
+	opResult(ctx, c.ID, ok, label+": "+msg, nil) // 同上:动作回执统一 op_result,ui_result 只留给控件树
 }
 
 // uiWait 轮询等待控件出现(对标 AutoGo uiacc.WaitFor)。By/Val 为选择器,Value=超时 ms(默认 5000)。
@@ -79,7 +79,10 @@ func uiWait(ctx *core.Ctx, c core.Cmd) {
 // uiLongClick 长按控件(UiAutomation ACTION_LONG_CLICK);桥不可用则读控件树 + 坐标长按兜底。
 func uiLongClick(ctx *core.Ctx, c core.Cmd) {
 	send := func(ok bool, msg string) {
-		_ = ctx.Conn.WriteJSON(map[string]any{"type": "ui_result", "deviceId": ctx.ID, "ok": ok, "msg": msg})
+		// 动作回执走标准 op_result 并回填 id:原来发的是无 id 的 ui_result,
+		// 一来服务端按 id 配不上对(调用方只能不等结果、拿一句假的"已点击"),
+		// 二来和 ui_dump 挤同一条通道,一旦带 id 就会被控件树的等待者误消费。
+		opResult(ctx, c.ID, ok, msg, nil)
 	}
 	if _, ok := motion.UtilsExec("ui.longclick " + c.By + " " + base64.StdEncoding.EncodeToString([]byte(c.Val))); ok {
 		send(true, fmt.Sprintf("长按控件 [%s=%q]", c.By, c.Val))
@@ -178,7 +181,10 @@ func buildSelector(by, val string) *uiacc.Selector {
 // uiClick 读控件树 → 按选择器找控件 → 点其中心(无障碍选择器,分辨率无关)。
 func uiClick(ctx *core.Ctx, c core.Cmd) {
 	send := func(ok bool, msg string) {
-		_ = ctx.Conn.WriteJSON(map[string]any{"type": "ui_result", "deviceId": ctx.ID, "ok": ok, "msg": msg})
+		// 动作回执走标准 op_result 并回填 id:原来发的是无 id 的 ui_result,
+		// 一来服务端按 id 配不上对(调用方只能不等结果、拿一句假的"已点击"),
+		// 二来和 ui_dump 挤同一条通道,一旦带 id 就会被控件树的等待者误消费。
+		opResult(ctx, c.ID, ok, msg, nil)
 	}
 	// ① 优先 utils.dex 的 UiAutomation performAction(比"点中心"更准:处理可点父容器/ACTION_CLICK)。
 	if _, ok := motion.UtilsExec("ui.click " + c.By + " " + base64.StdEncoding.EncodeToString([]byte(c.Val))); ok {
@@ -246,7 +252,10 @@ func uiDump(ctx *core.Ctx, c core.Cmd) {
 // 不可用则回退整屏滑动。By/Val 可空(空=首个可滚动容器);Action:0=向前/下翻,1=向后/上翻。
 func uiScroll(ctx *core.Ctx, c core.Cmd) {
 	send := func(ok bool, msg string) {
-		_ = ctx.Conn.WriteJSON(map[string]any{"type": "ui_result", "deviceId": ctx.ID, "ok": ok, "msg": msg})
+		// 动作回执走标准 op_result 并回填 id:原来发的是无 id 的 ui_result,
+		// 一来服务端按 id 配不上对(调用方只能不等结果、拿一句假的"已点击"),
+		// 二来和 ui_dump 挤同一条通道,一旦带 id 就会被控件树的等待者误消费。
+		opResult(ctx, c.ID, ok, msg, nil)
 	}
 	by := c.By
 	if by == "" {

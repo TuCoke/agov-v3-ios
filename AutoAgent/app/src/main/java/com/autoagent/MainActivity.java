@@ -27,6 +27,11 @@ import com.autoagent.overlay.OverlayService;
 public class MainActivity extends Activity {
     private static final int OK = 0xFF10B981, OFF = 0xFF9CA3AF, MUTED = 0xFF6B7280;
 
+    // 一键预设:本地(adb reverse 隧道)/ 公网(frp 域名,https→wss)
+    private static final String LOCAL_SERVER = "ws://127.0.0.1:9091/agent";
+    private static final String PUBLIC_SERVER = "wss://frpc.api-y.cn/agent";
+    private static final String PUBLIC_TOKEN = "xx123";
+
     private EditText etServer, etToken, etDevice;
     private CheckBox cbKeep, cbAuto;
     private TextView tvPill, dotAgent, tvAgent, tvMeta, tvConn;
@@ -70,6 +75,19 @@ public class MainActivity extends Activity {
         });
         ((Button) findViewById(R.id.btnRefresh)).setOnClickListener(v -> refresh());
         ((Button) findViewById(R.id.btnActivate)).setOnClickListener(v -> activate());
+
+        // 一键切服务端:公网(自动填 frp 域名 + token)/ 本地(回环,配 adb reverse)
+        ((Button) findViewById(R.id.btnPublic)).setOnClickListener(v -> {
+            etServer.setText(PUBLIC_SERVER);
+            if (etToken.getText().toString().trim().isEmpty()) etToken.setText(PUBLIC_TOKEN);
+            saveCfg();
+            toast("已切公网: " + PUBLIC_SERVER);
+        });
+        ((Button) findViewById(R.id.btnLocal)).setOnClickListener(v -> {
+            etServer.setText(LOCAL_SERVER);
+            saveCfg();
+            toast("已切本地: " + LOCAL_SERVER);
+        });
 
         // 悬浮窗滑块:大小 / 字号 / 透明度(拖动即存 Config;悬浮窗每 1.5s 读 Config 近实时跟随)
         SeekBar sbSize = findViewById(R.id.sbSize);
@@ -284,6 +302,73 @@ public class MainActivity extends Activity {
         permBox.addView(t);
     }
 
+    /**
+     * 版本行:让"设备上跑的到底是不是最新那个 agent"一眼可见。
+     *
+     * 为什么需要:APK 每次启动都会用 assets 里的 agent 覆盖 /data/local/tmp,
+     * 手动推上去的新版会被悄悄换回旧版,而两者日志长得一模一样 ——
+     * 之前只能靠比对文件字节数才发现,排查一次要花不少时间。
+     *
+     * 版本号用【字节数】而不是 versionName:后者固定不变区分不了每次构建,
+     * 而 agent 每次编译出来的大小几乎必然不同,天然就是指纹。
+     */
+    private String versionLine() {
+        String apkTime = "?";
+        try {
+            long t = getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime;
+            apkTime = new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US)
+                    .format(new java.util.Date(t));
+        } catch (Exception ignored) {
+        }
+        long inApk = assetAgentSize(), onDev = runningAgentSize();
+        StringBuilder sb = new StringBuilder("APK ").append(apkTime);
+        if (onDev <= 0) {
+            sb.append("   ·   agent 版本未知");
+            if (inApk > 0) sb.append("(包内 ").append(inApk).append(")");
+        } else {
+            sb.append("   ·   agent ").append(onDev);
+            if (inApk > 0 && inApk != onDev) {
+                sb.append(" ⚠ 包内 ").append(inApk).append(",点「启动」重新部署");
+            } else if (inApk > 0) {
+                sb.append(" ✓");
+            }
+        }
+        return sb.toString();
+    }
+
+    /** APK 内置 agent.bin 的字节数。assets 里的 .so/.bin 是不压缩存的,可直接取长度。 */
+    private long assetAgentSize() {
+        try (android.content.res.AssetFileDescriptor fd =
+                     getAssets().openFd(AgentDeployer.assetAbi(this) + "/agent.bin")) {
+            return fd.getLength();
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    /** 从 agent 日志里取它自报的构建指纹(agent 启动时会打 "[build] 本体 N 字节")。 */
+    private long runningAgentSize() {
+        java.io.File ext = getExternalFilesDir(null);
+        if (ext == null) return -1;
+        java.io.File log = new java.io.File(ext, "agent.log");
+        if (!log.exists()) return -1;
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(log, "r")) {
+            long len = raf.length();
+            long from = Math.max(0, len - 16 * 1024); // 只读尾部,日志会长到几 MB
+            raf.seek(from);
+            byte[] buf = new byte[(int) (len - from)];
+            raf.readFully(buf);
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("\\[build\\] 本体 (\\d+) 字节")
+                    .matcher(new String(buf, "UTF-8"));
+            long v = -1;
+            while (m.find()) v = Long.parseLong(m.group(1)); // 取最后一次启动的
+            return v;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
     private void refresh() {
         new Thread(() -> {
             boolean root = Shell.hasRoot();
@@ -310,7 +395,8 @@ public class MainActivity extends Activity {
             boolean wireless = com.autoagent.activator.Activator.wirelessSupported();
 
             String meta = "root " + (root ? "✓" : "✗") + "   ·   abi " + abi
-                    + (bat >= 0 ? "   ·   电池 " + bat + "%" : "");
+                    + (bat >= 0 ? "   ·   电池 " + bat + "%" : "")
+                    + "\n" + versionLine();
             String conn;
             if (!running) conn = "连接:未运行";
             else if (!up || ep.isEmpty()) conn = "连接:连接中…";
