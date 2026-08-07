@@ -157,6 +157,16 @@ func clampi(v, lo, hi int) int {
 	return v
 }
 
+// 投屏编码参数(可由命令行覆盖,见 agent -bitrate / -vwidth)。
+//
+// 码率原来写死 6 Mbps,而画面只有 720 宽 —— 这个尺寸 2~2.5 Mbps 就够看,
+// 6 Mbps 纯属浪费,还会直接压垮带宽不够的观看端(手机 4G、公网),
+// 多人同看时更是成倍放大。降到 2.5 Mbps 是画质和流畅的平衡点。
+var (
+	VideoBitRate = 2500000 // H.264 码率(bps)
+	VideoWidth   = 720     // 编码宽度上限,按设备比例等比缩
+)
+
 // VideoSource 是投屏视频源的抽象(【留好的升级位】)。
 // 后期把 screenrecord 换成 MediaCodec+VirtualDisplay 时,只需:①新写一个实现本接口的类型;
 // ②改 NewVideoSource 这一处工厂返回它——上层(core.Session / video_start 命令)零改动。

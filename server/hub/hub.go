@@ -30,9 +30,18 @@ type Device struct {
 
 	subscribers map[*Client]bool // 正在看该设备视频的客户端;空=无人看,停编码
 
-	vidMu  sync.Mutex
-	vidSPS []byte // 最近含 SPS(NAL 7)的原始负载
-	vidKey []byte // 最近含 IDR(NAL 5)的原始负载
+	// 视频 GOP 缓存:中途加入的观看者靠它秒开且不花屏。
+	//
+	// 之前只缓存"最近一个 SPS"和"最近一个 IDR"两个孤立帧,新观众解完那个 IDR 后
+	// 接到的是**当前时刻**的 P 帧,中间整段 P 帧永久缺失 → 参考帧断层 → 花屏,
+	// 得等下一个 IDR 才自愈。正确做法(SRS 的 gop_cache)是缓存**从 IDR 起的一整组**,
+	// 新观众一次性收完就能连续解码追到当前位置。
+	vidMu     sync.Mutex
+	vidSPS    []byte   // 最近含 SPS(NAL 7)的原始负载(SPS 与 IDR 不在同一块时用它补头)
+	gop       [][]byte // 从含 IDR 的那块起、按序累积的负载
+	gopSize   int      // gop 累计字节数
+	gopCut    bool     // 本组超过上限被截断:只发头部,不假装完整
+	gopFrames int      // 本组块数(仅用于日志/诊断)
 
 	shotMu      sync.Mutex
 	shotWaiters []chan []byte
@@ -97,10 +106,113 @@ func ClassifyConn(addr string) string { return classifyConn(addr) }
 type Client struct {
 	conn *SafeConn
 	subs map[string]bool // 订阅了视频流的 deviceId 集合
+
+	// 视频专用发送队列。视频是唯一的大流量,必须与 JSON 消息分开走:
+	// 转发时只往这个有界队列里塞(非阻塞),真正的网络写在自己的 goroutine 里做。
+	// 这样任何一个慢客户端都只会撑爆自己的队列并被丢帧,不会卡住 agent 读循环。
+	vidCh    chan []byte
+	vidDone  chan struct{}
+	vidStop  sync.Once
+	vidMu    sync.Mutex
+	needKey  bool // 刚丢过帧:在等下一个关键帧,期间 P 帧一律丢(按 GOP 边界丢)
+	vidDrops int  // 丢帧次数(诊断用)
 }
 
-// NewClient 包装一个控制端连接。
-func NewClient(conn *SafeConn) *Client { return &Client{conn: conn} }
+// 每客户端视频队列深度。
+//
+// 要能一次装下整组 GOP:新观众订阅时会把缓存的一整组灌进来(实测 2.5 Mbps、
+// 约 2.5s 关键帧间隔下有 70+ 块),装不下就会当场触发丢帧,把刚补的组丢掉,
+// 白补一场。深度大不会让正常延迟变高 —— videoPump 立刻就消费掉了,
+// 队列只有在客户端跟不上时才会积压,而积压满就整组丢弃。
+const videoQueueDepth = 256
+
+// 单次视频写超时。超时说明这个客户端已经收不动了,直接放弃它,
+// 不能让它拖着整条转发路径。
+const videoWriteTimeout = 5 * time.Second
+
+// NewClient 包装一个控制端连接,并起一条视频发送协程。
+func NewClient(conn *SafeConn) *Client {
+	c := &Client{
+		conn:    conn,
+		vidCh:   make(chan []byte, videoQueueDepth),
+		vidDone: make(chan struct{}),
+	}
+	go c.videoPump()
+	return c
+}
+
+// videoPump 串行把队列里的帧写给这个客户端。写失败/超时即收摊:
+// 连接已经废了(gorilla 写超时后不可再用),留着只会继续浪费。
+func (c *Client) videoPump() {
+	for {
+		select {
+		case frame, ok := <-c.vidCh:
+			if !ok {
+				return
+			}
+			if err := c.conn.WriteBinaryTimeout(frame, videoWriteTimeout); err != nil {
+				c.closeVideo()
+				return
+			}
+		case <-c.vidDone:
+			return
+		}
+	}
+}
+
+func (c *Client) closeVideo() { c.vidStop.Do(func() { close(c.vidDone) }) }
+
+// resetVideo 清空积压并解除"等关键帧"状态。订阅时调用:
+// 接下来要补发一整组完整 GOP,不该被上一次的丢帧状态挡住。
+func (c *Client) resetVideo() {
+	for {
+		select {
+		case <-c.vidCh:
+		default:
+			c.vidMu.Lock()
+			c.needKey = false
+			c.vidMu.Unlock()
+			return
+		}
+	}
+}
+
+// pushVideo 非阻塞投递一帧。这是"不等最慢的客户端"这条原则的落点。
+//
+// 丢帧策略照流媒体服务器的做法:队列一满就把积压全倒掉,并进入"等关键帧"状态 ——
+// 只丢半截会让后续 P 帧找不到参考帧、画面烂掉,所以必须丢到 GOP 边界,
+// 让这个客户端从下一个完整关键帧重新开始。
+func (c *Client) pushVideo(frame []byte, isKey bool) {
+	c.vidMu.Lock()
+	if c.needKey && !isKey {
+		c.vidMu.Unlock()
+		return // 还在等关键帧,中间的 P 帧发过去也是花屏
+	}
+	if isKey {
+		c.needKey = false
+	}
+	c.vidMu.Unlock()
+
+	select {
+	case <-c.vidDone:
+		return
+	case c.vidCh <- frame:
+	default:
+		// 队列满 = 这个客户端跟不上。倒空积压,等下一个关键帧重新起步。
+		for {
+			select {
+			case <-c.vidCh:
+			default:
+				goto drained
+			}
+		}
+	drained:
+		c.vidMu.Lock()
+		c.needKey = true
+		c.vidDrops++
+		c.vidMu.Unlock()
+	}
+}
 
 // Send 给该控制端发一条 JSON 消息(供 automation/router 回结果用)。
 func (c *Client) Send(v any) error { return c.conn.WriteJSON(v) }
@@ -215,6 +327,7 @@ func (h *Hub) RemoveClient(c *Client) {
 	h.mu.Lock()
 	delete(h.clients, c)
 	h.mu.Unlock()
+	c.closeVideo() // 停掉视频发送协程,别泄漏
 }
 
 // ---------- 命令下发 ----------

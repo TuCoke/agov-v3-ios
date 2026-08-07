@@ -85,6 +85,8 @@ func main() {
 	ocrDraw := flag.Int("ocrdraw", 0, "本地模式:循环 N 次整屏 OCR,画标注框存 PNG(实时可视化验证)")
 	heartbeat := flag.String("heartbeat", "", "定时写心跳文件(供无root APK壳判活/看护;agent活着才更新其mtime)")
 	humanize := flag.Bool("humanize", true, "拟人化点击/滑动(曲线轨迹+速度缓动+时长与落点抖动);关掉走确定性直线,点小控件更准、可复现")
+	bitrate := flag.Int("bitrate", capture.VideoBitRate, "投屏码率 bps;带宽紧张(公网/4G/多人同看)调低,局域网可调高")
+	vwidth := flag.Int("vwidth", capture.VideoWidth, "投屏编码宽度上限;按设备比例等比缩")
 	flag.Parse()
 
 	transport.SetToken(*token) // 拨号时给每个端点带上 ?token=(公网服务端要求)
@@ -93,6 +95,7 @@ func main() {
 	w, h := device.Size()
 	motion.Init(w, h, device.Density()) // 传 dpi:抖动幅度按 dp 算,跨分辨率才一致
 	motion.Humanize = *humanize
+	capture.VideoBitRate, capture.VideoWidth = *bitrate, *vwidth
 
 	// 本地模式:直接验证 找图→点击 闭环(一次性,不联网,不占单例锁)
 	if *findTpl != "" {

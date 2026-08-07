@@ -8,8 +8,8 @@ import (
 
 func init() {
 	core.Register("video_start", func(ctx *core.Ctx, c core.Cmd) {
-		size := core.VideoSize(ctx.W, ctx.H, 720)
-		ctx.Video.Start(size, 6000000, func(chunk []byte) { _ = ctx.Conn.WriteBinary(transport.BinVideo, chunk) })
+		size := core.VideoSize(ctx.W, ctx.H, capture.VideoWidth)
+		ctx.Video.Start(size, capture.VideoBitRate, func(chunk []byte) { _ = ctx.Conn.WriteBinary(transport.BinVideo, chunk) })
 	})
 	core.Register("video_stop", func(ctx *core.Ctx, c core.Cmd) { ctx.Video.Stop() })
 	core.Register("screenshot", func(ctx *core.Ctx, c core.Cmd) {
