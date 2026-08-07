@@ -58,6 +58,9 @@ node_modules/
 classes.dex
 biz/llm.env
 
+# 部署包里要带的模型配置(含 API key)——只在本地/传输中存在,绝不入库
+/deploy-server/llm.env
+
 # ===== 服务端打包产物与运行时数据 =====
 # 部署包(交叉编译产物打的 tar,可随时重新生成)
 *.tar.gz
@@ -67,3 +70,5 @@ biz/llm.env
 /server/pKRDbh/
 # 运行时数据:设备档案、脚本库(每台机器各自的状态,不是代码)
 /server/data/
+# 烧录包产物(APK+adb 一坨 176MB,脚本在 flash/src 里已进库,产物按需重新生成)
+/flash/dist/
