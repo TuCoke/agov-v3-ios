@@ -13,5 +13,18 @@ export default defineConfig({
       '/api': 'http://127.0.0.1:9091',
     },
   },
-  build: { outDir: 'dist', emptyOutDir: true },
+  build: {
+    outDir: 'dist',
+    emptyOutDir: true,
+    // 显式指定目标,别用默认值。
+    //
+    // Vite 默认 target 是 'modules'(≈ Chrome 87 / Safari 14 / Firefox 78),
+    // 在那之前的浏览器拿到产物会直接语法报错 —— 白屏,连错误提示都看不到。
+    // 控制台要在各种手机上打开(包括旧安卓自带浏览器),这里放宽到 ES2019。
+    //
+    // 注意 target 只降级**语法**,不补 API。真要支持更老的机器得上
+    // @vitejs/plugin-legacy(会额外产出一份 legacy bundle,体积翻倍),
+    // 目前没上 —— 等真遇到跑不起来的机器再说。
+    target: ['es2019', 'chrome70', 'safari12', 'firefox68', 'edge79'],
+  },
 })

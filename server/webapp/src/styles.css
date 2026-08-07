@@ -88,7 +88,8 @@ header .brand { font-weight: 700; font-size: 14px; margin-right: 6px; }
 .sc-ops { display: flex; gap: 6px; }
 
 /* 弹窗 */
-.modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: center; justify-content: center; z-index: 50; }
+/* inset 需 Chrome 87 / Safari 14.1;四边写法兜底老机器,否则遮罩不铺满 */
+.modal-bg { position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: center; justify-content: center; z-index: 50; }
 .modal { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; width: 440px; max-width: 92vw; max-height: 88vh; overflow-y: auto; }
 .modal h3 { margin: 0 0 12px; }
 .modal .txt { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
@@ -111,7 +112,10 @@ main { flex: 1; overflow-y: auto; padding: 14px; }
 .cell { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; cursor: pointer; position: relative; transition: border-color .15s; }
 .cell:hover { border-color: var(--accent); }
 .cell.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
-.cell .shot { width: 100%; aspect-ratio: 9/19; background: #000 center/contain no-repeat; display: block; }
+/* aspect-ratio 需 Chrome 88 / Safari 15。老机器不认会让缩略图高度塌成 0,
+   整个设备网格变成一排细线,所以给个 min-height 兜底(数值≈150px 宽 * 19/9)。 */
+.cell .shot { width: 100%; min-height: 200px; aspect-ratio: 9/19; background: #000 center/contain no-repeat; display: block; }
+@supports (aspect-ratio: 9/19) { .cell .shot { min-height: 0; } }
 .cell .cap { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; font-size: 12px; }
 .cell .pick { position: absolute; top: 6px; left: 6px; width: 18px; height: 18px; accent-color: var(--accent); z-index: 2; }
 .empty { color: var(--dim); padding: 50px 16px; grid-column: 1/-1; text-align: center; }
@@ -140,7 +144,7 @@ footer .traffic b { color: var(--warn); }
 .logline.err .lx { color: var(--off); }
 
 /* 详情浮层 */
-.overlay { position: fixed; inset: 0; background: rgba(0,0,0,.78); display: flex; align-items: center; justify-content: center; z-index: 50; }
+.overlay { position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; background: rgba(0,0,0,.78); display: flex; align-items: center; justify-content: center; z-index: 50; }
 .detail { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; display: flex; gap: 12px; max-height: 96vh; }
 
 /* 系统设置弹层 */
@@ -213,10 +217,86 @@ footer .traffic b { color: var(--warn); }
   .search { width: 110px; }
   main { padding: 8px; }
   footer { gap: 10px; flex-wrap: wrap; }
-  #screen { max-height: 54vh; }
 
-  /* 详情三栏竖排由 DeviceDetail 的 useMediaQuery 内联控制;这里只补控件的手指友好尺寸 */
-  .opbtn { padding: 11px 6px; font-size: 13px; }
-  .ops .txt input, .ops textarea.ta { padding: 9px; font-size: 14px; }
-  .btn { padding: 8px 12px; }
+  /* 操控面板:桌面是右侧 240px 固定栏,手机上它被塞进底部抽屉,
+     要占满抽屉宽度,按钮也得够手指点(44px = 触摸目标下限)。 */
+  .ops { width: 100%; max-height: none; overflow-y: visible; }
+  .ops .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .opbtn { padding: 13px 8px; font-size: 14px; min-height: 44px; }
+  .ops .txt input, .ops textarea.ta { padding: 10px; font-size: 15px; }
+  .ops textarea.ta { min-height: 76px; }
+  .acc summary { padding: 12px 10px; font-size: 13px; }
+  .btn { padding: 10px 14px; min-height: 40px; }
 }
+
+/* ================= 手机端设备详情:云手机式全屏播放器 =================
+   这不是把桌面三栏竖过来,是另一套布局。依据:
+     · 阿里云无影云手机 Web SDK 的 uiConfig 只有 toolbar(悬浮球)/rotateDegree/
+       exitCheck/debugPanel —— 成熟云手机产品在手机上压根没有「按钮区」这个概念,
+       操作一律走浮层,视频永远占满容器。
+     · ws-scrcpy issue #21:手机浏览器上只要页面能滚,滚动手势就会和设备控制打架。
+   所以:视口锁死一格不滚,画面吃掉全部剩余空间,控制走底部键条 + 抽屉。
+   (只在 isMobile 分支渲染,不必挂 media query。) */
+.pstage {
+  position: fixed;
+  /* inset 要 Chrome 87 / Safari 14.1 才有,老机器不认整条就失效、浮层直接错位。
+     先写四边老写法兜底,再用 inset 覆盖(新浏览器两者等价,结果一致)。 */
+  top: 0; right: 0; bottom: 0; left: 0;
+  inset: 0;
+  z-index: 60;
+  /* dvh 能让地址栏收缩/展开时视口不跳,但它更新(Chrome 108 / Safari 15.4);
+     老浏览器不认 dvh 会**整条 height 声明失效**,.pstage 就没高度、布局全塌。
+     所以必须先给 vh 兜底 —— 老机器退化成"地址栏伸缩时会跳一下",总好过塌掉。 */
+  height: 100vh;
+  height: 100dvh;
+  background: #000;
+  display: flex; flex-direction: column;
+  overscroll-behavior: none;   /* 禁下拉刷新/回弹;Safari 16 才支持,老 iOS 靠 JS 兜底 */
+  touch-action: none;
+}
+
+/* HUD:叠在画面上,不占布局(所以画面不会因为它变小)。
+   整条 pointer-events:none —— 否则设备顶部状态栏那一条就被 HUD 吃掉点不到了;
+   只有里面的控件重新收事件。尺寸尽量收敛,少挡画面。 */
+.phud {
+  position: absolute; left: 0; right: 0; top: 0; z-index: 2;
+  display: flex; align-items: center; gap: 5px;
+  padding: 4px 8px; padding-top: max(4px, env(safe-area-inset-top)); /* 刘海屏 */
+  font-size: 11px; color: var(--fg);
+  background: linear-gradient(180deg, rgba(0,0,0,.7), rgba(0,0,0,0));
+  pointer-events: none;
+}
+.phud > * { pointer-events: auto; }
+.phud .pname { font-weight: 600; max-width: 32vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phud .pbat, .phud .pdim { color: var(--dim); white-space: nowrap; }
+.pico { width: 30px; height: 30px; border-radius: 50%; background: rgba(0,0,0,.5);
+  border: 1px solid var(--line); color: var(--fg); font-size: 14px; cursor: pointer; }
+
+.pvideo { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; }
+.pfit { position: relative; display: flex; max-width: 100%; max-height: 100%; line-height: 0; }
+/* canvas 内在尺寸 = 设备真实分辨率(useH264 里按 displayWidth 设的),
+   auto + max-* 让浏览器等比缩到放得下的最大 —— 显示矩形严格等于画面矩形,
+   relXY 的 getBoundingClientRect 折算才准(别改成 object-fit,那会留黑边使坐标偏)。 */
+.pstage #screen {
+  width: auto; height: auto; max-width: 100%; max-height: 100%;
+  display: block; background: #000; border-radius: 0; touch-action: none;
+}
+.pstage #yoloOverlay { position: absolute; left: 0; top: 0; transform: none; }
+.phint { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%);
+  max-width: 88%; padding: 6px 12px; border-radius: 8px;
+  background: rgba(0,0,0,.72); color: var(--dim); font-size: 12px; text-align: center; }
+
+/* 底部固定虚拟键条:返回/主页/多任务是最高频的三个,不该藏进抽屉。
+   它是画面之外唯一占布局的东西,所以做得尽量矮 —— 省下的每一像素都归画面。
+   36px 已经低于 44px 的触摸目标推荐值,但这几个键面积横向铺满四分之一屏宽,
+   实际点起来并不难,换来的画面高度更值。 */
+.pnav {
+  flex: 0 0 auto; display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
+  padding: 4px 6px; padding-bottom: max(4px, env(safe-area-inset-bottom));
+  background: var(--panel); border-top: 1px solid var(--line);
+}
+.pnav button { min-height: 36px; font-size: 16px; line-height: 1;
+  background: var(--panel2); border: 1px solid var(--line); color: var(--fg);
+  border-radius: 8px; cursor: pointer; }
+.pnav button:active { background: var(--accent); border-color: var(--accent); }
+.pnav .pmore { color: var(--accent); }
