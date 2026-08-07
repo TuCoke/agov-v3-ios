@@ -33,8 +33,15 @@ import com.autoagent.Config;
  * 静止时半透明淡出,按下时放大提亮 —— 让它在"看得见"和"不挡路"之间平衡。
  */
 public class OverlayService extends Service {
+    /** 供 App 判断悬浮窗开着没有(按钮据此在"开/关"之间切换)。
+     *  用静态标志而不是查 ActivityManager 的运行服务列表:后者在高版本被限制且慢。 */
+    public static volatile boolean running = false;
+    /** 上次启动失败的原因,供 App 提示用户。空=没失败过。 */
+    public static volatile String lastError = "";
+
     private WindowManager wm;
     private View ball;
+    private View closeZone; // 拖动时从底部浮出的 ✕ 区,拖进去松手即关闭
     private ScrollView panel;   // 穿透:日志
     private TextView logView;
     private boolean shown = false;
@@ -51,6 +58,8 @@ public class OverlayService extends Service {
     private static final long IDLE_DELAY = 2200;    // 静止多久开始隐入
     private static final float HIDE_RATIO = 0.40f;  // 隐进屏幕外的比例(留 60% 可见可点)
     private static final float DOCK_ALPHA = 0.40f;  // 停靠后的透明度
+    private static final int CLOSE_DP = 64;         // 底部关闭区直径
+    private static final int CLOSE_BOTTOM_DP = 96;  // 关闭区离屏幕底边的距离
 
     private ValueAnimator ballAnim;  // 当前吸附/停靠动画,手指按下要能打断
     private Runnable idleTask;
@@ -59,11 +68,20 @@ public class OverlayService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        running = true;
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         try {
             addBall();
+            lastError = "";
         } catch (Exception e) {
-            stopSelf(); // 没授到悬浮窗权限,静默
+            // 绝不能静默:最常见的原因是悬浮窗权限被拒(MIUI 默认把 SYSTEM_ALERT_WINDOW
+            // 设成 ignore,而 Settings.canDrawOverlays 仍可能返回 true,查不出来)。
+            // 原来这里直接 stopSelf,现象是"服务起了又自己停、界面毫无痕迹",
+            // 只能靠 adb appops get 才查得到 —— 真机上就这么浪费了一轮排查。
+            android.util.Log.w("AutoAgent", "悬浮窗创建失败(多半是没有悬浮窗权限): " + e);
+            lastError = "悬浮窗被系统拒绝(需要「显示在其他应用上层」权限)";
+            running = false;
+            stopSelf();
         }
     }
 
@@ -146,6 +164,7 @@ public class OverlayService extends Service {
     private class DragClick implements View.OnTouchListener {
         final WindowManager.LayoutParams p;
         float downX, downY; int origX, origY; boolean moved;
+        boolean overClose; // 当前是否悬在关闭区上(变化时才触发动画,避免每帧重复)
         DragClick(WindowManager.LayoutParams p) { this.p = p; }
         @Override public boolean onTouch(View v, MotionEvent e) {
             switch (e.getAction()) {
@@ -166,15 +185,24 @@ public class OverlayService extends Service {
                         if (ballAnim != null) ballAnim.cancel();
                         origX = p.x; origY = p.y;
                         downX = e.getRawX(); downY = e.getRawY();
+                        showCloseZone(); // 一开始拖就把关闭区亮出来
                     }
                     p.x = origX + (int) (e.getRawX() - downX);
                     p.y = origY + (int) (e.getRawY() - downY);
                     try { wm.updateViewLayout(ball, p); } catch (Exception ignored) {}
+                    boolean over = overCloseZone(p);
+                    if (over != overClose) { overClose = over; highlightCloseZone(over); }
                     return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
                     v.animate().alpha(IDLE_ALPHA).scaleX(1f).scaleY(1f).setDuration(140).start();
                     if (!moved) { togglePanel(); scheduleIdle(); return true; }
+                    if (overClose) { // 落在 ✕ 里松手 = 关掉整个悬浮窗
+                        hideCloseZone();
+                        stopSelf();
+                        return true;
+                    }
+                    hideCloseZone();
                     snapToEdge(p); // 内部会重新安排"静止后停靠"
                     return true;
             }
@@ -245,6 +273,68 @@ public class OverlayService extends Service {
         });
         ballAnim = a;
         a.start();
+    }
+
+    // ---- 关闭区:拖动时从底部浮出的 ✕ 圈,把球拖进去松手就关掉悬浮窗 ----
+    //
+    // 选这个交互而不是长按菜单/双击:球已经有完整的拖拽逻辑,加关闭区是顺着现成的做;
+    // 双击会和「单击展开日志」打架,长按菜单则多一步。这也是各家悬浮球的通行做法。
+
+    private void showCloseZone() {
+        if (closeZone != null) return;
+        TextView z = new TextView(this);
+        z.setText("✕");
+        z.setTextColor(0xFFFFFFFF);
+        z.setTextSize(20);
+        z.setGravity(Gravity.CENTER);
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(0xCC3A3A3A);
+        g.setStroke(dp(1), 0x55FFFFFF);
+        z.setBackground(g);
+        closeZone = z;
+        WindowManager.LayoutParams p = new WindowManager.LayoutParams(
+                dp(CLOSE_DP), dp(CLOSE_DP), overlayType(),
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, // 别抢球的触摸事件
+                PixelFormat.TRANSLUCENT);
+        p.gravity = Gravity.TOP | Gravity.START;
+        p.x = (screenW() - dp(CLOSE_DP)) / 2;
+        p.y = screenH() - dp(CLOSE_DP) - dp(CLOSE_BOTTOM_DP);
+        try {
+            wm.addView(closeZone, p);
+        } catch (Exception e) {
+            closeZone = null;
+            return;
+        }
+        z.setAlpha(0f);
+        z.setScaleX(0.7f);
+        z.setScaleY(0.7f);
+        z.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(160).start();
+    }
+
+    private void hideCloseZone() {
+        if (closeZone == null) return;
+        try { wm.removeView(closeZone); } catch (Exception ignored) {}
+        closeZone = null;
+    }
+
+    /** 球心是否落进关闭区(判定半径放宽到直径,不必精确压中才算)。 */
+    private boolean overCloseZone(WindowManager.LayoutParams ballP) {
+        if (closeZone == null || ballP == null) return false;
+        WindowManager.LayoutParams cp = (WindowManager.LayoutParams) closeZone.getLayoutParams();
+        if (cp == null) return false;
+        double bx = ballP.x + dp(BALL_DP) / 2.0, by = ballP.y + dp(BALL_DP) / 2.0;
+        double cx = cp.x + dp(CLOSE_DP) / 2.0, cy = cp.y + dp(CLOSE_DP) / 2.0;
+        return Math.hypot(bx - cx, by - cy) < dp(CLOSE_DP);
+    }
+
+    /** 进入/离开关闭区时给点视觉反馈,让人知道"松手就会关"。 */
+    private void highlightCloseZone(boolean on) {
+        if (closeZone == null) return;
+        float s = on ? 1.25f : 1f;
+        closeZone.animate().scaleX(s).scaleY(s).setDuration(120).start();
+        if (ball != null) ball.animate().alpha(on ? 0.55f : 1f).setDuration(120).start();
     }
 
     private void togglePanel() {
@@ -381,8 +471,10 @@ public class OverlayService extends Service {
 
     @Override
     public void onDestroy() {
+        running = false;
         stopRefresh();
         cancelIdle();
+        hideCloseZone();
         if (ballAnim != null) ballAnim.cancel();
         try { if (ball != null) wm.removeView(ball); } catch (Exception ignored) {}
         try { if (panel != null) wm.removeView(panel); } catch (Exception ignored) {}

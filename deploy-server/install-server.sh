@@ -46,7 +46,12 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now autogo-server
+systemctl enable autogo-server
+# 必须 restart,不能用 enable --now:后者对【已在运行】的服务什么都不做。
+# 而 Linux 上替换正在运行的可执行文件不影响已启动的进程(旧 inode 还在内存里),
+# 于是重复安装时二进制换了、跑的还是旧进程 —— 现象是"明明部署了,功能却没更新"。
+# 线上踩过:服务从 7-26 一直没重启,新版装了三次都没生效。
+systemctl restart autogo-server
 
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
   ufw allow ${PORT}/tcp || true

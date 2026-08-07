@@ -1,0 +1,21 @@
+# 行尾规范。Windows 上 core.autocrlf 默认会把签出的文件转成 CRLF,
+# 但有些文件到了目标平台必须是原生行尾,否则直接跑不起来:
+#
+#   *.sh  —— Linux 上 shebang 带了 \r 会报 "/usr/bin/env: 'bash\r': No such file or directory"
+#            (线上踩过:git checkout 恢复脚本后传到 VPS 就跑不动了)
+#   *.bat —— cmd.exe 按字节偏移 seek 标签,纯 LF 会让 call :label 找不到标签
+#            (踩过:ppocr 的 build.bat 打印 done 却一个 .so 都没编出来)
+*.sh   text eol=lf
+*.bash text eol=lf
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+
+# 二进制/资源不做任何行尾转换,免得被改坏
+*.png  binary
+*.jpg  binary
+*.so   binary
+*.bin  binary
+*.dex  binary
+*.apk  binary
+*.gz   binary
+*.jar  binary

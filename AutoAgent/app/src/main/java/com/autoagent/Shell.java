@@ -93,5 +93,30 @@ public class Shell {
         su("appops set " + pkg + " RUN_IN_BACKGROUND allow");
         su("appops set " + pkg + " RUN_ANY_IN_BACKGROUND allow");
         su("am set-standby-bucket " + pkg + " active");
+
+        // WRITE_SECURE_SETTINGS:改 screen_off_timeout 等系统设置要它(息屏保活会用)。
+        // 这是 signature|privileged 级权限,普通安装授不到,只能 root 下 pm grant。
+        su("pm grant " + pkg + " android.permission.WRITE_SECURE_SETTINGS");
+
+        // adb-tcp:无 root 时 Activator 靠它连 127.0.0.1:port 部署 agent —— 是兜底通道,
+        // 平时开着,哪天 Magisk 掉授权或换到无 root 机器就不至于完全没路。
+        //
+        // 只在【尚未开启】时才动它:已经开着的机器(比如雷电默认 5555)直接跳过,
+        // 免得白白重启一次 adbd。
+        if (adbTcpPort().isEmpty()) {
+            su("setprop persist.adb.tcp.port 5555");
+            // 属性改了还得重启 adbd 才会真的监听。这一步会把正在用的 USB adb 打断几秒
+            // (之后自动重连;雷电上曾出现重启后 offline 上不来)。所以:
+            //   ① 放后台 + 延时 3s —— 给当前正在进行的 adb 操作(推包、安装)留出收尾时间;
+            //   ② 整条挂后台,不阻塞 selfGrant 后面的部署流程。
+            su("(sleep 3; stop adbd; start adbd) >/dev/null 2>&1 &");
+        }
+    }
+
+    /** 当前 adb-tcp 端口(service/persist 任一有值即算已开);没开返回空串。 */
+    private static String adbTcpPort() {
+        String v = su("getprop service.adb.tcp.port").trim();
+        if (v.isEmpty()) v = su("getprop persist.adb.tcp.port").trim();
+        return v;
     }
 }

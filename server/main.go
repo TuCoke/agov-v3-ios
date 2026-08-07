@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -117,8 +118,7 @@ func main() {
 	flag.Parse()
 
 	// 载入模型配置(llm.env)供 MCP 执行(brain)用;并把环回 MCP 地址告诉 brain。
-	_ = brain.LoadEnvFile("llm.env")
-	_ = brain.LoadEnvFile("../llm.env")
+	loadLLMEnv()
 	if os.Getenv("MCP_URL") == "" {
 		u := "http://127.0.0.1" + *addr + "/mcp"
 		if authToken != "" { // brain 自己调 MCP 也要带 token
@@ -164,8 +164,34 @@ func main() {
 	} else {
 		log.Printf("  鉴权: 未开启(本地开发);公网部署务必设 AUTOGO_TOKEN 环境变量")
 	}
+	// 把模型配置有没有加载上打出来 —— 否则要等到点了「AI 执行」才知道没配,
+	// 而那时报的是"缺 LLM_API_KEY",看不出到底是文件没找到还是内容不对。
+	if c := brain.ConfigFromEnv(); c.APIKey != "" && c.BaseURL != "" && c.Model != "" {
+		log.Printf("  模型: %s @ %s(llm.env 已加载)", c.Model, c.BaseURL)
+	} else {
+		wd, _ := os.Getwd()
+		log.Printf("  模型: 未配置 —— AI 执行/视觉定位不可用。把 llm.env 放到二进制同目录(当前工作目录 %s)", wd)
+	}
 	if err := http.ListenAndServe(*addr, nil); err != nil {
 		log.Fatal("服务端启动失败: ", err)
+	}
+}
+
+// loadLLMEnv 找并载入 llm.env。
+//
+// 只用相对路径太脆:进程的工作目录取决于谁拉起它 —— systemd 的 WorkingDirectory、
+// 手动 cd 到别处再跑、面板类工具托管,都会让 "llm.env" 指向意料之外的地方,
+// 现象是文件明明装好了却一直报"缺 LLM_API_KEY"(线上踩过)。
+// 二进制同目录才是稳的:install-server.sh 正是把两者放在一起的。
+// LoadEnvFile 不覆盖已存在的环境变量,所以靠前的来源优先(systemd Environment= 最高)。
+func loadLLMEnv() {
+	tried := []string{"llm.env", "../llm.env"}
+	if exe, err := os.Executable(); err == nil {
+		d := filepath.Dir(exe)
+		tried = append(tried, filepath.Join(d, "llm.env"), filepath.Join(d, "..", "llm.env"))
+	}
+	for _, p := range tried {
+		_ = brain.LoadEnvFile(p)
 	}
 }
 

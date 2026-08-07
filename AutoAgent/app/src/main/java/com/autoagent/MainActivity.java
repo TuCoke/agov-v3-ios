@@ -69,10 +69,35 @@ public class MainActivity extends Activity {
 
         ((Button) findViewById(R.id.btnStart)).setOnClickListener(v -> start());
         ((Button) findViewById(R.id.btnStop)).setOnClickListener(v -> stop());
+        // 悬浮窗按钮是开关:原来只 start 不 stop,开了就再也关不掉
+        //(唯一能关它的是「停止」,但那会把 agent 一起停掉)。
         ((Button) findViewById(R.id.btnOverlay)).setOnClickListener(v -> {
-            ensureOverlay();
-            startService(new Intent(this, OverlayService.class));
+            if (OverlayService.running) {
+                stopService(new Intent(this, OverlayService.class));
+                toast("悬浮窗已关闭");
+                ui.postDelayed(this::refreshOverlayBtn, 300);
+                return;
+            }
+            // 授权可能要走 su(阻塞),放子线程;起服务回主线程
+            new Thread(() -> {
+                ensureOverlay();
+                ui.post(() -> {
+                    startService(new Intent(this, OverlayService.class));
+                    // 起完等一下再看:服务可能因为没权限而 onCreate 里就自己停了,
+                    // 那种情况以前完全无声无息,现在把失败原因显式告诉用户。
+                    ui.postDelayed(() -> {
+                        refreshOverlayBtn();
+                        if (OverlayService.running) {
+                            toast("悬浮窗已开启(拖到底部 ✕ 可关闭)");
+                        } else {
+                            toast(OverlayService.lastError.isEmpty()
+                                    ? "悬浮窗启动失败" : OverlayService.lastError);
+                        }
+                    }, 700);
+                });
+            }).start();
         });
+        refreshOverlayBtn();
         ((Button) findViewById(R.id.btnRefresh)).setOnClickListener(v -> refresh());
         ((Button) findViewById(R.id.btnActivate)).setOnClickListener(v -> activate());
 
@@ -171,11 +196,16 @@ public class MainActivity extends Activity {
     private void start() {
         if (etServer.getText().toString().trim().isEmpty()) { toast("先填服务端地址"); return; }
         saveCfg();
-        ensureOverlay();
-        AgentService.startSelf(this);
-        startService(new Intent(this, OverlayService.class));
         toast("已启动(部署+拉起 agent)");
-        ui.postDelayed(this::refresh, 2500);
+        // ensureOverlay 现在可能走 su(阻塞),不能留在主线程,否则有 ANR 风险
+        new Thread(() -> {
+            ensureOverlay();
+            ui.post(() -> {
+                AgentService.startSelf(this);
+                startService(new Intent(this, OverlayService.class));
+                ui.postDelayed(this::refresh, 2500);
+            });
+        }).start();
     }
 
     private void stop() {
@@ -235,8 +265,24 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 悬浮窗权限:root 下 selfGrant 已授;没授就跳系统授权页(引导)。 */
+    /** 按钮文案跟随悬浮窗开关状态 —— 悬浮窗也可能是被拖到 ✕ 关掉的,App 这边要同步。 */
+    private void refreshOverlayBtn() {
+        Button b = findViewById(R.id.btnOverlay);
+        if (b != null) b.setText(OverlayService.running ? "关闭悬浮窗" : "悬浮窗");
+    }
+
+    /**
+     * 悬浮窗权限。注意可能阻塞(su),别在主线程调。
+     *
+     * 有 root 就直接用 appops 授:MIUI 这类 ROM 把 SYSTEM_ALERT_WINDOW 默认设成 ignore,
+     * 而 Settings.canDrawOverlays() 仍可能返回 true —— 只靠系统 API 判断会漏,
+     * 结果是跳不出授权页、悬浮窗也起不来(真机上踩过)。
+     */
     private void ensureOverlay() {
+        if (Shell.hasRoot()) {
+            Shell.su("appops set " + getPackageName() + " SYSTEM_ALERT_WINDOW allow");
+            return;
+        }
         if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(this)) {
             try {
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -346,26 +392,46 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 从 agent 日志里取它自报的构建指纹(agent 启动时会打 "[build] 本体 N 字节")。 */
+    /**
+     * 从 agent 日志里取它自报的构建指纹(agent 启动时会打 "[build] 本体 N 字节")。
+     *
+     * 两条部署路径的日志落点不同,都要覆盖:
+     *   无 root(Activator/Assets)→ 写到 app 外部私有目录,直接可读;
+     *   root  (AgentLauncher)     → 写到 /data/local/tmp,app 无权读,得借 su。
+     * 只读前者的话,root 机上永远显示"版本未知"(真机上踩过)。
+     */
     private long runningAgentSize() {
         java.io.File ext = getExternalFilesDir(null);
-        if (ext == null) return -1;
-        java.io.File log = new java.io.File(ext, "agent.log");
-        if (!log.exists()) return -1;
-        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(log, "r")) {
+        if (ext != null) {
+            long v = parseBuildSize(tailOf(new java.io.File(ext, "agent.log")));
+            if (v > 0) return v;
+        }
+        // 注意:本方法只在 refresh() 的子线程里调,su 不会卡主线程
+        return parseBuildSize(Shell.su("grep -a '\\[build\\]' " + AgentDeployer.TMP + "/agent.log | tail -1"));
+    }
+
+    /** 取日志文本里最后一次自报的字节数;取不到返回 -1。 */
+    private long parseBuildSize(String s) {
+        if (s == null || s.isEmpty()) return -1;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\\[build\\] 本体 (\\d+) 字节").matcher(s);
+        long v = -1;
+        while (m.find()) v = Long.parseLong(m.group(1)); // 取最后一次启动的
+        return v;
+    }
+
+    /** 读文件尾部 16KB —— 日志会长到几 MB,整读会拖慢刷新。 */
+    private String tailOf(java.io.File f) {
+        if (f == null || !f.exists()) return "";
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
             long len = raf.length();
-            long from = Math.max(0, len - 16 * 1024); // 只读尾部,日志会长到几 MB
+            long from = Math.max(0, len - 16 * 1024);
             raf.seek(from);
             byte[] buf = new byte[(int) (len - from)];
             raf.readFully(buf);
-            java.util.regex.Matcher m = java.util.regex.Pattern
-                    .compile("\\[build\\] 本体 (\\d+) 字节")
-                    .matcher(new String(buf, "UTF-8"));
-            long v = -1;
-            while (m.find()) v = Long.parseLong(m.group(1)); // 取最后一次启动的
-            return v;
+            return new String(buf, "UTF-8");
         } catch (Exception e) {
-            return -1;
+            return "";
         }
     }
 
@@ -411,6 +477,7 @@ public class MainActivity extends Activity {
                 tvMeta.setTextColor(MUTED);
                 tvConn.setText(conn);
 
+                refreshOverlayBtn();
                 permBox.removeAllViews();
                 addPerm("root (su)", root);
                 addPerm("悬浮窗", pOverlay);
