@@ -52,6 +52,34 @@ func (s *SafeConn) WriteBinaryTimeout(data []byte, d time.Duration) error {
 	return err
 }
 
+// WriteJSONTimeout 带写超时的 JSON 写。
+//
+// 和 WriteBinaryTimeout 同一个道理,只是这次栽在日志通道上:broadcast 原来是同步阻塞写,
+// 客户端一旦停止读取(浏览器切后台、脚本退出但连接没关),TCP 发送缓冲填满后
+// WriteJSON 就一直卡着 —— 而 Logf 在 brain 的任务循环里每步都调,
+// 结果是一个卡住的观察者把整个自动化任务拖停,日志停在半路、既不报错也不收尾。
+//
+// 同样注意 gorilla 的语义:超时一旦触发该连接就废了,调用方应当断开它而不是重试。
+func (s *SafeConn) WriteJSONTimeout(v interface{}, d time.Duration) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	s.closeMu.RLock()
+	if s.closed {
+		s.closeMu.RUnlock()
+		return websocket.ErrCloseSent
+	}
+	s.closeMu.RUnlock()
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_ = s.conn.SetWriteDeadline(time.Now().Add(d))
+	err = s.conn.WriteMessage(websocket.TextMessage, data)
+	_ = s.conn.SetWriteDeadline(time.Time{}) // 清掉,别影响后续普通写
+	return err
+}
+
 func (s *SafeConn) write(mt int, data []byte) error {
 	s.closeMu.RLock()
 	if s.closed {

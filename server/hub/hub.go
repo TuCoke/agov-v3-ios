@@ -215,7 +215,11 @@ func (c *Client) pushVideo(frame []byte, isKey bool) {
 }
 
 // Send 给该控制端发一条 JSON 消息(供 automation/router 回结果用)。
-func (c *Client) Send(v any) error { return c.conn.WriteJSON(v) }
+// Send 给这个客户端发一条消息。
+//
+// 带超时不是可选项:调用方常是任务/命令的收尾回执(brain 的 onDone 就是),
+// 对端不读时同步写会一直卡着,任务就永远收不了尾 —— 表现为日志停在半路、既不报错也不结束。
+func (c *Client) Send(v any) error { return c.conn.WriteJSONTimeout(v, broadcastWriteTimeout) }
 
 // Hub 全局注册表 + 路由中枢。注册表变更在 mu 下;网络写在锁外(各 conn 自带写锁)。
 type Hub struct {
@@ -248,9 +252,19 @@ func (h *Hub) clientList() []*Client {
 	return targets
 }
 
+// broadcastWriteTimeout 广播单个客户端的写上限。
+// 控制台消息都很小,正常瞬间就写完;超过这个时间只可能是对端根本没在读。
+const broadcastWriteTimeout = 5 * time.Second
+
 func (h *Hub) broadcast(msg proto.ServerMsg) {
 	for _, c := range h.clientList() {
-		_ = c.conn.WriteJSON(msg)
+		// 不能同步死等:Logf 走这条路,而它在 brain 的任务循环里每步都调 ——
+		// 有一个不读数据的客户端(切后台、脚本退出但没关连接),整个自动化任务就跟着停摆。
+		if err := c.conn.WriteJSONTimeout(msg, broadcastWriteTimeout); err != nil {
+			// 写超时后连接已废(gorilla 语义),关掉它 —— 读循环会随之退出并把客户端摘除。
+			// 宁可掉一个观察者,也不能让它拖住正在跑的任务。
+			c.conn.Close()
+		}
 	}
 }
 
@@ -349,6 +363,9 @@ func (h *Hub) SendCmd(deviceID string, cmd *proto.Cmd) {
 // 用注入而非直接 import,保持 hub 只依赖 proto。返回 ok=false 表示该设备无档案。
 var ProfileResolver func(id string) (name, group, note string, ok bool)
 
+// Snapshot 导出设备快照(router/tasks 拿设备备注名用)。
+func (h *Hub) Snapshot() []proto.DeviceInfo { return h.snapshot() }
+
 func (h *Hub) snapshot() []proto.DeviceInfo {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -375,6 +392,12 @@ func (h *Hub) snapshot() []proto.DeviceInfo {
 	}
 	return list
 }
+
+// Broadcast 广播任意一条 ServerMsg 给所有控制端(任务状态推送等)。
+func (h *Hub) Broadcast(msg proto.ServerMsg) { h.broadcast(msg) }
+
+// SendTo 只发给某一个控制端(新连接时补发快照)。
+func (h *Hub) SendTo(c *Client, msg proto.ServerMsg) { _ = c.Send(msg) }
 
 func (h *Hub) BroadcastDeviceList() {
 	h.broadcast(proto.ServerMsg{Type: "devices", Devices: h.snapshot()})
