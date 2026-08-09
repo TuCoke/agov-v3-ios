@@ -23,6 +23,7 @@
 - [优先成熟方案](prefer-mature-solutions.md) — 标准/生态层先查现成库别手搓(MCP用mcp-go);护城河层才自研;动手前先给结论让用户拍板
 - [MCP服务接入](mcp-server-integration.md) — server/mcp用mark3labs/mcp-go暴露设备能力为工具,与task/agent/agentv2并存;10个工具门面调hub;/mcp挂现有9091
 - [脑/Agent循环](brain-agent-loop.md) — server/brain:一句话→qwen3-vl(OpenAI兼容)→MCP→真机,方案B三角色已端到端跑通;换模型只改llm.env;待优化prompt
+- [脑层参考Open-AutoGLM](open-autoglm-reference.md) — LLM决策层一律照智谱官方Open-AutoGLM:思考+JSON同段文本输出+规则解析,不用function calling(实测GLM不遵守tool_choice:required、回灌重问也叫不动);动作取人类粒度10个含Take_over;Tap用我们的SoM编号;MCP工具层不动
 - [AutoGo参考源码+设备层真相](autogo-reference.md) — 实现功能前必先读它;反编译实锤:注入=injectInputEvent/控件树=UiAutomation(非无障碍)/提权privshell=libadb+libsu+BouncyCastle;蓝图见 docs/autogo-device-layer.md
 - [yolo-log商标检测项目](yolo-log-project.md) — E:\Code\yolo-log:YOLOv8 fork,商标模型wept/last.pt(2992类)+ Nike真假(app.py Streamlit前端)
 - [控制台React重写](react-console.md) — server/webapp:Vite+React+TS+Zustand,构建进web/,legacy备份;WS/视频/MCP协议不变
@@ -46,3 +47,4 @@
 - [后台管理3期规划](admin-console-plan.md) — 运营层四块(设备/脚本/内容/任务);①批量动作条+②脚本管理(server/flows+回放引擎+变量槽)已建验证;authoring=录制/LLM生成(Qwen-VL眼睛+DeepSeek大脑,DeepSeek无API视觉)/拖拽三合一到同一flow.json;多租户先自用预留
 - [APK瘦身+热更新](apk-size-hotupdate.md) — APK 170MB(x86占57%、libopencv完整JNI包白带)且agent与APK焊死;方案B=assets外置按需下载→~5MB并解耦热更新;strip实测无效;待实施
 - [动手前先对齐](align-before-building.md) — 用户偏好:实现前先探讨拍板;别用Claude手写抄近路绕过产品机制(真实用户没Claude,产品authoring须由出货LLM/录制/可视编辑完成);边做边记
+- [工作流编辑待重做](workflow-authoring-todo.md) — 已做卡片流编辑器但方向错:小白路径是录制不是手写,坐标要在画面上取点;录制应自动语义化(找字>坐标)才能跨机型;后端控制流还没执行

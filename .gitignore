@@ -72,3 +72,6 @@ biz/llm.env
 /server/data/
 # 烧录包产物(APK+adb 一坨 176MB,脚本在 flash/src 里已进库,产物按需重新生成)
 /flash/dist/
+
+# Cygwin/MSYS 崩溃转储
+*.stackdump
