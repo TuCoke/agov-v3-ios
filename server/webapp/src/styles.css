@@ -87,6 +87,75 @@ header .brand { font-weight: 700; font-size: 14px; margin-right: 6px; }
 .sc-table td.dim, .sc-table .dim { color: var(--dim); }
 .sc-ops { display: flex; gap: 6px; }
 
+/* ================= Agent 自动化:流程卡片 + 步骤编辑器 =================
+   形态是「线性卡片流 + 内嵌块」,不是节点画布 ——
+   手机自动化本质是一条时间线,顺序靠位置表达就够了,连线只会增加学习成本。 */
+.flowgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; padding: 4px; }
+.flowcard { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; cursor: pointer; }
+.flowcard:hover { border-color: var(--accent); }
+.flowcard .fc-name { font-weight: 700; font-size: 15px; margin-bottom: 4px; }
+.flowcard .fc-meta { color: var(--dim); font-size: 12px; display: flex; gap: 5px; flex-wrap: wrap; }
+.flowcard .fc-preview { display: flex; flex-wrap: wrap; gap: 4px; margin: 10px 0; min-height: 22px; }
+.fc-chip { background: var(--panel2); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; font-size: 11px; color: var(--dim); white-space: nowrap; }
+.flowcard .fc-ops { display: flex; gap: 6px; margin-top: 8px; }
+
+/* 步骤流 */
+.stepflow { padding: 4px; max-width: 860px; }
+.stepcard { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 6px; }
+.stepcard.blk { border-color: #f59e0b55; background: #f59e0b0a; }  /* 控制块用暖色区分 */
+.sc-row { display: flex; align-items: center; gap: 8px; padding: 9px 10px; cursor: pointer; user-select: none; }
+.sc-row:hover { background: var(--panel2); }
+.sc-idx { color: var(--dim); font-size: 11px; min-width: 26px; font-family: ui-monospace, Consolas, monospace; }
+.sc-ico { font-size: 15px; }
+.sc-label { font-weight: 600; white-space: nowrap; }
+.sc-arg { color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sc-tag { background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; font-size: 11px; color: var(--warn); white-space: nowrap; }
+.sc-btn { background: transparent; border: none; color: var(--dim); cursor: pointer; padding: 2px 5px; border-radius: 4px; font-size: 13px; }
+.sc-btn:hover { background: var(--panel2); color: var(--fg); }
+.sc-form { border-top: 1px solid var(--line); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.sc-inline { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; }
+.sc-varrow { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+
+/* 块的子步骤:靠缩进 + 左侧竖线表达从属,不需要连线 */
+.sc-body { margin: 0 10px 10px 26px; padding-left: 12px; border-left: 2px solid #f59e0b55; }
+.sc-bodytitle { color: var(--warn); font-size: 11px; font-weight: 600; margin: 6px 0; }
+
+.addstep { background: var(--panel2); border: 1px dashed var(--line); color: var(--dim); border-radius: 8px;
+  padding: 9px 14px; cursor: pointer; width: 100%; text-align: center; font-size: 13px; }
+.addstep:hover { border-color: var(--accent); color: var(--accent); }
+.addstep.sm { padding: 5px 10px; font-size: 12px; }
+
+/* ================= 任务(长在设备页上,没有独立页面) ================= */
+
+/* 设备卡片上的任务角标:这台在跑什么、跑到第几步、成没成 ——
+   直接长在设备网格上,不用为了看状态切到别的页面。 */
+.tflag { position: absolute; top: 6px; right: 6px; z-index: 2; padding: 2px 7px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; line-height: 1.6; border: 1px solid var(--line); white-space: nowrap;
+  pointer-events: none; }
+
+/* 详情浮层里的任务卡:失败原因和重跑入口 */
+.tcard { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+.tcard .tcrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+.tcard .tcerr { color: var(--off); font-size: 12px; margin-top: 4px; word-break: break-all; }
+
+/* 任务状态配色(卡片角标与详情共用) */
+.tw-pending { background: var(--panel2); color: var(--dim); }
+.tw-running { background: #1d4ed8cc; border-color: var(--accent); color: #dbeafe; animation: twpulse 1.2s ease-in-out infinite; }
+.tw-ok      { background: #14532dcc; border-color: #22c55e77; color: #bbf7d0; }
+.tw-fail    { background: #7f1d1dcc; border-color: #ef444477; color: #fecaca; }
+.tw-paused  { background: #78350fcc; border-color: #f59e0b77; color: #fde68a; }
+@keyframes twpulse { 0%,100% { opacity: 1 } 50% { opacity: .6 } }
+.c-ok { color: var(--ok); } .c-fail { color: var(--off); } .c-run { color: var(--accent); } .c-warn { color: var(--warn); }
+
+/* 派发弹窗 */
+.nj { display: flex; flex-direction: column; }
+.nj label { color: var(--dim); font-size: 12px; font-weight: 600; margin-bottom: 5px; }
+.njsum { margin-top: 10px; padding: 8px 10px; background: var(--panel2); border-radius: 6px; font-size: 13px; }
+/* 操作按钮吸底:内容长了按钮会被挤出可视区,在手机上怎么滚都点不到(实测踩到过) */
+.njactions { position: sticky; bottom: 0; z-index: 1; display: flex; justify-content: flex-end; gap: 8px;
+  margin: 12px -4px -4px; padding: 10px 4px 4px; background: var(--panel);
+  border-top: 1px solid var(--line); }
+
 /* 弹窗 */
 /* inset 需 Chrome 87 / Safari 14.1;四边写法兜底老机器,否则遮罩不铺满 */
 .modal-bg { position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: center; justify-content: center; z-index: 50; }
@@ -227,6 +296,10 @@ footer .traffic b { color: var(--warn); }
   .ops textarea.ta { min-height: 76px; }
   .acc summary { padding: 12px 10px; font-size: 13px; }
   .btn { padding: 10px 14px; min-height: 40px; }
+
+  /* 任务卡片头:窄屏放不下一行,改成「名称+状态」一行、「统计+进度」另起一行。
+     硬挤在一行会让中文被压成竖排,进度条也细得看不清。 */
+  /* 进度墙格子在窄屏收窄一点,一行还能放下 2~3 台 */
 }
 
 /* ================= 手机端设备详情:云手机式全屏播放器 =================

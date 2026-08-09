@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Drawer, Tabs } from '@mantine/core'
 import { useMediaQuery } from '@mantine/hooks'
-import { connMeta, targets, useStore } from '../store'
+import { connMeta, targets, TASK_META, taskOf, useStore } from '../store'
 import { useH264 } from '../useH264'
 import { OpsPanel } from './OpsPanel'
 import { LogLine } from './LogLine'
@@ -26,6 +26,7 @@ export function DeviceDetail() {
   const setVideoSink = useStore((s) => s.setVideoSink)
   const send = useStore((s) => s.send)
   const isMobile = useMediaQuery('(max-width: 720px)') ?? false
+  const jobs = useStore((s) => s.jobs)
 
   const [showDevLog, setShowDevLog] = useState<boolean>(() => localStorage.getItem('autogov.showdevlog') === '1')
   const toggleDevLog = (v: boolean) => {
@@ -116,6 +117,34 @@ export function DeviceDetail() {
   }
   const sendKey = (k: number) => targets().forEach((id) => send({ type: 'cmd', deviceId: id, cmd: { cmd: 'key', key: k } }))
 
+  // 这台设备当前的任务。放在详情里是因为:失败要看原因、要重跑,都在这儿做最顺手。
+  // 注意「人一碰画面任务就暂停」是服务端做的(见 router 的人工接管判定),
+  // 这里只负责展示和重跑。
+  const hit = taskOf(jobs, openId)
+  const taskCard = hit && (
+    <div className="tcard">
+      <div className="tcrow">
+        <span className={'tflag ' + TASK_META[hit.task.state].cls} style={{ position: 'static' }}>
+          {TASK_META[hit.task.state].label}
+        </span>
+        <b>{hit.job.flow}</b>
+        {!!hit.task.steps && <span className="dim">{hit.task.step || 0}/{hit.task.steps} 步</span>}
+        {hit.task.tries > 1 && <span className="dim">已重试</span>}
+        {hit.task.content && <span className="dim">内容:{hit.task.content}</span>}
+        <span className="spacer" />
+        {(hit.task.state === 'fail' || hit.task.state === 'paused') && (
+          <Button
+            size="compact-xs"
+            onClick={() => send({ type: 'task_retry', jobId: hit.job.id, deviceId: openId })}
+          >
+            重跑这台
+          </Button>
+        )}
+      </div>
+      {hit.task.err && <div className="tcerr">{hit.task.err}</div>}
+    </div>
+  )
+
   const canvasEl = (
     <canvas
       id="screen"
@@ -178,6 +207,7 @@ export function DeviceDetail() {
               <Tabs.Tab value="log">📄 日志</Tabs.Tab>
             </Tabs.List>
             <Tabs.Panel value="ops" pt={8}>
+              {taskCard}
               <OpsPanel screenRef={screenRef} yoloOverlayRef={yoloOverlayRef} isMobile />
             </Tabs.Panel>
             <Tabs.Panel value="log" pt={8}>
@@ -247,6 +277,7 @@ export function DeviceDetail() {
         </div>
 
         <div>
+          {taskCard}
           <OpsPanel screenRef={screenRef} yoloOverlayRef={yoloOverlayRef} isMobile={isMobile} />
         </div>
       </div>

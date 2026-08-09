@@ -14,6 +14,7 @@ param(
     [string]$Server,
     [string]$Token,
     [string]$Name,
+    [string]$Serial,  # 只烧这一台(adb 序列号)。多台同插又要无人值守时必须给,否则脚本会停下来等人选
     [switch]$Yes      # 跳过"确认开始"和结尾的按键等待
 )
 
@@ -117,7 +118,19 @@ Ok "已连接 $($devs.Count) 台设备"
 
 # 多设备:让用户选一台或全烧
 $targets = @()
-if ($devs.Count -eq 1) {
+if ($Serial) {
+    # 命令行点名了某一台
+    if ($devs -notcontains $Serial) {
+        Fail "指定的设备 $Serial 不在已连接列表里(当前: $($devs -join ', '))"; Bye 1
+    }
+    $targets = @($Serial)
+    $m = Sh $Serial 'getprop ro.product.model'
+    Info "指定设备: $m ($Serial)"
+} elseif ($Yes -and $devs.Count -gt 1) {
+    # 无人值守 + 多台:默认全烧(不能停下来等人选,否则脚本会卡死)
+    $targets = $devs
+    Warn "无人值守模式下检测到 $($devs.Count) 台,将全部烧录。只想烧其中一台请加 -Serial <序列号>"
+} elseif ($devs.Count -eq 1) {
     $targets = @($devs[0])
     $m = Sh $devs[0] 'getprop ro.product.model'
     Info "设备: $m ($($devs[0]))"

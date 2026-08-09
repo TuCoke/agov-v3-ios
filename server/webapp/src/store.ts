@@ -42,7 +42,29 @@ let bytesAcc = 0
 let lastBytes = 0
 let videoSink: ((d: Uint8Array) => void) | null = null
 
-export type View = 'devices' | 'scripts' | 'content' | 'tasks'
+export type View = 'devices' | 'scripts' | 'content'
+
+// 任务(编排)状态 —— 服务端 type=tasks 推送。
+// 没有单独的任务页:任务就长在设备页上,每台设备卡片直接显示它当前在跑什么。
+export type TaskState = 'pending' | 'running' | 'ok' | 'fail' | 'paused'
+export interface DevTask {
+  deviceId: string
+  name: string
+  state: TaskState
+  content: string
+  tries: number
+  err?: string
+  step?: number
+  steps?: number
+}
+export interface Job {
+  id: string
+  flow: string
+  varName: string
+  created: number
+  state: 'running' | 'done' | 'stopped'
+  tasks: DevTask[]
+}
 
 interface Store {
   conn: Conn
@@ -58,6 +80,7 @@ interface Store {
   syncKM: boolean // 键鼠同步:操控当前设备时,同步给所有已选设备
   settings: Settings
   settingsOpen: boolean
+  jobs: Job[] // 任务编排快照(新→旧)
 
   setView: (v: View) => void
   connect: () => void
@@ -93,6 +116,7 @@ export const useStore = create<Store>((set, get) => ({
   syncKM: false,
   settings: loadSettings(),
   settingsOpen: false,
+  jobs: [],
 
   setView: (v) => set({ view: v }),
   setSyncKM: (v) => set({ syncKM: v }),
@@ -198,6 +222,9 @@ function handleJSON(m: any, set: any, get: any) {
     case 'devices':
       set({ devices: m.devices || [] })
       break
+    case 'tasks':
+      set({ jobs: Array.isArray(m.jobs) ? m.jobs : [] })
+      break
     case 'log':
       if (!m.log) return
       set((st: Store) => {
@@ -240,4 +267,24 @@ const msgBus = new Set<MsgFn>()
 export function onServerMsg(fn: MsgFn): () => void {
   msgBus.add(fn)
   return () => msgBus.delete(fn)
+}
+
+// taskOf 取某台设备当前(最近一次)的任务。
+// jobs 服务端按新→旧排,取第一个命中的即为该设备最新状态。
+export function taskOf(jobs: Job[], deviceId: string): { job: Job; task: DevTask } | null {
+  for (const j of jobs) {
+    for (const t of j.tasks || []) {
+      if (t.deviceId === deviceId) return { job: j, task: t }
+    }
+  }
+  return null
+}
+
+// 任务状态 → 展示用文案/样式类(设备卡片角标与设备墙共用同一套配色)
+export const TASK_META: Record<TaskState, { label: string; cls: string }> = {
+  pending: { label: '排队', cls: 'tw-pending' },
+  running: { label: '执行中', cls: 'tw-running' },
+  ok: { label: '完成', cls: 'tw-ok' },
+  fail: { label: '失败', cls: 'tw-fail' },
+  paused: { label: '已接管', cls: 'tw-paused' },
 }

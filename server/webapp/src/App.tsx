@@ -4,7 +4,7 @@ import { Header } from './components/Header'
 import { Sidebar } from './components/Sidebar'
 import { BatchBar } from './components/BatchBar'
 import { DeviceGrid } from './components/DeviceGrid'
-import { Scripts } from './components/Scripts'
+import { Automation } from './components/Automation'
 import { LogPanel } from './components/LogPanel'
 import { Footer } from './components/Footer'
 import { DeviceDetail } from './components/DeviceDetail'
@@ -43,9 +43,8 @@ export function App() {
             <LogPanel />
           </>
         )}
-        {view === 'scripts' && <Scripts />}
+        {view === 'scripts' && <Automation />}
         {view === 'content' && <Placeholder title="内容管理" desc="素材/数据表(标题+正文+图,一行一条),喂给脚本的变量槽。即将上线。" />}
-        {view === 'tasks' && <Placeholder title="任务" desc="脚本 × 内容表 × 设备集 → 批量跑 + 进度墙。即将上线。" />}
         <Footer />
       </div>
       {openId && <DeviceDetail />}

@@ -5,12 +5,12 @@ import type { DeviceInfo } from '../types'
 
 const TABS: { k: View; label: string; icon: string }[] = [
   { k: 'devices', label: '设备', icon: '📱' },
-  { k: 'scripts', label: '脚本', icon: '📜' },
+  { k: 'scripts', label: '自动化', icon: '🤖' },
   { k: 'content', label: '内容', icon: '🗂' },
-  { k: 'tasks', label: '任务', icon: '✅' },
 ]
 
-// 左侧边栏:四块导航 + 按分组归类的设备列表(点开投屏详情;✏ 改备注名/分组)。
+// 左侧边栏:导航 + 按分组归类的设备列表(点开投屏详情;✏ 改备注名/分组)。
+// 没有「任务」这一项 —— 任务在设备页里做(勾选设备 → 跑脚本,进度显示在卡片角标)。
 export function Sidebar() {
   const view = useStore((s) => s.view)
   const setView = useStore((s) => s.setView)

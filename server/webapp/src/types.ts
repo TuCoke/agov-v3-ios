@@ -16,6 +16,33 @@ export interface DeviceInfo {
   note?: string // 备注(设备档案)
 }
 
+// flow 模板(与服务端 flows.Flow 的中文 JSON 对齐)。
+// 脚本页和任务页共用 —— 原来只在 Scripts.tsx 内联定义,任务页也要用,
+// 放两份迟早对不上,提到这里。
+export interface Step {
+  动作: string
+  值?: string
+  变量?: string
+  可选?: boolean
+  x?: number
+  y?: number
+  x2?: number
+  y2?: number
+  秒?: number
+
+  // 控制流。老 flow 里这些字段都是空的,行为完全不变(向后兼容,存量不用迁移)。
+  则?: Step[] // 条件成立时执行 / 循环体
+  否则?: Step[]
+  次数?: number // 重复 N 次
+  重试?: number // 这一步失败时重试几次
+}
+export interface Flow {
+  名称: string
+  应用?: string
+  变量?: string[]
+  步骤: Step[]
+}
+
 export interface LogEntry {
   time: string
   level: string // info | ok | warn | err
