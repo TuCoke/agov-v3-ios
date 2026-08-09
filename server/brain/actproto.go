@@ -1,0 +1,322 @@
+package brain
+
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// 文本动作协议 —— 对标智谱官方 Open-AutoGLM(github.com/zai-org/Open-AutoGLM)。
+//
+// 为什么不用 function calling:
+// 我们用的就是智谱的模型,而智谱自己做手机 agent 时绕开了自家 FC —— 这不是巧合。
+// 实测 glm-4.6v:tool_choice:"required" 收下参数但不遵守(行为与 auto 完全一致,也不报 400);
+// 把模型自己的话回灌再问一遍同样叫不动;真机日志反复出现 content="我将点击第一个帖子…"、
+// tool_calls 空、finish_reason 不是 length —— 想对了、说对了,就是没调。
+//
+// 根因是 FC 让"说"和"做"互斥:推理模型思考完顺着惯性继续说话,忘了切到 tool_call 的解码模式。
+// 文本协议里思考和动作是同一段连续输出(<think> 之后接 <answer>),没有模式可切,
+// 也就没有可掉的分支。Open-AutoGLM 和 Mobile-Agent(ReAct)都是这么做的。
+//
+// 与上游的差异(有意为之):
+//   - Tap 优先收 SoM 编号 element=14,而非 Open-AutoGLM 的千分制坐标 element=[499,182]。
+//     编号由我们自己枚举,不受分辨率/滚动影响,比坐标稳。坐标形式仍然兼容(见 parseAction)。
+//   - 动作空间只保留我们真能执行的那些;Note/Call_API/Interact 这类上游特有的先不做。
+
+// waitTool 是"等一会儿"的内部标记,不是 MCP 工具 —— 由编排器本地 sleep 处理。
+// 走一趟设备只为了空等没有意义,而且 Open-AutoGLM 的 Wait 也只是本地等待。
+const waitTool = "__wait"
+
+// actionSpec 一个动作在协议里的样子 + 怎么落到 MCP 工具上。
+type actionSpec struct {
+	Name string // 协议里的动作名(大小写不敏感匹配)
+	Help string // 写进系统提示词的一行说明
+}
+
+// actionSpace 是给模型看的全部动作。刻意小 —— 人类在手机上就这么几种操作。
+// 顺序即提示词里的呈现顺序:先最常用的。
+var actionSpace = []actionSpec{
+	{"Launch", `do(action="Launch", app="小红书") —— 打开 App,直接写中文名。开 App 一律用它,不要去桌面找图标点。`},
+	{"Tap", `do(action="Tap", element=14) —— 点击元素清单里编号为 14 的那个。这是点击的默认做法。`},
+	{"Type", `do(action="Type", text="你好") —— 在当前输入框输入文字(会先清空原内容)。`},
+	{"Swipe", `do(action="Swipe", direction="up") —— 滑动屏幕,direction 取 up/down/left/right。up=向上滑(看下面的内容)。`},
+	{"Long Press", `do(action="Long Press", element=14) —— 长按编号为 14 的元素。`},
+	{"Back", `do(action="Back") —— 返回上一页。`},
+	{"Home", `do(action="Home") —— 回到系统桌面。`},
+	{"Wait", `do(action="Wait") —— 页面还在加载时等一会儿。最多连用 3 次。`},
+	{"Take_over", `do(action="Take_over", message="需要你手动登录") —— 遇到登录/验证码/支付这类必须由人来做的事,交还给用户。`},
+}
+
+// buildActionPrompt 拼决策者的系统提示词。
+// 动作说明由 actionSpace 生成 —— 加动作只改那张表,提示词不会和实现走散。
+func buildActionPrompt() string {
+	var b strings.Builder
+	b.WriteString(`你是安卓手机自动化任务的「决策者」。你能看到当前手机截图和一份可操作元素清单。
+每次只决定下一步的一个动作。
+
+【输出格式 —— 必须严格遵守】
+<think>这里写你的思考:现在在哪个界面、下一步该做什么、为什么</think>
+<answer>这里写且只写一个动作调用</answer>
+
+两个标签都不能少,<answer> 里只能有一个调用,不要写解释、不要加代码块标记。
+<think> 控制在 100 字以内 —— 想太久会把 <answer> 挤掉,那一步就白跑了。先给动作,别纠结。
+
+【可用动作】
+`)
+	for _, a := range actionSpace {
+		b.WriteString(a.Help)
+		b.WriteString("\n")
+	}
+	b.WriteString(`finish(message="已完成…") —— 总目标已经达成时用它收尾。
+
+【点击的正确方式 —— 这条最重要】
+每一步都会直接给你"当前可操作元素"清单,每个元素带编号 i、文字 t、类型 k。
+要点哪个就写它的编号:do(action="Tap", element=编号)。坐标由系统查表得出,
+你不需要、也不应该自己算坐标 —— 屏幕稍有变化坐标就偏,点空点错会让整个任务跑飞。
+清单就是这一步屏幕的实况,下一步会给你新的。
+
+【规则】
+- 一次只做一个动作,不要一次做多步。
+- 元素清单为空(纯图形界面/游戏/控件被屏蔽)时,才考虑用 Swipe 换一屏再看。
+- 动作没生效就换个思路,别把同一个动作反复重试。
+- 目标已达成就立刻 finish,不要多做无谓操作。
+
+【示例】
+<think>当前在小红书发现页,清单里 14 号是第一条笔记,点它就能进入详情页。</think>
+<answer>do(action="Tap", element=14)</answer>`)
+	return b.String()
+}
+
+var (
+	// <answer>…</answer>。收尾标签可能缺失(被 max_tokens 截断),所以允许匹配到串尾。
+	answerRe = regexp.MustCompile(`(?s)<answer>(.*?)(?:</answer>|$)`)
+	// 兜底:全文里直接找 do(...) / finish(...)。模型偶尔忘了包标签,
+	// 为这个把整轮判废不值得 —— 动作本身写对了就该认。
+	callRe = regexp.MustCompile(`(?s)\b(do|finish)\s*\((.*?)\)`)
+	// 命名参数:key=value。value 可以是 "字符串"、'字符串'、[1,2] 或裸数字。
+	kwRe = regexp.MustCompile(`(\w+)\s*=\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\[[^\]]*\]|[^,)\s]+)`)
+)
+
+// parsedAction 从模型输出里解出来的一个动作。
+type parsedAction struct {
+	Fn     string         // "do" 或 "finish"
+	Action string         // do 的 action= 值;finish 时为空
+	Args   map[string]any // 其余命名参数
+	Think  string         // <think> 里的内容,留作日志/反思用
+}
+
+// parseModelAction 从模型输出里解析出一个动作。
+//
+// 容错是刻意的:上游 Open-AutoGLM 用 ast.parse,解析失败直接抛 ValueError、不重试 ——
+// 对我们太脆。模型的格式噪声(丢标签、套 ```代码块、单引号、动作名大小写不一)
+// 都是可预期的,判废一整轮的代价却是几十秒。所以这里能认的都认下来。
+func parseModelAction(out string) (parsedAction, error) {
+	var p parsedAction
+	if t := regexp.MustCompile(`(?s)<think>(.*?)(?:</think>|$)`).FindStringSubmatch(out); len(t) > 1 {
+		p.Think = strings.TrimSpace(t[1])
+	}
+
+	// 先在 <answer> 里找;没有标签或标签里没有调用,再退回全文搜。
+	region := out
+	if m := answerRe.FindStringSubmatch(out); len(m) > 1 && strings.Contains(m[1], "(") {
+		region = m[1]
+	}
+	region = strings.ReplaceAll(region, "```", "")
+
+	m := callRe.FindStringSubmatch(region)
+	if m == nil {
+		if m = callRe.FindStringSubmatch(out); m == nil {
+			return p, fmt.Errorf("没找到动作调用")
+		}
+	}
+	p.Fn = strings.ToLower(m[1])
+	p.Args = map[string]any{}
+
+	for _, kv := range kwRe.FindAllStringSubmatch(m[2], -1) {
+		key, raw := strings.ToLower(kv[1]), strings.TrimSpace(kv[2])
+		val := parseArgValue(raw)
+		if key == "action" {
+			if s, ok := val.(string); ok {
+				p.Action = s
+			}
+			continue
+		}
+		p.Args[key] = val
+	}
+
+	if p.Fn == "do" && p.Action == "" {
+		return p, fmt.Errorf("do() 缺少 action 参数")
+	}
+	return p, nil
+}
+
+// parseArgValue 把参数右边的字面量转成 Go 值:字符串 / 数字 / 数字数组。
+func parseArgValue(raw string) any {
+	if len(raw) >= 2 {
+		if (raw[0] == '"' && raw[len(raw)-1] == '"') || (raw[0] == '\'' && raw[len(raw)-1] == '\'') {
+			s := raw[1 : len(raw)-1]
+			s = strings.ReplaceAll(s, `\"`, `"`)
+			s = strings.ReplaceAll(s, `\'`, `'`)
+			s = strings.ReplaceAll(s, `\n`, "\n")
+			return s
+		}
+	}
+	if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
+		var nums []float64
+		for _, part := range strings.Split(raw[1:len(raw)-1], ",") {
+			if f, err := strconv.ParseFloat(strings.TrimSpace(part), 64); err == nil {
+				nums = append(nums, f)
+			}
+		}
+		return nums
+	}
+	if f, err := strconv.ParseFloat(raw, 64); err == nil {
+		return f
+	}
+	return raw
+}
+
+// toAction 把解析出的协议动作翻成编排器认识的 Action(工具名 + MCP 入参)。
+//
+// 这里是协议与工具层的唯一接缝:MCP 那 76 个工具一个都不用改,
+// 变的只是 brain 内部怎么跟模型说话。
+func (p parsedAction) toAction() (Action, error) {
+	if p.Fn == "finish" {
+		msg, _ := p.Args["message"].(string)
+		if msg == "" {
+			msg = p.Think
+		}
+		return Action{Done: true, Reason: msg}, nil
+	}
+
+	// 动作名大小写/空格/下划线都可能飘("Long Press" / "long_press" / "LongPress")
+	key := strings.ToLower(strings.NewReplacer(" ", "", "_", "", "-", "").Replace(p.Action))
+	a := Action{Args: map[string]any{}, Reason: p.Think}
+
+	switch key {
+	case "launch", "launchapp", "open":
+		app, _ := p.Args["app"].(string)
+		if app == "" {
+			app, _ = p.Args["name"].(string)
+		}
+		if app == "" {
+			return a, fmt.Errorf(`Launch 缺少 app 参数(应为 do(action="Launch", app="小红书"))`)
+		}
+		a.Tool, a.Args["name"] = "launch_app", app
+
+	case "tap", "click", "longpress", "doubletap":
+		i, coords, err := p.element()
+		if err != nil {
+			return a, err
+		}
+		switch {
+		case i > 0 && key == "longpress":
+			a.Tool, a.Args["i"] = "long_press_element", i
+		case i > 0:
+			a.Tool, a.Args["i"] = "tap_element", i
+		case key == "longpress":
+			a.Tool, a.Args["x"], a.Args["y"] = "long_press", coords[0], coords[1]
+		default:
+			a.Tool, a.Args["x"], a.Args["y"] = "tap", coords[0], coords[1]
+		}
+
+	case "type", "typename", "input", "inputtext":
+		text, _ := p.Args["text"].(string)
+		if text == "" {
+			return a, fmt.Errorf(`Type 缺少 text 参数`)
+		}
+		a.Tool, a.Args["text"] = "input_text", text
+
+	case "swipe", "scroll":
+		x1, y1, x2, y2, err := p.swipeCoords()
+		if err != nil {
+			return a, err
+		}
+		// 起点参数名是 x/y 不是 x1/y1 —— 照着直觉写成 x1 会被工具层以"缺少必填参数 x"打回,
+		// 而模型看不懂这个错(它压根没写过参数名),只会原样重试到步数耗尽。
+		a.Tool = "swipe"
+		a.Args["x"], a.Args["y"], a.Args["x2"], a.Args["y2"] = x1, y1, x2, y2
+
+	case "back":
+		a.Tool, a.Args["key"] = "press_key", 4
+
+	case "home":
+		a.Tool, a.Args["key"] = "press_key", 3
+
+	case "wait":
+		a.Tool = waitTool // 本地等待,不下发设备(见 orchestrator)
+
+	case "takeover", "taskover":
+		msg, _ := p.Args["message"].(string)
+		if msg == "" {
+			msg = p.Think
+		}
+		return Action{Takeover: true, Reason: msg}, nil
+
+	default:
+		return a, fmt.Errorf("不认识的动作 %q", p.Action)
+	}
+	return a, nil
+}
+
+// element 取点击目标:优先 SoM 编号,其次千分制坐标(兼容 Open-AutoGLM 的 element=[x,y])。
+func (p parsedAction) element() (int, []float64, error) {
+	v, ok := p.Args["element"]
+	if !ok {
+		v, ok = p.Args["i"]
+	}
+	if !ok {
+		return 0, nil, fmt.Errorf(`Tap 缺少 element 参数(应为 do(action="Tap", element=14))`)
+	}
+	switch t := v.(type) {
+	case float64:
+		if t < 1 {
+			return 0, nil, fmt.Errorf("元素编号 %v 不合法(编号从 1 开始)", t)
+		}
+		return int(t), nil, nil
+	case []float64:
+		if len(t) < 2 {
+			return 0, nil, fmt.Errorf("坐标要两个数,收到 %v", t)
+		}
+		return 0, []float64{thousandth(t[0]), thousandth(t[1])}, nil
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(t)); err == nil && n >= 1 {
+			return n, nil, nil
+		}
+	}
+	return 0, nil, fmt.Errorf("element 参数看不懂: %v", v)
+}
+
+// swipeCoords 把方向或起止点换成归一化起止坐标。
+func (p parsedAction) swipeCoords() (x1, y1, x2, y2 float64, err error) {
+	if s, ok := p.Args["start"].([]float64); ok {
+		if e, ok2 := p.Args["end"].([]float64); ok2 && len(s) >= 2 && len(e) >= 2 {
+			return thousandth(s[0]), thousandth(s[1]), thousandth(e[0]), thousandth(e[1]), nil
+		}
+	}
+	dir, _ := p.Args["direction"].(string)
+	// 语义按"内容移动方向"理解:up = 手指上滑 = 看下面的内容,和人的直觉一致
+	switch strings.ToLower(strings.TrimSpace(dir)) {
+	case "up", "上":
+		return 0.5, 0.7, 0.5, 0.3, nil
+	case "down", "下":
+		return 0.5, 0.3, 0.5, 0.7, nil
+	case "left", "左":
+		return 0.7, 0.5, 0.3, 0.5, nil
+	case "right", "右":
+		return 0.3, 0.5, 0.7, 0.5, nil
+	case "":
+		return 0, 0, 0, 0, fmt.Errorf(`Swipe 缺少 direction 参数(up/down/left/right)`)
+	}
+	return 0, 0, 0, 0, fmt.Errorf("看不懂的滑动方向 %q", dir)
+}
+
+// thousandth 把 Open-AutoGLM 的千分制坐标(0..999)折算成我们用的归一化 0..1。
+// 已经是 0..1 的值原样放行 —— 模型两种都可能给。
+func thousandth(v float64) float64 {
+	if v > 1 {
+		return v / 999.0
+	}
+	return v
+}

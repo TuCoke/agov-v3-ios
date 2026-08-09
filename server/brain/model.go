@@ -25,6 +25,11 @@ type Msg struct {
 	// content 和 tool_calls 会一起变空,不看这个字段就分不清
 	// 「模型不想调工具」和「话没说完就被切断」,两者的处理方式完全不同。
 	FinishReason string `json:"-"`
+
+	// Reasoning 是推理模型的思考过程(GLM/DeepSeek 系放在 reasoning_content)。
+	// 只在收到的消息上有意义,不回传。它可能有几千字而 content 是空的 ——
+	// 不读这个字段,"模型没产出动作"看起来就和"模型罢工"一模一样,实则是它想了半天没收口。
+	Reasoning string `json:"reasoning_content,omitempty"`
 }
 
 // ToolCall 模型要求调用的一个工具。
@@ -65,6 +70,10 @@ type ChatOpts struct {
 	// 这是拿结构化输出的正路:取值合法性由 JSON Schema 的 enum 在协议层兜死,
 	// 而不是回头去解析模型的自然语言(实测被 "inffective" 这种拼写变体打穿过)。
 	// 空 = tool_choice: auto。
+	//
+	// 注意范围:「指定唯一工具」这种强制 glm 是认的(反思一直走这条路,稳定),
+	// 但「必须选一个工具、选哪个你定」(tool_choice:"required")它收下参数却不遵守。
+	// 所以决策不走 FC 而走文本动作协议 —— 见 actproto.go。
 	ForceTool string
 	// MaxTokens 输出上限。0 = 不传,用服务端默认。
 	// 注意:GLM 系推理模型会先花大量 token 思考(reasoning),给小了 content/tool_calls
@@ -88,8 +97,10 @@ type openaiClient struct {
 
 // NewOpenAIClient 建 OpenAI 兼容客户端。
 func NewOpenAIClient(baseURL, apiKey, model string) ModelClient {
+	// 180s:带图 + 一堆工具定义的推理请求实测要 86 秒,90 秒的旧上限贴着天花板 ——
+	// 稍慢一点就整轮作废,重试再等一轮,反而更慢。宁可让慢请求跑完。
 	return &openaiClient{baseURL: baseURL, apiKey: apiKey, model: model,
-		http: &http.Client{Timeout: 90 * time.Second}}
+		http: &http.Client{Timeout: 180 * time.Second}}
 }
 
 func (c *openaiClient) Chat(ctx context.Context, messages []Msg, tools []ToolDef, opts ...ChatOpts) (Msg, error) {

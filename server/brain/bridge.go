@@ -3,7 +3,6 @@ package brain
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -11,24 +10,22 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
-// perceptionTools 是"感知类"工具:由编排器直接调用拿 ground truth,不作为决策选项。
-var perceptionTools = map[string]bool{"screenshot": true, "ui_dump": true, "list_devices": true}
-
-// ToolBridge 把"脑"和 MCP 隔开:提供动作工具定义、感知、执行动作。
+// ToolBridge 把"脑"和 MCP 隔开:感知 + 执行动作。
+//
+// 这里没有"把工具定义交给模型"这一说了 —— 模型看不到 MCP 工具,它按文本协议给动作名,
+// 由 actproto 映射到工具。MCP 工具本身一个没少,只是不再进模型的上下文。
 type ToolBridge interface {
-	ActionTools() []ToolDef                                                          // 动作工具的 function 定义(供决策 Agent)
-	Perceive(ctx context.Context, deviceID string) (Observation, error)              // 直接调 screenshot + ui_dump
-	CallAction(ctx context.Context, deviceID, tool string, args map[string]any) (string, error) // 调一个动作工具
+	Perceive(ctx context.Context, deviceID string) (Observation, error)                        // screenshot + ui_dump + observe + current_app
+	CallAction(ctx context.Context, deviceID, tool string, args map[string]any) (string, error) // 调一个工具
 	Close() error
 }
 
 // mcpBridge 用 mcp-go client 连我们自己的 MCP server 实现 ToolBridge。
 type mcpBridge struct {
-	cli     *client.Client
-	actions []ToolDef
+	cli *client.Client
 }
 
-// NewMCPBridge 连接 MCP server → Start → Initialize → ListTools → 拆分感知/动作。
+// NewMCPBridge 连接 MCP server → Start → Initialize。
 func NewMCPBridge(ctx context.Context, mcpURL string) (ToolBridge, error) {
 	cli, err := client.NewStreamableHttpClient(mcpURL)
 	if err != nil {
@@ -43,25 +40,8 @@ func NewMCPBridge(ctx context.Context, mcpURL string) (ToolBridge, error) {
 	if _, err := cli.Initialize(ctx, initReq); err != nil {
 		return nil, err
 	}
-	lt, err := cli.ListTools(ctx, mcp.ListToolsRequest{})
-	if err != nil {
-		return nil, err
-	}
-	b := &mcpBridge{cli: cli}
-	for _, t := range lt.Tools {
-		if perceptionTools[t.Name] {
-			continue // 感知类不给模型当选项
-		}
-		params, _ := json.Marshal(t.InputSchema)
-		b.actions = append(b.actions, ToolDef{
-			Type:     "function",
-			Function: FunctionSchema{Name: t.Name, Description: t.Description, Parameters: params},
-		})
-	}
-	return b, nil
+	return &mcpBridge{cli: cli}, nil
 }
-
-func (b *mcpBridge) ActionTools() []ToolDef { return b.actions }
 
 func (b *mcpBridge) Perceive(ctx context.Context, deviceID string) (Observation, error) {
 	obs := Observation{}
@@ -76,6 +56,11 @@ func (b *mcpBridge) Perceive(ctx context.Context, deviceID string) (Observation,
 	}
 	if res, err := b.call(ctx, "ui_dump", map[string]any{"device_id": deviceID}); err == nil {
 		obs.UITree = resultText(res)
+	}
+	// 元素清单:决策者点击的依据。必须和这一步的截图同时抓 —— 它给出的编号要在紧接着的
+	// tap_element 里用,中间不能再隔一轮模型思考。
+	if res, err := b.call(ctx, "observe", map[string]any{"device_id": deviceID}); err == nil {
+		obs.Elems = strings.TrimSpace(resultText(res))
 	}
 	// 前台应用包名:让决策者知道"现在在哪个 App",也是"打开 X"这类目标的客观验收依据
 	// (否则只能听模型自称完成)。对标 AutoGLM 每步 get_current_app 塞进 screen info。
@@ -134,3 +119,4 @@ func resultText(res *mcp.CallToolResult) string {
 func jpegDataURL(jpeg []byte) string {
 	return fmt.Sprintf("data:image/jpeg;base64,%s", base64.StdEncoding.EncodeToString(jpeg))
 }
+

@@ -11,6 +11,12 @@ type Observation struct {
 	JPEG   []byte
 	UITree string
 	FgApp  string // 当前前台应用包名(每步实时查):判断"在哪个 App",并客观验收"打开 X"类目标
+	// Elems 是本步的可操作元素清单(带编号,Set-of-Mark)。
+	//
+	// 它是【感知】而不是模型要主动调的工具 —— 对标 Mobile-Agent-v2 的 visual perception
+	// module、UI-TARS 的每步重新感知。当成工具会有两笔代价:白占一步,以及清单产出与使用
+	// 之间隔着一整轮模型思考(实测 114 秒)从而失效。每步随感知一起给,这两个问题都不存在。
+	Elems string
 }
 
 // Action 决策 Agent 选出的一步动作。Done=true 表示判定任务完成。
@@ -19,22 +25,25 @@ type Action struct {
 	Args   map[string]any
 	Reason string
 	Done   bool
+	// Takeover:遇到登录/验证码/支付这类只能由人来做的事,交还给用户而不是硬闯。
+	// 对标 Open-AutoGLM 的 Take_over —— 成熟方案都留了这条退路,
+	// 没有它模型只会在登录页上反复空转到步数耗尽。
+	Takeover bool
 }
 
-// Verdict 反思 Agent 的判断。
-type Verdict struct {
-	Status string // correct | ineffective | erroneous
-	Note   string
-}
 
 // State 跨步骤的记忆/进度。
 type State struct {
-	Task           Task
-	Progress       string   // 规划 Agent 维护的紧凑纯文本任务进度
-	History        []string // 已执行动作的紧凑记录
-	Memory         []string // 备注/教训
-	Step           int
-	LastReflection string // 上一步反思(供决策纠正)
+	Task Task
+	// History 是已执行动作的紧凑记录,记的是【执行结果】而不是模型的打算 ——
+	// tap_element 的返回带着被点元素的标题,模型的想法只会说"我要点第一个"。
+	// 这就是它的记忆:没有它,"浏览几个视频"会退化成反复进出同一个。
+	History []string
+	Step    int
+	// LastEffect 上一步动作之后界面变没变(确定性判定,见 describeEffect)。
+	// 顶替了原来独立反思 Agent 的产物 —— 那一问要传两张截图、实测 14~182 秒,
+	// 而"变没变"本就是代码能确定的事实。
+	LastEffect string
 
 	// 上一步工具的名字与返回内容。查询类工具(list_apps/ocr/find_image…)的返回【就是】决策依据,
 	// 结果不回流给模型,它只能反复"查一次→试一次→再查一次"空转(实测踩过)。
