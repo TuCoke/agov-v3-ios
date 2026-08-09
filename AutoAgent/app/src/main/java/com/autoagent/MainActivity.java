@@ -102,16 +102,20 @@ public class MainActivity extends Activity {
         ((Button) findViewById(R.id.btnActivate)).setOnClickListener(v -> activate());
 
         // 一键切服务端:公网(自动填 frp 域名 + token)/ 本地(回环,配 adb reverse)
+        //
+        // 切换【必须重起 agent】。只 saveCfg 的话,跑着的 agent 还连着旧地址,
+        // 界面却已经弹出"已切公网" —— 用户反复点也切不过去,还查不出原因。
+        // start() 会保存配置 + 重新激活(脚本先 pkill 旧 agent 再用新配置起),并如实回报结果。
         ((Button) findViewById(R.id.btnPublic)).setOnClickListener(v -> {
             etServer.setText(PUBLIC_SERVER);
             if (etToken.getText().toString().trim().isEmpty()) etToken.setText(PUBLIC_TOKEN);
-            saveCfg();
-            toast("已切公网: " + PUBLIC_SERVER);
+            toast("切公网中…");
+            start();
         });
         ((Button) findViewById(R.id.btnLocal)).setOnClickListener(v -> {
             etServer.setText(LOCAL_SERVER);
-            saveCfg();
-            toast("已切本地: " + LOCAL_SERVER);
+            toast("切本地中…");
+            start();
         });
 
         // 悬浮窗滑块:大小 / 字号 / 透明度(拖动即存 Config;悬浮窗每 1.5s 读 Config 近实时跟随)
@@ -196,13 +200,26 @@ public class MainActivity extends Activity {
     private void start() {
         if (etServer.getText().toString().trim().isEmpty()) { toast("先填服务端地址"); return; }
         saveCfg();
-        toast("已启动(部署+拉起 agent)");
-        // ensureOverlay 现在可能走 su(阻塞),不能留在主线程,否则有 ANR 风险
+        toast("启动中…");
+        // ensureOverlay 可能走 su(阻塞),不能留在主线程,否则有 ANR 风险
         new Thread(() -> {
             ensureOverlay();
+            // 必须显式重新激活,不能只 startSelf。
+            //
+            // 服务若已在跑,onStartCommand 里 worker != null → run() 不会再执行 →
+            // tryAuto 不会被调用 → agent 继续用【旧参数】跑着,而界面已经弹了"已启动"。
+            // 改服务器地址后切不过去就是这么来的:配置存下了,agent 却从没重启过。
+            // tryAuto 内部的脚本会先 pkill 旧 agent,再用当前 Config 起新的。
+            String route = com.autoagent.activator.Activator.tryAuto(this, null);
             ui.post(() -> {
                 AgentService.startSelf(this);
                 startService(new Intent(this, OverlayService.class));
+                if (route != null) {
+                    toast("已启动(" + route + ")");
+                } else {
+                    // 没有可用通道就如实说 —— 以前这里无条件报成功,用户无从知道配置压根没生效
+                    toast("启动失败:没有 root,也没有可用的 adb 通道。请先点「激活」");
+                }
                 ui.postDelayed(this::refresh, 2500);
             });
         }).start();
@@ -442,9 +459,9 @@ public class MainActivity extends Activity {
             boolean running, up;
             String ep;
             if (root) {
-                running = AgentLauncher.running();
+                running = AgentLauncher.running(this);
                 up = running;
-                ep = running ? AgentLauncher.connectedEndpoint() : "";
+                ep = running ? AgentLauncher.connectedEndpoint(this) : "";
             } else {
                 com.autoagent.activator.Assets.Status st = com.autoagent.activator.Assets.readStatus(this);
                 running = st != null && st.alive;

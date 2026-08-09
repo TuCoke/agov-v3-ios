@@ -446,7 +446,7 @@ public class OverlayService extends Service {
             String s = tailFile(new java.io.File(ext, "agent.log"), lines);
             if (!s.isEmpty()) return s;
         }
-        return AgentLauncher.tailLog(lines);
+        return AgentLauncher.tailLog(this, lines);
     }
 
     /** 只读文件尾部 64KB 再取后 N 行 —— 日志会长到几 MB,整个读进来会卡住刷新线程。 */

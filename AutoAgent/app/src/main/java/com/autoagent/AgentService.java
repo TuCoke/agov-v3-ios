@@ -95,7 +95,7 @@ public class AgentService extends Service {
             AgentLauncher.start(c);
             while (!stopped) {
                 try { Thread.sleep(15000); } catch (InterruptedException e) { break; }
-                if (!stopped && !AgentLauncher.running()) AgentLauncher.start(c);
+                if (!stopped && !AgentLauncher.running(c)) AgentLauncher.start(c);
             }
         } else {
             // 无 root:前台服务当【保活锚点】(app uid,常驻抗杀)+ 心跳看护(对标 AutoGo,并更强)。
