@@ -502,16 +502,42 @@ func Key(code int) {
 // 都是真实会发生的故障,原来是 `_ = shell.Run(...)` 把错误吞掉,
 // 调用方只能一律假设"输入成功",错了也不知道。
 func Text(s string) (string, error) {
-	if utilsCmd("ui.input " + base64.StdEncoding.EncodeToString([]byte(s))) {
+	ack, ok := utilsExec("ui.input " + base64.StdEncoding.EncodeToString([]byte(s)))
+	if ok {
 		return "桥 ui.input", nil
 	}
-	// 兜底:shell input text 不支持非 ASCII,中文会丢字符,只在桥不可用时用
+
+	// 桥有回执、只是这次没成 —— 和"桥连不上"是两回事,必须分开报。
+	//
+	// 真机上最常见的就是【当前没有输入焦点】(模型上一步按了返回键把键盘收了,
+	// 或者压根没点输入框)。原来这里把回执丢掉、一律退到 input text,中文再撞 255,
+	// 最后报出来的是"桥不可用,input text 也失败: exit status 255" ——
+	// 排查方向直接被带到桥和 adb 上,而真正要做的只是先点一下输入框。
+	if ack != "" {
+		return "", fmt.Errorf("输入没生效(桥回执:%s)—— 多半是当前没有输入焦点,先点一下输入框再输入", ack)
+	}
+
+	// 桥确实不可用。中文别再去试 input text:它只认 ASCII,试了必然失败,
+	// 徒增一个 255 把真实原因盖掉。
+	if !isASCII(s) {
+		return "", fmt.Errorf("桥不可用,而 shell input text 不支持中文 —— 无法输入 %q(需要桥或输入法方案)", s)
+	}
 	arg := strings.ReplaceAll(s, " ", "%s")
 	arg = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
 	if out, err := shell.Out("input text " + arg); err != nil {
 		return "", fmt.Errorf("桥不可用,input text 也失败: %v %s", err, strings.TrimSpace(out))
 	}
 	return "shell input text", nil
+}
+
+// isASCII 判断能否走 shell 的 input text —— 它只认 ASCII。
+func isASCII(s string) bool {
+	for _, r := range s {
+		if r > 127 {
+			return false
+		}
+	}
+	return true
 }
 
 func itoa(v ...int) string {

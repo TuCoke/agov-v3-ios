@@ -7,6 +7,7 @@ import (
 
 	"autogov1/agent/app"
 	"autogov1/agent/core"
+	"autogov1/agent/device"
 )
 
 func init() {
@@ -143,17 +144,38 @@ func openApp(ctx *core.Ctx, c core.Cmd) {
 	// 必须走 opResult 回填 c.ID —— 服务端按 id 配对这次请求的回执,不带 id 的 op_result
 	// 会被当成无主广播,调用方一直等到超时。
 	send := func(ok bool, msg string) { opResult(ctx, c.ID, ok, msg, nil) }
+	// 先亮屏:息屏/锁屏时 App 拉不到前台,后面的前台校验必然失败,
+	// 而报出来的却是"可能未安装/闪退/被拦截" —— 把人往完全错误的方向带(线上真踩到过:
+	// BOSS 直聘装得好好的,只因为屏是灭的就一直报打不开)。要打开 App 本来就得先亮屏。
+	device.Wake()
+	time.Sleep(300 * time.Millisecond)
 	if _, err := app.Open(c.Pkg); err != nil {
 		send(false, "打开 "+c.Pkg+" 失败: "+err.Error())
 		return
 	}
-	time.Sleep(1200 * time.Millisecond) // 等 App 起来再看前台
-	fg := app.Foreground()
-	if fg == c.Pkg {
-		send(true, "已打开 "+c.Pkg)
+	// 轮询等前台变成目标包,而不是睡一觉就下结论。
+	//
+	// 原来固定 sleep 1.2s 再查一次:重 App(小红书/微信/抖音)那时还停在闪屏页,
+	// 前台读到的要么是空、要么还是上一个 App,于是明明打开成功却报
+	// "可能未安装/闪退/被拦截" —— 模型据此重试或改道,整条链路跑偏(线上真踩过)。
+	// 改成命中即返回:快的 App 0.5s 就成功,慢的最多等 9s,两头都照顾到。
+	var fg string
+	deadline := time.Now().Add(9 * time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(500 * time.Millisecond)
+		if fg = app.Foreground(); fg == c.Pkg {
+			send(true, "已打开 "+c.Pkg)
+			log.Printf("[open_app] %s -> 前台 %s", c.Pkg, fg)
+			return
+		}
+	}
+	// 等满仍未变成目标包 = 这次拉起确实失败。报成功会让上层(和模型)以为已经进去了。
+	// 把"取不到前台"和"前台是别的 App"分开说 —— 前者多半是屏幕/权限问题,
+	// 后者才是没装/闪退/被拦截,两种情况的排查方向完全不同。
+	if fg == "" {
+		send(false, "拉起 "+c.Pkg+" 后 9 秒内读不到前台(屏幕可能锁着,或系统不允许读取前台)")
 	} else {
-		// 前台没变成目标包 = 这次拉起就是失败的。报成功会让上层(和模型)以为已经进去了。
 		send(false, "拉起 "+c.Pkg+" 后前台仍是 "+fg+"(可能未安装/闪退/被拦截)")
 	}
-	log.Printf("[open_app] %s -> 前台 %s", c.Pkg, fg)
+	log.Printf("[open_app] %s -> 前台 %s(超时)", c.Pkg, fg)
 }

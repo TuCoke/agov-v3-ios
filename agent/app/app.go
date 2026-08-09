@@ -4,6 +4,7 @@ package app
 import (
 	"encoding/base64"
 	"fmt"
+	"sort"
 	"strings"
 
 	"autogov1/agent/motion"
@@ -46,11 +47,27 @@ func Open(pkg string) (string, error) {
 
 // Foreground 返回当前前台应用的包名(用于校验是否真的拉起了)。
 func Foreground() string {
-	// mResumedActivity=ActivityRecord{... u0 com.pkg/.Act ...}
-	s, _ := shell.Out("dumpsys activity activities | grep -m1 mResumedActivity")
-	for _, tok := range strings.Fields(s) {
-		if strings.Contains(tok, "/") && strings.Contains(tok, ".") {
-			return strings.SplitN(tok, "/", 2)[0]
+	// 多路兜底 —— 取前台的字段名各版本不一样,只认一条必然在某些机器上失效:
+	//   mResumedActivity    Android 7~9 有;Android 14 上**这个字段已经没了**(实测小米 A14 返回空)
+	//   topResumedActivity  Android 10+ 的叫法
+	//   mCurrentFocus       窗口焦点,最通用的兜底(锁屏时会是 StatusBar/Keyguard,那本来也不算前台 App)
+	// 之前只用第一条,结果 A14 上 current_app 永远失败,连带 open_app 的前台校验也误报
+	// "可能未安装/闪退/被拦截" —— 把排查方向带偏(线上真踩过)。
+	for _, cmd := range []string{
+		"dumpsys activity activities | grep -m1 mResumedActivity",
+		"dumpsys activity activities | grep -m1 topResumedActivity",
+		"dumpsys window | grep -m1 mCurrentFocus",
+	} {
+		s, _ := shell.Out(cmd)
+		for _, tok := range strings.Fields(s) {
+			if !strings.Contains(tok, "/") || !strings.Contains(tok, ".") {
+				continue
+			}
+			pkg := strings.SplitN(strings.TrimRight(tok, "},"), "/", 2)[0]
+			// mCurrentFocus 那行可能带 "Window{xxx u0 " 前缀,包名总是最后一个含 "/" 的 token
+			if pkg != "" && strings.Contains(pkg, ".") {
+				return pkg
+			}
 		}
 	}
 	return ""
@@ -151,16 +168,41 @@ func List(includeSystem bool, filter string) []AppInfo {
 	}
 	apps := make([]AppInfo, 0, len(pkgs))
 	for _, pkg := range pkgs {
-		if filter != "" && !strings.Contains(pkg, filter) {
-			continue
-		}
 		a := AppInfo{PackageName: pkg}
 		if withLabel {
 			a.Label = Name(pkg) // 每个约 0.1s,可启动应用一般十几个,可接受
 		}
+		// 过滤放在取 label 之后:用户和模型想搜的是"微信",不是"tencent"。
+		// 只按包名匹配的话,中文名根本搜不着 —— 而 launch_app 那边已经支持按中文名
+		// 找设备上的应用了,两边口径必须一致。
+		if filter != "" && !matchApp(a, filter) {
+			continue
+		}
 		apps = append(apps, a)
 	}
+	// 第三方排前面。装了上百个应用时,系统组件会把真正想找的东西挤到后面,
+	// 模型(和人)都得在一堆 com.android.* 里翻。用户装的才是目标。
+	sort.SliceStable(apps, func(i, j int) bool {
+		return !isSystemPkg(apps[i].PackageName) && isSystemPkg(apps[j].PackageName)
+	})
 	return apps
+}
+
+// matchApp 包名或显示名命中即算(忽略大小写)。
+func matchApp(a AppInfo, filter string) bool {
+	f := strings.ToLower(strings.TrimSpace(filter))
+	return strings.Contains(strings.ToLower(a.PackageName), f) ||
+		(a.Label != "" && strings.Contains(strings.ToLower(a.Label), f))
+}
+
+// isSystemPkg 粗判是不是系统/厂商自带 —— 只用来排序,判错了也只是顺序差一点。
+func isSystemPkg(pkg string) bool {
+	for _, p := range []string{"com.android.", "android.", "com.miui.", "com.xiaomi.", "com.google.android.", "com.qualcomm.", "com.mediatek."} {
+		if strings.HasPrefix(pkg, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // launchablePackages 取有桌面启动入口(MAIN/LAUNCHER)的包名,保序去重。

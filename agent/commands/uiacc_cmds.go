@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"strconv"
+	"strings"
 	"time"
 
 	"autogov1/agent/core"
@@ -15,6 +16,7 @@ import (
 func init() {
 	core.Register("ui_click", func(ctx *core.Ctx, c core.Cmd) { go uiClick(ctx, c) })
 	core.Register("ui_dump", func(ctx *core.Ctx, c core.Cmd) { go uiDump(ctx, c) })
+	core.Register("observe", func(ctx *core.Ctx, c core.Cmd) { go observe(ctx, c) })
 	core.Register("ui_scroll", func(ctx *core.Ctx, c core.Cmd) { go uiScroll(ctx, c) })
 	core.Register("ui_long_click", func(ctx *core.Ctx, c core.Cmd) { go uiLongClick(ctx, c) })
 	core.Register("ui_wait", func(ctx *core.Ctx, c core.Cmd) { go uiWait(ctx, c) })
@@ -275,4 +277,108 @@ func uiScroll(ctx *core.Ctx, c core.Cmd) {
 	}
 	send(true, fmt.Sprintf("已滚动(整屏滑动 dir=%d)", c.Action))
 	log.Printf("[uiacc] scroll dir=%d (swipe fallback)", c.Action)
+}
+
+// observe 产出【可操作元素清单】—— 给 LLM 看的精简视图,不是给人看的全树。
+//
+// 为什么单开一个命令而不复用 ui_dump:ui_dump 是"全量诊断视图",一台真机实测
+// 返回 300 个节点、10 万字符 —— 直接喂给模型既烧 token,又让它在一堆布局容器里
+// 找目标(前几十条全是 ScreenView/RelativeLayout 这种没有任何可辨识信息的壳)。
+//
+// 这里按三条规则筛到只剩"真能点的东西",实测 300 → 39 个、10 万字符 → 1.5k:
+//   1. 在屏幕内   —— 控件树里有大量负坐标/越界的离屏节点
+//   2. 可交互     —— clickable/editable/scrollable/checkable,不可交互的看了也没用
+//   3. 可辨识     —— 有 text/desc/id,否则模型无法指认是哪个
+// 再去掉父子重复(容器和内部 TextView 常常同位置同文字,只留最可能被点的那个)。
+//
+// 输出刻意用极短字段名(i/t/x/y/k),这份数据每一轮决策都要进上下文,省一个字是一个。
+func observe(ctx *core.Ctx, c core.Cmd) {
+	all, err := uiacc.Dump()
+	if err != nil {
+		opResult(ctx, c.ID, false, "读控件树失败: "+err.Error(), nil)
+		return
+	}
+	type el struct {
+		I int     `json:"i"`
+		T string  `json:"t"`
+		X float64 `json:"x"`
+		Y float64 `json:"y"`
+		K string  `json:"k"`
+	}
+	seen := map[string]bool{}
+	out := make([]el, 0, 40)
+	for _, n := range all {
+		if !n.Enabled {
+			continue
+		}
+		// 「可交互 或 有文字」都要 —— 只留 clickable 是不够的:
+		// 实测小米设置页里 WLAN/蓝牙/移动网络 全是 clickable=false(点击由父容器处理),
+		// 只按 clickable 过滤会把整页列表项滤光,只剩 3 个壳,模型什么也点不了。
+		// 这类文字项直接点它的坐标是有效的(父容器覆盖该区域)。
+		interactive := n.Clickable || n.Editable || n.Scrollable || n.Checkable || n.LongClickable
+		if !interactive && n.Text == "" && n.Desc == "" {
+			continue
+		}
+		cx := float64(n.CenterX()) / float64(ctx.W)
+		cy := float64(n.CenterY()) / float64(ctx.H)
+		if cx < 0 || cx > 1 || cy < 0 || cy > 1 {
+			continue // 离屏元素
+		}
+		label := n.Text
+		if label == "" {
+			label = n.Desc
+		}
+		if label == "" && n.ID != "" {
+			if i := strings.LastIndexByte(n.ID, '/'); i >= 0 {
+				label = n.ID[i+1:] // com.pkg:id/btn_send -> btn_send
+			} else {
+				label = n.ID
+			}
+			if meaninglessID(label) {
+				label = "" // 混淆过的资源名,等于没有
+			}
+		}
+		if label == "" {
+			continue // 无从指认,跳过(纯图标按钮靠截图/OCR 补,见 MCP 侧说明)
+		}
+		if len([]rune(label)) > 30 {
+			label = string([]rune(label)[:30]) + "…"
+		}
+		// 父子去重:同文字 + 中心点几乎重合的,只留第一个(树是从外往内遍历,
+		// 外层容器通常才是真正接收点击的那个)
+		key := fmt.Sprintf("%s|%.2f|%.2f", label, cx, cy)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+
+		// k 让模型知道这是什么、能不能点:btn=明确可点,text=文字项(多半也能点,由父容器接管)
+		kind := "text"
+		switch {
+		case n.Editable:
+			kind = "input"
+		case n.Checkable:
+			kind = "check"
+		case n.Scrollable:
+			kind = "list"
+		case n.Clickable || n.LongClickable:
+			kind = "btn"
+		}
+		out = append(out, el{I: len(out) + 1, T: label, X: round3(cx), Y: round3(cy), K: kind})
+	}
+	opResult(ctx, c.ID, true, fmt.Sprintf("可操作元素 %d 个(全树 %d)", len(out), len(all)), out)
+	log.Printf("[observe] %d/%d 个可操作元素", len(out), len(all))
+}
+
+func round3(v float64) float64 { return float64(int(v*1000+0.5)) / 1000 }
+
+// meaninglessID 判断这个从控件 id 派生出来的名字是不是纯噪声。
+//
+// 小红书这类 App 会做资源名混淆,控件 id 全是 "0_resource_name_obfuscated" ——
+// 它不为空,于是躲过了"无从指认就跳过"那一关,却让清单里冒出一堆长得一模一样的条目。
+// 后果比没有标签更糟:模型以为这是能区分的标识,照着点,真机上因此在
+// 「点 #1 → 返回 → 点 #1」之间来回振荡了九步。宁可不给,也不能给假线索。
+func meaninglessID(s string) bool {
+	l := strings.ToLower(s)
+	return strings.Contains(l, "obfuscated") || strings.Contains(l, "resource_name")
 }
