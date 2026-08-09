@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -53,26 +55,59 @@ func lanAgentEndpoints() []string {
 	if serverWSPort == 0 {
 		return nil
 	}
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return nil
-	}
 	var out []string
-	for _, a := range addrs {
-		var ip net.IP
-		switch v := a.(type) {
-		case *net.IPNet:
-			ip = v.IP
-		case *net.IPAddr:
-			ip = v.IP
-		}
-		ip4 := ip.To4()
-		if ip4 == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || !ip.IsPrivate() {
+
+	// 公网/穿透入口。这一条【必须显式配置】,推断不出来 ——
+	// 网卡上只能看到 VPS 的内网地址(10.x)和 docker 网桥(172.17.0.1 之类),
+	// 把它们下发给公网上的手机全是死地址,而且会被 agent 持久化进端点文件,
+	// 之后每次重连都去挨个乱试。真机上就是这么"切不到公网"的。
+	// 例:AUTOGO_PUBLIC_URL=wss://frpc.api-y.cn/agent
+	if pub := strings.TrimSpace(os.Getenv("AUTOGO_PUBLIC_URL")); pub != "" {
+		out = append(out, pub) // 排最前:公网可达性最高
+	}
+
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return out
+	}
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		out = append(out, fmt.Sprintf("ws://%s:%d/agent", ip4.String(), serverWSPort))
+		if virtualIface(ifc.Name) {
+			continue // docker/网桥/虚拟网卡:只有宿主机自己到得了,下发出去纯属噪声
+		}
+		addrs, e := ifc.Addrs()
+		if e != nil {
+			continue
+		}
+		for _, a := range addrs {
+			var ip net.IP
+			switch v := a.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			ip4 := ip.To4()
+			if ip4 == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || !ip.IsPrivate() {
+				continue
+			}
+			out = append(out, fmt.Sprintf("ws://%s:%d/agent", ip4.String(), serverWSPort))
+		}
 	}
 	return out
+}
+
+// virtualIface 判断是不是容器/虚拟网卡 —— 这类地址只有宿主机自己可达。
+func virtualIface(name string) bool {
+	n := strings.ToLower(name)
+	for _, p := range []string{"docker", "br-", "veth", "virbr", "vmnet", "tun", "tap", "cni", "flannel", "kube"} {
+		if strings.HasPrefix(n, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // tokenOK 校验请求是否带对 token(query ?token= 或 Authorization: Bearer)。
@@ -112,17 +147,67 @@ func withAuthH(next http.Handler) http.Handler {
 	})
 }
 
+// staticCache 给静态资源加缓存头(见调用处注释:防发版后白屏)。
+func staticCache(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+			w.Header().Set("Pragma", "no-cache") // 老浏览器只认这个
+			w.Header().Set("Expires", "0")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ---- 任务状态推送 ----
+//
+// 任务每推进一步都会触发 OnChange,几十台设备同时跑时频率很高。
+// 直接广播会把控制端刷爆,所以做了合并:100ms 内的多次变化只发最后一次。
+
+var taskPushPending int32
+
+func pushTasksTo(c *hub.Client) {
+	data, err := json.Marshal(rtr.TaskManager().Jobs())
+	if err != nil {
+		return
+	}
+	h.SendTo(c, proto.ServerMsg{Type: "tasks", Jobs: data})
+}
+
+func broadcastTasks() {
+	if !atomic.CompareAndSwapInt32(&taskPushPending, 0, 1) {
+		return // 已有一次待发,合并掉
+	}
+	time.AfterFunc(100*time.Millisecond, func() {
+		atomic.StoreInt32(&taskPushPending, 0)
+		data, err := json.Marshal(rtr.TaskManager().Jobs())
+		if err != nil {
+			return
+		}
+		h.Broadcast(proto.ServerMsg{Type: "tasks", Jobs: data})
+	})
+}
+
 func main() {
 	addr := flag.String("addr", ":9091", "监听地址")
 	webDir := flag.String("web", "./web", "控制端静态文件目录")
 	flag.Parse()
 
+	rtr.TaskManager().OnChange = broadcastTasks
+
 	// 载入模型配置(llm.env)供 MCP 执行(brain)用;并把环回 MCP 地址告诉 brain。
 	loadLLMEnv()
 	if os.Getenv("MCP_URL") == "" {
-		u := "http://127.0.0.1" + *addr + "/mcp"
+		// tools=agent:brain 只要 core+app+vision 这 24 个工具,而不是全量 76 个。
+		// 实测全量工具定义 36KB / 约 16,500 token,且**每一轮决策都要重发一遍**;
+		// 精简到 24 个后降到约 5,300(-68%)。工具越多模型选得越差是有共识的
+		// (接 MCP 平均掉 9.5% 效果,主因就是上下文被工具定义占满、注意力被稀释)。
+		// 外部宿主不带 ?tools= 时仍是全量,行为不变。
+		u := "http://127.0.0.1" + *addr + "/mcp?tools=agent"
 		if authToken != "" { // brain 自己调 MCP 也要带 token
-			u += "?token=" + authToken
+			u += "&token=" + authToken
 		}
 		_ = os.Setenv("MCP_URL", u)
 	}
@@ -152,7 +237,13 @@ func main() {
 	http.HandleFunc("/api/flows", withAuth(handleFlows))     // 脚本管理 CRUD
 	http.HandleFunc("/api/devices", withAuth(handleDevices)) // 设备档案 CRUD
 	http.Handle("/mcp", withAuthH(mcp.Handler(h)))       // MCP 工具端点(与 /client 并存,供 LLM 宿主驱动)
-	http.Handle("/", http.FileServer(http.Dir(*webDir))) // 静态控制台页不鉴权(没 token 也只是空壳)
+	// 静态控制台页不鉴权(没 token 也只是空壳)。
+	// 缓存策略必须区分对待,否则每次发版用户都会白屏:
+	//   assets/*  文件名带内容 hash,内容永不变 → 可以长缓存
+	//   index.html 每次发版都变(引用新 hash),而旧 hash 文件已被删除 ——
+	//              一旦被缓存,浏览器就拿旧 HTML 去请求不存在的 JS,404 → 整页空白,
+	//              而且连报错都看不到。实测踩过,必须 no-cache。
+	http.Handle("/", staticCache(http.FileServer(http.Dir(*webDir))))
 
 	log.Printf("AutoGo 云控服务端启动: %s", *addr)
 	log.Printf("  Agent  连接: ws://<ip>%s/agent", *addr)
@@ -311,6 +402,7 @@ func handleClient(w http.ResponseWriter, r *http.Request) {
 	c := hub.NewClient(conn)
 	h.AddClient(c)
 	defer h.RemoveClient(c)
+	pushTasksTo(c) // 新控制端接上先补一份任务快照,不然要等下次状态变化才看得到
 
 	for {
 		mt, data, err := conn.ReadMessage()

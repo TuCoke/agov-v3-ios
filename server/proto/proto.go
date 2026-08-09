@@ -127,6 +127,11 @@ type ClientMsg struct {
 	// flow_run: 回放脚本模板名 + 变量槽的值(内容)
 	Flow   string            `json:"flow,omitempty"`
 	Params map[string]string `json:"params,omitempty"`
+
+	// 任务编排(task_create / task_stop / task_retry)
+	Contents []string `json:"contents,omitempty"` // 内容池:一对一分给设备,用完即止
+	VarName  string   `json:"varName,omitempty"`  // 内容注入到脚本的哪个变量槽(空=第一个)
+	JobID    string   `json:"jobId,omitempty"`
 }
 
 // DeviceInfo 是下发给 Client 的设备摘要。
@@ -179,6 +184,10 @@ type ServerMsg struct {
 	// yolo_result / ui_result: 原样透传的数组
 	Boxes json.RawMessage `json:"boxes,omitempty"`
 	Nodes json.RawMessage `json:"nodes,omitempty"`
+
+	// type=tasks:任务编排状态快照(tasks 包序列化后原样透传;
+	// proto 是最底层包,不能反向依赖 tasks,所以用 RawMessage)
+	Jobs json.RawMessage `json:"jobs,omitempty"`
 }
 
 // KeyName 把常见 Android keycode 翻成可读名(日志用)。

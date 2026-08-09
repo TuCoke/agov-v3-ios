@@ -6,22 +6,27 @@ import (
 	"autogov1/server/brain"
 	"autogov1/server/hub"
 	"autogov1/server/proto"
+	"autogov1/server/tasks"
 )
 
 type handler func(c *hub.Client, m *proto.ClientMsg)
 
-// Router 持有 hub + brain 任务管理器,按消息类型分发到已注册的处理器。
+// Router 持有 hub + brain/tasks 管理器,按消息类型分发到已注册的处理器。
 type Router struct {
 	h      *hub.Hub
 	routes map[string]handler
 	bm     *brain.Manager // MCP 执行(brain)任务的启动/停止/暂停
+	tm     *tasks.Manager // 任务编排(脚本 × 内容 × 设备)
 }
 
 func New(h *hub.Hub) *Router {
-	r := &Router{h: h, routes: map[string]handler{}, bm: brain.NewManager()}
+	r := &Router{h: h, routes: map[string]handler{}, bm: brain.NewManager(), tm: tasks.New(h)}
 	r.registerAll()
 	return r
 }
+
+// TaskManager 供 main 接状态推送(OnChange → 广播给控制台)。
+func (r *Router) TaskManager() *tasks.Manager { return r.tm }
 
 // Dispatch 按 m.Type 分发;未注册的类型忽略。
 func (r *Router) Dispatch(c *hub.Client, m *proto.ClientMsg) {

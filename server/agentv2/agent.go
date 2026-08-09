@@ -19,8 +19,9 @@ func RunV2(h *hub.Hub, c *hub.Client, deviceID, task string, maxSteps int) {
 	if maxSteps <= 0 {
 		maxSteps = DefaultMaxSteps
 	}
-	log := func(f string, a ...any) { h.Logf(deviceID, "info", "🧠 "+fmt.Sprintf(f, a...)) }
-	fail := func(f string, a ...any) { h.Logf(deviceID, "err", "🧠 "+fmt.Sprintf(f, a...)) }
+	// 先 Sprintf 再交给 Logf,消息里带 % 时不会被二次解释成格式动词
+	log := func(f string, a ...any) { h.Logf(deviceID, "info", "%s", "🧠 "+fmt.Sprintf(f, a...)) }
+	fail := func(f string, a ...any) { h.Logf(deviceID, "err", "%s", "🧠 "+fmt.Sprintf(f, a...)) }
 	done := func(ok bool, msg string) {
 		_ = c.Send(proto.ServerMsg{Type: "agentv2_result", DeviceID: deviceID, OK: ok, Msg: msg})
 	}

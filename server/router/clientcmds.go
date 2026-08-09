@@ -19,9 +19,28 @@ func (r *Router) registerAll() {
 	r.routes["subscribe"] = func(c *hub.Client, m *proto.ClientMsg) { h.Subscribe(c, m.DeviceID) }
 	r.routes["unsubscribe"] = func(c *hub.Client, m *proto.ClientMsg) { h.Unsubscribe(c, m.DeviceID) }
 
+	// 任务编排:脚本 × 内容池 × 设备集
+	r.routes["task_create"] = func(c *hub.Client, m *proto.ClientMsg) {
+		names := map[string]string{}
+		for _, d := range h.Snapshot() {
+			names[d.ID] = d.Name
+		}
+		if _, err := r.tm.Create(m.Flow, m.VarName, m.DeviceIDs, m.Contents, names); err != nil {
+			h.Logf("", "err", "任务派发失败: %v", err)
+		}
+	}
+	r.routes["task_stop"] = func(c *hub.Client, m *proto.ClientMsg) { r.tm.Stop(m.JobID) }
+	r.routes["task_retry"] = func(c *hub.Client, m *proto.ClientMsg) { r.tm.RetryOne(m.JobID, m.DeviceID) }
+	r.routes["task_resume"] = func(c *hub.Client, m *proto.ClientMsg) { r.tm.Resume(m.DeviceID) }
+
 	// 直接下发 / 群控
 	r.routes["cmd"] = func(c *hub.Client, m *proto.ClientMsg) {
 		if m.Cmd != nil {
+			// 人工优先:控制端直接操作设备 → 该设备上正在跑的任务立刻暂停。
+			// 只认真正的操作类命令,别让订阅/截图这种旁路动作误伤任务。
+			if isManualAction(m.Cmd.Cmd) {
+				r.tm.TakeOver(m.DeviceID)
+			}
 			h.SendCmd(m.DeviceID, m.Cmd)
 			// 手动拖动会高频发 touch 移动事件(action=2),不刷进日志,避免刷屏;其它命令照记。
 			if m.Cmd.Cmd != "touch" || m.Cmd.Action != 2 {
@@ -166,7 +185,7 @@ func (r *Router) registerAll() {
 			ids = []string{m.DeviceID}
 		}
 		for _, id := range ids {
-			go flows.Run(h, f, id, m.Params) // 每台独立回放,互不阻塞
+			go flows.Run(h, f, id, m.Params, nil) // 每台独立回放,互不阻塞;单台手动跑不设闸门
 		}
 		h.Logf("", "info", "▶ 脚本「%s」下发回放 → %d 台", m.Flow, len(ids))
 	}
@@ -177,9 +196,10 @@ func (r *Router) registerAll() {
 		if m.Pkg != "" {
 			in = m.Pkg
 		}
-		pkg, ok := automation.ResolvePackage(in)
+		// 按设备实际安装的应用解析(问设备要清单,按中文名匹配),静态表只作兜底
+		pkg, ok := automation.ResolveOnDevice(h, m.DeviceID, in)
 		if !ok {
-			h.Logf(m.DeviceID, "warn", "打开应用:无法识别 %q(表里没有,请直接填包名)", in)
+			h.Logf(m.DeviceID, "warn", "打开应用:设备上没找到 %q(可直接填包名)", in)
 			return
 		}
 		if n := r.fanout(m, &proto.Cmd{Cmd: "open_app", Pkg: pkg}); n > 0 {
@@ -264,4 +284,18 @@ func describeCmd(c *proto.Cmd) string {
 	default:
 		return c.Cmd
 	}
+}
+
+// isManualAction 判断一条命令是不是"人在直接操作设备"。
+//
+// 用于人工接管:控制端点画面/按键/输入时,该设备上正在跑的任务应立刻暂停(人优先)。
+// 只认真正会改变设备状态的动作 —— 订阅视频、拉截图、取控件树这些旁路操作
+// 不该误伤正在跑的任务,否则光是打开设备详情看一眼就把任务停了。
+func isManualAction(cmd string) bool {
+	switch cmd {
+	case "touch", "tap", "swipe", "key", "text", "open_app", "app_stop",
+		"ui_click", "ui_long_click", "ui_scroll", "ui_paste", "set_clipboard":
+		return true
+	}
+	return false
 }

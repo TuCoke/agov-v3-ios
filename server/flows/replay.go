@@ -11,12 +11,27 @@ import (
 	"autogov1/server/proto"
 )
 
+// Gate 是每一步开始前的闸门,供任务编排层控制回放进程:
+//   - 返回非 nil:立即中止本次回放(人工接管 / 手动停止 / 整批取消)
+//   - 内部阻塞:实现"暂停",恢复后返回 nil 继续
+//
+// 为什么要它:回放本身是个同步 for 循环,一旦开跑就只能等它跑完。
+// "人一碰画面就暂停任务"这类需求必须能在**步与步之间**插入检查点。
+// 传 nil 表示不设闸门(单台手动回放就是这种)。
+type Gate func(step, total int) error
+
 // Run 在一台设备上回放一个流程,params 提供变量槽的值(内容)。
 // 确定性、不调 LLM;经 hub 下发。找字点(OCR)走 Query 等结果;其余即发。
 // 每步进度经 h.Logf 打到「本机日志」(控制台可见)。
-func Run(h *hub.Hub, f *Flow, deviceID string, params map[string]string) error {
+func Run(h *hub.Hub, f *Flow, deviceID string, params map[string]string, gate Gate) error {
 	h.Logf(deviceID, "info", "▶ 回放「%s」(%d 步)", f.Name, len(f.Steps))
 	for i, s := range f.Steps {
+		if gate != nil {
+			if err := gate(i, len(f.Steps)); err != nil {
+				h.Logf(deviceID, "warn", "  [%d/%d] 回放中止: %v", i+1, len(f.Steps), err)
+				return err
+			}
+		}
 		if err := runStep(h, deviceID, s, params); err != nil {
 			if s.Opt {
 				h.Logf(deviceID, "warn", "  [%d/%d] %s 可选失败,跳过", i+1, len(f.Steps), s.Do)
@@ -45,12 +60,12 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		h.SendCmd(id, &proto.Cmd{Cmd: "wake"})
 		sleep(0.6)
 	case "强停App": // 冷启前先杀,保证从首页干净进入(不复用旧任务栈的中间页)
-		if pkg, ok := automation.ResolvePackage(value(s, params)); ok {
+		if pkg, ok := automation.ResolveOnDevice(h, id, value(s, params)); ok {
 			h.SendCmd(id, &proto.Cmd{Cmd: "app_stop", Pkg: pkg})
 			sleep(0.8)
 		}
 	case "打开App":
-		pkg, ok := automation.ResolvePackage(value(s, params))
+		pkg, ok := automation.ResolveOnDevice(h, id, value(s, params))
 		if !ok {
 			return fmt.Errorf("无法识别应用 %q", value(s, params))
 		}
@@ -88,7 +103,8 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 			return err
 		}
 		if !rep.OK {
-			return fmt.Errorf(rep.Msg)
+			// 用 %s 包一层:rep.Msg 是设备回传的内容,里面若带 % 会被当成格式动词
+			return fmt.Errorf("%s", rep.Msg)
 		}
 		// data: {found,cx,cy,text}
 		var r struct {
