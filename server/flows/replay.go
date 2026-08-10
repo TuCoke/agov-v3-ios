@@ -20,6 +20,12 @@ import (
 // 传 nil 表示不设闸门(单台手动回放就是这种)。
 type Gate func(step, total int) error
 
+// defaultTries 每步默认尝试次数(含首次)。
+// 取 3 而不是 test.js 的 6:我们的失败信息比它精确(能区分"没找到"和"设备离线"),
+// 而且 3 次配合递增间隔已经覆盖了"界面还没加载完"这个主因;
+// 次数太多会让真正的错误(比如元素根本不存在)拖很久才暴露。
+const defaultTries = 3
+
 // Run 在一台设备上回放一个流程,params 提供变量槽的值(内容)。
 // 确定性、不调 LLM;经 hub 下发。找字点(OCR)走 Query 等结果;其余即发。
 // 每步进度经 h.Logf 打到「本机日志」(控制台可见)。
@@ -32,12 +38,33 @@ func Run(h *hub.Hub, f *Flow, deviceID string, params map[string]string, gate Ga
 				return err
 			}
 		}
-		if err := runStep(h, deviceID, s, params); err != nil {
+		// 每步带重试。真机上界面加载慢、弹窗随机插队是常态,
+		// 一次失败就把整条流程判死太脆 —— test.js 每步重试 6 次正是这个原因。
+		// 重试间隔递增(1s/2s/3s…):失败多半是"还没加载出来",等久一点比立刻重试有用。
+		tries := s.Tries
+		if tries <= 0 {
+			tries = defaultTries
+		}
+		var err error
+		for attempt := 1; attempt <= tries; attempt++ {
+			if err = runStep(h, deviceID, s, params); err == nil {
+				if attempt > 1 {
+					h.Logf(deviceID, "ok", "  [%d/%d] %s 第 %d 次尝试成功", i+1, len(f.Steps), s.Do, attempt)
+				}
+				break
+			}
+			if attempt < tries {
+				h.Logf(deviceID, "warn", "  [%d/%d] %s 第 %d/%d 次失败,重试: %v",
+					i+1, len(f.Steps), s.Do, attempt, tries, err)
+				time.Sleep(time.Duration(attempt) * time.Second)
+			}
+		}
+		if err != nil {
 			if s.Opt {
 				h.Logf(deviceID, "warn", "  [%d/%d] %s 可选失败,跳过", i+1, len(f.Steps), s.Do)
 				continue
 			}
-			h.Logf(deviceID, "err", "  [%d/%d] %s 失败: %v", i+1, len(f.Steps), s.Do, err)
+			h.Logf(deviceID, "err", "  [%d/%d] %s 失败(重试 %d 次): %v", i+1, len(f.Steps), s.Do, tries, err)
 			return err
 		}
 	}
@@ -115,10 +142,167 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 			return fmt.Errorf("未找到文字 %q", value(s, params))
 		}
 		sleep(0.5)
+	case "控件点":
+		// 按无障碍选择器点击,比 OCR 找字稳:认的是控件属性(text/desc/id),
+		// 不受字体、渲染、遮挡影响。选图这类"网格里挑第 N 个"必须用它 ——
+		// 相册缩略图没有文字可认,OCR 无从下手。
+		by := s.By
+		if by == "" {
+			by = "text"
+		}
+		rep, err := h.Query(id, &proto.Cmd{Cmd: "ui_click", By: by, Val: value(s, params)}, 15*time.Second)
+		if err != nil {
+			return err
+		}
+		if !rep.OK {
+			return fmt.Errorf("%s", rep.Msg)
+		}
+		sleep(0.5)
+
+	case "控件点坐标":
+		// 找到控件,点它的中心【坐标】,而不是 performAction。
+		//
+		// 为什么要有这个动作:ui_click 走 performAction,遇到自身不可点的节点会
+		// 一路向上找可点祖先(Utils.java uiAct),在列表/下拉这类结构里往往爬到整个
+		// 容器 —— performAction 返回 true,引擎报成功,界面却纹丝不动。
+		// 小红书相册切文件夹就栽在这:文件夹名节点 clickable=false,爬到 RecyclerView,
+		// 一路 ok,结果没切文件夹,按位置点选中了别人的截图。
+		//
+		// 坐标点由触摸分发决定命中谁,不存在"点到容器上"这回事。test.js 里选图同样
+		// 走 bounds().centerX() —— 成熟脚本对这类场景的一致选择。
+		by := s.By
+		if by == "" {
+			by = "text"
+		}
+		val := value(s, params)
+		x, y, err := nodeCenter(h, id, by, val, s.Class)
+		if err != nil {
+			return err
+		}
+		h.SendCmd(id, &proto.Cmd{Cmd: "tap", X: x, Y: y})
+		sleep(0.5)
+
+	case "点网格图":
+		// 勾选相册网格里的第 N 张(序号放 x,从 1 开始 —— 流程 JSON 是机器生成的,
+		// 不额外加字段)。定位靠形状识别而非硬编码坐标,见 grid.go 的说明。
+		idx := int(s.X) - 1
+		if idx < 0 {
+			idx = 0
+		}
+		nodes, err := gridNodes(h, id)
+		if err != nil {
+			return err
+		}
+		x, y, ok := PickGridItem(nodes, idx)
+		if !ok {
+			return fmt.Errorf("相册里没有第 %d 张图(只识别到 %d 张缩略图;是不是文件夹没切过去)",
+				idx+1, GridCount(nodes))
+		}
+		// 把识别结果打出来:选图出问题时,"识别到几张、点了哪个坐标"是唯一能定位的线索。
+		// 之前靠外挂脚本重现,脚本本身反复出错,比排查对象还费时间。
+		before, hadBefore := selectedCount(h, id)
+		h.Logf(id, "info", "  选图: 第 %d 张 → 缩略图 %d 张,点 (%.3f, %.3f),点前已选 %d",
+			idx+1, GridCount(nodes), x, y, before)
+		h.SendCmd(id, &proto.Cmd{Cmd: "tap", X: x, Y: y})
+		sleep(0.8)
+		_ = hadBefore
+
+		// 点完【核对选中数】,不能假设点下去就选上了。
+		// tap 是即发不等回执的,选中与否从来没人验证 —— 真机上第 1 张选中后底部
+		// 弹出预览条、布局有个瞬时变化,第 2 次点击就落空了,而流程一路报成功,
+		// 最后只选中 1 张。这里对不上就返回错误,交给外层重试(重试会重新 dump,
+		// 那时布局已经稳定)。
+		if got, ok := selectedCount(h, id); ok && got != idx+1 {
+			return fmt.Errorf("点了第 %d 张但已选中 %d 张(点击落空,布局可能刚变过)", idx+1, got)
+		}
+
+	case "下载文件":
+		// 素材图下发到设备相册。入库=通知媒体扫描,否则相册里看不到这张图,
+		// 后面的选图步骤自然也找不到它。
+		url := s.URL
+		if url == "" {
+			url = value(s, params) // 也允许用变量槽传 URL
+		}
+		rep, err := h.Query(id, &proto.Cmd{
+			Cmd: "download", Val: url, Path: s.Path, On: s.Scan,
+		}, 60*time.Second) // 下载比点击慢得多,给足
+		if err != nil {
+			return err
+		}
+		if !rep.OK {
+			return fmt.Errorf("%s", rep.Msg)
+		}
+
 	case "等":
 		sleep(s.Sec)
 	default:
-		h.Logf(id, "warn", "  未知动作,跳过: %s", s.Do)
+		// 不能静默跳过。动作名写错(或引擎版本旧、还不认识这个动作)时静默略过,
+		// 整条流程会"全部成功"地什么都没做 —— 真机上撞过:11 步全过、手机纹丝未动。
+		// 宁可当场失败,也不要让调用方以为跑成了。
+		return fmt.Errorf("未知动作 %q(引擎不认识;检查动作名或服务端版本)", s.Do)
 	}
 	return nil
+}
+
+// nodeCenter 找到首个匹配控件,返回其中心的归一化坐标。
+// class 为附加过滤(可空),用于区分同名不同类的控件 —— 见 Step.Class 的说明。
+//
+// 独立于 ui_click 的存在意义:ui_click 只回 ok/err,拿不到位置,
+// 也就没法退化成坐标点。这里直接读控件树自己算,顺带把"到底匹配上了几个"
+// 这个信息留在错误里 —— 之前查相册切文件夹,就是因为 ui_click 只说 ok
+// 而不说点中了谁,白白多跑了三轮真机。
+func nodeCenter(h *hub.Hub, id, by, val, class string) (float64, float64, error) {
+	if !KnownBy(by) {
+		return 0, 0, fmt.Errorf("不支持的选择器 by=%q(可用:%v)", by, SupportedBy())
+	}
+	// 控件树【不走 op_result 通道】—— agent 回的是 uitree 消息,hub 有专门的
+	// CaptureUITree 在等它。用 h.Query 发 ui_dump 会一直等一个永远不来的 op_result,
+	// 表现为"查询超时: ui_dump",看着像设备慢,其实是等错了信箱。
+	data, err := h.CaptureUITree(id, 10*time.Second)
+	if err != nil {
+		return 0, 0, fmt.Errorf("取控件树失败: %w", err)
+	}
+	var nodes []Node
+	if err := json.Unmarshal(data, &nodes); err != nil {
+		return 0, 0, fmt.Errorf("控件树解析失败: %w", err)
+	}
+	for _, n := range nodes {
+		if MatchNode(n, by, val, class) {
+			return n.CX, n.CY, nil
+		}
+	}
+	// 报出总数:控件树只有二三十个节点时基本是页面还没加载完(冷启动常见),
+	// 和"页面对了但没这个控件"是两回事,值得一眼分清。
+	where := fmt.Sprintf("%s=%q", by, val)
+	if class != "" {
+		where += fmt.Sprintf(" class=%q", class)
+	}
+	return 0, 0, fmt.Errorf("未找到控件 [%s](共 %d 个控件)", where, len(nodes))
+}
+
+// gridNodes 取控件树里参与网格识别的字段。
+// 单独一个函数是为了让 PickGridItem 保持纯函数 —— 网格识别的逻辑能用
+// 真机 dump 的样本离线跑测试,不用每改一次就上一趟真机(这轮为了校准坐标
+// 反复上真机,代价太大了)。
+func gridNodes(h *hub.Hub, id string) ([]GridNode, error) {
+	data, err := h.CaptureUITree(id, 10*time.Second) // 同 nodeCenter:控件树走 uitree 通道,不是 op_result
+	if err != nil {
+		return nil, fmt.Errorf("取控件树失败: %w", err)
+	}
+	var raw []struct {
+		CX, CY    float64 `json:"-"`
+		Clickable bool    `json:"clickable"`
+		X         float64 `json:"cx"`
+		Y         float64 `json:"cy"`
+		W         float64 `json:"w"`
+		H         float64 `json:"h"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("控件树解析失败: %w", err)
+	}
+	out := make([]GridNode, 0, len(raw))
+	for _, n := range raw {
+		out = append(out, GridNode{CX: n.X, CY: n.Y, W: n.W, H: n.H, Clickable: n.Clickable})
+	}
+	return out, nil
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 	"autogov1/server/discovery"
 	"autogov1/server/flows"
 	"autogov1/server/hub"
+	"autogov1/server/materials"
 	"autogov1/server/mcp"
 	"autogov1/server/proto"
 	"autogov1/server/router"
@@ -220,6 +222,21 @@ func main() {
 		}
 	}
 
+	// 运行时数据目录(脚本模板 / 设备档案 / 素材 + 图片 + 发布记录)。
+	//
+	// 必须能独立于程序目录:线上更新是"覆盖二进制和 web/",数据要是也躺在同一个目录里,
+	// 哪天部署脚本多写一句 rm -rf 就全没了 —— 素材图和发布记录是攒出来的,丢了补不回来。
+	// 独立之后备份/迁移也只针对这一个目录,还能单独挂盘。
+	// 默认 ./data 保持本地开发原样,线上由 install-server.sh 设成 /var/lib/autogo-server。
+	dataDir := os.Getenv("AUTOGO_DATA_DIR")
+	if dataDir == "" {
+		dataDir = "./data"
+	}
+	flows.SetDir(filepath.Join(dataDir, "flows"))
+	devices.SetDir(filepath.Join(dataDir, "devices"))
+	materials.SetDir(filepath.Join(dataDir, "materials"))
+	log.Printf("  数据目录: %s(脚本/设备档案/素材;AUTOGO_DATA_DIR 可改)", dataDir)
+
 	flows.SeedDefaults() // 首次启动写入内置脚本模板(小红书发文等)
 
 	// 设备档案:加载 + 注入 hub 快照解析器(备注名覆盖显示名/补分组/备注,重连不丢)
@@ -234,9 +251,14 @@ func main() {
 
 	http.HandleFunc("/agent", withAuth(handleAgent))
 	http.HandleFunc("/client", withAuth(handleClient))
-	http.HandleFunc("/api/flows", withAuth(handleFlows))     // 脚本管理 CRUD
-	http.HandleFunc("/api/devices", withAuth(handleDevices)) // 设备档案 CRUD
-	http.Handle("/mcp", withAuthH(mcp.Handler(h)))       // MCP 工具端点(与 /client 并存,供 LLM 宿主驱动)
+	http.HandleFunc("/api/flows", withAuth(handleFlows))                     // 脚本管理 CRUD
+	http.HandleFunc("/api/devices", withAuth(handleDevices))                 // 设备档案 CRUD
+	http.HandleFunc("/api/materials", withAuth(handleMaterials))             // 素材库 CRUD
+	http.HandleFunc("/api/materials/upload", withAuth(handleMaterialUpload)) // 素材图片上传
+	// 素材图片静态服务。单独挂而不是塞进 webDir:素材是运行时数据,
+	// 和前端构建产物混在一起会被下次发版覆盖掉。
+	http.Handle("/materials/img/", http.StripPrefix("/materials/img/", http.FileServer(http.Dir(materials.ImageDir()))))
+	http.Handle("/mcp", withAuthH(mcp.Handler(h))) // MCP 工具端点(与 /client 并存,供 LLM 宿主驱动)
 	// 静态控制台页不鉴权(没 token 也只是空壳)。
 	// 缓存策略必须区分对待,否则每次发版用户都会白屏:
 	//   assets/*  文件名带内容 hash,内容永不变 → 可以长缓存
@@ -421,10 +443,11 @@ func handleClient(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleFlows 脚本管理 CRUD(REST):
-//   GET  /api/flows            列出全部
-//   GET  /api/flows?name=X     取一个
-//   POST /api/flows            保存(body=Flow JSON)
-//   DELETE /api/flows?name=X   删除
+//
+//	GET  /api/flows            列出全部
+//	GET  /api/flows?name=X     取一个
+//	POST /api/flows            保存(body=Flow JSON)
+//	DELETE /api/flows?name=X   删除
 func handleFlows(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	switch r.Method {
@@ -466,9 +489,105 @@ func handleFlows(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleMaterials 素材库 CRUD:
+//
+//	GET    /api/materials              列出(?platform=xhs 只看适用该平台的)
+//	GET    /api/materials?id=X         取一条
+//	POST   /api/materials              保存(body=Material JSON;id 为空则新建)
+//	DELETE /api/materials?id=X         删除
+//
+// 返回列表时一并带上「已派发」统计,前端要用它显示 N 并在派发面板里灰掉重复组合 ——
+// 分两个请求拿会出现列表和统计不同步的瞬间。
+func handleMaterials(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	switch r.Method {
+	case http.MethodGet:
+		if id := r.URL.Query().Get("id"); id != "" {
+			m, err := materials.Get(id)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(m)
+			return
+		}
+		list, err := materials.List(r.URL.Query().Get("platform"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		sent, sentTo, err := materials.SentCount()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": list, "sent": sent, "sentTo": sentTo})
+	case http.MethodPost:
+		var m materials.Material
+		if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		saved, err := materials.Save(&m)
+		if err != nil {
+			// 标题为空/没选平台属于用户输入问题,给 400 而不是 500,前端才能如实提示
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(saved)
+	case http.MethodDelete:
+		if err := materials.Delete(r.URL.Query().Get("id")); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleMaterialUpload 图片上传(multipart,字段名 file,可多选)。
+// 返回 {urls:[...]},前端把它填进素材的 images。
+func handleMaterialUpload(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	// 32MB 内存上限,超出落临时文件;素材图通常几百 KB,够用
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var urls []string
+	for _, fh := range r.MultipartForm.File["file"] {
+		f, err := fh.Open()
+		if err != nil {
+			continue
+		}
+		data, err := io.ReadAll(f)
+		_ = f.Close()
+		if err != nil {
+			continue
+		}
+		url, err := materials.SaveImage(fh.Filename, data)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		urls = append(urls, url)
+	}
+	if len(urls) == 0 {
+		http.Error(w, "没有收到文件(字段名应为 file)", http.StatusBadRequest)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"urls": urls})
+}
+
 // handleDevices 设备档案(重命名/分组/备注):
-//   GET  /api/devices    列出全部档案
-//   POST /api/devices    保存一台(body=Profile JSON),存后立即重广播设备列表
+//
+//	GET  /api/devices    列出全部档案
+//	POST /api/devices    保存一台(body=Profile JSON),存后立即重广播设备列表
 func handleDevices(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	switch r.Method {

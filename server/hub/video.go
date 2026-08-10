@@ -24,7 +24,9 @@ func (h *Hub) Subscribe(c *Client, deviceID string) {
 
 	if wasEmpty {
 		h.Logf(deviceID, "info", "开始投屏")
-		_ = conn.WriteJSON(proto.Cmd{Type: "cmd", Cmd: "video_start"})
+		if err := conn.WriteJSONTimeout(proto.Cmd{Type: "cmd", Cmd: "video_start"}, deviceWriteTimeout); err != nil {
+			conn.Close()
+		}
 		return
 	}
 
@@ -86,7 +88,9 @@ func (h *Hub) Unsubscribe(c *Client, deviceID string) {
 
 	if nowEmpty {
 		h.Logf(deviceID, "info", "停止投屏")
-		_ = conn.WriteJSON(proto.Cmd{Type: "cmd", Cmd: "video_stop"})
+		if err := conn.WriteJSONTimeout(proto.Cmd{Type: "cmd", Cmd: "video_stop"}, deviceWriteTimeout); err != nil {
+			conn.Close()
+		}
 		d.vidMu.Lock()
 		d.vidSPS, d.gop, d.gopSize, d.gopCut, d.gopFrames = nil, nil, 0, false, 0
 		d.vidMu.Unlock()

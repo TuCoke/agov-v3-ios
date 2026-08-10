@@ -20,7 +20,11 @@ import "C"
 import (
 	"bytes"
 	"fmt"
-	"image/png"
+	"image"
+	// 只为注册解码器(image.Decode 靠它们识别格式);素材图多是 JPEG,不注册就解不了
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"unsafe"
 )
 
@@ -32,9 +36,13 @@ type Match struct {
 	Score float64
 }
 
-// pngToGray 把 PNG 解码成灰度缓冲。
+// pngToGray 把图片解码成灰度缓冲。
+//
+// 名字保留 png 前缀是为了不惊动调用方,实际走通用解码:PNG / JPEG / GIF 都认。
+// 原来硬用 png.Decode,传 JPG 就报 "png: invalid format: not a PNG file" ——
+// 而素材图绝大多数是 JPG,等于这条路对真实素材根本用不了(真机上撞到过)。
 func pngToGray(data []byte) ([]byte, int, int, error) {
-	img, err := png.Decode(bytes.NewReader(data))
+	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, 0, 0, err
 	}

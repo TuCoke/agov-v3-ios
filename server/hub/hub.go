@@ -256,6 +256,11 @@ func (h *Hub) clientList() []*Client {
 // 控制台消息都很小,正常瞬间就写完;超过这个时间只可能是对端根本没在读。
 const broadcastWriteTimeout = 5 * time.Second
 
+// deviceWriteTimeout 下发设备命令的写上限。
+// 比客户端宽一点:手机可能在 4G / 公网上,握手抖动比浏览器常见。
+// 但绝不能没有 —— 卡住的会是整条任务链,不只是这一条命令。
+const deviceWriteTimeout = 8 * time.Second
+
 func (h *Hub) broadcast(msg proto.ServerMsg) {
 	for _, c := range h.clientList() {
 		// 不能同步死等:Logf 走这条路,而它在 brain 的任务循环里每步都调 ——
@@ -270,7 +275,11 @@ func (h *Hub) broadcast(msg proto.ServerMsg) {
 
 func (h *Hub) broadcastBinary(frame []byte) {
 	for _, c := range h.clientList() {
-		_ = c.conn.WriteBinary(frame)
+		// 缩略图广播:每台设备每 3 秒一帧,设备多了这条路很热。
+		// 同步阻塞写会让一个不读数据的客户端拖住【所有】设备的缩略图上报。
+		if err := c.conn.WriteBinaryTimeout(frame, broadcastWriteTimeout); err != nil {
+			c.conn.Close()
+		}
 	}
 }
 
@@ -296,7 +305,9 @@ func (h *Hub) AddDevice(d *Device) {
 	h.Logf(d.ID, "ok", "设备上线 %s %dx%d", d.Model, d.Width, d.Height)
 	if resub {
 		h.Logf(d.ID, "info", "重连:恢复投屏")
-		_ = conn.WriteJSON(proto.Cmd{Type: "cmd", Cmd: "video_start"})
+		if err := conn.WriteJSONTimeout(proto.Cmd{Type: "cmd", Cmd: "video_start"}, deviceWriteTimeout); err != nil {
+			conn.Close()
+		}
 	}
 	h.BroadcastDeviceList()
 }
@@ -354,7 +365,13 @@ func (h *Hub) SendCmd(deviceID string, cmd *proto.Cmd) {
 		return
 	}
 	cmd.Type = "cmd"
-	_ = d.conn.WriteJSON(cmd)
+	// 必须带超时:这是所有下发设备命令的必经之路(几十个调用点),
+	// 而设备可能在 4G / 公网弱网上。同步阻塞写一旦卡住,卡的不是这条命令,
+	// 是调用它的整个任务(MCP 工具、brain 决策循环都在这条链上)。
+	// 写超时说明这条连接已经废了(gorilla 语义),关掉让读循环退出、设备自然重连。
+	if err := d.conn.WriteJSONTimeout(cmd, deviceWriteTimeout); err != nil {
+		d.conn.Close()
+	}
 }
 
 // ---------- 设备列表广播 ----------
@@ -403,7 +420,10 @@ func (h *Hub) BroadcastDeviceList() {
 	h.broadcast(proto.ServerMsg{Type: "devices", Devices: h.snapshot()})
 }
 func (h *Hub) sendDeviceListTo(c *Client) {
-	_ = c.conn.WriteJSON(proto.ServerMsg{Type: "devices", Devices: h.snapshot()})
+	// 新客户端补发快照:慢客户端不该拖住注册流程
+	if err := c.conn.WriteJSONTimeout(proto.ServerMsg{Type: "devices", Devices: h.snapshot()}, broadcastWriteTimeout); err != nil {
+		c.conn.Close()
+	}
 }
 
 // packBinary 组装 Server->Client 二进制帧: [type][idLen][deviceId][payload]

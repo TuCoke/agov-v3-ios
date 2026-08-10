@@ -27,6 +27,10 @@ var (
 	cache   = map[string]*Profile{} // id -> profile(启动时加载)
 )
 
+// SetDir 覆盖存储目录。必须在 Load 之前调用(main 里就是这个顺序)。
+// 线上把数据放在程序目录之外,更新时不会被覆盖 —— 见 main.go 的 AUTOGO_DATA_DIR。
+func SetDir(d string) { mu.Lock(); dataDir = d; mu.Unlock() }
+
 func safe(id string) string {
 	return strings.NewReplacer("/", "_", "\\", "_", "..", "_").Replace(id)
 }

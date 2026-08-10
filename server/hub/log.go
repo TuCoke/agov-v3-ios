@@ -43,5 +43,8 @@ func (h *Hub) sendLogsTo(c *Client) {
 	cp := make([]proto.LogEntry, len(h.logBuf))
 	copy(cp, h.logBuf)
 	h.logMu.Unlock()
-	_ = c.conn.WriteJSON(proto.ServerMsg{Type: "logs", Logs: cp})
+	// 补发历史日志(最多 300 条),慢客户端同样不该拖住注册
+	if err := c.conn.WriteJSONTimeout(proto.ServerMsg{Type: "logs", Logs: cp}, broadcastWriteTimeout); err != nil {
+		c.conn.Close()
+	}
 }

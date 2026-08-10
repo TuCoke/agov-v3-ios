@@ -229,9 +229,9 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub, want map[string]bool) {
 	// ---- 识别(CV)工具:找图/找色/OCR/YOLO —— 端上 native,含截屏+匹配,超时给足 15s ----
 
 	add(mcp.NewTool("find_image",
-		mcp.WithDescription("端上模板找图(OpenCV,跨分辨率多尺度)。template=模板图片 base64(PNG);thresh 置信阈值默认 0.7;tap 命中是否点击默认 false。返回 {found,cx,cy,score}(cx/cy 归一化)。"),
+		mcp.WithDescription("端上模板找图(OpenCV,跨分辨率多尺度)。template=模板图片 base64(PNG/JPEG/GIF);thresh 置信阈值默认 0.7;tap 命中是否点击默认 false。返回 {found,cx,cy,score}(cx/cy 归一化)。"),
 		deviceID,
-		mcp.WithString("template", mcp.Required(), mcp.Description("模板图片 base64(PNG)")),
+		mcp.WithString("template", mcp.Required(), mcp.Description("模板图片 base64(PNG/JPEG/GIF 都可)")),
 		mcp.WithNumber("thresh", mcp.Description("置信阈值 0..1,默认 0.7")),
 		mcp.WithBoolean("tap", mcp.Description("命中是否点击,默认 false")),
 	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -279,8 +279,17 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub, want map[string]bool) {
 		mcp.WithString("color", mcp.Required(), mcp.Description("颜色串")),
 		mcp.WithNumber("sim", mcp.Description("相似度,默认 0.9")),
 	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		color, _ := r.RequireString("color")
-		return queryT(h, id, &proto.Cmd{Cmd: "cmp_color", X: r.GetFloat("x", 0), Y: r.GetFloat("y", 0), Color: color, Sim: r.GetFloat("sim", 0.9)}, 12*time.Second)
+		color, bad := argStr(r, "color")
+		if bad != nil {
+			return bad, nil
+		}
+		// 坐标漏传会静默变成 (0,0) —— 取到的是屏幕左上角那个像素,
+		// 比色结果必然是错的,而调用方看不出是自己漏了参数
+		c, bad := coords(r, "x", "y")
+		if bad != nil {
+			return bad, nil
+		}
+		return queryT(h, id, &proto.Cmd{Cmd: "cmp_color", X: c[0], Y: c[1], Color: color, Sim: r.GetFloat("sim", 0.9)}, 12*time.Second)
 	}))
 
 	add(mcp.NewTool("pixel",
@@ -289,7 +298,11 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub, want map[string]bool) {
 		mcp.WithNumber("x", mcp.Required(), mcp.Description("横向 0..1")),
 		mcp.WithNumber("y", mcp.Required(), mcp.Description("纵向 0..1")),
 	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return queryT(h, id, &proto.Cmd{Cmd: "pixel", X: r.GetFloat("x", 0), Y: r.GetFloat("y", 0)}, 12*time.Second)
+		c, bad := coords(r, "x", "y")
+		if bad != nil {
+			return bad, nil
+		}
+		return queryT(h, id, &proto.Cmd{Cmd: "pixel", X: c[0], Y: c[1]}, 12*time.Second)
 	}))
 
 	add(mcp.NewTool("color_count", append([]mcp.ToolOption{

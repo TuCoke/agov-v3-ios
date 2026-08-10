@@ -12,6 +12,11 @@
 set -euo pipefail
 
 INSTALL_DIR=/opt/autogo-server
+# 运行时数据(脚本模板 / 设备档案 / 素材+图片+发布记录)独立于程序目录。
+# 更新部署只覆盖 INSTALL_DIR 里的二进制和 web/,DATA_DIR 一个字节都不动 ——
+# 素材图和发布记录是一天天攒出来的,和程序混在一起早晚会被某次 rm -rf 带走。
+# 备份/迁移也只针对这一个目录,还能单独挂盘。
+DATA_DIR=/var/lib/autogo-server
 PORT=9091
 
 [ "$(id -u)" = "0" ] || { echo "请用 root 运行:sudo bash $0"; exit 1; }
@@ -20,7 +25,16 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 [ -f "$SRC/autogov-server" ] || { echo "缺 autogov-server 二进制(要和本脚本、web/ 一起 scp 上来)"; exit 1; }
 [ -d "$SRC/web" ]            || { echo "缺 web/ 目录(控制台静态文件)"; exit 1; }
 
-mkdir -p "$INSTALL_DIR"
+mkdir -p "$INSTALL_DIR" "$DATA_DIR"
+
+# 老版本把数据写在程序目录下(WorkingDirectory 的 ./data)。首次升级时搬过去,
+# 否则脚本模板、设备备注、素材会"凭空消失"—— 其实还在旧目录里,但服务已经不看那儿了。
+if [ -d "$INSTALL_DIR/data" ] && [ -z "$(ls -A "$DATA_DIR" 2>/dev/null)" ]; then
+  echo "[data] 发现旧数据 $INSTALL_DIR/data,迁移到 $DATA_DIR"
+  cp -r "$INSTALL_DIR/data/." "$DATA_DIR/" && mv "$INSTALL_DIR/data" "$INSTALL_DIR/data.migrated.bak"
+  echo "[data] 迁移完成,旧目录留作 data.migrated.bak(确认无误后可删)"
+fi
+
 install -m 0755 "$SRC/autogov-server" "$INSTALL_DIR/autogov-server"
 rm -rf "$INSTALL_DIR/web"; cp -r "$SRC/web" "$INSTALL_DIR/web"
 # 可选:llm.env(MCP 视觉 / brain 用),存在才拷
@@ -37,6 +51,7 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=${INSTALL_DIR}
 Environment=AUTOGO_TOKEN=${TOKEN}
+Environment=AUTOGO_DATA_DIR=${DATA_DIR}
 ExecStart=${INSTALL_DIR}/autogov-server -addr :${PORT} -web ${INSTALL_DIR}/web
 Restart=always
 RestartSec=3
@@ -74,6 +89,8 @@ if [ -n "$TOKEN" ]; then
 else
   echo " 鉴权   : 关(先跑通);要开就 sudo bash install-server.sh <你的token> 重跑"
 fi
+echo " 数据   : ${DATA_DIR}(脚本/设备档案/素材;更新部署不会动它)"
+echo "          备份就备份这一个目录: tar czf autogo-data.tgz -C ${DATA_DIR} ."
 echo "------------------------------------------------------"
 echo " [!] 云厂商安全组也要放行 ${PORT}"
 echo " 手机刷机: 本机 deploy.bat 里  set FRPC=ws://${PUBIP}:${PORT}/agent"

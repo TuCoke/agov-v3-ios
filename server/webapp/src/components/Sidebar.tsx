@@ -1,12 +1,13 @@
 import { useState } from 'react'
 import { useStore, type View } from '../store'
 import { DeviceEdit } from './DeviceEdit'
+import { PLATFORMS } from '../platforms'
 import type { DeviceInfo } from '../types'
 
 const TABS: { k: View; label: string; icon: string }[] = [
   { k: 'devices', label: '设备', icon: '📱' },
   { k: 'scripts', label: '自动化', icon: '🤖' },
-  { k: 'content', label: '内容', icon: '🗂' },
+  { k: 'content', label: '素材库', icon: '🗂' },
 ]
 
 // 左侧边栏:导航 + 按分组归类的设备列表(点开投屏详情;✏ 改备注名/分组)。
@@ -14,6 +15,8 @@ const TABS: { k: View; label: string; icon: string }[] = [
 export function Sidebar() {
   const view = useStore((s) => s.view)
   const setView = useStore((s) => s.setView)
+  const matPlatform = useStore((s) => s.matPlatform)
+  const setMatPlatform = useStore((s) => s.setMatPlatform)
   const devices = useStore((s) => s.devices)
   const openId = useStore((s) => s.openId)
   const openDetail = useStore((s) => s.openDetail)
@@ -32,10 +35,33 @@ export function Sidebar() {
       <div className="brand">🎛 云控台</div>
       <nav className="side-nav">
         {TABS.map((t) => (
-          <button key={t.k} className={'side-item' + (view === t.k ? ' on' : '')} onClick={() => setView(t.k)}>
-            <span className="ic">{t.icon}</span>
-            {t.label}
-          </button>
+          <div key={t.k}>
+            <button className={'side-item' + (view === t.k ? ' on' : '')} onClick={() => setView(t.k)}>
+              <span className="ic">{t.icon}</span>
+              {t.label}
+            </button>
+            {/* 素材库展开平台子项。素材本身平台无关,这里只是筛选入口;加平台改 platforms.ts */}
+            {t.k === 'content' && view === 'content' && (
+              <div className="side-sub">
+                <button
+                  className={'side-subitem' + (matPlatform === null ? ' on' : '')}
+                  onClick={() => setMatPlatform(null)}
+                >
+                  全部
+                </button>
+                {PLATFORMS.map((p) => (
+                  <button
+                    key={p.key}
+                    className={'side-subitem' + (matPlatform === p.key ? ' on' : '')}
+                    onClick={() => setMatPlatform(p.key)}
+                  >
+                    <span className="ic">{p.icon}</span>
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         ))}
       </nav>
       <div className="side-sep">设备({devices.length})</div>

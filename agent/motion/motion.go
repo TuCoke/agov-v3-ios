@@ -517,10 +517,23 @@ func Text(s string) (string, error) {
 		return "", fmt.Errorf("输入没生效(桥回执:%s)—— 多半是当前没有输入焦点,先点一下输入框再输入", ack)
 	}
 
-	// 桥确实不可用。中文别再去试 input text:它只认 ASCII,试了必然失败,
-	// 徒增一个 255 把真实原因盖掉。
+	// 桥不可用 + 非 ASCII = 目前【没有】可用手段,如实报错,不要假装有兜底。
+	//
+	// 这里原先退到"纯 shell 剪贴板 + 粘贴",但那条路是我按网上"Android 10+ 支持
+	// cmd clipboard"的说法写的,实测是误传:Android 9 和 Android 14 上
+	// `cmd clipboard` 都返回 No shell command implementation ——
+	// ClipboardManagerService 注册了 shell 入口却没实现它,任何版本都用不了。
+	//
+	// 能设系统剪贴板的只有 Java ClipboardManager(即我们的桥,AutoGo 也走这条)
+	// 或 root 的 service call。所以桥挂掉时中文确实没路,唯一的独立方案是
+	// 输入法(ADBKeyboard),那需要装 APK + 切输入法,还没做。
+	// 与其给个走不通的兜底让人以为有退路,不如把出路写在错误里。
 	if !isASCII(s) {
-		return "", fmt.Errorf("桥不可用,而 shell input text 不支持中文 —— 无法输入 %q(需要桥或输入法方案)", s)
+		if err := ClipPaste(s); err != nil {
+			return "", fmt.Errorf("桥不可用,中文无法输入:%v —— "+
+				"shell 设不了系统剪贴板(cmd clipboard 未实现),需要修复桥或改用输入法方案(ADBKeyboard)", err)
+		}
+		return "剪贴板粘贴", nil
 	}
 	arg := strings.ReplaceAll(s, " ", "%s")
 	arg = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
@@ -528,6 +541,28 @@ func Text(s string) (string, error) {
 		return "", fmt.Errorf("桥不可用,input text 也失败: %v %s", err, strings.TrimSpace(out))
 	}
 	return "shell input text", nil
+}
+
+// ClipPaste 把文本写进系统剪贴板再发粘贴键,用来输入中文。
+//
+// 全程 shell,不碰 utils 桥 —— 这是桥挂掉后唯一还能输中文的路径。
+// 前提和 ui.input 一样:当前得有输入焦点(先点一下输入框)。
+// KEYCODE_PASTE = 279。老机型(Android<10)没有 cmd clipboard,这里会如实报错。
+func ClipPaste(s string) error {
+	arg := "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	if out, err := shell.Out("cmd clipboard set-text " + arg); err != nil {
+		return fmt.Errorf("设剪贴板失败: %v %s", err, strings.TrimSpace(out))
+	}
+	if err := shell.Run("input keyevent 279"); err != nil {
+		return fmt.Errorf("发粘贴键失败: %v", err)
+	}
+	// 等粘贴落到输入框再动剪贴板 —— 立刻清会把还没读到的内容清掉。
+	// 这两步(等 + 清)是照 AutoGo ime.InputText 的做法补的。
+	time.Sleep(80 * time.Millisecond)
+	// 清空剪贴板:发布的正文常有几百字,留在剪贴板里既是痕迹,
+	// 也会在用户下次手动粘贴时冒出来。清掉失败不算输入失败,所以忽略错误。
+	_ = shell.Run("cmd clipboard clear 2>/dev/null || cmd clipboard set-text ''")
+	return nil
 }
 
 // isASCII 判断能否走 shell 的 input text —— 它只认 ASCII。

@@ -46,5 +46,11 @@
 - [录制器/回放](flow-record-replay.md) — biz已实现录制→flow.json→无LLM确定性免费回放(LLM当编译器);人话方法自录、随机滑回放重随机;盲操作免OCR顺带躲OOM;key在gitignored llm.env
 - [后台管理3期规划](admin-console-plan.md) — 运营层四块(设备/脚本/内容/任务);①批量动作条+②脚本管理(server/flows+回放引擎+变量槽)已建验证;authoring=录制/LLM生成(Qwen-VL眼睛+DeepSeek大脑,DeepSeek无API视觉)/拖拽三合一到同一flow.json;多租户先自用预留
 - [APK瘦身+热更新](apk-size-hotupdate.md) — APK 170MB(x86占57%、libopencv完整JNI包白带)且agent与APK焊死;方案B=assets外置按需下载→~5MB并解耦热更新;strip实测无效;待实施
+- [MSYS下adb push陷阱](msys-adb-path-trap.md) — Git Bash 会把 /data/local/tmp 转成 C:\Program Files\Git\...,报"1 file pushed"但文件推到本机、设备没变;adb 一律用 PowerShell 跑;验证要比对设备 ls 字节数或 agent 日志的 [build] 大小;推可执行文件前必须先 pkill(ETXTBSY)
+- [代码命名用英文](code-naming-english.md) — 标识符一律英文别用中文(biz/xhs.go 那种中文函数名不要再写);注释仍用中文
+- [闲鱼AutoJS业务层范式](xianyu-autojs-pattern.md) — E:\Code\vscode\yuyuApp\fish-assistant\project\test.js;数据(步骤数组含类型化选择器)+代码钩子(按mark兜特例)+解释器(统一重试/随机延时/定位降级);深链绕导航、图片水印反去重;我们flow.json缺选择器类型/重试降级/mark
+- [agent.bin热更新探讨](agent-hot-update.md) — 原料已齐(download/restart/看护);致命冲突=APK激活脚本无条件cp -f覆盖,热更新活不过一次重启,须先按版本比较;增量(bsdiff)现在不值得;必须有sha256+.bak回滚+灰度;P0注版本号 P1自更新闭环
 - [动手前先对齐](align-before-building.md) — 用户偏好:实现前先探讨拍板;别用Claude手写抄近路绕过产品机制(真实用户没Claude,产品authoring须由出货LLM/录制/可视编辑完成);边做边记
 - [工作流编辑待重做](workflow-authoring-todo.md) — 已做卡片流编辑器但方向错:小白路径是录制不是手写,坐标要在画面上取点;录制应自动语义化(找字>坐标)才能跨机型;后端控制流还没执行
+- [控件点假成功六坑](ui-click-false-success.md) — 多图必测(单图会掩盖):点缩略图中心=进预览非勾选须点右上角勾选圈;选中后底部预览条比缩略图大会顶掉"面积最大"判定(加gridMaxY+改取个数最多档);按钮变"下一步(3)"须textContains;ui_click爬祖先致报ok不生效(修法=新动作控件点坐标);控件树走uitree通道非op_result(h.Query发ui_dump必超时);硬编码网格坐标必错(改按形状认PickGridItem);相册页有两个"全部";改server按端口找owner杀再起
+- [流程=模板+插槽](flow-template-slots.md) — 固定部分做成json模板留插槽,素材/内容在UI编辑后生成动作片段插入对应位置;别再用Go代码(expand.go)拼装步骤把编排焊死在代码里

@@ -11,6 +11,10 @@ export default defineConfig({
       '/agent': { target: 'ws://127.0.0.1:9091', ws: true },
       '/mcp': 'http://127.0.0.1:9091',
       '/api': 'http://127.0.0.1:9091',
+      // 素材图片由服务端提供。不代理的话 vite 会把它当前端路由做 SPA fallback,
+      // 回一个 200 的 index.html —— 浏览器拿 HTML 当图片解析,表现就是「图裂了」,
+      // 而状态码还是 200,看不出哪儿错。
+      '/materials': 'http://127.0.0.1:9091',
     },
   },
   build: {

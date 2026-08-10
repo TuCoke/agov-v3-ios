@@ -69,6 +69,8 @@ export interface Job {
 interface Store {
   conn: Conn
   view: View
+  // 素材库当前选中的平台;null = 全部平台。素材本身平台无关,这只是筛选维度。
+  matPlatform: string | null
   devices: DeviceInfo[]
   selected: Set<string>
   filter: string
@@ -83,6 +85,7 @@ interface Store {
   jobs: Job[] // 任务编排快照(新→旧)
 
   setView: (v: View) => void
+  setMatPlatform: (p: string | null) => void
   connect: () => void
   reconnect: () => void
   setSyncKM: (v: boolean) => void
@@ -105,6 +108,7 @@ function pushLog(arr: LogEntry[], e: LogEntry): LogEntry[] {
 export const useStore = create<Store>((set, get) => ({
   conn: 'connecting',
   view: 'devices',
+  matPlatform: null,
   devices: [],
   selected: new Set(),
   filter: '',
@@ -119,6 +123,7 @@ export const useStore = create<Store>((set, get) => ({
   jobs: [],
 
   setView: (v) => set({ view: v }),
+  setMatPlatform: (p) => set({ matPlatform: p, view: 'content' }),
   setSyncKM: (v) => set({ syncKM: v }),
   // 改了 token 等要重连:关掉当前 WS,onclose 会用新设置自动重连。
   reconnect: () => {

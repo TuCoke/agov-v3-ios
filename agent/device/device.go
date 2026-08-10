@@ -32,9 +32,42 @@ func GetClip() (string, bool) {
 
 // SetClip 写系统剪贴板文本(对标 AutoGo ime.SetClipText)。
 func SetClip(text string) bool {
-	_, ok := motion.UtilsExec("dev.clipset " + base64.StdEncoding.EncodeToString([]byte(text)))
-	return ok
+	if _, ok := motion.UtilsExec("dev.clipset " + base64.StdEncoding.EncodeToString([]byte(text))); ok {
+		return true
+	}
+	// 桥不可用时退到 shell —— 见 SetClipShell 的注释:两条路不能都挂在桥上
+	return SetClipShell(text) == nil
 }
+
+// SetClipShell 尝试用纯 shell 设系统剪贴板。
+//
+// ⚠️ 实测结论:这条路在【任何】Android 版本上都走不通,保留它只为如实报错。
+//
+// 2026-08-10 在 Android 14(2206122SC / HyperOS)和 Android 9(雷电)上都验证过:
+//	service list  → 74 clipboard: [android.content.IClipboard]   服务存在
+//	cmd -l        → clipboard                                     命令已注册
+//	cmd clipboard → No shell command implementation               但【没有实现】
+//
+// 也就是说 ClipboardManagerService 注册了 shell 命令入口却没实现 onShellCommand。
+// 网上流传的"Android 10+ 支持 cmd clipboard"是误传,我照着写过一版,白写。
+//
+// 真正能设系统剪贴板的只有两条:① Java ClipboardManager(需 app 上下文或 app_process
+// —— 就是我们的 utils 桥,AutoGo 也走这条);② root 下 service call 塞序列化 ClipData。
+// 所以桥不可用时,中文输入的独立出路只剩输入法方案(ADBKeyboard),见 memory。
+func SetClipShell(text string) error {
+	out, err := shell.Out("cmd clipboard set-text " + shq(text))
+	if err != nil || strings.Contains(out, "No shell command implementation") {
+		return fmt.Errorf("系统不支持用 shell 设剪贴板(cmd clipboard 未实现)—— 需要 utils 桥或输入法方案: %v %s",
+			err, strings.TrimSpace(out))
+	}
+	if o := strings.TrimSpace(out); o != "" && strings.Contains(strings.ToLower(o), "exception") {
+		return fmt.Errorf("cmd clipboard 被系统拒绝: %s", o)
+	}
+	return nil
+}
+
+// shq 单引号包裹,防止文本里的特殊字符被 shell 解释。
+func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // Size 返回物理屏幕分辨率(优先 Override,否则 Physical)。
 func Size() (int, int) {

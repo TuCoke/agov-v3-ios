@@ -18,15 +18,38 @@ import (
 
 // Step 一步动作。JSON tag 用中文,和 biz/flow.go 的「动作」互通;额外加 变量/可选。
 type Step struct {
-	Do  string  `json:"动作"`           // 打开App|点坐标|找字点|输入中文|输入|滑动坐标|随机下滑|随机上滑|按键|等
-	Val string  `json:"值,omitempty"`   // 字面值(导航步)
-	Var string  `json:"变量,omitempty"`  // 引用变量名(内容槽);非空时优先取 params[Var]
+	Do  string  `json:"动作"`           // 打开App|点坐标|找字点|控件点|下载文件|输入中文|输入|滑动坐标|按键|等
+	Val string  `json:"值,omitempty"`  // 字面值(导航步)
+	Var string  `json:"变量,omitempty"` // 引用变量名(内容槽);非空时优先取 params[Var]
 	X   float64 `json:"x,omitempty"`
 	Y   float64 `json:"y,omitempty"`
 	X2  float64 `json:"x2,omitempty"`
 	Y2  float64 `json:"y2,omitempty"`
 	Sec float64 `json:"秒,omitempty"`
 	Opt bool    `json:"可选,omitempty"` // true=找不到/失败不中断(如权限框"取消")
+
+	// ---- 控件点(按无障碍选择器,比 OCR 找字稳:认的是控件属性不是屏幕像素)----
+	By string `json:"by,omitempty"` // text|textContains|desc|descContains|id|idContains
+
+	// Class 是【附加】过滤:在 By/Val 命中的基础上再要求控件类型匹配(后缀匹配,
+	// 写 "TextView" 即可匹配 android.widget.TextView)。
+	//
+	// 为什么需要它:同一个页面上同样的文字可能出现两次,含义完全不同。
+	// 小红书相册页就有两个「全部」—— 顶部的文件夹下拉(TextView)和标签栏的
+	// 内容类型筛选(Button)。只按文字找必然点错一个,而 id 是混淆的
+	// (0_resource_name_obfuscated)指望不上,class 是这里唯一能区分两者的属性。
+	//
+	// 之前这一处是用硬编码坐标绕过去的,换分辨率/字号就偏 —— 有跨机型硬性要求,不能留。
+	Class string `json:"class,omitempty"`
+
+	// ---- 下载文件(素材图下发到设备相册)----
+	URL  string `json:"url,omitempty"`
+	Path string `json:"路径,omitempty"`
+	Scan bool   `json:"入库,omitempty"` // true=通知媒体库扫描,相册里立刻可见
+
+	// ---- 重试(对标 test.js:每步重试 6 次,不重试的脚本在真机上跑不过三次)----
+	// 0 = 用默认值(见 replay.defaultTries),1 = 只做一次不重试。
+	Tries int `json:"重试,omitempty"`
 }
 
 // Flow 一个流程模板。
@@ -34,7 +57,7 @@ type Flow struct {
 	Name  string   `json:"名称"`
 	App   string   `json:"应用,omitempty"`
 	Owner string   `json:"owner,omitempty"` // 多租户预留;现恒 "default"
-	Vars  []string `json:"变量,omitempty"`   // 变量槽名(供 UI 生成填写表单)
+	Vars  []string `json:"变量,omitempty"`    // 变量槽名(供 UI 生成填写表单)
 	Steps []Step   `json:"步骤"`
 }
 
@@ -139,7 +162,7 @@ func xhsTextFlow() *Flow {
 		Owner: "default",
 		Vars:  []string{"正文", "标题"},
 		Steps: []Step{
-			{Do: "亮屏"},                       // 先点亮(否则黑屏上跑、OCR 全黑)
+			{Do: "亮屏"}, // 先点亮(否则黑屏上跑、OCR 全黑)
 			{Do: "等", Sec: 1},
 			{Do: "强停App", Val: "com.xingin.xhs"}, // 杀掉旧任务,保证冷启到首页
 			{Do: "等", Sec: 1},

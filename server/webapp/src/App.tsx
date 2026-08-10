@@ -9,17 +9,7 @@ import { LogPanel } from './components/LogPanel'
 import { Footer } from './components/Footer'
 import { DeviceDetail } from './components/DeviceDetail'
 import { Settings } from './components/Settings'
-
-function Placeholder({ title, desc }: { title: string; desc: string }) {
-  return (
-    <main>
-      <div className="empty" style={{ marginTop: 40 }}>
-        <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 8 }}>{title}</div>
-        {desc}
-      </div>
-    </main>
-  )
-}
+import { Materials } from './components/Materials'
 
 export function App() {
   const connect = useStore((s) => s.connect)
@@ -44,7 +34,7 @@ export function App() {
           </>
         )}
         {view === 'scripts' && <Automation />}
-        {view === 'content' && <Placeholder title="内容管理" desc="素材/数据表(标题+正文+图,一行一条),喂给脚本的变量槽。即将上线。" />}
+        {view === 'content' && <Materials />}
         <Footer />
       </div>
       {openId && <DeviceDetail />}

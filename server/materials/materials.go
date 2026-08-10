@@ -1,0 +1,299 @@
+// Package materials —— 素材库:内容(文案 + 图 + 标签)与发布记录。
+//
+// 设计要点:
+//   - 素材【平台无关】。Platforms 只标记"这条能投哪些平台",不是归属;
+//     各平台的图片比例、文案长度等差异归 flows 处理。这样加平台不动素材库,
+//     也不会同一条内容在库里存好几份。
+//   - Publication(发布记录)比素材本身更关键:一台设备 = 一个账号,
+//     必须能回答"这条素材发过哪个账号",否则重复投放是迟早的事 ——
+//     那是最明显的机器特征。浏览器方案(social-auto-upload 那类)普遍不做这个,
+//     因为它们是"我的一条内容发到多个平台",跨平台互不相通;我们是"一条素材发给
+//     同平台的多个账号",场景不同。
+//   - 存储沿用 flows 的做法:JSON 文件 + 读写锁,不引数据库。
+package materials
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Material 一条素材。
+type Material struct {
+	ID        string   `json:"id"`
+	Title     string   `json:"title"`
+	Body      string   `json:"body,omitempty"`
+	Tags      []string `json:"tags,omitempty"`
+	Platforms []string `json:"platforms"`        // 适用平台 key:xhs/douyin/xianyu/kuaishou
+	Images    []string `json:"images,omitempty"` // 相对 URL,如 /materials/img/xxx.jpg
+	Owner     string   `json:"owner,omitempty"`  // 多租户预留;现恒 default
+	Created   int64    `json:"created"`
+	Updated   int64    `json:"updated"`
+}
+
+// Publication 一次派发记录。素材 × 设备(账号)唯一,用来防重复投放。
+type Publication struct {
+	MaterialID string `json:"materialId"`
+	Platform   string `json:"platform"`
+	DeviceID   string `json:"deviceId"` // 设备即账号
+	Status     string `json:"status"`   // pending | done | failed
+	Note       string `json:"note,omitempty"`
+	At         int64  `json:"at"`
+}
+
+// 两把锁各管各的,不能合并成一把:
+// dirMu 保护 dataDir 这个【配置项】,dirs() 会取它;
+// mu 保护【文件读写】,写操作持有它期间还要算路径(即调 dirs)。
+// 早先共用一把 RWMutex,Save 里 mu.Lock() 之后调 itemPath → dirs() → mu.RLock(),
+// 而 Go 的 RWMutex 不可重入 —— 请求永久阻塞,服务端进程还活着、日志也正常,
+// 表现成 curl 拿到 HTTP 000,极难查。
+var (
+	dirMu   sync.RWMutex
+	mu      sync.Mutex
+	dataDir = "./data/materials" // 相对服务端工作目录
+)
+
+// SetDir 覆盖存储目录(测试/部署用)。
+func SetDir(d string) { dirMu.Lock(); dataDir = d; dirMu.Unlock() }
+
+func dirs() (items, imgs, pubFile string) {
+	dirMu.RLock()
+	d := dataDir
+	dirMu.RUnlock()
+	return filepath.Join(d, "items"), filepath.Join(d, "img"), filepath.Join(d, "publications.json")
+}
+
+// ImageDir 返回图片目录(供静态文件服务挂载)。
+func ImageDir() string { _, imgs, _ := dirs(); return imgs }
+
+func itemPath(id string) string {
+	items, _, _ := dirs()
+	// id 由服务端生成,这里仍做一次净化 —— 万一将来允许自定义 id,不至于被穿越路径
+	safe := strings.NewReplacer("/", "_", "\\", "_", "..", "_").Replace(id)
+	return filepath.Join(items, safe+".json")
+}
+
+// uniqueName 生成一个当前不存在的文件名。
+//
+// 时间戳【不能】单独用作唯一标识:Windows 的时钟精度只有约 0.5~1ms,
+// 同一批次里连着取 time.Now().UnixNano() 会拿到相同的值。
+// 实测踩过两次 —— 一次是素材 ID 撞车(后建的覆盖先建的),
+// 一次是一次上传三张图只落地两张(第 2 张把第 1 张覆盖了,而且【没有任何报错】)。
+// 所以一律走这里:时间戳打底 + 存在性检查 + 递增后缀兜底。
+//
+// pathOf 把候选名映射成完整路径,由调用方决定放哪。
+func uniqueName(prefix, ext string, pathOf func(name string) string) string {
+	for i := 0; i < 1000; i++ {
+		name := fmt.Sprintf("%s%d", prefix, time.Now().UnixNano())
+		if i > 0 {
+			name = fmt.Sprintf("%s_%d", name, i)
+		}
+		if _, err := os.Stat(pathOf(name + ext)); os.IsNotExist(err) {
+			return name
+		}
+	}
+	return fmt.Sprintf("%s%d_x", prefix, time.Now().UnixNano())
+}
+
+// newID 生成不冲突的素材 ID。
+func newID() string {
+	return uniqueName("m", "", func(n string) string { return itemPath(n) })
+}
+
+// List 列出全部素材(新的在前)。platform 非空时只返回适用该平台的。
+func List(platform string) ([]*Material, error) {
+	items, _, _ := dirs()
+	entries, err := os.ReadDir(items)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return []*Material{}, nil // 首次运行还没有目录,不是错误
+		}
+		return nil, err
+	}
+	out := make([]*Material, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(items, e.Name()))
+		if err != nil {
+			continue
+		}
+		var m Material
+		if json.Unmarshal(b, &m) != nil {
+			continue
+		}
+		if platform != "" && !contains(m.Platforms, platform) {
+			continue
+		}
+		out = append(out, &m)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Created > out[j].Created })
+	return out, nil
+}
+
+// Get 读一条素材。
+func Get(id string) (*Material, error) {
+	b, err := os.ReadFile(itemPath(id))
+	if err != nil {
+		return nil, err
+	}
+	var m Material
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// Save 新建或更新。ID 为空则新建并回填。
+func Save(m *Material) (*Material, error) {
+	if strings.TrimSpace(m.Title) == "" {
+		return nil, fmt.Errorf("标题不能为空")
+	}
+	if len(m.Platforms) == 0 {
+		return nil, fmt.Errorf("至少选择一个适用平台")
+	}
+	items, _, _ := dirs()
+	if err := os.MkdirAll(items, 0o755); err != nil {
+		return nil, err
+	}
+	now := time.Now().UnixMilli()
+	if m.ID == "" {
+		m.ID = newID()
+		m.Created = now
+	} else if old, err := Get(m.ID); err == nil {
+		m.Created = old.Created // 编辑时保留创建时间
+	}
+	m.Updated = now
+	if m.Owner == "" {
+		m.Owner = "default"
+	}
+	b, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if err := os.WriteFile(itemPath(m.ID), b, 0o644); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// Delete 删除素材(发布记录保留 —— 它是历史,删了就查不出这个账号发过什么)。
+func Delete(id string) error {
+	mu.Lock()
+	defer mu.Unlock()
+	err := os.Remove(itemPath(id))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
+// ---- 发布记录 ----
+
+// Publications 读全部记录。
+func Publications() ([]Publication, error) {
+	_, _, pf := dirs()
+	b, err := os.ReadFile(pf)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return []Publication{}, nil
+		}
+		return nil, err
+	}
+	var out []Publication
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// AddPublication 追加一条记录(同 素材×设备 视为同一条,覆盖更新状态)。
+func AddPublication(p Publication) error {
+	if p.At == 0 {
+		p.At = time.Now().UnixMilli()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	_, _, pf := dirs()
+	if err := os.MkdirAll(filepath.Dir(pf), 0o755); err != nil {
+		return err
+	}
+	var all []Publication
+	if b, err := os.ReadFile(pf); err == nil {
+		_ = json.Unmarshal(b, &all)
+	}
+	replaced := false
+	for i := range all {
+		if all[i].MaterialID == p.MaterialID && all[i].DeviceID == p.DeviceID {
+			all[i] = p
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		all = append(all, p)
+	}
+	b, err := json.MarshalIndent(all, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(pf, b, 0o644)
+}
+
+// SentCount 统计每条素材成功派发到多少个账号,以及 素材→设备 的已发集合。
+// 前端用它显示「已派发 N」并在派发面板里灰掉重复组合。
+func SentCount() (map[string]int, map[string][]string, error) {
+	all, err := Publications()
+	if err != nil {
+		return nil, nil, err
+	}
+	cnt := map[string]int{}
+	byMat := map[string][]string{}
+	for _, p := range all {
+		if p.Status == "failed" {
+			continue // 失败的不算已发,允许重投
+		}
+		cnt[p.MaterialID]++
+		byMat[p.MaterialID] = append(byMat[p.MaterialID], p.DeviceID)
+	}
+	return cnt, byMat, nil
+}
+
+// SaveImage 存一张图,返回可访问的相对 URL。
+func SaveImage(name string, data []byte) (string, error) {
+	_, imgs, _ := dirs()
+	if err := os.MkdirAll(imgs, 0o755); err != nil {
+		return "", err
+	}
+	ext := strings.ToLower(filepath.Ext(name))
+	switch ext {
+	case ".jpg", ".jpeg", ".png", ".webp", ".gif":
+	default:
+		ext = ".jpg" // 只认图片扩展名,其余一律按 jpg 落地,避免写入可执行后缀
+	}
+	// 同一次上传里连存多张,时间戳会撞 —— 必须走 uniqueName,否则后一张静默覆盖前一张
+	fn := uniqueName("", ext, func(n string) string { return filepath.Join(imgs, n) }) + ext
+	mu.Lock()
+	defer mu.Unlock()
+	if err := os.WriteFile(filepath.Join(imgs, fn), data, 0o644); err != nil {
+		return "", err
+	}
+	return "/materials/img/" + fn, nil
+}
+
+func contains(s []string, v string) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
