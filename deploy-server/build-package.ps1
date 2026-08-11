@@ -50,11 +50,14 @@ if ($SkipWeb) {
         if ($LASTEXITCODE -ne 0) { Fail '前端构建失败'; exit 1 }
     } finally { Pop-Location }
 
-    # vite 输出到 webapp\dist,但 Go 服务的是 server\web —— 必须手动同步,
-    # 漏了这步就会"构建成功但线上还是旧界面"。保留 index.legacy.html(老版控制台备份)。
-    Get-ChildItem $WebDir -Force -Exclude 'index.legacy.html' | Remove-Item -Recurse -Force
-    Copy-Item (Join-Path $WebApp 'dist\*') $WebDir -Recurse -Force
-    Ok '前端已构建并同步到 server\web'
+    # vite 现在【直接】输出到 server\web(vite.config.ts 的 outDir: '../web'),
+    # 不再需要从 webapp\dist 手动同步。
+    #
+    # 这里原来是"清空 server\web,再从 webapp\dist 复制" —— 那是 outDir 还是 dist
+    # 时代的写法。改了 outDir 之后这段就成了【破坏性操作】:先删掉刚构建好的前端,
+    # 再从一个已经不存在的 dist 复制,结果是 web 目录被清空、线上白屏。
+    # 校验步骤会拦住它(assets 为空直接 exit),但那时前端已经被删了。
+    Ok "前端已构建到 server\web(vite outDir 直出)"
 }
 $assets = Get-ChildItem (Join-Path $WebDir 'assets') -File -ErrorAction SilentlyContinue
 if (-not $assets) { Fail 'server\web\assets 是空的,前端没同步成功'; exit 1 }
