@@ -27,6 +27,7 @@ import (
 	"time"
 	"unsafe"
 
+	"autogov1/agent/motion/curve"
 	"autogov1/agent/shell"
 )
 
@@ -100,17 +101,6 @@ func rndRange(lo, hi int) int {
 	return lo + int(rnd()*float64(hi-lo))
 }
 
-// ease 速度剖面:最小急动度(minimum jerk)—— 人类点到点运动的经典模型,
-// 是"最小化 jerk(加加速度)积分"的解,速度曲线呈钟形。
-//
-//	s(t) = 10t³ - 15t⁴ + 6t⁵
-//
-// 相比原先的二次缓动:两端的速度【和加速度】都归零,起停才是真人手的样子;
-// 二次式在端点加速度不连续,动起来是"一顿一顿"的。
-func ease(t float64) float64 {
-	return t * t * t * (10 - 15*t + 6*t*t)
-}
-
 // humanPath 生成拟人化轨迹(二阶贝塞尔 + 缓动采样)。
 // 控制点取中点沿垂线偏移 3%~8% 距离、方向随机 —— 手指绕关节运动本来就走弧线,
 // 直线反而是不自然的。返回归一化坐标点序列。
@@ -139,7 +129,9 @@ func humanPath(x1, y1, x2, y2 float64, steps, durMs int) [][2]float64 {
 	pts := make([][2]float64, 0, steps)
 	for i := 1; i <= steps; i++ {
 		p := float64(i) / float64(steps) // 时间进度(线性)
-		t := ease(p)                     // 位移进度(最小急动度)
+		// 位移进度用【甩动】剖面:抬手时还有速度,翻页/切视频才认。
+		// 不能用最小急动度(curve.Ease):它把末速度减到 0,安卓判定不了 fling。
+		t := curve.Fling(p)
 		u := 1 - t
 		x := u*u*x1 + 2*u*t*cx + t*t*x2
 		y := u*u*y1 + 2*u*t*cy + t*t*y2
@@ -243,10 +235,38 @@ func Tap(nx, ny float64) {
 	_ = shell.Run("input tap " + strconv.Itoa(x) + " " + strconv.Itoa(y)) // ③ 兜底
 }
 
+// flingTargetPxPerSec 滑动的目标速度(像素/秒)。
+//
+// 定【速度】而不是定时长,是因为同一个归一化距离在不同分辨率上像素数差一倍:
+// 0.44 屏高在 720×1600 上是 704px,在 1440×3200 上是 1408px。固定 300ms 的话
+// 前者 2347px/s、后者 4693px/s —— 一个手势在两台机器上快慢差一倍。
+// 定住速度,各分辨率的手感才一致,这也是真人的样子(手指线速度和屏幕大小无关)。
+//
+// 2500px/s 是真机对照实验定出来的:1440×3200 上 300ms 滑 864px(=2880px/s)
+// 能稳定翻页,1254ms 滑同样距离(=689px/s)翻不动 —— 我们的桥和系统原生
+// `input swipe` 都翻不动,所以不是注入的问题,是速度不够。取 2500 留了点余量。
+const flingTargetPxPerSec = 2500
+
+// 时长钳位:太短不像人手(也容易被系统当成误触),太长退化成拖拽、翻不动页。
+const (
+	minSwipeMs = 150
+	maxSwipeMs = 600
+)
+
 // Swipe 归一化滑动(整段原子)。
+//
+// durMs<=0 时按 flingTargetPxPerSec 和【设备真实分辨率】自己算 —— 上层
+// (server/brain)不知道设备多大,也不该知道,它只表达"从哪滑到哪"。
 func Swipe(x1, y1, x2, y2 float64, durMs int) {
 	if durMs <= 0 {
-		durMs = 300
+		dx := (x2 - x1) * float64(scrW)
+		dy := (y2 - y1) * float64(scrH)
+		durMs = int(math.Hypot(dx, dy) / flingTargetPxPerSec * 1000)
+		if durMs < minSwipeMs {
+			durMs = minSwipeMs
+		} else if durMs > maxSwipeMs {
+			durMs = maxSwipeMs
+		}
 	}
 	if Humanize {
 		durMs += rndRange(-durMs/6, durMs/6+1) // 时长本身也别每次一模一样
