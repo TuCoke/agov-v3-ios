@@ -109,6 +109,37 @@ func Rename(path, newName string) error {
 // Remove 删文件/空目录;目录非空用 RemoveAll。
 func Remove(path string) error { return os.RemoveAll(path) }
 
+// ClearDir 清空目录里的【文件】,保留目录本身、不递归、不碰子目录,返回删除数量。
+//
+// 为什么不是 RemoveAll 再 MkdirAll:目录被删掉重建后,媒体库里那个相册
+// (bucket)会跟着消失,相册下拉里就没有这一项了 —— 后面「切到 autogo」
+// 直接失败。保留目录、只清文件,相册项就还在。
+//
+// 为什么必须有这个能力:图片是按【位置】勾选的,目录里混着上次剩下的图,
+// 位置就全错。真机上因此发出过一张陌生的截图。
+func ClearDir(path string) (int, error) {
+	if !IsDir(path) {
+		// 目录不存在就建一个:调用方的意图是"确保这里干净",
+		// 报错反而要让上层再判一次"是不是因为不存在"。
+		return 0, EnsureDir(path)
+	}
+	ents, err := os.ReadDir(path)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, e := range ents {
+		if e.IsDir() {
+			continue
+		}
+		if err := os.Remove(filepath.Join(path, e.Name())); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
 // GetName 文件名(含扩展名)。
 func GetName(path string) string { return filepath.Base(path) }
 

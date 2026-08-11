@@ -56,7 +56,9 @@ public class OverlayService extends Service {
     // 停靠(dock):静止一会儿后隐入边缘 + 变淡,别一直杵着挡界面。
     // 这是 iOS AssistiveTouch / 各家悬浮球的通行做法:停靠让路,碰一下就回来。
     private static final long IDLE_DELAY = 2200;    // 静止多久开始隐入
-    private static final float HIDE_RATIO = 0.40f;  // 隐进屏幕外的比例(留 60% 可见可点)
+    // 停靠形态 = 贴边的半圆(宽度收一半 + D 字形背景)。
+    // 早先是把整圆挪到屏幕外靠系统裁切,露出来的是弓形、那道直边是屏幕切的,
+    // 看着像球滑出去了而不是吸住了 —— 所以不再有"隐进屏幕外多少"这个比例。
     private static final float DOCK_ALPHA = 0.40f;  // 停靠后的透明度
     private static final int CLOSE_DP = 64;         // 底部关闭区直径
     private static final int CLOSE_BOTTOM_DP = 96;  // 关闭区离屏幕底边的距离
@@ -99,7 +101,9 @@ public class OverlayService extends Service {
                 : WindowManager.LayoutParams.TYPE_PHONE;
     }
 
-    /** 球:可触摸(拖动/点击),不抢焦点。固定为正方形窗口,配合 OVAL 背景才是正圆。 */
+    /** 球:可触摸(拖动/点击),不抢焦点。初始为正方形窗口,配合 OVAL 背景才是正圆。
+     *  停靠时宽度会被收成一半(半圆贴边),所以宽高必须是【具体像素】而不是 WRAP_CONTENT ——
+     *  动画要直接补间 p.width。 */
     private WindowManager.LayoutParams lpBall() {
         WindowManager.LayoutParams p = new WindowManager.LayoutParams(
                 dp(BALL_DP), dp(BALL_DP),
@@ -143,6 +147,34 @@ public class OverlayService extends Service {
         return ld;
     }
 
+    /** 停靠态背景:半圆(D 字形)——贴边那侧是平的,外侧是圆弧。
+     *
+     * 为什么不沿用圆形背景:原先靠"把整圆往屏幕外挪一截、让系统裁掉"来做停靠,
+     * 露出来的是个被切掉一块的圆(弓形),边缘那道直边是屏幕切的、不是形状本身,
+     * 看着像没放稳而不是吸住了。改成真半圆后,平边就是控件自己的边,贴合感才对。
+     *
+     * @param left true=停在左侧(平边在左、圆弧朝右)
+     */
+    private Drawable dockBg(boolean left) {
+        float r = dp(BALL_DP) / 2f; // 圆角半径 = 半径,才是半圆而不是圆角矩形
+        // 顺序:左上、右上、右下、左下,每个角两个值(x/y 半径)
+        float[] radii = left
+                ? new float[]{0, 0, r, r, r, r, 0, 0}
+                : new float[]{r, r, 0, 0, 0, 0, r, r};
+        GradientDrawable halo = new GradientDrawable();
+        halo.setColor(0x333B82F6);
+        halo.setCornerRadii(radii);
+        GradientDrawable core = new GradientDrawable();
+        core.setColor(0xEE3B82F6);
+        core.setStroke(dp(1.5f), 0x77FFFFFF);
+        core.setCornerRadii(radii);
+        LayerDrawable ld = new LayerDrawable(new Drawable[]{halo, core});
+        // 只在【外侧三边】缩进留光晕;贴边那侧不缩,否则平边和屏幕之间会露出一条缝
+        if (left) ld.setLayerInset(1, 0, dp(3), dp(3), dp(3));
+        else      ld.setLayerInset(1, dp(3), dp(3), 0, dp(3));
+        return ld;
+    }
+
     private void addBall() {
         TextView b = new TextView(this);
         b.setText("A");
@@ -183,6 +215,10 @@ public class OverlayService extends Service {
                         // 否则会以动画开始前的旧坐标算偏移,球会瞬间跳一下。
                         moved = true;
                         if (ballAnim != null) ballAnim.cancel();
+                        // 动画被打断时宽度可能还停在展开到一半的地方,直接拖走就是个半圆在跟手。
+                        // 这里补齐成整圆:拖动中的球必须是完整形态,不然落点和视觉都对不上。
+                        p.width = dp(BALL_DP);
+                        ball.setBackground(ballBg());
                         origX = p.x; origY = p.y;
                         downX = e.getRawX(); downY = e.getRawY();
                         showCloseZone(); // 一开始拖就把关闭区亮出来
@@ -210,8 +246,11 @@ public class OverlayService extends Service {
         }
     }
 
+    /** 用【当前实际宽度】算中心,不能写死球径 ——
+     *  停靠时宽度只有一半,写死的话左右判断会在贴右边时算错。 */
     private boolean onLeftSide(WindowManager.LayoutParams p) {
-        return p.x + dp(BALL_DP) / 2 < screenW() / 2;
+        int w = p.width > 0 ? p.width : dp(BALL_DP);
+        return p.x + w / 2 < screenW() / 2;
     }
 
     /** 吸附到最近一侧,并把纵向夹在屏幕内(拖出界后就再也拖不回来了)。
@@ -225,19 +264,25 @@ public class OverlayService extends Service {
         scheduleIdle();
     }
 
-    /** 停靠:隐入边缘只留一部分 + 变淡。面板开着时不停靠(球得留在手边好关)。 */
+    /** 停靠:收成贴边的半圆 + 变淡。面板开着时不停靠(球得留在手边好关)。
+     *
+     * 做法是【宽度收一半 + 换 D 字形背景 + 紧贴屏幕边】,而不是把整圆挪到屏幕外靠裁切:
+     * 裁出来的是弓形,那道直边是屏幕切的,看着像球没放稳滑出去了;
+     * 收成真半圆之后平边是控件自身的边,才有"吸在边上"的观感。 */
     private void dock() {
         if (ball == null || docked || shown) return;
         WindowManager.LayoutParams p = (WindowManager.LayoutParams) ball.getLayoutParams();
         if (p == null) return;
         docked = true;
-        int size = dp(BALL_DP), hide = (int) (size * HIDE_RATIO);
-        int tx = onLeftSide(p) ? -hide : screenW() - size + hide;
+        boolean left = onLeftSide(p);
+        int size = dp(BALL_DP), half = size / 2;
+        int tx = left ? 0 : screenW() - half; // 紧贴屏幕边,不出界
+        ball.setBackground(dockBg(left));
         ball.animate().alpha(DOCK_ALPHA).setDuration(260).start();
-        animateBall(p, tx, p.y, new DecelerateInterpolator(), 260);
+        animateBall(p, tx, p.y, half, new DecelerateInterpolator(), 260);
     }
 
-    /** 唤醒:从边缘滑回完整位置(手指一碰就该整颗回来,否则点不准)。 */
+    /** 唤醒:半圆展开回整圆(手指一碰就该整颗回来,否则点不准)。 */
     private void undock() {
         if (ball == null || !docked) return;
         WindowManager.LayoutParams p = (WindowManager.LayoutParams) ball.getLayoutParams();
@@ -245,7 +290,8 @@ public class OverlayService extends Service {
         docked = false;
         int size = dp(BALL_DP), edge = dp(EDGE_DP);
         int tx = onLeftSide(p) ? edge : screenW() - size - edge;
-        animateBall(p, tx, p.y, new OvershootInterpolator(0.9f), 220);
+        ball.setBackground(ballBg()); // 先换回圆形,展开过程中就不会是"圆角矩形在变宽"
+        animateBall(p, tx, p.y, size, new OvershootInterpolator(0.9f), 220);
     }
 
     private void scheduleIdle() {
@@ -260,8 +306,15 @@ public class OverlayService extends Service {
 
     private void animateBall(final WindowManager.LayoutParams p, final int tx, final int ty,
                              android.view.animation.Interpolator ip, long ms) {
+        animateBall(p, tx, ty, p.width, ip, ms);
+    }
+
+    /** 同时补间位置和【宽度】。停靠要把球收成半圆,宽度得跟着动 ——
+     *  只改背景不改宽度的话,那是个"左右被压扁的圆",不是半圆。 */
+    private void animateBall(final WindowManager.LayoutParams p, final int tx, final int ty,
+                             final int tw, android.view.animation.Interpolator ip, long ms) {
         if (ballAnim != null) ballAnim.cancel(); // 上一个动画没跑完就被新意图取代
-        final int sx = p.x, sy = p.y;
+        final int sx = p.x, sy = p.y, sw = p.width;
         ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
         a.setDuration(ms);
         a.setInterpolator(ip);
@@ -269,6 +322,7 @@ public class OverlayService extends Service {
             float f = (float) an.getAnimatedValue();
             p.x = (int) (sx + (tx - sx) * f);
             p.y = (int) (sy + (ty - sy) * f);
+            p.width = (int) (sw + (tw - sw) * f);
             try { wm.updateViewLayout(ball, p); } catch (Exception ignored) {}
         });
         ballAnim = a;

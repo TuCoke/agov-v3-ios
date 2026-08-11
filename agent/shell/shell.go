@@ -5,6 +5,8 @@ package shell
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -39,4 +41,38 @@ func OutFields(cmdline string) []string {
 		out = append(out, strings.TrimSpace(line))
 	}
 	return out
+}
+
+// Script 执行一段【多行脚本】,合并返回 stdout+stderr。
+//
+// 和 Out 的区别:Out 走 `sh -c <单行>`,而运维要贴的往往是几十行带引号、
+// 变量、循环的脚本 —— 塞进 -c 参数要处理各层转义,极易出错。
+// 这里落成临时文件再 `sh 文件`,脚本内容原样执行,不经任何转义。
+//
+// 也合并 stderr:命令出错时有用的信息几乎都在 stderr,只回 stdout
+// 会得到一个"执行失败但没说为什么"的空结果。
+func Script(body string, timeout time.Duration) (string, error) {
+	f, err := os.CreateTemp("", "autogo-*.sh")
+	if err != nil {
+		return "", err
+	}
+	path := f.Name()
+	defer os.Remove(path)
+	if _, err := f.WriteString(body); err != nil {
+		_ = f.Close()
+		return "", err
+	}
+	_ = f.Close()
+
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "sh", path).CombinedOutput()
+	if ctx.Err() == context.DeadlineExceeded {
+		// 超时要说清楚,否则只看到被截断的输出,会以为脚本正常结束了
+		return string(out), fmt.Errorf("脚本超时(%s)被中止", timeout)
+	}
+	return string(out), err
 }

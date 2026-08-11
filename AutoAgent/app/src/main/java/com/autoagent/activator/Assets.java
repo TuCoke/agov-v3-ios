@@ -21,6 +21,19 @@ public final class Assets {
     static final String[] MODELS = {"yolov8n.bin", "yolov8n.param",
             "ocr_det.bin", "ocr_det.param", "ocr_rec.bin", "ocr_rec.param"};
 
+    /** APK 的 versionCode,当作"assets 里那套内核"的版本号。
+     *  取不到时返回 0 —— 0 和任何真实版本都不相等,退化成"每次都铺",
+     *  即老行为,不会因为读不到版本号而漏铺文件。 */
+    private static long apkVersion(Context c) {
+        try {
+            android.content.pm.PackageInfo pi =
+                    c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
+            return Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
     private static String abi() {
         for (String a : Build.SUPPORTED_ABIS) {
             if (a.equals("arm64-v8a") || a.equals("x86")) return a;
@@ -53,11 +66,43 @@ public final class Assets {
         sh.append("D=/data/local/tmp\n");
         sh.append("S=").append(vis).append("\n");
         sh.append("[ -f $S/agent.bin ] || S=").append(extPath).append("\n"); // 兜底用绝对路径
-        sh.append("cp -f $S/agent.bin $D/agent.bin\n");
-        for (String l : LIBS) sh.append("cp -f $S/").append(l).append(" $D/").append(l).append("\n");
-        for (String m : MODELS) sh.append("cp -f $S/").append(m).append(" $D/").append(m).append("\n");
+
+        // ---- A/B 双槽 ----
+        //
+        // 内核(agent.bin + so + 模型)住在 slot_a / slot_b 两个目录里,active 文件记着当前用哪个。
+        //
+        // 为什么不是"就地替换文件":内核是【一组】文件,agent.bin 和三个 so 的 ABI 必须配套。
+        // 单个文件的 rename 是原子的,但四个文件挨个换【整体不是原子的】—— 中途断网或被杀,
+        // 设备就停在"新 bin + 旧 so"上,启动直接段错误。更要命的是崩了就连不上服务端,
+        // 连推回滚指令的通道都没有。
+        //
+        // 双槽把"换一组文件"变成"改一个指针":热更新往备槽写,写完校验通过才改 active,
+        // 这一步只写几个字节、天然原子。失败就是 active 没变,旧槽原封不动照常跑。
+        //
+        // 壳这边只在【APK 版本变化时】把 assets 里的内核铺进当前槽 ——
+        // 早先是每次启动无条件 cp -f 覆盖,真机上实测过后果:手动推的新 agent.bin
+        // 被 APK 用内嵌的旧版盖回来,更新活不过一次重启。
+        long apkVer = apkVersion(c);
+        sh.append("AV=").append(apkVer).append("\n");
+        sh.append("SLOT=$(cat $D/active 2>/dev/null)\n");
+        sh.append("[ \"$SLOT\" = \"a\" ] || [ \"$SLOT\" = \"b\" ] || SLOT=a\n"); // active 缺失/损坏 → 回到 a
+        sh.append("K=$D/slot_$SLOT\n");
+        sh.append("mkdir -p $K\n");
+        sh.append("LV=$(cat $K/kernel.apkver 2>/dev/null || echo 0)\n");
+        sh.append("if [ \"$LV\" != \"$AV\" ]; then\n");
+        sh.append("  cp -f $S/agent.bin $K/agent.bin\n");
+        for (String l : LIBS) sh.append("  cp -f $S/").append(l).append(" $K/").append(l).append("\n");
+        for (String m : MODELS) sh.append("  cp -f $S/").append(m).append(" $K/").append(m).append("\n");
+        sh.append("  echo $AV > $K/kernel.apkver\n");
+        sh.append("fi\n");
+        // 首次安装或被清理过:上面因版本相同跳过了,但文件其实不在,这里补一次兜底。
+        sh.append("[ -f $K/agent.bin ] || cp -f $S/agent.bin $K/agent.bin\n");
+        for (String l : LIBS) sh.append("[ -f $K/").append(l).append(" ] || cp -f $S/").append(l).append(" $K/").append(l).append("\n");
+        for (String m : MODELS) sh.append("[ -f $K/").append(m).append(" ] || cp -f $S/").append(m).append(" $K/").append(m).append("\n");
+        sh.append("echo $SLOT > $D/active\n"); // 落定当前槽(首次安装时把默认值写下来)
+        // utils.dex 每次都铺:它是随 APK 走的桥,和内核版本无关,而且很小,不进槽
         sh.append("[ -f $S/utils.dex ] && cp -f $S/utils.dex $D/utils.dex\n");
-        sh.append("chmod 755 $D/agent.bin\n");
+        sh.append("chmod 755 $K/agent.bin\n");
         sh.append("pkill -f agent.bin 2>/dev/null\n");
         // 顺手清掉可能残留的 utils 桥(app_process):正常情况桥随 agent 退出(stdin EOF 后 System.exit),
         // 但硬崩/异常可能留孤儿占着 UiAutomation 连接,导致新桥连不上、控件树/滚动失效——这里兜底清一次。
@@ -68,11 +113,15 @@ public final class Assets {
         // 日志写到【外部私有目录】而不是 /data/local/tmp:后者 app 读不了(shell 私有),
         // 悬浮窗只能靠 su tail —— 无 root 就永远是空白。写到这里 app 可直接读,
         // 并在 /data/local/tmp 留一个软链接,adb 调试时老路径照样能看。
+        //
+        // LD_LIBRARY_PATH 必须和 agent.bin 指向【同一个槽】。写成两处很容易漏改一处,
+        // 后果是新 bin 去加载旧槽的 so —— 符号对不上直接段错误,而现象很迷惑:
+        // "切换明明成功了却崩了"。所以这里统一用 $K,别把路径拆开写。
         sh.append("if command -v setsid >/dev/null 2>&1; then\n");
-        sh.append("  setsid sh -c \"LD_LIBRARY_PATH=$D exec $D/agent.bin ").append(args)
+        sh.append("  setsid sh -c \"LD_LIBRARY_PATH=$K exec $K/agent.bin ").append(args)
           .append("\" </dev/null >$S/agent.log 2>&1 &\n");
         sh.append("else\n");
-        sh.append("  LD_LIBRARY_PATH=$D nohup $D/agent.bin ").append(args)
+        sh.append("  LD_LIBRARY_PATH=$K nohup $K/agent.bin ").append(args)
           .append(" </dev/null >$S/agent.log 2>&1 &\n");
         sh.append("fi\n");
         sh.append("ln -sf $S/agent.log $D/agent.log 2>/dev/null\n");
@@ -102,6 +151,10 @@ public final class Assets {
         public boolean alive;      // 进程活着(心跳新鲜)
         public boolean up;         // 已连上服务端
         public String server = ""; // 连到的端点 ws://.../agent
+        // 内核版本 + 当前槽。由 agent 写进心跳,而不是 app 自己去读 ——
+        // /data/local/tmp 是 shell 私有目录,非 root 的 app 根本读不到那里的 version 文件。
+        public String kernel = "";
+        public String slot = "";
     }
 
     /** 读 agent 心跳/状态文件。文件缺或超 20s 未更新返回 null(=未运行)。 */
@@ -117,15 +170,23 @@ public final class Assets {
             try (java.io.FileInputStream in = new java.io.FileInputStream(hb)) { in.read(b); }
             String txt = new String(b, "UTF-8");
             s.up = txt.contains("\"up\":true");
-            int i = txt.indexOf("\"server\":\"");
-            if (i >= 0) {
-                int j = txt.indexOf('"', i + 10);
-                if (j > i) s.server = txt.substring(i + 10, j);
-            }
+            s.server = jsonStr(txt, "server");
+            s.kernel = jsonStr(txt, "kernel");
+            s.slot = jsonStr(txt, "slot");
         } catch (Exception ignored) {
-            // 老格式(纯时间戳)只判活,up/server 留空
+            // 老格式(纯时间戳)只判活,其余留空 —— 刚更新过的设备可能还在写老格式
         }
         return s;
+    }
+
+    /** 从心跳 JSON 里取一个字符串字段。
+     *  没引第三方 JSON 库:心跳是我们自己写的、格式固定,为这点东西加依赖不值当。 */
+    private static String jsonStr(String txt, String key) {
+        String pat = "\"" + key + "\":\"";
+        int i = txt.indexOf(pat);
+        if (i < 0) return "";
+        int j = txt.indexOf('"', i + pat.length());
+        return j > i ? txt.substring(i + pat.length(), j) : "";
     }
 
     static boolean has(Context c, String path) {

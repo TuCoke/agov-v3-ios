@@ -213,10 +213,10 @@ func parseBounds(s string) (x1, y1, x2, y2 int) {
 // Selector 选择条件(空/nil 条件不参与匹配)。对标 AutoGo uiacc:文本/描述/id/类 + 状态位 + 几何。
 type Selector struct {
 	text, textContains, textStartsWith, textEndsWith, textMatches string
-	desc, descContains, descEndsWith, descMatches                string
-	id, idContains, idEndsWith, idMatches                        string
-	class, classEndsWith, classMatches                           string
-	pkg                                                          string
+	desc, descContains, descEndsWith, descMatches                 string
+	id, idContains, idEndsWith, idMatches                         string
+	class, classEndsWith, classMatches                            string
+	pkg                                                           string
 	// 状态选择器(nil=不约束;非 nil=要求该状态==*值)
 	clickable, longClickable, checkable, checked, scrollable  *bool
 	editable, enabled, selected, focusable, focused, password *bool
@@ -267,7 +267,10 @@ func (s *Selector) Password(v bool) *Selector      { s.password = pbool(v); retu
 func (s *Selector) Index(v int) *Selector { i := v; s.index = &i; return s }
 
 // Bounds 控件边界完全等于 [x1,y1,x2,y2]。
-func (s *Selector) Bounds(x1, y1, x2, y2 int) *Selector { s.boundsExact = &[4]int{x1, y1, x2, y2}; return s }
+func (s *Selector) Bounds(x1, y1, x2, y2 int) *Selector {
+	s.boundsExact = &[4]int{x1, y1, x2, y2}
+	return s
+}
 
 // BoundsInside 控件完全落在区域 [x1,y1,x2,y2] 之内。
 func (s *Selector) BoundsInside(x1, y1, x2, y2 int) *Selector {

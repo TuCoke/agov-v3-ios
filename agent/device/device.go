@@ -44,6 +44,7 @@ func SetClip(text string) bool {
 // ⚠️ 实测结论:这条路在【任何】Android 版本上都走不通,保留它只为如实报错。
 //
 // 2026-08-10 在 Android 14(2206122SC / HyperOS)和 Android 9(雷电)上都验证过:
+//
 //	service list  → 74 clipboard: [android.content.IClipboard]   服务存在
 //	cmd -l        → clipboard                                     命令已注册
 //	cmd clipboard → No shell command implementation               但【没有实现】

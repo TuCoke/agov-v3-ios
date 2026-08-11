@@ -30,10 +30,10 @@ import (
 
 // Match 找图结果。X/Y 为原图像素,NX/NY 为归一化 0..1(跨分辨率点击用)。
 type Match struct {
-	Found bool
-	X, Y  int
+	Found  bool
+	X, Y   int
 	NX, NY float64
-	Score float64
+	Score  float64
 }
 
 // pngToGray 把图片解码成灰度缓冲。

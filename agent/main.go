@@ -28,6 +28,7 @@ import (
 	"autogov1/agent/keepalive"
 	"autogov1/agent/motion"
 	"autogov1/agent/ppocr"
+	"autogov1/agent/selfupdate"
 	"autogov1/agent/transport"
 )
 
@@ -124,6 +125,30 @@ func main() {
 		log.Printf("[singleton] 抢锁异常(非地址占用),忽略并继续运行: %v", err)
 	}
 
+	// 自更新回滚检查:上一次切槽后没能走到「确认成功」,说明新内核没活下来 → 切回旧槽。
+	//
+	// 放在这么靠前的位置是有意的:越往后越可能卡在某个初始化里(so 加载、
+	// OpenCV 初始化都可能因为版本不配套直接崩),那样这段代码根本执行不到,
+	// 设备就永远停在起不来的新内核上了。抢完单例锁就检查,是能保证跑到的最早时机。
+	//
+	// 注意:回滚只改指针,本进程仍在跑刚更新的那个内核 —— 真正切回去要等下次启动。
+	// 这没问题:能跑到这儿说明进程起来了,让它继续服务,下次重启自然回到旧槽。
+	// 先对齐指针再判回滚:指针和实际运行的槽不一致时(切槽后没能重启就会这样),
+	// 一切基于 active 的判断都是错的 —— 包括"哪个是备槽",而那个算错会在下次
+	// 更新时把正在运行的内核整个删掉。真机上踩过。
+	if fixed, run := selfupdate.Reconcile(); fixed {
+		log.Printf("[update] active 指针与实际运行不一致,已按实际情况校正为槽 %s", run)
+	}
+	if rolled, back := selfupdate.RollbackIfPending(); rolled {
+		log.Printf("[update] 新内核连续 %d 次未能确认成功,已回滚到槽 %s(下次启动生效)", 2, back)
+	}
+	// 连上服务端并注册成功 = 这次更新真的活下来了,清掉回滚标记让它落定。
+	core.OnUpdateConfirmed = func() {
+		if err := selfupdate.Confirm(); err != nil {
+			log.Printf("[update] 确认更新落定失败(下次启动会回滚): %v", err)
+		}
+	}
+
 	if *keepAlive {
 		keepalive.On()
 	}
@@ -137,8 +162,11 @@ func main() {
 		go func(p string) {
 			for {
 				up, ep := core.Connected()
-				_ = os.WriteFile(p, []byte(fmt.Sprintf(`{"ts":%d,"up":%t,"server":%q}`,
-					time.Now().Unix(), up, ep)), 0644)
+				// 带上内核版本:APK 壳要显示"当前版本 / 是否最新",而它读不了
+				// /data/local/tmp(shell 私有目录),没法自己去槽里翻 version 文件。
+				// 心跳本来就是壳唯一能读到的 agent 状态出口,顺路捎上。
+				_ = os.WriteFile(p, []byte(fmt.Sprintf(`{"ts":%d,"up":%t,"server":%q,"kernel":%q,"slot":%q}`,
+					time.Now().Unix(), up, ep, selfupdate.CurrentVersion(), selfupdate.Active())), 0644)
 				time.Sleep(5 * time.Second)
 			}
 		}(*heartbeat)

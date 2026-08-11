@@ -1,6 +1,8 @@
 package materials
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -137,5 +139,51 @@ func TestPublicationDedupAndCount(t *testing.T) {
 	}
 	if len(byMat[m.ID]) != 1 || byMat[m.ID][0] != "emu1" {
 		t.Errorf("已发设备集合 = %v,期望 [emu1]", byMat[m.ID])
+	}
+}
+
+// 删素材必须把它独占的图一并删掉:不删的话每删一条就留几个孤儿文件,
+// 而图是原图、一张好几 MB。实测清 4 条测试素材后,21 个文件里 18 个是废的。
+func TestDeleteRemovesOwnedImages(t *testing.T) {
+	d := t.TempDir()
+	SetDir(d)
+	_, imgDir, _ := dirs()
+	if err := os.MkdirAll(imgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(name string) string {
+		if err := os.WriteFile(filepath.Join(imgDir, name), []byte("IMG"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return "/materials/img/" + name
+	}
+	solo := mk("solo.jpg")     // 只被将被删的素材引用
+	shared := mk("shared.jpg") // 两条素材都在用
+
+	a, err := Save(&Material{Title: "要删的", Platforms: []string{"xhs"}, Images: []string{solo, shared}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Save(&Material{Title: "留着的", Platforms: []string{"xhs"}, Images: []string{shared}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Delete(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(imgDir, "solo.jpg")); !os.IsNotExist(err) {
+		t.Error("独占的图没被删掉,会留成孤儿文件")
+	}
+	// 共用的图绝不能删 —— 少删一张只是占空间,多删一张是把别人的素材弄坏
+	if _, err := os.Stat(filepath.Join(imgDir, "shared.jpg")); err != nil {
+		t.Error("还有别的素材在用这张图,不该删")
+	}
+}
+
+// 删不存在的素材不该报错(重复点删除、并发删同一条都会走到这)。
+func TestDeleteMissingIsNoError(t *testing.T) {
+	SetDir(t.TempDir())
+	if err := Delete("m-not-exist"); err != nil {
+		t.Errorf("删不存在的素材不该报错: %v", err)
 	}
 }

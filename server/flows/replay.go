@@ -3,6 +3,7 @@ package flows
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +33,12 @@ const defaultTries = 3
 func Run(h *hub.Hub, f *Flow, deviceID string, params map[string]string, gate Gate) error {
 	h.Logf(deviceID, "info", "▶ 回放「%s」(%d 步)", f.Name, len(f.Steps))
 	for i, s := range f.Steps {
+		// 禁用的步骤整步跳过,连试都不试。发布这类不可逆动作靠它兜底 ——
+		// 「可选」只是"失败不中断",拦不住任何事。
+		if s.Off {
+			h.Logf(deviceID, "info", "  [%d/%d] %s 已禁用,跳过", i+1, len(f.Steps), s.Do)
+			continue
+		}
 		if gate != nil {
 			if err := gate(i, len(f.Steps)); err != nil {
 				h.Logf(deviceID, "warn", "  [%d/%d] 回放中止: %v", i+1, len(f.Steps), err)
@@ -43,7 +50,14 @@ func Run(h *hub.Hub, f *Flow, deviceID string, params map[string]string, gate Ga
 		// 重试间隔递增(1s/2s/3s…):失败多半是"还没加载出来",等久一点比立刻重试有用。
 		tries := s.Tries
 		if tries <= 0 {
-			tries = defaultTries
+			// 可选步骤少试一次:它等的东西可能压根不存在,三轮下来全是空等。
+			// 但不能不试 —— 弹窗有时会被动画盖住、或二次渲染才挂上来,
+			// 漏判一个权限框/草稿提示,它就会一直挡着,后面每步都点不到。
+			if s.Opt {
+				tries = optionalTries
+			} else {
+				tries = defaultTries
+			}
 		}
 		var err error
 		for attempt := 1; attempt <= tries; attempt++ {
@@ -56,7 +70,17 @@ func Run(h *hub.Hub, f *Flow, deviceID string, params map[string]string, gate Ga
 			if attempt < tries {
 				h.Logf(deviceID, "warn", "  [%d/%d] %s 第 %d/%d 次失败,重试: %v",
 					i+1, len(f.Steps), s.Do, attempt, tries, err)
-				time.Sleep(time.Duration(attempt) * time.Second)
+				// 退避改成翻倍(2s/4s/8s…)而不是线性(1s/2s/3s)。
+				//
+				// 走到重试说明这一步已经【轮询等到超时】了(控件类动作最多等 15 秒),
+				// 页面显然不只是慢半拍 —— 更可能是还卡在上一屏、或者有个弹窗压着。
+				// 这种情况下再等 1 秒毫无意义,给它足够时间缓过来才有机会成功。
+				// 封顶 8 秒:再长就该判定为真失败了,拖下去只是推迟暴露问题。
+				back := time.Duration(1<<uint(attempt)) * time.Second
+				if back > 8*time.Second {
+					back = 8 * time.Second
+				}
+				time.Sleep(back)
 			}
 		}
 		if err != nil {
@@ -125,21 +149,28 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		h.SendCmd(id, &proto.Cmd{Cmd: "ui_paste"})
 		sleep(0.5)
 	case "找字点", "找字并点":
-		rep, err := h.Query(id, &proto.Cmd{Cmd: "find_text", Val: value(s, params), Tap: true}, 15*time.Second)
-		if err != nil {
+		// OCR 找字同样要轮询:文字要等页面渲染出来才认得到,
+		// 慢机上首次 OCR 往往扫到的还是上一屏。
+		if err := waitFor(stepTimeout(s), func() error {
+			rep, err := h.Query(id, &proto.Cmd{Cmd: "find_text", Val: value(s, params), Tap: true}, 15*time.Second)
+			if err != nil {
+				return err
+			}
+			if !rep.OK {
+				// 用 %s 包一层:rep.Msg 是设备回传的内容,里面若带 % 会被当成格式动词
+				return fmt.Errorf("%s", rep.Msg)
+			}
+			// data: {found,cx,cy,text}
+			var r struct {
+				Found bool `json:"found"`
+			}
+			_ = json.Unmarshal(rep.Data, &r)
+			if !r.Found {
+				return fmt.Errorf("未找到文字 %q", value(s, params))
+			}
+			return nil
+		}); err != nil {
 			return err
-		}
-		if !rep.OK {
-			// 用 %s 包一层:rep.Msg 是设备回传的内容,里面若带 % 会被当成格式动词
-			return fmt.Errorf("%s", rep.Msg)
-		}
-		// data: {found,cx,cy,text}
-		var r struct {
-			Found bool `json:"found"`
-		}
-		_ = json.Unmarshal(rep.Data, &r)
-		if !r.Found {
-			return fmt.Errorf("未找到文字 %q", value(s, params))
 		}
 		sleep(0.5)
 	case "控件点":
@@ -150,12 +181,19 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		if by == "" {
 			by = "text"
 		}
-		rep, err := h.Query(id, &proto.Cmd{Cmd: "ui_click", By: by, Val: value(s, params)}, 15*time.Second)
-		if err != nil {
+		// 轮询等控件出现,而不是查一次就判失败。低配机上页面慢半拍是常态,
+		// 查一次的做法等于拿运气赌"这会儿刚好加载完了"。
+		if err := waitFor(stepTimeout(s), func() error {
+			rep, err := h.Query(id, &proto.Cmd{Cmd: "ui_click", By: by, Val: value(s, params)}, 15*time.Second)
+			if err != nil {
+				return err
+			}
+			if !rep.OK {
+				return fmt.Errorf("%s", rep.Msg)
+			}
+			return nil
+		}); err != nil {
 			return err
-		}
-		if !rep.OK {
-			return fmt.Errorf("%s", rep.Msg)
 		}
 		sleep(0.5)
 
@@ -175,28 +213,52 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 			by = "text"
 		}
 		val := value(s, params)
-		x, y, err := nodeCenter(h, id, by, val, s.Class)
-		if err != nil {
+		var x, y float64
+		// 同样轮询等待:控件树里还没有这个控件,多半是页面没渲染完而不是它不存在
+		if err := waitFor(stepTimeout(s), func() error {
+			var e error
+			x, y, e = nodeCenter(h, id, by, val, s.Class)
+			return e
+		}); err != nil {
 			return err
 		}
 		h.SendCmd(id, &proto.Cmd{Cmd: "tap", X: x, Y: y})
 		sleep(0.5)
 
 	case "点网格图":
-		// 勾选相册网格里的第 N 张(序号放 x,从 1 开始 —— 流程 JSON 是机器生成的,
-		// 不额外加字段)。定位靠形状识别而非硬编码坐标,见 grid.go 的说明。
+		// 勾选相册网格里的第 N 张。序号优先取「值」(插槽展开时填 {{序号}}),
+		// 没写才退回 x —— x 是 float64,JSON 里塞不进占位符字符串。
+		// 定位靠形状识别而非硬编码坐标,见 grid.go 的说明。
 		idx := int(s.X) - 1
+		if v := value(s, params); v != "" {
+			n, err := strconv.Atoi(strings.TrimSpace(v))
+			if err != nil {
+				return fmt.Errorf("点网格图的序号 %q 不是数字(插槽占位符没被替换?)", v)
+			}
+			idx = n - 1
+		}
 		if idx < 0 {
 			idx = 0
 		}
-		nodes, err := gridNodes(h, id)
-		if err != nil {
+		// 相册网格也要等:图刚下完、媒体库刚扫过,缩略图未必立刻渲染出来。
+		// 慢机上这一步尤其容易撞上"只识别到 0 张"。
+		var nodes []GridNode
+		var x, y float64
+		var ok bool
+		if err := waitFor(stepTimeout(s), func() error {
+			var e error
+			nodes, e = gridNodes(h, id)
+			if e != nil {
+				return e
+			}
+			x, y, ok = PickGridItem(nodes, idx)
+			if !ok {
+				return fmt.Errorf("相册里没有第 %d 张图(只识别到 %d 张缩略图;是不是文件夹没切过去)",
+					idx+1, GridCount(nodes))
+			}
+			return nil
+		}); err != nil {
 			return err
-		}
-		x, y, ok := PickGridItem(nodes, idx)
-		if !ok {
-			return fmt.Errorf("相册里没有第 %d 张图(只识别到 %d 张缩略图;是不是文件夹没切过去)",
-				idx+1, GridCount(nodes))
 		}
 		// 把识别结果打出来:选图出问题时,"识别到几张、点了哪个坐标"是唯一能定位的线索。
 		// 之前靠外挂脚本重现,脚本本身反复出错,比排查对象还费时间。
@@ -212,8 +274,33 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		// 弹出预览条、布局有个瞬时变化,第 2 次点击就落空了,而流程一路报成功,
 		// 最后只选中 1 张。这里对不上就返回错误,交给外层重试(重试会重新 dump,
 		// 那时布局已经稳定)。
-		if got, ok := selectedCount(h, id); ok && got != idx+1 {
+		// 核对也要给界面反应时间:低配机上勾选后计数要过一会儿才更新,
+		// 点完立刻查会把"还没刷新"误判成"点击落空",于是白白重试三次。
+		// 轮询到数对上为止,最多等 5 秒 —— 真落空的话这 5 秒也省不掉,
+		// 但不会再把慢机上正常的点击错杀。
+		if err := waitFor(5*time.Second, func() error {
+			got, ok := selectedCount(h, id)
+			if !ok || got == idx+1 {
+				return nil // 读不到计数就不判(有些页面没有那个按钮)
+			}
 			return fmt.Errorf("点了第 %d 张但已选中 %d 张(点击落空,布局可能刚变过)", idx+1, got)
+		}); err != nil {
+			return err
+		}
+
+	case "清空目录":
+		// 派发前清空图片落地目录。必须有这一步:勾选是按【位置】点的,
+		// 目录里留着上次的图,位置就全错 —— 真机上因此发出过一张陌生截图。
+		// 只删该目录下的文件,不递归、不碰子目录。
+		if s.Path == "" {
+			return fmt.Errorf("清空目录没写路径")
+		}
+		rep, err := h.Query(id, &proto.Cmd{Cmd: "clear_dir", Path: s.Path}, 20*time.Second)
+		if err != nil {
+			return err
+		}
+		if !rep.OK {
+			return fmt.Errorf("%s", rep.Msg)
 		}
 
 	case "下载文件":

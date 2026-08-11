@@ -42,7 +42,7 @@ let bytesAcc = 0
 let lastBytes = 0
 let videoSink: ((d: Uint8Array) => void) | null = null
 
-export type View = 'devices' | 'scripts' | 'content'
+export type View = 'devices' | 'scripts' | 'content' | 'tasks'
 
 // 任务(编排)状态 —— 服务端 type=tasks 推送。
 // 没有单独的任务页:任务就长在设备页上,每台设备卡片直接显示它当前在跑什么。
@@ -82,6 +82,8 @@ interface Store {
   syncKM: boolean // 键鼠同步:操控当前设备时,同步给所有已选设备
   settings: Settings
   settingsOpen: boolean
+  kernelOpen: boolean // 内核更新面板
+  shellOpen: boolean  // 远程执行面板
   jobs: Job[] // 任务编排快照(新→旧)
 
   setView: (v: View) => void
@@ -90,6 +92,8 @@ interface Store {
   reconnect: () => void
   setSyncKM: (v: boolean) => void
   setSettings: (s: Partial<Settings>) => void
+  setKernelOpen: (v: boolean) => void
+  setShellOpen: (v: boolean) => void
   setSettingsOpen: (v: boolean) => void
   send: (o: unknown) => void
   setFilter: (s: string) => void
@@ -120,6 +124,8 @@ export const useStore = create<Store>((set, get) => ({
   syncKM: false,
   settings: loadSettings(),
   settingsOpen: false,
+  kernelOpen: false,
+  shellOpen: false,
   jobs: [],
 
   setView: (v) => set({ view: v }),
@@ -140,6 +146,8 @@ export const useStore = create<Store>((set, get) => ({
       return { settings }
     }),
   setSettingsOpen: (v) => set({ settingsOpen: v }),
+  setKernelOpen: (v) => set({ kernelOpen: v }),
+  setShellOpen: (v) => set({ shellOpen: v }),
 
   connect: () => {
     if (ws) return

@@ -263,6 +263,15 @@ func (s *Session) Run() error {
 	SetConnected(true, s.Server)        // 供 APK 壳读状态文件显示"连到 X"
 	defer SetConnected(false, s.Server) // 断开即清
 
+	// 自更新落定点:走到这儿意味着新内核不只是起来了,还能连上服务端并完成注册 ——
+	// 这才算"更新成功"。在此之前 pending 标记一直挂着,下次启动会自动回滚。
+	//
+	// 判据必须是"连上服务端"而不是"进程没崩":进程活着但连不上的设备等于失联,
+	// 那种状态下你连推回滚指令的通道都没有,只能靠它自己退回去。
+	if OnUpdateConfirmed != nil {
+		OnUpdateConfirmed()
+	}
+
 	stop := make(chan struct{})
 	defer close(stop)
 	go s.heartbeat(conn, stop)
@@ -307,6 +316,11 @@ func dispatch(ctx *Ctx, c Cmd) {
 // ForegroundApp 取当前前台应用包名。由 main 注入(核心不直接依赖能力包,同 capture.LiveGrab 的做法)。
 // 心跳每 5s 上报一次:编排/LLM 据此知道"现在在哪个 App",
 // 也是"打开 X"这类任务唯一能【客观】验收的依据(否则只能听模型自称完成)。
+// OnUpdateConfirmed 在成功连上服务端并注册后调用一次(由 main 注入)。
+// core 不该知道"自更新"这回事,所以用回调注入而不是直接 import selfupdate ——
+// 那会让薄核心反过来依赖上层能力包。
+var OnUpdateConfirmed func()
+
 var ForegroundApp func() string
 
 func (s *Session) heartbeat(conn *transport.Conn, stop <-chan struct{}) {

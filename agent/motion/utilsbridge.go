@@ -28,6 +28,7 @@ const bridgeSocket = "@autogov-bridge"
 // 传输为什么用 Unix 抽象 socket(对标 AutoGo,取代原 stdin/stdout 管道):
 //   - 不依赖子进程 stdio 是否可用;帧化(4 字节长度前缀)无行长/64KB 限制;
 //   - 断连(agent 退出)Java 侧 read 得 EOF 自行退出,桥随 agent 生死(防孤儿占 UiAutomation)。
+//
 // LD_LIBRARY_PATH 已在 main 启动时 Unsetenv(见 main.go),故这里起 app_process 不会被污染。
 // UtilsDexPath 导出:main 启动时把内嵌 utils.dex 释放到这里(对标 AutoGo //go:embed ags.dex)。
 const UtilsDexPath = "/data/local/tmp/utils.dex"

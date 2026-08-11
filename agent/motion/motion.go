@@ -34,9 +34,9 @@ var (
 	scrW, scrH = 1080, 1920
 	// dpPx 1dp 对应多少像素(= dpi/160)。抖动幅度必须按 dp 而不是像素定义:
 	// 手指落点误差是【物理量】,同样的像素数在 1080p 和 2K 屏上物理大小差一倍。
-	dpPx = 3.0
-	haveInj    bool       // C 注入器可用(打开且探针写成功)
-	injMu      sync.Mutex // 串行化注入器访问:C inj_* 用全局状态,并发手势会交错错乱
+	dpPx    = 3.0
+	haveInj bool       // C 注入器可用(打开且探针写成功)
+	injMu   sync.Mutex // 串行化注入器访问:C inj_* 用全局状态,并发手势会交错错乱
 )
 
 // Init 记录屏幕尺寸与像素密度,打开并探测 /dev/input 注入器。返回是否拿到低延迟注入器。
@@ -83,7 +83,7 @@ var (
 	Humanize = true
 	// traceOn 逐点轨迹输出(环境变量 MOTION_TRACE=1)。只用于验证轨迹模型,默认关。
 	traceOn = os.Getenv("MOTION_TRACE") == "1"
-	rngMu    sync.Mutex // math/rand 全局源非并发安全,注入可能并发进来
+	rngMu   sync.Mutex // math/rand 全局源非并发安全,注入可能并发进来
 )
 
 func rnd() float64 {

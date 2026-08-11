@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -31,9 +32,12 @@ type Material struct {
 	Tags      []string `json:"tags,omitempty"`
 	Platforms []string `json:"platforms"`        // 适用平台 key:xhs/douyin/xianyu/kuaishou
 	Images    []string `json:"images,omitempty"` // 相对 URL,如 /materials/img/xxx.jpg
-	Owner     string   `json:"owner,omitempty"`  // 多租户预留;现恒 default
-	Created   int64    `json:"created"`
-	Updated   int64    `json:"updated"`
+	// Cover 主图在 Images 里的下标(默认 0 = 第一张)。小红书拿第一张当封面,
+	// 用户要能直接指定哪张是封面,而不是靠反复调整上传顺序去凑。
+	Cover   int    `json:"cover,omitempty"`
+	Owner   string `json:"owner,omitempty"` // 多租户预留;现恒 default
+	Created int64  `json:"created"`
+	Updated int64  `json:"updated"`
 }
 
 // Publication 一次派发记录。素材 × 设备(账号)唯一,用来防重复投放。
@@ -185,15 +189,53 @@ func Save(m *Material) (*Material, error) {
 	return m, nil
 }
 
-// Delete 删除素材(发布记录保留 —— 它是历史,删了就查不出这个账号发过什么)。
+// Delete 删除素材,并把【只有它在用】的图片一并删掉。
+//
+// 不删图的话每删一条素材就留下几个孤儿文件:实测清掉 4 条测试素材后,
+// img/ 里 21 个文件只剩 3 个还被引用,33MB 几乎全是废的。图片是原图,
+// 一张就好几 MB,攒起来很快。
+//
+// 但不能无脑删:同一张图可能被多条素材引用(复制素材、手工填同一个 URL)。
+// 删之前先扫一遍其它素材还用不用 —— 少删一张只是占点空间,多删一张
+// 是把别人的素材弄坏。
 func Delete(id string) error {
 	mu.Lock()
 	defer mu.Unlock()
-	err := os.Remove(itemPath(id))
-	if os.IsNotExist(err) {
+
+	// 先读出来记住它用了哪些图,删掉 json 之后就查不到了。
+	// Get/List 只用 dirMu、不碰 mu,在这里调不会和上面的 Lock 撞上
+	// (以前 dirs() 在持锁时又去取锁,死锁过一次)。
+	victim, err := Get(id)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.Remove(itemPath(id)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if victim == nil {
 		return nil
 	}
-	return err
+
+	// 统计其余素材还在用哪些图
+	stillUsed := map[string]bool{}
+	items, _ := List("")
+	for _, m := range items {
+		if m.ID == id {
+			continue
+		}
+		for _, src := range m.Images {
+			stillUsed[path.Base(src)] = true
+		}
+	}
+	_, imgDir, _ := dirs()
+	for _, src := range victim.Images {
+		name := path.Base(src)
+		if name == "" || name == "." || name == "/" || stillUsed[name] {
+			continue
+		}
+		_ = os.Remove(filepath.Join(imgDir, name))
+	}
+	return nil
 }
 
 // ---- 发布记录 ----

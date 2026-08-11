@@ -2,7 +2,12 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
 // 开发时:vite dev(:5173)把 /client(WS)/agent(WS)/mcp 反代到 Go 服务端 :9091。
-// 生产时:npm run build → dist/ 由 Go 的 http.FileServer 托管。
+// 生产时:npm run build → ../web/,由 Go 的 http.FileServer 直接托管(main.go 的 -web 默认 ./web)。
+//
+// 这里必须和 Go 那边的目录【对齐】。原先输出到 dist/、而 Go 读 web/,
+// 结果是构建了也不生效:浏览器一直拿着几天前手工拷进 web/ 的旧产物,
+// 新写的页面(素材库)根本没进去,还因为旧前端配新后端报了个
+// 「Cannot read properties of null」的白屏。构建产物的落点不能靠人工搬运。
 export default defineConfig({
   plugins: [react()],
   server: {
@@ -18,7 +23,10 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: 'dist',
+    outDir: '../web',
+    // 清空重建:hash 变了旧 assets 不会自动删,攒着迟早分不清哪个在用。
+    // 非 Vite 产物(index.legacy.html / uptest.html)已挪进 public/,
+    // 构建时会被原样带出来,不会被这一下清掉。
     emptyOutDir: true,
     // 显式指定目标,别用默认值。
     //

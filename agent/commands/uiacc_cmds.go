@@ -106,10 +106,11 @@ func uiLongClick(ctx *core.Ctx, c core.Cmd) {
 }
 
 // buildSelector 按 By 类型构造单条件选择器,默认按文字。全量对标 AutoGo uiacc 选择器:
-//   文本/描述/id/类:{text|desc|id|class}{|Contains|StartsWith|EndsWith|Matches}(desc/id/class 无 StartsWith)+ pkg
-//   状态位:clickable|longClickable|checkable|checked|scrollable|editable|enabled|selected|focusable|focused|password
-//           (val 为 "false" 表示要求该状态=false,否则=true)
-//   层级:index(val 为整数)
+//
+//	文本/描述/id/类:{text|desc|id|class}{|Contains|StartsWith|EndsWith|Matches}(desc/id/class 无 StartsWith)+ pkg
+//	状态位:clickable|longClickable|checkable|checked|scrollable|editable|enabled|selected|focusable|focused|password
+//	        (val 为 "false" 表示要求该状态=false,否则=true)
+//	层级:index(val 为整数)
 func buildSelector(by, val string) *uiacc.Selector {
 	s := uiacc.New()
 	tb := val != "false" // 状态位:除显式 "false" 外都当 true(便于 by=scrollable 直接用)
@@ -286,9 +287,10 @@ func uiScroll(ctx *core.Ctx, c core.Cmd) {
 // 找目标(前几十条全是 ScreenView/RelativeLayout 这种没有任何可辨识信息的壳)。
 //
 // 这里按三条规则筛到只剩"真能点的东西",实测 300 → 39 个、10 万字符 → 1.5k:
-//   1. 在屏幕内   —— 控件树里有大量负坐标/越界的离屏节点
-//   2. 可交互     —— clickable/editable/scrollable/checkable,不可交互的看了也没用
-//   3. 可辨识     —— 有 text/desc/id,否则模型无法指认是哪个
+//  1. 在屏幕内   —— 控件树里有大量负坐标/越界的离屏节点
+//  2. 可交互     —— clickable/editable/scrollable/checkable,不可交互的看了也没用
+//  3. 可辨识     —— 有 text/desc/id,否则模型无法指认是哪个
+//
 // 再去掉父子重复(容器和内部 TextView 常常同位置同文字,只留最可能被点的那个)。
 //
 // 输出刻意用极短字段名(i/t/x/y/k),这份数据每一轮决策都要进上下文,省一个字是一个。

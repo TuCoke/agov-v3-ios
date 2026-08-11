@@ -128,7 +128,10 @@ func deviceInfo(ctx *core.Ctx, c core.Cmd) {
 	run(func() { set(map[string]any{"androidId": device.GetAndroidId()}) })
 	run(func() { set(map[string]any{"imei": device.Imei()}) }) // 已带超时(见 device.Imei)
 	run(func() { set(map[string]any{"foreground": device.Foreground()}) })
-	run(func() { st := device.BatteryStatus(); set(map[string]any{"batteryStatus": st, "batteryStatusText": batteryStatusText(st)}) })
+	run(func() {
+		st := device.BatteryStatus()
+		set(map[string]any{"batteryStatus": st, "batteryStatusText": batteryStatusText(st)})
+	})
 	run(func() { set(map[string]any{"currentActivity": app.CurrentActivity()}) })
 	run(func() { set(map[string]any{"browserPackage": app.GetBrowserPackage()}) })
 	wg.Wait()

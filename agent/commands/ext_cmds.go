@@ -2,19 +2,27 @@ package commands
 
 import (
 	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
 
 	"autogov1/agent/core"
 	"autogov1/agent/files"
 	"autogov1/agent/https"
 	"autogov1/agent/media"
+	"autogov1/agent/selfupdate"
+	"autogov1/agent/shell"
 	"autogov1/agent/storages"
 )
 
 // 文件 / KV存储 / HTTP —— 对标 AutoGo files/storages/https 包。均查询类(回 op_result),纯 Go。
 // 字段复用(不改 proto):
-//   文件:Path=路径,Text=内容,Val=目标路径(copy/move)
-//   KV:  By=表,Val=键,Text=值
-//   HTTP:Val=URL,Text=body,Value=超时秒
+//
+//	文件:Path=路径,Text=内容,Val=目标路径(copy/move)
+//	KV:  By=表,Val=键,Text=值
+//	HTTP:Val=URL,Text=body,Value=超时秒
 func init() {
 	// ---- files ----
 	core.Register("file_read", func(ctx *core.Ctx, c core.Cmd) { go fileRead(ctx, c) })
@@ -22,6 +30,12 @@ func init() {
 	core.Register("file_append", func(ctx *core.Ctx, c core.Cmd) { go fileWrite(ctx, c, true) })
 	core.Register("file_list", func(ctx *core.Ctx, c core.Cmd) { go fileList(ctx, c) })
 	core.Register("file_delete", func(ctx *core.Ctx, c core.Cmd) { go fileDelete(ctx, c) })
+	core.Register("clear_dir", func(ctx *core.Ctx, c core.Cmd) { go clearDir(ctx, c) })
+	// ---- 自更新 ----
+	core.Register("self_update", func(ctx *core.Ctx, c core.Cmd) { go selfUpdate(ctx, c) })
+	core.Register("kernel_info", func(ctx *core.Ctx, c core.Cmd) { go kernelInfo(ctx, c) })
+	// ---- 远程 shell(运维/调试用)----
+	core.Register("shell", func(ctx *core.Ctx, c core.Cmd) { go runScript(ctx, c) })
 	core.Register("file_copy", func(ctx *core.Ctx, c core.Cmd) { go fileCopyMove(ctx, c, false) })
 	core.Register("file_move", func(ctx *core.Ctx, c core.Cmd) { go fileCopyMove(ctx, c, true) })
 	core.Register("file_info", func(ctx *core.Ctx, c core.Cmd) { go fileInfo(ctx, c) })
@@ -196,4 +210,106 @@ func httpPost(ctx *core.Ctx, c core.Cmd) {
 	}
 	opResult(ctx, c.ID, true, fmt.Sprintf("POST %s -> %d", c.Val, code),
 		map[string]any{"code": code, "body": string(body), "len": len(body)})
+}
+
+// clearDir 清空目录里的文件(保留目录本身,不递归)。
+// 发布前清图片落地目录用:勾选是按位置点的,残留旧图会让位置全错。
+func clearDir(ctx *core.Ctx, c core.Cmd) {
+	if c.Path == "" {
+		opResult(ctx, c.ID, false, "clear_dir 需要 path", nil)
+		return
+	}
+	n, err := files.ClearDir(c.Path)
+	if err != nil {
+		opResult(ctx, c.ID, false, "清空目录失败: "+err.Error(), nil)
+		return
+	}
+	// 删完通知媒体库重扫,否则相册里那些图的缩略图还挂着(记录没清),
+	// 后面按位置勾选会把"已经不存在的图"也算进去。
+	msg := fmt.Sprintf("已清空 %s(删除 %d 个文件)", c.Path, n)
+	if out, e := media.ScanFile(c.Path); e == nil {
+		msg += "(已通知媒体库)"
+		_ = out
+	}
+	opResult(ctx, c.ID, true, msg, map[string]any{"removed": n, "path": c.Path})
+}
+
+// selfUpdate 自更新:下载内核包到备槽 → 校验 sha256 → 切 active 指针 → 立即重启到新内核。
+//
+// 复用 Cmd 现成字段:val=包地址, text=sha256, path=版本号。
+// 不新增 proto 字段是有意的 —— 服务端那边也就少一处要同步改的地方。
+//
+// 更新即重启,不管手头的任务。这是明确的产品选择:更新是低频动作,
+// 为了保住一个正在跑的任务而让新内核延迟生效(甚至等到下次开机),
+// 会让"什么时候真的更新完了"变得不可预期,灰度和排障都无从谈起。
+func selfUpdate(ctx *core.Ctx, c core.Cmd) {
+	if c.Val == "" {
+		opResult(ctx, c.ID, false, "self_update 需要 val(包地址)", nil)
+		return
+	}
+	slot, err := selfupdate.Apply(selfupdate.Pkg{URL: c.Val, SHA256: c.Text, Version: c.Path})
+	if err != nil {
+		opResult(ctx, c.ID, false, "更新失败: "+err.Error(), nil)
+		return
+	}
+	// 先把结果发出去再重启 —— Exec 之后本进程的一切(包括还没发出的 WS 帧)都没了,
+	// 服务端那边就只剩一个没有回音的命令,分不清是装失败了还是装完重启了。
+	opResult(ctx, c.ID, true,
+		fmt.Sprintf("已装入槽 %s(版本 %s),正在重启到新内核;若连不上服务端会自动回滚", slot, c.Path),
+		map[string]any{"slot": slot, "version": c.Path, "restarting": true})
+	time.Sleep(600 * time.Millisecond) // 给 WS 一点时间把上面那条真正写出去
+
+	if err := selfupdate.Restart(); err != nil {
+		// 走到这里说明 Exec 失败了(槽里没有 bin、权限不对…)。
+		// 此时 active 已经指向新槽,继续跑旧内核会造成"指针和实际运行的不一致",
+		// 所以直接退出,把重新拉起交给看护 —— 它读的也是同一个指针。
+		log.Printf("[update] 自重启失败,改为退出让看护拉起: %v", err)
+		os.Exit(0)
+	}
+}
+
+// kernelInfo 上报当前内核状态,供控制台展示"哪台在什么版本"。
+func kernelInfo(ctx *core.Ctx, c core.Cmd) {
+	dir := selfupdate.ActiveDir()
+	ver, _ := os.ReadFile(filepath.Join(dir, "version"))
+	var size int64
+	if exe, e := os.Executable(); e == nil {
+		if fi, e := os.Stat(exe); e == nil {
+			size = fi.Size()
+		}
+	}
+	opResult(ctx, c.ID, true, "内核信息", map[string]any{
+		"slot":    selfupdate.Active(),
+		"dir":     dir,
+		"version": strings.TrimSpace(string(ver)),
+		"size":    size,
+	})
+}
+
+// runScript 执行下发的 shell 脚本,合并 stdout+stderr 回传。
+//
+// 字段:text=脚本内容(可多行),value=超时秒(默认 60)。
+//
+// 这是【任意命令执行】,权限等同 agent 自身(免 root 时是 shell uid,root 时是 root)。
+// 服务端那边有 token 鉴权把门,这里不再做命令白名单 —— 白名单挡不住真正想绕的人,
+// 却会让正常的运维脚本处处碰壁,反而逼人去找更糟的旁路。
+func runScript(ctx *core.Ctx, c core.Cmd) {
+	body := c.Text
+	if strings.TrimSpace(body) == "" {
+		opResult(ctx, c.ID, false, "shell 需要 text(脚本内容)", nil)
+		return
+	}
+	sec := c.Value
+	if sec <= 0 {
+		sec = 60
+	}
+	out, err := shell.Script(body, time.Duration(sec)*time.Second)
+	data := map[string]any{"output": out, "lines": len(strings.Split(strings.TrimRight(out, "\n"), "\n"))}
+	if err != nil {
+		// 失败也把输出带上:出错原因基本都在输出里,只回一句 "exit status 1" 没法排查
+		data["error"] = err.Error()
+		opResult(ctx, c.ID, false, "脚本执行失败: "+err.Error(), data)
+		return
+	}
+	opResult(ctx, c.ID, true, "脚本执行完成", data)
 }

@@ -26,11 +26,12 @@ func Grayscale(rgb []byte, w, h int) []byte {
 }
 
 // 阈值类型(对标 OpenCV / AutoGo 的 typ 取值)。
-//   BINARY:     v>thresh ? maxVal : 0
-//   BINARY_INV: v>thresh ? 0 : maxVal
-//   TRUNC:      v>thresh ? thresh : v
-//   TOZERO:     v>thresh ? v : 0
-//   TOZERO_INV: v>thresh ? 0 : v
+//
+//	BINARY:     v>thresh ? maxVal : 0
+//	BINARY_INV: v>thresh ? 0 : maxVal
+//	TRUNC:      v>thresh ? thresh : v
+//	TOZERO:     v>thresh ? v : 0
+//	TOZERO_INV: v>thresh ? 0 : v
 func applyThresholdPoint(v, thresh, maxVal int, typ string) byte {
 	switch typ {
 	case "BINARY_INV":
@@ -76,10 +77,12 @@ func Binarize(gray []byte, threshold int) []byte {
 }
 
 // AdaptiveThreshold 自适应阈值化(输入单通道 gray)。
-//   method: "MEAN_C"(邻域均值)| "GAUSSIAN_C"(高斯加权均值);
-//   typ:    "BINARY" | "BINARY_INV";
-//   blockSize: 邻域边长(奇数,<3 或偶数会自动纠正为最近的合法奇数);
-//   c: 从局部阈值中减去的常数(越大越"黑")。
+//
+//	method: "MEAN_C"(邻域均值)| "GAUSSIAN_C"(高斯加权均值);
+//	typ:    "BINARY" | "BINARY_INV";
+//	blockSize: 邻域边长(奇数,<3 或偶数会自动纠正为最近的合法奇数);
+//	c: 从局部阈值中减去的常数(越大越"黑")。
+//
 // 每像素阈值 T = 局部均值 - c;再按 typ 二值到 maxValue。
 // MEAN_C 用积分图 O(1)/像素;GAUSSIAN_C 用可分离高斯核。边界一律 clamp。
 func AdaptiveThreshold(gray []byte, w, h, maxValue int, method, typ string, blockSize, c int) []byte {

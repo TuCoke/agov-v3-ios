@@ -12,7 +12,7 @@ import (
 
 // P2 补齐命令(对标 AutoGo media/ime/system/device 真源码):字段复用 Path/Val/Value。
 func init() {
-	core.Register("scan_media", func(ctx *core.Ctx, c core.Cmd) { go scanMedia(ctx, c) })      // Path
+	core.Register("scan_media", func(ctx *core.Ctx, c core.Cmd) { go scanMedia(ctx, c) })       // Path
 	core.Register("get_ime_list", func(ctx *core.Ctx, c core.Cmd) { go getIMEList(ctx, c) })    //
 	core.Register("set_ime", func(ctx *core.Ctx, c core.Cmd) { go setIME(ctx, c) })             // Val=ime id
 	core.Register("cancel_vibration", func(ctx *core.Ctx, c core.Cmd) { go cancelVib(ctx, c) }) //

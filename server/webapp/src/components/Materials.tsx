@@ -21,6 +21,7 @@ interface Material {
   tags: string[]
   platforms: string[] // 适用平台(可多选)—— 素材本身平台无关,这只是标记它能发到哪
   images: string[] // 图片 URL(/materials/img/xxx.jpg)
+  cover?: number // 主图下标(默认 0)。小红书取第一张当封面,所以要能指定
   created?: number
   updated?: number
 }
@@ -55,10 +56,26 @@ export function Materials() {
   const [detail, setDetail] = useState<Material | null>(null)
 
   // 派发面板状态
-  const [pairMode, setPairMode] = useState('one')
+  const [pairMode, setPairMode] = useState('each') // 默认多对多:多选素材发给多台设备,同设备内排队
   const [devSel, setDevSel] = useState<Set<string>>(new Set())
   const [diff, setDiff] = useState(true)
-  const [skipDup, setSkipDup] = useState(true)
+  const [skipDup, setSkipDup] = useState(false) // 默认不跳过:重发是正常需求,只做提示
+  // 流程列表从服务端拉,不写死 —— 写死的选项选了也跑不起来(库里根本没这条流程)
+  const [flowNames, setFlowNames] = useState<string[]>([])
+  const [flow, setFlow] = useState<string | null>(null)
+  const [dispatching, setDispatching] = useState(false)
+  const [dispatchErr, setDispatchErr] = useState('')
+
+  useEffect(() => {
+    fetch('/api/flows')
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))))
+      .then((d: { 名称: string }[]) => {
+        const names = (d || []).map((f) => f.名称)
+        setFlowNames(names)
+        setFlow((cur) => cur ?? names[0] ?? null)
+      })
+      .catch(() => setFlowNames([]))
+  }, [])
 
   // 标签选项从现有素材里汇总,不写死 —— 用户自己加的标签也能拿来筛选
   const allTags = useMemo(() => {
@@ -128,6 +145,39 @@ export function Materials() {
     load()
   }
 
+  // 派发:素材 + 流程 + 设备 → 服务端展开插槽(图片有几张就展开几步)→ 下发。
+  //
+  // 展开【在服务端做】,不在这里拼步骤:同一套展开逻辑前后端各写一遍,
+  // 迟早会不一致 —— 而这套逻辑里全是真机上踩出来的细节(固定目录、勾选圈、
+  // 按钮文字带计数),写两遍就是错两遍。
+  const doDispatch = async () => {
+    if (!flow) return
+    setDispatching(true)
+    setDispatchErr('')
+    try {
+      const r = await fetch('/api/dispatch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({
+          素材: [...sel],
+          流程: flow,
+          设备: [...devSel].filter((id) => !(skipDup && isDup(id))),
+          配对: pairMode,
+        }),
+      })
+      // 服务端把校验失败的原因写在响应体里(素材比设备多、插槽没数据……),
+      // 直接显示出来 —— 只说"派发失败"等于让人去翻服务端日志
+      if (!r.ok) throw new Error((await r.text()).trim() || 'HTTP ' + r.status)
+      setDispatchOpen(false)
+      setSel(new Set())
+      load() // 刷新「已派发」计数
+    } catch (e: any) {
+      setDispatchErr(String(e.message || e))
+    } finally {
+      setDispatching(false)
+    }
+  }
+
   // 上传图片:多选,返回 URL 后填进草稿
   const uploadImages = async (files: FileList | null) => {
     if (!draft || !files?.length) return
@@ -149,12 +199,15 @@ export function Materials() {
     setSel(next)
   }
 
-  // 某设备是否已收到过【当前所选的全部素材】—— 是则视为重复,派发时排除。
-  // 判据来自服务端的发布记录,不是让人自己记。
+  // 某设备是否已收到过【当前所选的全部素材】。
+  // 判据来自服务端的发布记录,不是让人自己记。默认只用来提示,不拦人 ——
+  // 同一条素材再发一次是正常需求(改过图、隔了些天、上次没发成)。
   const isDup = (deviceId: string) =>
     sel.size > 0 && [...sel].every((mid) => (sentTo[mid] || []).includes(deviceId))
 
   const pickedDevices = devices.filter((d) => devSel.has(d.id) && d.online && !(skipDup && isDup(d.id)))
+  // 选中的设备里有几台是重发 —— 数出来告诉用户,免得他没注意那几个小标记
+  const dupPicked = devices.filter((d) => devSel.has(d.id) && d.online && isDup(d.id)).length
   const taskCount = pairMode === 'one' ? Math.min(sel.size, pickedDevices.length) : sel.size * pickedDevices.length
 
   return (
@@ -220,6 +273,29 @@ export function Materials() {
                   )}
                   <span className="mat-tick">{sel.has(m.id) ? '✓' : ''}</span>
                   {m.images?.length > 0 && <span className="mat-imgs">{m.images.length} 图</span>}
+                  {/* 编辑入口直接摆在卡片上。原先只能"双击卡片→详情弹窗→编辑",
+                      而双击是个没有任何提示的隐藏交互 —— 等于没有编辑功能。
+                      stopPropagation 是必须的:不拦住的话点编辑会顺带把卡片选中。 */}
+                  <button
+                    className="mat-edit"
+                    title="编辑素材"
+                    onClick={(e) => { e.stopPropagation(); setDraft(m) }}
+                  >
+                    编辑
+                  </button>
+                  {/* 删除也摆在卡片上:原先只能进详情弹窗才能删,而进详情要双击 ——
+                      一个没提示的隐藏交互后面藏着另一个功能,等于没有。
+                      带确认:删素材会连图片一起删掉,误点没法撤销。 */}
+                  <button
+                    className="mat-del"
+                    title="删除素材"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      if (confirm(`删除「${m.title}」?图片也会一并删除,不可恢复。`)) removeMaterial(m.id)
+                    }}
+                  >
+                    删除
+                  </button>
                 </div>
                 <div className="mat-meta">
                   <div className="mat-name">{m.title}</div>
@@ -240,7 +316,7 @@ export function Materials() {
       {/* 底部操作栏:批量场景下选择状态与主操作要始终可见 */}
       <div className="matbar">
         <b>已选 {sel.size} 条</b>
-        <span className="hint">{sel.size ? '将按顺序一对一派发给所选设备' : '选择素材后可批量派发'}</span>
+        <span className="hint">{sel.size ? `已选 ${sel.size} 条,可发给多台设备(同设备内排队依次发)` : '选择素材后可批量派发'}</span>
         <div className="spacer" />
         <Button variant="default" size="xs" disabled={!sel.size} onClick={() => setSel(new Set())}>取消选择</Button>
         <Button size="xs" disabled={!sel.size} onClick={() => setDispatchOpen(true)}>派发到设备 →</Button>
@@ -259,7 +335,14 @@ export function Materials() {
           </div>
           <div className="mat-field">
             <label>流程</label>
-            <Select size="xs" data={['小红书 · 发图文', '小红书 · 写想法(纯文字)']} defaultValue="小红书 · 发图文" allowDeselect={false} />
+            <Select
+              size="xs"
+              data={flowNames}
+              value={flow}
+              onChange={setFlow}
+              placeholder={flowNames.length ? '选择流程' : '还没有可用流程'}
+              allowDeselect={false}
+            />
           </div>
 
           <div className="mat-field">
@@ -267,8 +350,10 @@ export function Materials() {
             <div className="mat-devs">
               {devices.length === 0 && <div className="mat-dev"><span className="hint">还没有设备上线</span></div>}
               {devices.map((d) => {
-                const dup = skipDup && isDup(d.id)
-                const blocked = dup || !d.online
+                const dup = isDup(d.id)
+                // 「发过这条」只是提示,不拦人:同一条素材再发一次是正常需求
+                // (改过图、隔了些天、上次没发好)。真正发不了的只有离线。
+                const blocked = !d.online
                 return (
                   <div key={d.id} className={'mat-dev' + (blocked ? ' dis' : '')}>
                     <Checkbox
@@ -285,13 +370,8 @@ export function Materials() {
                     <b>{d.name || d.id}</b>
                     <span className="hint">{d.group || d.model || d.id}</span>
                     <div className="spacer" />
-                    {dup ? (
-                      <span className="mat-pill dup">发过这条</span>
-                    ) : !d.online ? (
-                      <span className="hint">离线</span>
-                    ) : (
-                      <span className="hint">在线</span>
-                    )}
+                    {dup && <span className="mat-pill dup" title="这台设备发过这条素材,仍可再发">发过这条</span>}
+                    {!d.online ? <span className="hint">离线</span> : <span className="hint">在线</span>}
                   </div>
                 )
               })}
@@ -299,15 +379,18 @@ export function Materials() {
           </div>
 
           <div className="mat-field">
-            <label>配对方式</label>
+            <label>派发方式</label>
             <Radio.Group value={pairMode} onChange={setPairMode}>
               <div className="mat-opt">
-                <Radio size="xs" value="one" label="一对一" />
-                <div className="hint">素材依次配给设备,各发各的</div>
+                <Radio size="xs" value="each" label={`每台都发全部(${sel.size} 条 × ${pickedDevices.length} 台 = ${sel.size * pickedDevices.length} 个任务)`} />
+                <div className="hint">
+                  选中的每条素材都发给每台设备。<b>同一台设备上排队依次发</b>(一条发完再发下一条,
+                  绝不让两条流程同时操作一块屏幕);不同设备之间并行。
+                </div>
               </div>
               <div className="mat-opt">
-                <Radio size="xs" value="all" label="全量" />
-                <div className="hint">每台设备都发全部所选素材</div>
+                <Radio size="xs" value="one" label="一对一(第 i 条 → 第 i 台)" />
+                <div className="hint">每个号发不同内容,养号铺量用。素材条数不能多于设备台数。</div>
               </div>
             </Radio.Group>
           </div>
@@ -320,17 +403,29 @@ export function Materials() {
             </div>
             <div className="mat-opt">
               <Checkbox size="xs" checked={skipDup} onChange={(e) => setSkipDup(e.currentTarget.checked)} label="跳过已发过的组合" />
-              <div className="hint">依据发布记录自动排除,避免同一账号重复收到同一条素材</div>
+              <div className="hint">
+                默认<b>不跳过</b> —— 同一条素材再发一次是正常需求(改过图、隔了些天、上次没发成)。
+                勾上才按发布记录自动排除;不勾也会在设备后面标「发过这条」提醒你。
+              </div>
             </div>
           </div>
 
           <div className="tip">
             将产生 <b>{taskCount}</b> 个任务。图片需先下载到设备再发布,单条约 3–8 秒;派发后可在设备页查看每台的执行进度。
+            {dupPicked > 0 && (
+              <>
+                {' '}其中 <b>{dupPicked}</b> 台以前发过这条素材,会<b>再发一次</b>。
+              </>
+            )}
           </div>
+
+          {dispatchErr && <div className="mat-err">{dispatchErr}</div>}
 
           <div className="mat-actions">
             <Button variant="default" size="xs" onClick={() => setDispatchOpen(false)}>取消</Button>
-            <Button size="xs" disabled={taskCount === 0}>立即派发</Button>
+            <Button size="xs" loading={dispatching} disabled={taskCount === 0 || !flow} onClick={doDispatch}>
+              立即派发
+            </Button>
           </div>
         </div>
       </Modal>
@@ -368,15 +463,35 @@ export function Materials() {
             </div>
 
             <div className="mat-field">
-              <label>图片</label>
+              <label>图片(点「设为主图」选封面)</label>
               <div className="mat-shots">
-                {draft.images.map((src, i) => (
-                  <div key={src} className="mat-shot" title="点击移除"
-                       onClick={() => setDraft({ ...draft, images: draft.images.filter((_, k) => k !== i) })}>
-                    <img src={src} alt="" />
-                    <span className="mat-shotx">×</span>
-                  </div>
-                ))}
+                {draft.images.map((src, i) => {
+                  const isCover = (draft.cover ?? 0) === i
+                  return (
+                    <div key={src} className={'mat-shot' + (isCover ? ' cover' : '')}>
+                      <img src={src} alt="" />
+                      {/* 移除改成角标按钮:原先整张图都是"点击移除",
+                          想设主图就没法点了,而且误删概率高 */}
+                      <span
+                        className="mat-shotx"
+                        title="移除这张"
+                        onClick={() => {
+                          const images = draft.images.filter((_, k) => k !== i)
+                          // 删掉的图在主图前面的话,主图下标要跟着往前挪,否则封面会串到别的图上
+                          let cover = draft.cover ?? 0
+                          if (i < cover) cover--
+                          else if (i === cover) cover = 0
+                          setDraft({ ...draft, images, cover: Math.max(0, Math.min(cover, images.length - 1)) })
+                        }}
+                      >×</span>
+                      {isCover ? (
+                        <span className="mat-cover-tag">主图</span>
+                      ) : (
+                        <span className="mat-setcover" onClick={() => setDraft({ ...draft, cover: i })}>设为主图</span>
+                      )}
+                    </div>
+                  )
+                })}
                 <label className="mat-addshot">
                   ＋
                   <input type="file" accept="image/*" multiple hidden
@@ -384,7 +499,7 @@ export function Materials() {
                 </label>
               </div>
               <div className="hint" style={{ marginTop: 6 }}>
-                派发时会按账号做差异化(随机水印位置 + 微裁剪 + 重写 EXIF),原图只存一份
+                主图会作为笔记<b>封面</b>(小红书取第一张)。派发时按账号做差异化(随机水印位置 + 微裁剪 + 重写 EXIF),原图只存一份。
               </div>
             </div>
 

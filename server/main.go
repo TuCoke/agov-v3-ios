@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,8 +24,10 @@ import (
 	"autogov1/server/brain"
 	"autogov1/server/devices"
 	"autogov1/server/discovery"
+	"autogov1/server/dispatch"
 	"autogov1/server/flows"
 	"autogov1/server/hub"
+	"autogov1/server/kernel"
 	"autogov1/server/materials"
 	"autogov1/server/mcp"
 	"autogov1/server/proto"
@@ -34,6 +37,11 @@ import (
 var (
 	h   = hub.New()
 	rtr = router.New(h)
+
+	// 派发队列:同一台设备上的活一条接一条,不同设备并行。
+	// 建在这里(而不是 handler 里)是因为它要跨请求存活 —— 队列的意义就在于
+	// 记住"还有谁在排队",每次请求新建一个等于没有队列。
+	dispatchQ = dispatch.NewQueue(h)
 
 	// authToken 公网鉴权密钥。由 AUTOGO_TOKEN 环境变量注入;空=不鉴权(本地开发)。
 	// 设了之后 /agent /client /mcp 都要带 ?token= 或 Authorization: Bearer,否则 401。
@@ -199,6 +207,15 @@ func main() {
 
 	rtr.TaskManager().OnChange = broadcastTasks
 
+	// 派发成功才记发布记录 —— 失败也记的话,那条素材会被当成"已派发",
+	// 界面上标着发过了、再也不会重发,而它其实根本没发出去。
+	dispatchQ.OnDone = func(it *dispatch.Item) {
+		_ = materials.AddPublication(materials.Publication{
+			MaterialID: it.MaterialID, DeviceID: it.DeviceID, Status: "done", Note: it.Flow,
+		})
+	}
+	dispatchQ.OnChange = broadcastDispatch
+
 	// 载入模型配置(llm.env)供 MCP 执行(brain)用;并把环回 MCP 地址告诉 brain。
 	loadLLMEnv()
 	if os.Getenv("MCP_URL") == "" {
@@ -235,6 +252,7 @@ func main() {
 	flows.SetDir(filepath.Join(dataDir, "flows"))
 	devices.SetDir(filepath.Join(dataDir, "devices"))
 	materials.SetDir(filepath.Join(dataDir, "materials"))
+	kernel.SetDir(filepath.Join(dataDir, "kernels")) // 内核包(agent 自更新用)
 	log.Printf("  数据目录: %s(脚本/设备档案/素材;AUTOGO_DATA_DIR 可改)", dataDir)
 
 	flows.SeedDefaults() // 首次启动写入内置脚本模板(小红书发文等)
@@ -255,6 +273,12 @@ func main() {
 	http.HandleFunc("/api/devices", withAuth(handleDevices))                 // 设备档案 CRUD
 	http.HandleFunc("/api/materials", withAuth(handleMaterials))             // 素材库 CRUD
 	http.HandleFunc("/api/materials/upload", withAuth(handleMaterialUpload)) // 素材图片上传
+	http.HandleFunc("/api/dispatch", withAuth(handleDispatch))               // 素材派发到设备(预览/执行)
+	http.HandleFunc("/api/kernels", withAuth(handleKernels))                 // 内核包列表/最新版
+	http.HandleFunc("/api/kernels/file/", withAuth(handleKernelFile))        // 内核包下载(设备取)
+	http.HandleFunc("/api/kernels/push", withAuth(handleKernelPush))         // 推送更新到设备
+	http.HandleFunc("/api/shell", withAuth(handleShell))                     // 下发 shell 脚本到设备并回传输出
+	http.HandleFunc("/api/dispatch/status", withAuth(handleDispatchStatus))  // 派发队列状态(任务页)
 	// 素材图片静态服务。单独挂而不是塞进 webDir:素材是运行时数据,
 	// 和前端构建产物混在一起会被下次发版覆盖掉。
 	http.Handle("/materials/img/", http.StripPrefix("/materials/img/", http.FileServer(http.Dir(materials.ImageDir()))))
@@ -608,4 +632,263 @@ func handleDevices(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// handleDispatch 素材派发:选素材 + 选流程 + 选设备 → 展开 → 下发回放。
+//
+//	POST /api/dispatch            真派发
+//	POST /api/dispatch?preview=1  只返回展开后的步骤,不下发(界面拿去预览)
+//
+// 预览和执行走【同一条展开路径】。做成两套实现的话,界面上看到的步骤
+// 和真正跑的步骤迟早会不一致 —— 那种偏差极难发现,因为两边看起来都"对"。
+func handleDispatch(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req dispatch.Request
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "请求解析失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if r.URL.Query().Get("preview") == "1" {
+		req.Preview = true
+	}
+
+	// 图片 URL 要补成设备够得着的绝对地址。手机上的 agent 连的是本机的
+	// 局域网地址,不是 127.0.0.1 —— 用请求里的 Host 拼(用户从哪个地址打开
+	// 控制台,设备多半也能从那个地址下载)。
+	base := "http://" + r.Host
+	if fw := r.Header.Get("X-Forwarded-Proto"); fw == "https" {
+		base = "https://" + r.Host
+	}
+
+	plan, err := dispatch.BuildPlan(req, base)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	if req.Preview {
+		_ = json.NewEncoder(w).Encode(plan)
+		return
+	}
+
+	// 校验全部通过后才开跑,每台独立回放互不阻塞。
+	// 交给队列,不再各起各的 goroutine。
+	//
+	// 裸 goroutine 的问题:选了 3 条素材发给同一台手机,就是 3 条流程同时操作
+	// 同一块屏幕 —— 一条在勾图、另一条在点发布,状态互相踩,而事后看日志
+	// 每一步都"成功"。队列保证同设备一条接一条,不同设备之间照旧并行。
+	batch := dispatchQ.Submit(plan.Flow, plan.Jobs)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok": true, "任务数": len(plan.Jobs), "批次": batch.ID,
+	})
+}
+
+// handleKernels 内核包分发。
+//
+//	GET /api/kernels                列出所有包(控制台展示可选版本)
+//	GET /api/kernels?arch=arm64     该架构的最新包
+//	GET /api/kernels/file/<文件名>   下载包本体(设备来取)
+func handleKernels(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	arch := r.URL.Query().Get("arch")
+	if arch != "" {
+		k, ok := kernel.Latest(arch)
+		if !ok {
+			http.Error(w, "没有 "+arch+" 架构的内核包", http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(kernelJSON(r, k))
+		return
+	}
+	all, err := kernel.List()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	out := make([]map[string]any, 0, len(all))
+	for _, k := range all {
+		out = append(out, kernelJSON(r, k))
+	}
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+// kernelJSON 补上设备可访问的下载地址。
+//
+// 地址必须用请求里的 Host 拼:agent 在手机上跑,127.0.0.1 对它是它自己。
+// 这跟素材图那边同一个道理 —— 那次漏补全,现象是"下载失败"却看不出根因在地址。
+func kernelJSON(r *http.Request, k kernel.Info) map[string]any {
+	scheme := "http"
+	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+		scheme = "https"
+	}
+	return map[string]any{
+		"版本": k.Version, "架构": k.Arch, "大小": k.Size, "sha256": k.SHA256,
+		"url": scheme + "://" + r.Host + "/api/kernels/file/" + filepath.Base(k.File),
+	}
+}
+
+func handleKernelFile(w http.ResponseWriter, r *http.Request) {
+	name := filepath.Base(strings.TrimPrefix(r.URL.Path, "/api/kernels/file/"))
+	if name == "" || name == "." || name == "/" {
+		http.Error(w, "bad name", http.StatusBadRequest)
+		return
+	}
+	// 只认 kernel.Dir() 下的文件,并且经过 Base() 去掉了任何路径成分 ——
+	// 否则 ../../ 就能把服务端上的任意文件读走。
+	http.ServeFile(w, r, filepath.Join(kernel.Dir(), name))
+}
+
+// handleKernelPush 把更新推给指定设备。
+//
+//	POST /api/kernels/push {"设备":["phone"],"版本":"1.2.3","架构":"arm64"}
+//
+// 版本留空 = 推该架构的最新包。
+func handleKernelPush(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Devices []string `json:"设备"`
+		Version string   `json:"版本"`
+		Arch    string   `json:"架构"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "请求解析失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if len(req.Devices) == 0 {
+		http.Error(w, "没选设备", http.StatusBadRequest)
+		return
+	}
+	if req.Arch == "" {
+		req.Arch = "arm64"
+	}
+	var k kernel.Info
+	var ok bool
+	if req.Version == "" {
+		k, ok = kernel.Latest(req.Arch)
+	} else {
+		k, ok = kernel.Get(req.Version, req.Arch)
+	}
+	if !ok {
+		http.Error(w, "找不到对应的内核包", http.StatusNotFound)
+		return
+	}
+	info := kernelJSON(r, k)
+	url, _ := info["url"].(string)
+	for _, id := range req.Devices {
+		h.Logf(id, "info", "▶ 推送内核更新 %s(%s)", k.Version, k.Arch)
+		// val=包地址 text=sha256 path=版本号(复用现有字段,不改 proto)
+		h.SendCmd(id, &proto.Cmd{Cmd: "self_update", Val: url, Text: k.SHA256, Path: k.Version})
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok": true, "版本": k.Version, "设备数": len(req.Devices),
+	})
+}
+
+// handleShell 把一段 shell 脚本下发给指定设备执行,并把输出原样带回。
+//
+//	POST /api/shell {"设备":["phone"],"脚本":"...","超时":60}
+//
+// 用 Query 而不是 SendCmd:运维要看的就是输出,即发不等回执等于什么都没做。
+// 多台设备并发跑,各自的输出分开返回 —— 合并成一坨的话,排查时根本分不清是哪台。
+func handleShell(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Devices []string `json:"设备"`
+		Script  string   `json:"脚本"`
+		Timeout int      `json:"超时"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "请求解析失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(req.Script) == "" {
+		http.Error(w, "脚本为空", http.StatusBadRequest)
+		return
+	}
+	if len(req.Devices) == 0 {
+		http.Error(w, "没选设备", http.StatusBadRequest)
+		return
+	}
+	if req.Timeout <= 0 {
+		req.Timeout = 60
+	}
+
+	type result struct {
+		Device string `json:"设备"`
+		OK     bool   `json:"成功"`
+		Output string `json:"输出"`
+		Err    string `json:"错误,omitempty"`
+	}
+	out := make([]result, len(req.Devices))
+	var wg sync.WaitGroup
+	for i, id := range req.Devices {
+		wg.Add(1)
+		go func(i int, id string) {
+			defer wg.Done()
+			out[i] = result{Device: id}
+			// 等待上限比脚本超时多给 15s:设备侧超时后还要把结果发回来,
+			// 这边卡得一样紧的话,超时脚本的输出永远拿不到。
+			rep, err := h.Query(id, &proto.Cmd{Cmd: "shell", Text: req.Script, Value: req.Timeout},
+				time.Duration(req.Timeout+15)*time.Second)
+			if err != nil {
+				out[i].Err = err.Error()
+				return
+			}
+			var d struct {
+				Output string `json:"output"`
+				Error  string `json:"error"`
+			}
+			_ = json.Unmarshal(rep.Data, &d)
+			out[i].OK = rep.OK
+			out[i].Output = d.Output
+			if !rep.OK {
+				if d.Error != "" {
+					out[i].Err = d.Error
+				} else {
+					out[i].Err = rep.Msg
+				}
+			}
+		}(i, id)
+	}
+	wg.Wait()
+	_ = json.NewEncoder(w).Encode(map[string]any{"结果": out})
+}
+
+// ---- 派发队列状态推送 ----
+//
+// 和任务推送同一套合并策略:一份活 39 步、每步都会触发一次变更,
+// 几台设备同时跑时频率很高,直接广播会把控制台刷爆。
+
+var dispatchPushPending int32
+
+func broadcastDispatch() {
+	if !atomic.CompareAndSwapInt32(&dispatchPushPending, 0, 1) {
+		return // 已有一次待发,合并掉
+	}
+	time.AfterFunc(150*time.Millisecond, func() {
+		atomic.StoreInt32(&dispatchPushPending, 0)
+		data, err := json.Marshal(dispatchQ.Batches())
+		if err != nil {
+			return
+		}
+		h.Broadcast(proto.ServerMsg{Type: "dispatch", Jobs: data})
+	})
+}
+
+// handleDispatchStatus 派发队列快照(任务页轮询/首次加载用;实时更新走 WS 推送)。
+func handleDispatchStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(dispatchQ.Batches())
 }

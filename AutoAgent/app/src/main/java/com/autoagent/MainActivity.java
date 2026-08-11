@@ -375,7 +375,16 @@ public class MainActivity extends Activity {
      * 版本号用【字节数】而不是 versionName:后者固定不变区分不了每次构建,
      * 而 agent 每次编译出来的大小几乎必然不同,天然就是指纹。
      */
-    private String versionLine() {
+    /**
+     * 版本行:APK 打包时间 + 内核版本 + 是否已是最新。
+     *
+     * 内核版本来自 agent 写的心跳文件,不是 app 自己去槽里读的 ——
+     * /data/local/tmp 是 shell 私有目录,非 root 的 app 读不到。
+     *
+     * @param st     心跳状态(可能为 null:agent 没跑)
+     * @param latest 服务端最新版本号(可能为空:没配服务端 / 网络不通)
+     */
+    private String versionLine(com.autoagent.activator.Assets.Status st, String latest) {
         String apkTime = "?";
         try {
             long t = getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime;
@@ -383,74 +392,28 @@ public class MainActivity extends Activity {
                     .format(new java.util.Date(t));
         } catch (Exception ignored) {
         }
-        long inApk = assetAgentSize(), onDev = runningAgentSize();
         StringBuilder sb = new StringBuilder("APK ").append(apkTime);
-        if (onDev <= 0) {
-            sb.append("   ·   agent 版本未知");
-            if (inApk > 0) sb.append("(包内 ").append(inApk).append(")");
+
+        String local = st != null ? st.kernel : "";
+        if (local == null || local.isEmpty()) {
+            // 没版本号有两种情况:agent 没跑;或者跑的是 APK 直接铺下去的内核(没经过热更新,
+            // 槽里自然没有 version 文件)。后者不算异常,推一次更新就有了。
+            sb.append("   ·   内核 未标版本");
+            if (!latest.isEmpty()) sb.append("(服务端最新 ").append(latest).append(")");
         } else {
-            sb.append("   ·   agent ").append(onDev);
-            if (inApk > 0 && inApk != onDev) {
-                sb.append(" ⚠ 包内 ").append(inApk).append(",点「启动」重新部署");
-            } else if (inApk > 0) {
-                sb.append(" ✓");
+            sb.append("   ·   内核 ").append(local);
+            if (st != null && st.slot != null && !st.slot.isEmpty()) sb.append("(槽 ").append(st.slot).append(")");
+            if (latest.isEmpty()) {
+                sb.append("   ·   最新版未知"); // 查不到就说查不到,不谎报"已是最新"
+            } else if (com.autoagent.activator.KernelVersion.isLatest(local, latest)) {
+                sb.append("   ✓ 已是最新");
+            } else {
+                sb.append("   ⬆ 有新版 ").append(latest);
             }
         }
         return sb.toString();
     }
 
-    /** APK 内置 agent.bin 的字节数。assets 里的 .so/.bin 是不压缩存的,可直接取长度。 */
-    private long assetAgentSize() {
-        try (android.content.res.AssetFileDescriptor fd =
-                     getAssets().openFd(AgentDeployer.assetAbi(this) + "/agent.bin")) {
-            return fd.getLength();
-        } catch (Exception e) {
-            return -1;
-        }
-    }
-
-    /**
-     * 从 agent 日志里取它自报的构建指纹(agent 启动时会打 "[build] 本体 N 字节")。
-     *
-     * 两条部署路径的日志落点不同,都要覆盖:
-     *   无 root(Activator/Assets)→ 写到 app 外部私有目录,直接可读;
-     *   root  (AgentLauncher)     → 写到 /data/local/tmp,app 无权读,得借 su。
-     * 只读前者的话,root 机上永远显示"版本未知"(真机上踩过)。
-     */
-    private long runningAgentSize() {
-        java.io.File ext = getExternalFilesDir(null);
-        if (ext != null) {
-            long v = parseBuildSize(tailOf(new java.io.File(ext, "agent.log")));
-            if (v > 0) return v;
-        }
-        // 注意:本方法只在 refresh() 的子线程里调,su 不会卡主线程
-        return parseBuildSize(Shell.su("grep -a '\\[build\\]' " + AgentDeployer.TMP + "/agent.log | tail -1"));
-    }
-
-    /** 取日志文本里最后一次自报的字节数;取不到返回 -1。 */
-    private long parseBuildSize(String s) {
-        if (s == null || s.isEmpty()) return -1;
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("\\[build\\] 本体 (\\d+) 字节").matcher(s);
-        long v = -1;
-        while (m.find()) v = Long.parseLong(m.group(1)); // 取最后一次启动的
-        return v;
-    }
-
-    /** 读文件尾部 16KB —— 日志会长到几 MB,整读会拖慢刷新。 */
-    private String tailOf(java.io.File f) {
-        if (f == null || !f.exists()) return "";
-        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
-            long len = raf.length();
-            long from = Math.max(0, len - 16 * 1024);
-            raf.seek(from);
-            byte[] buf = new byte[(int) (len - from)];
-            raf.readFully(buf);
-            return new String(buf, "UTF-8");
-        } catch (Exception e) {
-            return "";
-        }
-    }
 
     private void refresh() {
         new Thread(() -> {
@@ -458,16 +421,20 @@ public class MainActivity extends Activity {
             // 运行态 + 连接端点:root 用 su pgrep + 读 agent.log;无 root 读 agent 写的状态文件(mtime 判活 + JSON 里的 up/server)
             boolean running, up;
             String ep;
+            // 心跳状态无论有没有 root 都读一次:内核版本只在这里面(app 读不了 /data/local/tmp)
+            com.autoagent.activator.Assets.Status st = com.autoagent.activator.Assets.readStatus(this);
             if (root) {
                 running = AgentLauncher.running(this);
                 up = running;
                 ep = running ? AgentLauncher.connectedEndpoint(this) : "";
             } else {
-                com.autoagent.activator.Assets.Status st = com.autoagent.activator.Assets.readStatus(this);
                 running = st != null && st.alive;
                 up = st != null && st.up;
                 ep = st != null ? st.server : "";
             }
+            // 服务端最新版本。查不到不影响其它状态显示(界面上会写"最新版未知")。
+            String latest = com.autoagent.activator.KernelVersion.latestFromServer(
+                    Config.server(this), Config.token(this), AgentDeployer.deviceAbi());
             // 注:不再"自动回填 + 覆盖 Config"——配置以用户显式设置为准(对标 AutoGo 的 server.txt 显式配置)。
             // 之前那样每 3s 用当前连上的端点覆盖 Config,会把用户填的公网地址冲成回环/LAN。连接端点只在下方"连到 X"行展示。
             int bat = battery();
@@ -479,7 +446,7 @@ public class MainActivity extends Activity {
 
             String meta = "root " + (root ? "✓" : "✗") + "   ·   abi " + abi
                     + (bat >= 0 ? "   ·   电池 " + bat + "%" : "")
-                    + "\n" + versionLine();
+                    + "\n" + versionLine(st, latest);
             String conn;
             if (!running) conn = "连接:未运行";
             else if (!up || ep.isEmpty()) conn = "连接:连接中…";

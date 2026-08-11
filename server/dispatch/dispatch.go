@@ -1,0 +1,207 @@
+// Package dispatch —— 把「素材」派发到「设备」:选模板 → 按素材展开插槽 → 下发回放。
+//
+// 这一层存在的意义是把三样东西缝起来,而它们各自都不该知道对方:
+//   - materials:只管内容(标题/正文/图),不知道有流程这回事
+//   - flows:只管步骤和执行,不知道"素材"是什么
+//   - hub:只管把命令送到设备
+//
+// 缝合点就一个:素材 → SlotData。之前这段逻辑写在 expand.go 的 Go 循环里,
+// 相当于把"小红书怎么选图"焊死在代码里;现在规则搬进流程 JSON 的「每项」,
+// 这里只负责把素材摊平成插槽数据。
+package dispatch
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"autogov1/server/flows"
+	"autogov1/server/materials"
+)
+
+// 插槽名约定。模板里写哪个名字,这里就要给哪个名字准备数据。
+//
+// 图片为什么是两个插槽:下载步在流程最开头(要趁 App 还没启动),勾选步在切完
+// 相册文件夹之后,中间隔着整段导航。同一批图、两个位置,所以是两个插槽各就各位。
+const (
+	SlotImageDownload = "图片下载"
+	SlotImagePick     = "图片勾选"
+)
+
+// Request 一次派发请求。
+type Request struct {
+	MaterialIDs []string `json:"素材"`
+	Flow        string   `json:"流程"`
+	DeviceIDs   []string `json:"设备"`
+	Pair        string   `json:"配对"` // one=一对一(素材依次配设备) | all=每台都发全部
+	Preview     bool     `json:"预览"` // true=只展开不下发,给界面看最终步骤
+}
+
+// Job 一台设备要跑的一份活。
+type Job struct {
+	DeviceID   string            `json:"设备"`
+	MaterialID string            `json:"素材"`
+	Title      string            `json:"标题"`
+	Steps      []flows.Step      `json:"步骤"`
+	Params     map[string]string `json:"变量"`
+}
+
+// Plan 派发计划:每台设备一份,展开好、可直接执行。
+type Plan struct {
+	Flow string `json:"流程"`
+	Jobs []Job  `json:"任务"`
+}
+
+// BuildPlan 生成派发计划(不执行)。
+//
+// 全部校验在这里做完再返回,不做"边发边报错" —— 一半设备跑起来另一半失败,
+// 事后要人工分辨谁发了谁没发,比整批拒绝麻烦得多。
+func BuildPlan(req Request, baseURL string) (*Plan, error) {
+	if req.Flow == "" {
+		return nil, fmt.Errorf("没选流程")
+	}
+	if len(req.MaterialIDs) == 0 {
+		return nil, fmt.Errorf("没选素材")
+	}
+	if len(req.DeviceIDs) == 0 {
+		return nil, fmt.Errorf("没选设备")
+	}
+	f, err := flows.Get(req.Flow)
+	if err != nil {
+		return nil, fmt.Errorf("流程「%s」读取失败: %w", req.Flow, err)
+	}
+
+	pairs, err := pairUp(req.MaterialIDs, req.DeviceIDs, req.Pair)
+	if err != nil {
+		return nil, err
+	}
+
+	plan := &Plan{Flow: req.Flow}
+	for _, p := range pairs {
+		m, err := materials.Get(p.material)
+		if err != nil {
+			return nil, fmt.Errorf("素材 %s 读取失败: %w", p.material, err)
+		}
+		steps, err := flows.ExpandSlots(f, slotDataOf(m, baseURL))
+		if err != nil {
+			// 把素材名带上:界面上一堆素材,只说"插槽没数据"没法定位是哪条
+			return nil, fmt.Errorf("素材「%s」展开失败: %w", m.Title, err)
+		}
+		plan.Jobs = append(plan.Jobs, Job{
+			DeviceID:   p.device,
+			MaterialID: m.ID,
+			Title:      m.Title,
+			Steps:      steps,
+			Params:     paramsOf(m),
+		})
+	}
+	return plan, nil
+}
+
+type pair struct{ material, device string }
+
+// pairUp 把素材和设备配对成一份份"活"。
+//
+//   - each(依次发):选中的每条素材都发给每台设备。同一台设备上的多份活【按顺序排队】,
+//     一条发完再发下一条 —— 这是"多选素材发给一个号"的常用形态。
+//   - one(一对一):第 i 条素材发给第 i 台设备,每个号发不同内容(养号铺量)。
+//
+// 顺序很关键:同一台设备的活必须按【选择顺序】连续排列,执行层才能照着这个次序
+// 一条条跑。所以外层循环是设备、内层是素材 —— 反过来的话同台设备的活会被
+// 其它设备的活隔开,排队顺序就乱了。
+func pairUp(mats, devs []string, mode string) ([]pair, error) {
+	var out []pair
+	switch mode {
+	case "", "each", "all": // all 是旧名字,保留兼容已保存的请求
+		for _, d := range devs {
+			for _, m := range mats {
+				out = append(out, pair{m, d})
+			}
+		}
+	case "one":
+		if len(mats) > len(devs) {
+			return nil, fmt.Errorf("一对一派发:素材 %d 条多于设备 %d 台,多出来的没设备可发(想都发给同一台请改用「依次发」)",
+				len(mats), len(devs))
+		}
+		for i, m := range mats {
+			out = append(out, pair{m, devs[i]})
+		}
+	default:
+		return nil, fmt.Errorf("未知的配对方式 %q(可用:each 依次发 | one 一对一)", mode)
+	}
+	return out, nil
+}
+
+// slotDataOf 把素材摊平成插槽数据。
+//
+// 图片 URL 必须补成【设备能访问的绝对地址】:agent 在手机上跑,
+// "/materials/img/x.jpg" 这种相对路径它请求不到 —— 表现为下载失败,
+// 而错误信息只会说"下载失败",看不出是地址没补全。
+func slotDataOf(m *materials.Material, baseURL string) flows.SlotData {
+	// 下载顺序要【倒着来】。
+	//
+	// 相册按 date_modified 倒序显示(最新的排第一格),而下载是一张张落地的,
+	// 最后下的那张时间最新 —— 顺着下的话素材的最后一张会占据第一格,
+	// 我们勾「第 1 张」勾到的就是它,它还会成为笔记封面。真机实测:
+	//   p1=1786430840  p2=…842  p3=…844  p4=…847   界面第一格是 p4
+	//
+	// 倒着下就正过来了:素材第一张最后落地、时间最新、排在第一格。
+	// 也可以改成"按位置反向勾选",但那要依赖相册的排序规则不变;
+	// 控制落地时间只依赖"后写的更新"这一条,稳得多。
+	// 主图排到最前:小红书拿第一张当封面。素材里指定了哪张是主图,
+	// 它就该是封面 —— 而不是"当初上传时排在最前的那张"。
+	order := coverFirst(m)
+
+	n := len(order)
+	imgs := make([]flows.SlotItem, 0, n)
+	for i := n - 1; i >= 0; i-- {
+		imgs = append(imgs, flows.SlotItem{
+			"url": absURL(order[i], baseURL),
+			// 文件名带【素材里的序号】而不是下载序号:倒着下的话两者正好相反,
+			// 文件名跟着下载序号走会变成 p1.jpg 是最后一张,排查时极易看错。
+			"序": strconv.Itoa(i + 1),
+		})
+	}
+
+	// 勾选仍按【正序】:此时相册第一格已经是素材第一张,
+	// 依次勾 1、2、3 得到的就是素材本来的顺序,而小红书按勾选顺序排版。
+	picks := make([]flows.SlotItem, 0, n)
+	for range m.Images {
+		picks = append(picks, flows.SlotItem{})
+	}
+	return flows.SlotData{
+		SlotImageDownload: imgs,
+		SlotImagePick:     picks,
+	}
+}
+
+func absURL(src, base string) string {
+	if src == "" || strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
+		return src
+	}
+	return strings.TrimSuffix(base, "/") + "/" + strings.TrimPrefix(src, "/")
+}
+
+// paramsOf 素材内容 → 变量槽的值。
+func paramsOf(m *materials.Material) map[string]string {
+	return map[string]string{
+		"标题": m.Title,
+		"正文": m.Body,
+	}
+}
+
+// coverFirst 返回把主图挪到首位后的图片列表。
+//
+// 小红书拿第一张当封面,所以"哪张是主图"必须能由用户指定 ——
+// 而不是只能靠调整上传顺序来间接控制。Cover 越界或没设时按原顺序。
+func coverFirst(m *materials.Material) []string {
+	out := make([]string, len(m.Images))
+	copy(out, m.Images)
+	c := m.Cover
+	if c <= 0 || c >= len(out) {
+		return out // 0 或越界 = 第一张就是主图,不用动
+	}
+	cover := out[c]
+	rest := append(out[:c:c], out[c+1:]...)
+	return append([]string{cover}, rest...)
+}
