@@ -198,3 +198,23 @@ func TestCoverIsDownloadedLast(t *testing.T) {
 		t.Errorf("封面应最后下载(才能占住相册第一格),实际最后下的是 %s", dl[len(dl)-1]["url"])
 	}
 }
+
+// 同一份素材要能喂给不同业务的流程:发布要「标题/正文」,种草要「关键词/话术」。
+// 少一个别名的后果是那条流程的变量注不进去 —— 引擎不会报错,
+// 只是把空串粘到搜索框里,表现为"搜了个寂寞",极难看出根因。
+func TestParamsCoverBothBusinesses(t *testing.T) {
+	m := &materials.Material{Title: "露营装备", Body: "学到了,感谢分享"}
+	p := paramsOf(m)
+	for _, k := range []string{"标题", "正文", "关键词", "话术"} {
+		if _, ok := p[k]; !ok {
+			t.Errorf("缺少变量别名 %q —— 用到它的流程会注入空值", k)
+		}
+	}
+	// 别名指向同一份内容,不是各存各的
+	if p["关键词"] != p["标题"] || p["话术"] != p["正文"] {
+		t.Error("别名应指向同一份内容")
+	}
+	if p["关键词"] != "露营装备" || p["话术"] != "学到了,感谢分享" {
+		t.Errorf("内容不对: %+v", p)
+	}
+}

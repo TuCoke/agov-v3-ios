@@ -39,6 +39,12 @@ func Run(h *hub.Hub, f *Flow, deviceID string, params map[string]string, gate Ga
 			h.Logf(deviceID, "info", "  [%d/%d] %s 已禁用,跳过", i+1, len(f.Steps), s.Do)
 			continue
 		}
+		// 概率步:掷一次决定做不做。种草这类互动必须这样 ——
+		// 见帖就赞、逢帖必评不是真人行为,几十台设备做出一样的动作组合更是明摆着。
+		if !shouldRun(s.Prob) {
+			h.Logf(deviceID, "info", "  [%d/%d] %s 按概率 %.0f%% 跳过", i+1, len(f.Steps), s.Do, s.Prob*100)
+			continue
+		}
 		if gate != nil {
 			if err := gate(i, len(f.Steps)); err != nil {
 				h.Logf(deviceID, "warn", "  [%d/%d] 回放中止: %v", i+1, len(f.Steps), err)
@@ -321,7 +327,9 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		}
 
 	case "等":
-		sleep(s.Sec)
+		// 写了「秒最大」就在区间内随机 —— 固定停顿会让几十台设备的时序完全同步,
+		// 那是比任何单点特征都好认的机器签名。
+		time.Sleep(pickSec(s.Sec, s.SecMax))
 	default:
 		// 不能静默跳过。动作名写错(或引擎版本旧、还不认识这个动作)时静默略过,
 		// 整条流程会"全部成功"地什么都没做 —— 真机上撞过:11 步全过、手机纹丝未动。
