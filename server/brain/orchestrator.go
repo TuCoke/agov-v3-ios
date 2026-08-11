@@ -31,7 +31,7 @@ func New(cfg Config, model ModelClient, bridge ToolBridge, log func(kind, msg st
 	return &Brain{
 		Model:    model,
 		Bridge:   bridge,
-		Decider:  &Decider{model: model},
+		Decider:  newDecider(cfg, model),
 		MaxSteps: steps,
 		Log:      log,
 	}
@@ -195,7 +195,10 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 
 		prev = obs // 本步动作之前的屏幕,下一轮开头拿它和新画面比,判断这步生效没
 	}
-	return fmt.Errorf("超过最大步数(%d)未完成", b.MaxSteps)
+	// 把"怎么办"写进错误里 —— 光说"超过最大步数"会让人以为是模型不听话,
+	// 而真实情况往往是任务本身就需要更多步(看 10 个视频 × 每个 3~4 步 = 30~40 步)。
+	return fmt.Errorf("超过最大步数(%d)未完成 —— 任务需要的步数可能本来就更多,"+
+		"可设环境变量 BRAIN_MAX_STEPS 调大", b.MaxSteps)
 }
 
 // loopWindow 看最近多少步来判断是否在原地打转。

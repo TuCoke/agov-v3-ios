@@ -79,7 +79,18 @@ type ChatOpts struct {
 	// 注意:GLM 系推理模型会先花大量 token 思考(reasoning),给小了 content/tool_calls
 	// 会直接是空的 —— 实测 max_tokens=10 时 content 为空串、9 个 token 全花在思考上。
 	MaxTokens int
+	// Temperature 采样温度。负数 = 不传,用服务端默认。
+	//
+	// 用负数而不是 0 表示"不传":0 是个【有意义的取值】(确定性输出),
+	// 而 Go 的零值恰好也是 0 —— 用 0 当哨兵就永远传不出 temperature=0。
+	// autoglm-phone 要的正是 0(见 decidePhone)。
+	Temperature float64
+	// TopP 核采样。0 = 不传,用服务端默认(top_p=0 本身无意义,可以安全当哨兵)。
+	TopP float64
 }
+
+// noTemp 表示"不传 temperature"。见 ChatOpts.Temperature 的说明。
+const noTemp = -1.0
 
 // ModelClient 是"脑"对模型的唯一依赖 —— 换模型只换实现/配置,别处不动。
 type ModelClient interface {
@@ -111,6 +122,12 @@ func (c *openaiClient) Chat(ctx context.Context, messages []Msg, tools []ToolDef
 	body := map[string]any{"model": c.model, "messages": messages}
 	if o.MaxTokens > 0 {
 		body["max_tokens"] = o.MaxTokens
+	}
+	if o.Temperature >= 0 {
+		body["temperature"] = o.Temperature
+	}
+	if o.TopP > 0 {
+		body["top_p"] = o.TopP
 	}
 	if len(tools) > 0 {
 		body["tools"] = tools

@@ -294,3 +294,170 @@ func sameVal(got, want any) bool {
 	}
 	return false
 }
+
+// autoglm-phone 走的是另一套接口:Tap 收千分制坐标,不收 SoM 编号。
+//
+// 这不是风格差异,是模型训练时定死的接口。给错了不会报错,现象是模型
+// 幻觉(Tap 空转八轮、Type 编出整套操作过程),极难往提示词上联想 ——
+// 所以这里把两套协议的分界锁住。官方定义见 docs/autoglm/官方prompt_zh.py。
+func TestPhoneProtocolUsesCoordsNotIndex(t *testing.T) {
+	for _, m := range []string{"autoglm-phone", "AutoGLM-Phone", "glm-4v-autoglm-phone"} {
+		if !usePhoneProtocol(m) {
+			t.Errorf("模型 %q 应该走 phone 协议", m)
+		}
+	}
+	for _, m := range []string{"glm-4.6v", "qwen3-vl-plus", ""} {
+		if usePhoneProtocol(m) {
+			t.Errorf("模型 %q 不该走 phone 协议", m)
+		}
+	}
+
+	p := buildPromptFor("autoglm-phone")
+	if !contains(p, "element=[x,y]") {
+		t.Error("phone 提示词必须教千分制坐标 element=[x,y]")
+	}
+	if contains(p, "element=14") {
+		t.Error("phone 提示词里不能出现 SoM 编号 —— 模型没这么训过")
+	}
+	// 反过来,通用模型那套不能被带偏
+	if g := buildPromptFor("glm-4.6v"); !contains(g, "element=14") {
+		t.Error("通用模型提示词应保留 SoM 编号")
+	}
+}
+
+// 官方格式的动作要能一路落到我们的工具调用上。
+func TestParseOfficialPhoneActions(t *testing.T) {
+	cases := []struct {
+		out       string
+		wantTool  string
+		wantCoord []float64 // x,y(已换算成 0~1);nil = 不校验
+	}{
+		{`<think>点搜索</think><answer>do(action="Tap", element=[935,58])</answer>`,
+			"tap", []float64{935.0 / 999, 58.0 / 999}},
+		{`<answer>do(action="Swipe", start=[499,702], end=[499,263])</answer>`, "swipe", nil},
+		{`<answer>do(action="Launch", app="小红书")</answer>`, "launch_app", nil},
+		{`<answer>do(action="Double Tap", element=[500,500])</answer>`, "tap", nil},
+	}
+	for _, c := range cases {
+		p, err := parseModelAction(c.out)
+		if err != nil {
+			t.Fatalf("解析失败 %q: %v", c.out, err)
+		}
+		a, err := p.toAction()
+		if err != nil {
+			t.Fatalf("转动作失败 %q: %v", c.out, err)
+		}
+		if a.Tool != c.wantTool {
+			t.Errorf("%q → 工具 %q,期望 %q", c.out, a.Tool, c.wantTool)
+		}
+		if c.wantCoord != nil {
+			x, _ := a.Args["x"].(float64)
+			y, _ := a.Args["y"].(float64)
+			if diff(x, c.wantCoord[0]) > 0.001 || diff(y, c.wantCoord[1]) > 0.001 {
+				t.Errorf("%q → 坐标 (%.4f,%.4f),期望 (%.4f,%.4f)",
+					c.out, x, y, c.wantCoord[0], c.wantCoord[1])
+			}
+		}
+	}
+	// finish 要能收尾
+	p, _ := parseModelAction(`<answer>finish(message="已发布成功")</answer>`)
+	a, _ := p.toAction()
+	if !a.Done || a.Reason != "已发布成功" {
+		t.Errorf("finish 没收尾: done=%v reason=%q", a.Done, a.Reason)
+	}
+}
+
+func diff(a, b float64) float64 {
+	if a > b {
+		return a - b
+	}
+	return b - a
+}
+
+// 思考提取必须【按位置切】,不能只认 <think> 标签。
+//
+// 照官方 _parse_response(model/client.py:176)。真机上这条错了的后果不是日志难看:
+// 思考丢失 → 对话历史里只剩裸动作 → 模型下一轮没有推理线索 →
+// 乱点乱滑、按 HOME 回桌面又点回同一坐标(实测)。
+func TestExtractThinkingFollowsOfficialRules(t *testing.T) {
+	cases := []struct {
+		name, out, want string
+	}{
+		{
+			// 这模型实际就这么输出 —— 一个标签都没有。真机原文摘录。
+			"无标签+finish(官方规则1)",
+			`用户要求打开小红书。当前已经在小红书app中了，我应该确认任务已完成。 finish(message="已打开")`,
+			"用户要求打开小红书。当前已经在小红书app中了，我应该确认任务已完成。",
+		},
+		{
+			"无标签+do(官方规则2)",
+			`当前在首页，搜索按钮在右上角。 do(action="Tap", element=[935,58])`,
+			"当前在首页，搜索按钮在右上角。",
+		},
+		{
+			// 打了标签的也要能切,且不能把标签残留在思考里
+			"有标签(官方规则3 legacy)",
+			`<think>点搜索框</think><answer>do(action="Tap", element=[448,62])</answer>`,
+			"点搜索框",
+		},
+		{
+			// 官方规则 1 排在规则 2 前面,切的是 finish( 之前的【全部】内容 ——
+			// 哪怕中间提到过 do(...)。模型在思考里复述一个不采用的动作时就是这样。
+			"finish 优先于 do(规则1 在 规则2 之前)",
+			`先想想 do(action="Tap") 不合适, finish(message="算了")`,
+			`先想想 do(action="Tap") 不合适,`,
+		},
+		{"没有任何动作调用(规则4)", "我不知道该做什么", ""},
+	}
+	for _, c := range cases {
+		if got := extractThinking(c.out); got != c.want {
+			t.Errorf("%s:\n  得到 %q\n  期望 %q", c.name, got, c.want)
+		}
+	}
+}
+
+// 思考不能带标签残留 —— 官方规则 1/2 只 strip 不去标签,我们要清干净。
+func TestThinkingHasNoTagResidue(t *testing.T) {
+	out := `<think>我要点搜索</think><answer>do(action="Tap", element=[1,2])</answer>`
+	got := extractThinking(out)
+	for _, tag := range []string{"<think>", "</think>", "<answer>", "</answer>"} {
+		if contains(got, tag) {
+			t.Errorf("思考里残留了标签 %q: %q", tag, got)
+		}
+	}
+}
+
+// 动作原文要留下来 —— decidePhone 靠它把历史拼成官方的规范格式。
+func TestParsedActionKeepsRaw(t *testing.T) {
+	p, err := parseModelAction(`随便想想 do(action="Tap", element=[935,58])`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(p.Raw, `do(action="Tap"`) {
+		t.Errorf("Raw 没保留动作原文: %q", p.Raw)
+	}
+}
+
+// 步数上限必须够跑完真实任务。
+//
+// 15 是当初给通用模型定的止损线,换成专训模型后成了枷锁:真机上
+// 「搜索美食,下滑看 10 个视频并看每个热评」在第 15 步被掐断,
+// 日志只留"超过最大步数(15)未完成",看着像模型不听话。
+// 官方默认 100(main.py:429 / agent.py:20),照它。
+func TestMaxStepsMatchesOfficialDefault(t *testing.T) {
+	t.Setenv("BRAIN_MAX_STEPS", "")
+	if got := ConfigFromEnv().MaxSteps; got != 100 {
+		t.Errorf("默认步数 %d,官方是 100 —— 太小会把多目标任务(看 N 个视频)拦腰截断", got)
+	}
+	t.Setenv("BRAIN_MAX_STEPS", "250")
+	if got := ConfigFromEnv().MaxSteps; got != 250 {
+		t.Errorf("环境变量没生效:得到 %d,期望 250", got)
+	}
+	// 0/负数/乱写一律退回默认 —— MaxSteps=0 会让任务一步不走就"完成",最难查
+	for _, bad := range []string{"0", "-5", "abc"} {
+		t.Setenv("BRAIN_MAX_STEPS", bad)
+		if got := ConfigFromEnv().MaxSteps; got != 100 {
+			t.Errorf("BRAIN_MAX_STEPS=%q 应退回默认 100,得到 %d", bad, got)
+		}
+	}
+}

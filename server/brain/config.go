@@ -8,6 +8,7 @@ package brain
 import (
 	"bufio"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -45,6 +46,18 @@ func LoadEnvFile(path string) error {
 	return sc.Err()
 }
 
+// defaultMaxSteps 一个任务最多走多少步。
+//
+// 100 是照官方 Open-AutoGLM 来的(main.py:429 `os.getenv("PHONE_AGENT_MAX_STEPS", "100")`,
+// agent.py:20 `max_steps: int = 100`)。
+//
+// 原来是 15,那是当初给通用模型(glm-4.6v)定的止损线 —— 它每步慢、又容易跑飞,
+// 早点掐掉省钱。换成专训模型后这个值成了枷锁:真机上「搜索美食,下滑看 10 个视频
+// 并看每个的热评」这种任务,每个视频光是"下滑+点评论+读+返回"就要 3~4 步,
+// 10 个要 30~40 步,15 步连一半都到不了,日志里只留下一句
+// "超过最大步数(15)未完成" —— 看着像模型不听话,其实是我们把闸门关小了。
+const defaultMaxSteps = 100
+
 // ConfigFromEnv 从环境变量拼配置。
 func ConfigFromEnv() Config {
 	c := Config{
@@ -52,10 +65,23 @@ func ConfigFromEnv() Config {
 		BaseURL:  os.Getenv("LLM_BASE_URL"),
 		Model:    os.Getenv("LLM_MODEL"),
 		MCPURL:   os.Getenv("MCP_URL"),
-		MaxSteps: 15,
+		MaxSteps: envInt("BRAIN_MAX_STEPS", defaultMaxSteps),
 	}
 	if c.MCPURL == "" {
 		c.MCPURL = "http://127.0.0.1:9091/mcp"
 	}
 	return c
+}
+
+// envInt 读整数环境变量;没设或不是正整数就用默认值。
+//
+// 不接受 0 和负数:那种写法多半是笔误(或者 "" 被当成 0),
+// 而 MaxSteps=0 会让任务一步都不走就"完成",这种失败最难查。
+func envInt(key string, def int) int {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return def
 }

@@ -18,16 +18,48 @@ const historyWindow = 8
 
 // ---- 决策 Agent:据 已执行 + 当前屏 + 上一步效果,给出 1 个动作 ----
 
-type Decider struct{ model ModelClient }
+type Decider struct {
+	model ModelClient
+	// phone=true 走 autoglm-phone 的官方协议(自己看图定千分制坐标),
+	// 否则走通用模型协议(给元素清单、点编号)。见 actproto.go 的 usePhoneProtocol。
+	phone bool
+	sys   string
+	// turns 是 phone 协议的多轮对话上下文(累积)。通用协议不用它 ——
+	// 那条路每步开一段新对话,历史压成文本塞进 user。详见 phoneturn.go。
+	turns []Msg
+}
 
 // deciderSys 由 actproto.go 的动作表生成 —— 动作空间与提示词永远同源,不会走散。
+// 仅作缺省(Decider 没指定 sys 时用),真正生效的是 Decider.sys。
 var deciderSys = buildActionPrompt()
+
+// newDecider 按配置的模型名挑协议。
+//
+// 在这儿定死一次、之后全程不再判断:协议是模型的固有属性,不是运行时开关。
+func newDecider(cfg Config, model ModelClient) *Decider {
+	phone := usePhoneProtocol(cfg.Model)
+	return &Decider{model: model, phone: phone, sys: buildPromptFor(cfg.Model)}
+}
+
+func (d *Decider) sysPrompt() string {
+	if d.sys != "" {
+		return d.sys
+	}
+	return deciderSys
+}
 
 // Decide 让模型决定下一步动作。
 //
 // 走文本动作协议(<think>/<answer> + do(...)),不用 function calling —— 理由见 actproto.go 顶部。
 // 一句话:FC 让"说"和"做"互斥,推理模型经常只说不做;文本协议里两者是同一段连续输出。
 func (d *Decider) Decide(ctx context.Context, st *State, obs Observation) (Action, error) {
+	// autoglm-phone 走官方的多轮上下文,和下面这套"每步一段新对话 + 文字摘要历史"
+	// 是两条独立的路。混用的后果真机上见过:模型看不到自己的上一步,
+	// 于是 launch → tap → launch → tap 无限震荡。详见 phoneturn.go。
+	if d.phone {
+		return d.decidePhone(ctx, st, obs)
+	}
+
 	brief := "总目标:" + st.Task.Goal
 	if obs.FgApp != "" {
 		brief += "\n当前前台 App:" + obs.FgApp // 对标 AutoGLM 每步塞进 screen info 的 current_app
@@ -62,8 +94,11 @@ func (d *Decider) Decide(ctx context.Context, st *State, obs Observation) (Actio
 	// MaxTokens 给到 4000 是文本协议带来的新约束:用 FC 时 tool_calls 是独立字段,
 	// 思考再长也不影响;现在 <answer> 就在正文里,推理模型一多想就把它挤出额度 ——
 	// 真机上遇到锁屏这种意外时思考变长,<answer> 直接被截断,整步作废。
-	msgs := []Msg{{Role: "system", Content: deciderSys}, {Role: "user", Content: parts}}
-	msg, err := d.model.Chat(ctx, msgs, nil, ChatOpts{MaxTokens: 4000})
+	msgs := []Msg{{Role: "system", Content: d.sysPrompt()}, {Role: "user", Content: parts}}
+	// Temperature 显式设 noTemp = 保持原样不传,走服务端默认。
+	// 不能省:结构体零值是 0,而 0 是"确定性输出"这个有意义的取值 ——
+	// 省掉的话这条通用模型路径会被悄悄改成 temperature=0,行为变了却没人改过它。
+	msg, err := d.model.Chat(ctx, msgs, nil, ChatOpts{MaxTokens: 4000, Temperature: noTemp})
 	if err != nil {
 		return Action{}, err
 	}
@@ -92,7 +127,6 @@ func (d *Decider) Decide(ctx context.Context, st *State, obs Observation) (Actio
 	}
 	return act, nil
 }
-
 
 // ---- 小工具 ----
 

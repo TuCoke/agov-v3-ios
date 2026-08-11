@@ -188,7 +188,7 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub, want map[string]bool) {
 	}))
 
 	add(mcp.NewTool("input_text",
-		mcp.WithDescription("向当前聚焦的输入框输入文本(支持中文,走 agent 侧输入通道)。"),
+		mcp.WithDescription("向当前聚焦的输入框输入文本(支持中文:非 ASCII 自动走剪贴板粘贴)。"),
 		deviceID,
 		mcp.WithString("text", mcp.Required(), mcp.Description("要输入的文本")),
 	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -196,9 +196,41 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub, want map[string]bool) {
 		if bad != nil {
 			return bad, nil
 		}
-		// 等真实回执:没有输入焦点 / 输入法被 ROM 拦 / 中文走 shell 丢字符,都会真失败。
-		// 原来发完就报"已输入",模型以为填好了继续往下走,错到后面才发现。
-		return query(h, id, &proto.Cmd{Cmd: "text", Text: text})
+		// 中文必须走剪贴板 —— shell 那条 input text 通道只认 ASCII,中文会丢字符。
+		//
+		// 这个判断放在【工具里】而不是让调用方选,是因为调用方根本不知道该选哪条:
+		// 模型按官方协议输出的就是 do(action="Type", text="美女"),它没有、也不该有
+		// "中文要换一条通道"这种设备层知识;flow 那边靠人工区分「输入」和「输入中文」
+		// 两个动作,人也一样会写错。工具自己认得出来,就没人会踩。
+		//
+		// 不要照搬官方(它靠 ADBKeyboard:装 APK + ime set + ADB_INPUT_B64 广播 + 恢复原输入法)——
+		// 我们的设备层是 utils 桥(UiAutomation),和它不是一套东西,官方那条路在我们这儿不成立。
+		if isASCII(text) {
+			// 等真实回执:没有输入焦点 / 输入法被 ROM 拦,都会真失败。
+			// 原来发完就报"已输入",模型以为填好了继续往下走,错到后面才发现。
+			//
+			// 这条路走 ACTION_SET_TEXT,本身就是【替换】整个输入框,不用先清。
+			return query(h, id, &proto.Cmd{Cmd: "text", Text: text})
+		}
+		// 粘贴前先清空 —— ACTION_PASTE 是往【光标处插入】,不清的话输入框里
+		// 原有内容会和新内容拼成"旧文字+新文字"。搜索框里残留上一个关键词、
+		// 正文框里残留草稿,都会这么悄悄拼上去,发出去才看得见。
+		//
+		// 清空手段是给 ui.input 传空串(ACTION_SET_TEXT 设成""),桥的命令行
+		// split(" ", -1) 保留尾部空串,所以 "ui.input " 能正确解析出空文本。
+		//
+		// 失败了不拦:清空和粘贴对"有输入焦点"的要求完全一样,清不掉的话
+		// 粘贴同样会失败,让后面那步去报错 —— 它的错误信息更贴近真正的原因
+		// (「先点一下输入框」),比这里报"清空失败"有用。
+		_, _ = h.Query(id, &proto.Cmd{Cmd: "text", Text: ""}, 8*time.Second)
+		// 再写剪贴板;写不进去就别粘了 —— 否则会把【上一次】剩在剪贴板里的内容
+		// 粘进输入框,还报成功,这种错到发布出去才看得见。
+		if rep, err := h.Query(id, &proto.Cmd{Cmd: "set_clipboard", Text: text}, 8*time.Second); err != nil {
+			return mcp.NewToolResultErrorFromErr("写剪贴板失败", err), nil
+		} else if !rep.OK {
+			return mcp.NewToolResultError("写剪贴板失败: " + rep.Msg), nil
+		}
+		return query(h, id, &proto.Cmd{Cmd: "ui_paste"})
 	}))
 
 	add(mcp.NewTool("press_key",
@@ -1019,8 +1051,8 @@ func withDevice(h *hub.Hub, fn func(id string, r mcp.CallToolRequest) (*mcp.Call
 // 坐标由系统查表得出。这样把「连续坐标回归」换成了「离散选择」,
 // LLM 的视觉理解能力照常发挥,但再也没机会写错坐标。
 type elemSnap struct {
-	at   time.Time
-	els  []screenEl
+	at  time.Time
+	els []screenEl
 }
 type screenEl struct {
 	I int     `json:"i"`
@@ -1141,4 +1173,17 @@ func ensureOnline(h *hub.Hub, id string) error {
 		}
 	}
 	return fmt.Errorf("设备不在线: %s", id)
+}
+
+// isASCII 判断文本能否走 shell 的 input text 通道。
+//
+// 严格按 ASCII 判,不是"含不含汉字":全角标点、emoji、日文假名同样过不了那条通道,
+// 只认汉字的话会漏掉「这样，好吗？」这种半中半西的串。
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] > 127 {
+			return false
+		}
+	}
+	return true
 }

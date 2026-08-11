@@ -33,8 +33,15 @@ func TestAgentPresetContents(t *testing.T) {
 	// act 组 = 编排器执行动作时会用到的工具全集。
 	// 注意模型【看不到】这些:决策走文本动作协议,模型给的是动作名(Tap/Launch/…),
 	// 由 brain 的 actproto 映射过来。这里守的是"映射目标一个都不能缺"。
-	if got := len(toolGroups["act"]); got != 8 {
-		t.Errorf("act 组有 %d 个工具,期望 8 个 —— 动作协议的映射目标变了就要同步这里", got)
+	if got := len(toolGroups["act"]); got != 10 {
+		t.Errorf("act 组有 %d 个工具,期望 10 个 —— 动作协议的映射目标变了就要同步这里", got)
+	}
+	// 两套协议的点击落点都必须在组里:通用模型点编号(tap_element),
+	// autoglm-phone 点坐标(tap)。少任何一个,对应模型跑到第一次点击就死。
+	for _, n := range []string{"tap", "tap_element", "long_press", "long_press_element"} {
+		if !allowTool(n, want) {
+			t.Errorf("agent 预设缺少 %q —— 动作协议映射得到它,缺了会报 tool not found", n)
+		}
 	}
 }
 

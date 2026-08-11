@@ -20,12 +20,21 @@ var toolGroups = map[string][]string{
 	// 感知:编排器每步自己调,拿 ground truth。这些【不进模型的选项】
 	// (brain 侧由 perceptionTools 过滤),所以不占决策时的注意力,可以放心常驻。
 	"sense": {"screenshot", "ui_dump", "observe", "current_app"},
-	// 动作:模型真正要从中挑一个的。刻意压到 7 个 ——
-	// 加上 brain 自带的 task_done 正好 8 个,对齐「8 个对口工具胜过 80 个通用工具」。
-	// 手机上的人类操作本来就这么几种:开 App、点、写、按键、滑、按文字点、开链接。
+	// 动作:模型真正要从中挑一个的。手机上的人类操作本来就这么几种:
+	// 开 App、点、写、按键、滑、按文字点、开链接。
+	//
+	// tap / long_press(按坐标)必须在这儿,虽然「编号版」tap_element 已经在了:
+	// 这组当初是照着"不让模型自己算坐标"设计的,只给了编号版。而 autoglm-phone
+	// 是拿坐标训出来的,协议里 Tap 就是 element=[x,y] —— 真机上它第一次点搜索按钮
+	// 就报 `tool 'tap' not found`,整个任务卡死在第 2 步。
+	// 两个都留着:通用模型走 tap_element,phone 走 tap,由 actproto 按协议选。
+	//
+	// 组大小不再是负担 —— brain 走文本协议,压根不把工具定义发给模型
+	// (见 bridge.go 顶部),这里只决定"允许 brain 调哪些",不占决策上下文。
 	"act": {
 		"launch_app", "tap_element", "long_press_element", "input_text", "press_key", "swipe",
 		"find_text", "open_url",
+		"tap", "long_press",
 	},
 	// 核心:定位 + 操作。任何任务都用得上,常驻。
 	// observe/tap_element 排第一 —— 它们是「不让模型自己算坐标」的关键路径。

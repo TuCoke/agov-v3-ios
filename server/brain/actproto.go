@@ -19,10 +19,14 @@ import (
 // 文本协议里思考和动作是同一段连续输出(<think> 之后接 <answer>),没有模式可切,
 // 也就没有可掉的分支。Open-AutoGLM 和 Mobile-Agent(ReAct)都是这么做的。
 //
-// 与上游的差异(有意为之):
-//   - Tap 优先收 SoM 编号 element=14,而非 Open-AutoGLM 的千分制坐标 element=[499,182]。
-//     编号由我们自己枚举,不受分辨率/滚动影响,比坐标稳。坐标形式仍然兼容(见 parseAction)。
-//   - 动作空间只保留我们真能执行的那些;Note/Call_API/Interact 这类上游特有的先不做。
+// 有【两套】动作协议,按模型分岔(见 usePhoneProtocol):
+//
+//   - autoglm-phone:逐字用官方 prompt(见 phoneprompt.go),Tap 收千分制坐标
+//     element=[499,182]。这模型是配着那段 prompt 调出来的,提示词属于它的接口。
+//   - 通用模型(glm-4.6v / qwen-vl):Tap 收 SoM 编号 element=14。编号由我们枚举、
+//     查表换算,不受分辨率和滚动影响 —— 没针对手机界面训过的模型自己算坐标会点空。
+//
+// 两种形式解析器都认(见 element()),所以模型偶尔串味也不会判废。
 
 // waitTool 是"等一会儿"的内部标记,不是 MCP 工具 —— 由编排器本地 sleep 处理。
 // 走一趟设备只为了空等没有意义,而且 Open-AutoGLM 的 Wait 也只是本地等待。
@@ -34,8 +38,10 @@ type actionSpec struct {
 	Help string // 写进系统提示词的一行说明
 }
 
-// actionSpace 是给模型看的全部动作。刻意小 —— 人类在手机上就这么几种操作。
-// 顺序即提示词里的呈现顺序:先最常用的。
+// actionSpace 是给【通用模型】(glm-4.6v / qwen-vl 之类)看的动作表。
+//
+// Tap 收 SoM 编号而不是坐标:通用模型没针对手机界面训过,让它自己算坐标
+// 会点空点错;给一份带编号的元素清单、由系统查表换算,稳得多。
 var actionSpace = []actionSpec{
 	{"Launch", `do(action="Launch", app="小红书") —— 打开 App,直接写中文名。开 App 一律用它,不要去桌面找图标点。`},
 	{"Tap", `do(action="Tap", element=14) —— 点击元素清单里编号为 14 的那个。这是点击的默认做法。`},
@@ -48,9 +54,27 @@ var actionSpace = []actionSpec{
 	{"Take_over", `do(action="Take_over", message="需要你手动登录") —— 遇到登录/验证码/支付这类必须由人来做的事,交还给用户。`},
 }
 
+// usePhoneProtocol 判断该用哪套动作表。
+//
+// 按模型名认而不是加配置项:接口形态是模型自身的属性(训练时定死的),
+// 不该让用户去配一个"我的模型收编号还是收坐标" —— 配错了现象是模型
+// 满嘴幻觉,极难联想到是这里设错了。
+func usePhoneProtocol(model string) bool {
+	return strings.Contains(strings.ToLower(model), "autoglm-phone")
+}
+
 // buildActionPrompt 拼决策者的系统提示词。
 // 动作说明由 actionSpace 生成 —— 加动作只改那张表,提示词不会和实现走散。
-func buildActionPrompt() string {
+// buildActionPrompt 按模型拼提示词。
+//
+// autoglm-phone 用官方那套(千分制坐标),其余通用模型用 SoM 编号 ——
+// 两者的差别不是风格偏好,是模型训练时的接口,给错了模型会幻觉。
+func buildActionPrompt() string { return buildPromptFor("") }
+
+func buildPromptFor(model string) string {
+	if usePhoneProtocol(model) {
+		return buildPhonePrompt()
+	}
 	var b strings.Builder
 	b.WriteString(`你是安卓手机自动化任务的「决策者」。你能看到当前手机截图和一份可操作元素清单。
 每次只决定下一步的一个动作。
@@ -103,7 +127,48 @@ type parsedAction struct {
 	Fn     string         // "do" 或 "finish"
 	Action string         // do 的 action= 值;finish 时为空
 	Args   map[string]any // 其余命名参数
-	Think  string         // <think> 里的内容,留作日志/反思用
+	Think  string         // 思考文本,见 extractThinking
+	Raw    string         // 动作调用的原文,如 `do(action="Tap", element=[935,58])`
+}
+
+// extractThinking 从模型输出里切出思考文本。
+//
+// 照官方 Open-AutoGLM 的 _parse_response(model/client.py:176)逐条来,顺序不能换:
+//
+//	1. 含 "finish(message=" → 它【之前】的全部文本就是思考
+//	2. 含 "do(action="      → 同上
+//	3. 含 "<answer>"        → 才轮到标签解析(官方源码里注为 legacy)
+//	4. 都没有               → 没有思考
+//
+// 关键在【按位置切,不认标签】。我们原来只用 `<think>(.*?)</think>` 正则去找,
+// 而这模型实际输出根本不打标签 —— 原始输出长这样:
+//
+//	用户要求打开小红书。从系统提示来看,当前已经在小红书app中了…我应该确认任务已完成。 finish(message="…")
+//
+// 于是每一步 Think 都是空的。这不只是日志难看:decidePhone 要拿它拼进对话历史,
+// 思考丢了,模型下一轮读到的就是一串没有理由的裸动作,越走越飘 ——
+// 真机上表现为滑一下、点一下、按 HOME 回桌面、又点回同一个坐标。
+func extractThinking(out string) string {
+	for _, marker := range []string{"finish(message=", "do(action="} {
+		if i := strings.Index(out, marker); i >= 0 {
+			return cleanThink(out[:i])
+		}
+	}
+	if i := strings.Index(out, "<answer>"); i >= 0 {
+		return cleanThink(out[:i])
+	}
+	return ""
+}
+
+// cleanThink 去掉思考文本里残留的标签。
+//
+// 官方规则 1/2 只做 strip、不去标签,于是模型【打了】标签时(<think>…</think><answer>do(…)),
+// 切出来的思考会带着 "</think><answer>" 这种尾巴。两种输出我们都见过,统一清掉。
+func cleanThink(s string) string {
+	for _, tag := range []string{"<think>", "</think>", "<answer>", "</answer>"} {
+		s = strings.ReplaceAll(s, tag, "")
+	}
+	return strings.TrimSpace(s)
 }
 
 // parseModelAction 从模型输出里解析出一个动作。
@@ -113,9 +178,7 @@ type parsedAction struct {
 // 都是可预期的,判废一整轮的代价却是几十秒。所以这里能认的都认下来。
 func parseModelAction(out string) (parsedAction, error) {
 	var p parsedAction
-	if t := regexp.MustCompile(`(?s)<think>(.*?)(?:</think>|$)`).FindStringSubmatch(out); len(t) > 1 {
-		p.Think = strings.TrimSpace(t[1])
-	}
+	p.Think = extractThinking(out)
 
 	// 先在 <answer> 里找;没有标签或标签里没有调用,再退回全文搜。
 	region := out
@@ -131,6 +194,7 @@ func parseModelAction(out string) (parsedAction, error) {
 		}
 	}
 	p.Fn = strings.ToLower(m[1])
+	p.Raw = m[0] // 动作原文,decidePhone 要拿它按官方格式拼回对话历史
 	p.Args = map[string]any{}
 
 	for _, kv := range kwRe.FindAllStringSubmatch(m[2], -1) {
@@ -237,6 +301,13 @@ func (p parsedAction) toAction() (Action, error) {
 		// 而模型看不懂这个错(它压根没写过参数名),只会原样重试到步数耗尽。
 		a.Tool = "swipe"
 		a.Args["x"], a.Args["y"], a.Args["x2"], a.Args["y2"] = x1, y1, x2, y2
+		// 不传 dur:让 agent 按【设备真实分辨率】算 —— 翻页要的是足够的 px/s,
+		// 而同一个归一化距离在 720p 和 2K 上像素数差一倍。只有设备侧知道自己多大。
+		// 详见 agent/motion 的 flingTargetPxPerSec。
+		//
+		// 这里曾经照官方公式传过 1000~2000ms,真机对照实验证明是错的:
+		// 同一手势 1254ms 翻不动页(我们的桥和系统原生 input swipe 都翻不动),
+		// 300ms 一次就切过去了。官方那个公式是为"稳定拖拽"定的,翻页要的恰恰相反。
 
 	case "back":
 		a.Tool, a.Args["key"] = "press_key", 4
@@ -253,6 +324,26 @@ func (p parsedAction) toAction() (Action, error) {
 			msg = p.Think
 		}
 		return Action{Takeover: true, Reason: msg}, nil
+
+	// Interact:官方语义是"有多个都符合的选项,问用户挑哪个"。
+	// 我们没有问答通道,最接近的语义就是交还用户 —— 让人来选,而不是替它猜一个。
+	case "interact":
+		msg, _ := p.Args["message"].(string)
+		if msg == "" {
+			msg = "有多个符合条件的选项,需要你来选"
+			if p.Think != "" {
+				msg += ":" + p.Think
+			}
+		}
+		return Action{Takeover: true, Reason: msg}, nil
+
+	// Note / Call_API:官方用来"记下这页内容,最后汇总"。我们没有这条链路,
+	// 但它们【本来就没有设备副作用】—— 当成本地记一笔往下走即可。
+	// 报错反而会打断一个其实正常的任务。
+	case "note", "callapi":
+		why, _ := describeUnsupported(key)
+		a.Tool = waitTool // 复用本地空操作通道,不下发设备
+		a.Reason = strings.TrimSpace(p.Think + " (" + why + ")")
 
 	default:
 		return a, fmt.Errorf("不认识的动作 %q", p.Action)
