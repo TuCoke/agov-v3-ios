@@ -22,7 +22,17 @@ rmdir /s /q "%HERE%\classes" 2>nul
 mkdir "%HERE%\classes"
 
 echo [1/3] javac...
-"%JDK%\bin\javac.exe" -source 8 -target 8 -nowarn -classpath "%AJAR%" -d "%HERE%\classes" "%HERE%\Utils.java"
+REM Compile every .java here, not just Utils.java -- the bridge is more than one file now
+REM (VideoEncoder.java = virtual display + MediaCodec screen mirroring).
+REM javac does NOT expand wildcards on Windows (cmd does not either, for quoted args),
+REM so feed it an @argfile listing the sources. Adding a .java file needs no edit here.
+pushd "%HERE%"
+dir /b *.java > sources.txt
+"%JDK%\bin\javac.exe" -source 8 -target 8 -nowarn -classpath "%AJAR%" -d "%HERE%\classes" @sources.txt
+set "JRC=%errorlevel%"
+del sources.txt 2>nul
+popd
+if not "%JRC%"=="0" ( echo [X] javac failed & exit /b 1 )
 if errorlevel 1 ( echo [X] javac failed & exit /b 1 )
 
 echo [2/3] jar + d8 -> classes.dex (jar covers inner classes)...

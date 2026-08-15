@@ -30,26 +30,26 @@ const (
 
 // Request 一次派发请求。
 type Request struct {
-	MaterialIDs []string `json:"素材"`
-	Flow        string   `json:"流程"`
-	DeviceIDs   []string `json:"设备"`
-	Pair        string   `json:"配对"` // one=一对一(素材依次配设备) | all=每台都发全部
-	Preview     bool     `json:"预览"` // true=只展开不下发,给界面看最终步骤
+	MaterialIDs []string `json:"materialIds"`
+	Flow        string   `json:"flow"`
+	DeviceIDs   []string `json:"deviceIds"`
+	Pair        string   `json:"pair"`    // one=一对一(素材依次配设备) | all=每台都发全部
+	Preview     bool     `json:"preview"` // true=只展开不下发,给界面看最终步骤
 }
 
 // Job 一台设备要跑的一份活。
 type Job struct {
-	DeviceID   string            `json:"设备"`
-	MaterialID string            `json:"素材"`
-	Title      string            `json:"标题"`
-	Steps      []flows.Step      `json:"步骤"`
-	Params     map[string]string `json:"变量"`
+	DeviceID   string            `json:"deviceId"`
+	MaterialID string            `json:"materialId"`
+	Title      string            `json:"title"`
+	Steps      []flows.Step      `json:"steps"`
+	Params     map[string]string `json:"params"`
 }
 
 // Plan 派发计划:每台设备一份,展开好、可直接执行。
 type Plan struct {
-	Flow string `json:"流程"`
-	Jobs []Job  `json:"任务"`
+	Flow string `json:"flow"`
+	Jobs []Job  `json:"jobs"`
 }
 
 // BuildPlan 生成派发计划(不执行)。

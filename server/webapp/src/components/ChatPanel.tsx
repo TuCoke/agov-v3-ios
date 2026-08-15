@@ -1,0 +1,158 @@
+import { useEffect, useRef, useState } from 'react'
+import { useStore } from '../store'
+import { ChatComposer } from './ChatComposer'
+import type { BrainState } from '../types'
+
+// 设备详情右侧的 AI 会话面板 —— 原来的「🤖 AI 执行(MCP·多步)」textarea 变成对话。
+//
+// 【为什么值得改成对话】原来:填一段话、点执行,然后去左边那栏日志里一行行找
+// 🧠 开头的行,自己在脑子里把"想了什么 / 做了什么 / 成没成"拼起来。
+// 对话形态把这三样按步骤摆好,而这本来就是模型的输出结构(think → 动作 → 结果)。
+//
+// 【这一版是"单轮"的,界面上必须如实说】brain 每次执行都是独立任务:
+// State.History 只在本次执行内保留最近 8 个动作,任务结束即清空。所以第二条指令
+// 【不知道】第一条干了什么。装成连续对话是在骗人 —— 每条用户指令上面画一条
+// 「新任务」分隔线,让人一眼看出上下文是断的。真多轮要改服务端的 prompt 组装
+// (而且要先读 autoglm-phone 的官方多轮格式),那是独立的下一步。
+//
+// 【运行状态读 store,不自己存】外层群发面板也要显示同一批设备的状态,
+// 两处各存一份必然打脸(见 store.brainState 的注释)。
+export function ChatPanel({ deviceId }: { deviceId: string }) {
+  const send = useStore((s) => s.send)
+  const runBrain = useStore((s) => s.runBrain)
+  const chats = useStore((s) => s.chats[deviceId])
+  const clearChat = useStore((s) => s.clearChat)
+  // 有没有可用模型看列表,不看 me.model —— me.model 只是"默认那条的模型名",
+  // 而用户可能在下拉里选了另一条。列表空才是真的发不出去。
+  const hasModel = useStore((s) => s.models.length > 0)
+  // 不在 brainState 里 = 空闲。
+  // 【类型标在 selector 上,不是标在 const 上】const 上标了也没用:
+  // brainState 的值类型不含 undefined,TS 认为 `|| 'idle'` 那半边永远走不到,
+  // 于是把类型收窄成 running|paused,后面每处和 'idle' 的比较都被判成"永假比较"。
+  const state = useStore((s): BrainState => s.brainState[deviceId] || 'idle')
+  const [input, setInput] = useState('')
+  const [periodic, setPeriodic] = useState(false)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const msgs = chats || []
+
+  // 跟随滚到底。
+  //
+  // 【依赖必须是 msgs 本身,不能是 msgs.length】—— 这是第一版的 bug:
+  // AI 的思考和动作是【往同一个气泡里追加】的(decide/act 改的是最后那条,
+  // 见 store.pushChat),数组长度根本不变。所以按 length 依赖只会在
+  // "第 N 步"新气泡出现的那一下滚一次,后面长出来的正文一律不跟 ——
+  // 表现就是"每次都要自己往下拉才看得到最新的"。
+  // pushChat 每次都返回新数组,所以拿 msgs 当依赖是可靠的。
+  //
+  // 【"是否贴底"要在用户滚动时记下来,不能在追加时才算】第一版在追加后算
+  // "距底 < 120px",而一条长思考一次就能撑开两三百像素 —— 一旦超过阈值,
+  // 之后永远判成"用户在看历史",跟随就永久失效了。
+  // 现在用 onScroll 记 stick:只有用户【真的往上翻】才停跟随,内容长高不影响。
+  const stick = useRef(true)
+  const onScroll = () => {
+    const el = bodyRef.current
+    if (!el) return
+    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60
+  }
+  useEffect(() => {
+    const el = bodyRef.current
+    if (el && stick.current) el.scrollTop = el.scrollHeight
+  }, [msgs])
+  // 换设备/首次打开:直接贴底,并且恢复跟随(上一台看历史时的状态别带过来)
+  useEffect(() => {
+    stick.current = true
+    const el = bodyRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [deviceId])
+
+  // 换设备时问一次服务端"到底谁在跑" —— 浏览器里的状态只是猜测:
+  // 刷新过就回 idle,而后端任务还在调模型。真相在后端。
+  useEffect(() => {
+    send({ type: 'brain_running' })
+  }, [deviceId, send])
+
+  const run = () => {
+    if (state !== 'idle') return
+    // 【不做本地回显】用户气泡由服务端那条 "🧠 MCP 执行开始: xxx" 日志生成。
+    // 这样另一个人在别的浏览器发起的任务,这边也看得见;本地回显反而只有自己能看到。
+    if (runBrain([deviceId], input, periodic) > 0) setInput('')
+  }
+  const pauseResume = () => {
+    if (state === 'running') send({ type: 'brain_pause', deviceId })
+    else if (state === 'paused') send({ type: 'brain_resume', deviceId })
+  }
+  // 停止按钮【永远可点】:brainState 是服务端同步过来的,但网络/刷新都可能让它短暂失真,
+  // 按它 disabled 会出现"任务在跑却停不下来"。多发一条无效的停止没有副作用。
+  const stop = () => send({ type: 'brain_stop', deviceId })
+
+  return (
+    <div className="chat">
+      <div className="chat-head">
+        <span className="cm">🧠 对话</span>
+        <span className="spacer" />
+        {!!msgs.length && (
+          <button className="chat-clear" title="只清这台设备的对话显示,服务端日志不动" onClick={() => clearChat(deviceId)}>
+            ⟲ 清空会话
+          </button>
+        )}
+      </div>
+
+      <div className="chat-body" ref={bodyRef} onScroll={onScroll}>
+        {!msgs.length && (
+          <div className="chat-empty">
+            <div className="ghost">👻</div>
+            <p>说一句话,它自己在这台手机上做</p>
+            <p className="dim">例如:打开浏览器搜杭州天气,再把结果记到便签里</p>
+            {!hasModel && <p className="warn-t">还没有配置模型,现在发不出去 —— 到侧栏「模型」页里加一个</p>}
+          </div>
+        )}
+        {msgs.map((m, i) => {
+          if (m.role === 'user') {
+            return (
+              <div key={i}>
+                {/* 【新任务分隔线】不是装饰:上下文到这里断了,模型不知道上面发生过什么 */}
+                <div className="chat-sep"><span>新任务{m.kind === 'periodic' ? ' · 周期模式' : ''}</span></div>
+                <div className="bub user">{m.text}</div>
+              </div>
+            )
+          }
+          if (m.role === 'ai') {
+            return (
+              <div key={i} className="bub ai">
+                {m.step ? <b className="stepno">第 {m.step} 步</b> : null}
+                {m.text && <div className="think">{m.text}</div>}
+                {(m.acts || []).map((a, k) => (
+                  <div key={k} className={'act' + (a.startsWith('→') ? ' ret' : '')}>
+                    {a.startsWith('→') ? a : '▸ ' + a}
+                  </div>
+                ))}
+              </div>
+            )
+          }
+          return <div key={i} className={'bub sys ' + (m.kind || '')}>{m.text}</div>
+        })}
+      </div>
+
+      {state !== 'idle' && (
+        <div className="chat-status">
+          <span className={'dot ' + state} />
+          {state === 'paused' ? '已暂停(人工接管中)' : '执行中…'}
+          <span className="spacer" />
+          <button className="btn" onClick={pauseResume}>{state === 'paused' ? '继续' : '暂停'}</button>
+          <button className="btn danger" onClick={stop}>停止</button>
+        </div>
+      )}
+
+      <ChatComposer
+        value={input}
+        onChange={setInput}
+        onSend={run}
+        disabled={state !== 'idle'}
+        placeholder={state === 'idle' ? '说一句话,它自己在这台手机上做…(Enter 发送,Shift+Enter 换行)' : '任务进行中,先停止再发新指令'}
+        periodic={periodic}
+        onPeriodic={setPeriodic}
+        targetHint="发给这台"
+      />
+    </div>
+  )
+}

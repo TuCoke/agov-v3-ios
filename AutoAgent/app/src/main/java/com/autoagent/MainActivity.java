@@ -27,10 +27,19 @@ import com.autoagent.overlay.OverlayService;
 public class MainActivity extends Activity {
     private static final int OK = 0xFF10B981, OFF = 0xFF9CA3AF, MUTED = 0xFF6B7280;
 
-    // 一键预设:本地(adb reverse 隧道)/ 公网(frp 域名,https→wss)
+    // 一键预设:本地(adb reverse 隧道)/ 公网(frp 域名,https→wss)。
+    //
+    // 【这个框里只放一个地址】它是给人看的"我连哪儿",不是端点列表。
+    // 曾经把两个端点用逗号拼进来(为了让切换两个方向都有目标),结果框里变成
+    // `wss://frpc.api-y.cn/agent,ws://127.0.0.1:9091/agent` —— 用户看到的是一串乱码般的东西,
+    // 完全不知道自己连的是哪个。**这是 UI 的事,不该拿实现细节去顶。**
+    //
+    // 兜底端点由 agent 自己管:它启动时会把回环端点并到列表末尾
+    // (见 agent/main.go 那句 mergeEndpoints(..., defaultServer)),
+    // 所以填了公网也照样能「切到 ADB」;而连过公网一次之后,公网地址会被
+    // 持久化进 agent_endpoints.txt,切本地时同样有得退。
     private static final String LOCAL_SERVER = "ws://127.0.0.1:9091/agent";
     private static final String PUBLIC_SERVER = "wss://frpc.api-y.cn/agent";
-    private static final String PUBLIC_TOKEN = "xx123";
 
     private EditText etServer, etToken, etDevice;
     private CheckBox cbKeep, cbAuto;
@@ -107,14 +116,22 @@ public class MainActivity extends Activity {
         // 界面却已经弹出"已切公网" —— 用户反复点也切不过去,还查不出原因。
         // start() 会保存配置 + 重新激活(脚本先 pkill 旧 agent 再用新配置起),并如实回报结果。
         ((Button) findViewById(R.id.btnPublic)).setOnClickListener(v -> {
+            // 【不再往 token 里塞一个默认值】原来空 token 会被自动填成开发用的 "xx123",
+            // 于是发出去的包在客户手上是这样的:点"切公网"→ 用一个错的卡去连 →
+            // 服务端直接拒 → 界面上"点了没反应"。缺卡密就说缺卡密。
+            if (etToken.getText().toString().trim().isEmpty()) {
+                toast("先填卡密(Token):公网服务端要凭卡认人");
+                return;
+            }
             etServer.setText(PUBLIC_SERVER);
-            if (etToken.getText().toString().trim().isEmpty()) etToken.setText(PUBLIC_TOKEN);
             toast("切公网中…");
             start();
         });
         ((Button) findViewById(R.id.btnLocal)).setOnClickListener(v -> {
             etServer.setText(LOCAL_SERVER);
-            toast("切本地中…");
+            // 本地走的是 adb reverse 隧道:电脑那边没建隧道就必然连不上,
+            // 而这件事手机上看不出来 —— 先把前提说清楚,别让人对着"连接中"猜。
+            toast("切本地中…(需要电脑上 adb reverse tcp:9091)");
             start();
         });
 

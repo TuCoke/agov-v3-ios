@@ -3,14 +3,16 @@
 package main
 
 import (
-	"crypto/subtle"
+	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,7 +24,6 @@ import (
 	"github.com/gorilla/websocket"
 
 	"autogov1/server/brain"
-	"autogov1/server/devices"
 	"autogov1/server/discovery"
 	"autogov1/server/dispatch"
 	"autogov1/server/flows"
@@ -30,8 +31,10 @@ import (
 	"autogov1/server/kernel"
 	"autogov1/server/materials"
 	"autogov1/server/mcp"
+	"autogov1/server/perm"
 	"autogov1/server/proto"
 	"autogov1/server/router"
+	"autogov1/server/store"
 )
 
 var (
@@ -43,9 +46,18 @@ var (
 	// 记住"还有谁在排队",每次请求新建一个等于没有队列。
 	dispatchQ = dispatch.NewQueue(h)
 
-	// authToken 公网鉴权密钥。由 AUTOGO_TOKEN 环境变量注入;空=不鉴权(本地开发)。
-	// 设了之后 /agent /client /mcp 都要带 ?token= 或 Authorization: Bearer,否则 401。
-	authToken = os.Getenv("AUTOGO_TOKEN")
+	// db 持久层:租户、token、设备档案。在 main 里 Open,这里只留句柄给各 handler 用。
+	db *store.DB
+
+	// allowAnonymous 允许不带 token 访问,此时落到【首个租户】。
+	//
+	// 这是刻意保留的本地开发后门:本地服务只监听 9091、agent 走 adb reverse 的
+	// 127.0.0.1,外部进不来,而每次调试都要配 token 纯属自找麻烦。
+	// 公网部署必须关掉 —— 设环境变量 AUTOGO_STRICT=1。
+	//
+	// 注意它和旧的 AUTOGO_TOKEN 不是一回事:那个是"全局一把钥匙",
+	// 现在的模型是"token → tokens 表 → 租户",一个 token 对应一个租户。
+	allowAnonymous = os.Getenv("AUTOGO_STRICT") == ""
 
 	upgrader = websocket.Upgrader{
 		ReadBufferSize:  4096,
@@ -109,6 +121,42 @@ func lanAgentEndpoints() []string {
 	return out
 }
 
+// endpointsFor 按【这台设备是从哪儿连进来的】筛掉发过去也没用的端点。
+//
+// 【为什么必须按对端筛】我们的内网地址(比如 VPS 的 10.0.16.8)对公网上的手机
+// 是死地址,而 agent 会把收到的端点【持久化】下来,以后每次重连都挨个试一遍。
+// 真机实测的后果很严重:那条死地址的 TCP 连接要 32 秒才超时,
+// 而它排在可用端点前面 —— 手机在"连不上 → 等 32 秒 → 换一个"的循环里,
+// 一分半钟里有一分钟是离线的,看起来就是"公网时好时坏"。
+//
+// 判据:对端地址是私网/回环(同局域网、或 adb 转发)才发内网地址;
+// 公网 IP 进来的只给显式配置的公网入口(AUTOGO_PUBLIC_URL)。
+func endpointsFor(remoteAddr string, eps []string) []string {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	ip := net.ParseIP(host)
+	// 解析不出来 / 私网 / 回环 → 当成"可能同网",原样给(经反代时对端是回环,
+	// 那种情况下 X-Forwarded-For 已经在 handleAgent 里重判过连接类型)。
+	if ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+		return eps
+	}
+	var out []string
+	for _, ep := range eps {
+		h := ep
+		if u, e := url.Parse(ep); e == nil && u.Host != "" {
+			h = u.Hostname()
+		}
+		epIP := net.ParseIP(h)
+		// 域名(公网入口)保留;私网 IP 丢掉 —— 公网上的手机永远到不了。
+		if epIP == nil || !(epIP.IsPrivate() || epIP.IsLoopback() || epIP.IsLinkLocalUnicast()) {
+			out = append(out, ep)
+		}
+	}
+	return out
+}
+
 // virtualIface 判断是不是容器/虚拟网卡 —— 这类地址只有宿主机自己可达。
 func virtualIface(name string) bool {
 	n := strings.ToLower(name)
@@ -120,41 +168,185 @@ func virtualIface(name string) bool {
 	return false
 }
 
-// tokenOK 校验请求是否带对 token(query ?token= 或 Authorization: Bearer)。
-// 未配置 authToken 时恒为 true(本地开发不鉴权)。常量时间比较防时序侧信道。
-func tokenOK(r *http.Request) bool {
-	if authToken == "" {
-		return true
+// ---- token 鉴权 + 租户身份 ----
+//
+// 这是【唯一】做身份识别的地方。11 个路由和 /mcp 都套着下面两个中间件,
+// 所以加接口不用改鉴权、也不会漏 —— 靠人记得在每个 handler 里加校验的方案,
+// 迟早会漏一个,而漏在鉴权上就是安全事故。
+//
+// 中间件负责两件事:①token 对不对(不对就 401) ②这个请求属于哪个租户(塞进 context)。
+// 它【做不到】第三件事:过滤响应里的数据 —— 那要在业务层按 tenantID 查,
+// 中间件看不懂响应体里哪条记录属于谁。
+
+type ctxKey int
+
+const ctxTenant ctxKey = 0
+
+// tokenOf 从请求里取 token:?token= 或 Authorization: Bearer。
+// 两种都收是为了兼容:WS 只能带 query,而 fetch 用 header 更干净(不进日志、不留在 URL 里)。
+func tokenOf(r *http.Request) string {
+	if t := r.URL.Query().Get("token"); t != "" {
+		return t
 	}
-	t := r.URL.Query().Get("token")
-	if t == "" {
-		if a := r.Header.Get("Authorization"); strings.HasPrefix(a, "Bearer ") {
-			t = strings.TrimPrefix(a, "Bearer ")
-		}
+	if a := r.Header.Get("Authorization"); strings.HasPrefix(a, "Bearer ") {
+		return strings.TrimPrefix(a, "Bearer ")
 	}
-	return subtle.ConstantTimeCompare([]byte(t), []byte(authToken)) == 1
+	return ""
 }
 
-// withAuth 给 HandlerFunc 套 token 校验。
+// tenantOf 从 context 取当前租户 id。中间件保证它一定有值。
+func tenantOf(ctx context.Context) string {
+	return identityOf(ctx).TenantID
+}
+
+// identityOf 从 context 取完整身份。
+//
+// 【三条入口共用同一个身份结构】—— HTTP 走这里,WS 在握手时解析一次钉在连接上,
+// MCP 的 ctx 派生自 HTTP 请求所以也走这里。它们最终都问 perm 包的同一组函数,
+// 所以规则只有一份(PEP 分散、PDP 集中)。
+//
+// 取不到时返回零值,而零值的 Can() 一律为 false —— 默认拒绝,不是默认放行。
+func identityOf(ctx context.Context) perm.Identity {
+	id, _ := ctx.Value(ctxTenant).(perm.Identity)
+	return id
+}
+
+// sessionCookie 浏览器登录态的 cookie 名。
+const sessionCookie = "autogov_session"
+
+// sessionOf 取请求里的会话 id(浏览器那条路)。
+func sessionOf(r *http.Request) string {
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		return c.Value
+	}
+	return ""
+}
+
+// credOf 取一个【服务端内部能拿去再发一次请求】的凭证。
+//
+// 和 tokenOf 的区别:tokenOf 只看 ?token=/Bearer,而浏览器登录的人那两处都是空的
+// —— 他的身份在 cookie 里,cookie 只对浏览器自己有效,服务端内部回连带不上。
+//
+// 【为什么必须有这个函数】。brain 跑 AI 任务时要以"发起任务的那个人"的身份回连 /mcp
+// (见 handleClient 的钉凭证、brain.NewMCPBridge)。原来钉的是 tokenOf(r):
+//   - 桌面客户端正常 —— 它把会话 id 放在 Authorization 头里(跨站 cookie 存不住)
+//   - 浏览器 401 —— 握手靠 cookie 过了,但钉上去的是空串,于是 brain 那一跳成了匿名请求,
+//     严格模式下必被拒。表现极具误导性:界面一切正常、设备能点,只有 AI 任务报 401。
+//
+// 会话 id 当凭证是安全的,不是权宜之计:authTenant 本来就认它当 bearer
+// (同一张 sessions 表、同样能被踢下线),所以这里不引入任何新的绕过 ——
+// 只是把浏览器那条路缺的那截补上。
+func credOf(r *http.Request) string {
+	if t := tokenOf(r); t != "" {
+		return t
+	}
+	return sessionOf(r)
+}
+
+// authTenant 把请求解析成租户 id。【两条路,一个出口】:
+//
+//	人   → cookie 里的会话 → 账号 → 租户
+//	机器 → Authorization/?token= 的卡 → 租户
+//
+// 下游(store/hub/mcp)只拿得到一个 tenantID,完全不知道调用方是浏览器还是手机 ——
+// 这是整套多租户能只在一处收口的原因,加账号层时下游一行都没改。
+//
+// 顺序上先认会话:同一个浏览器里可能既登录了、设置里又留着旧卡,
+// 此时"当前登录的人"才是他的真实意图。
+func authTenant(r *http.Request) (perm.Identity, bool) {
+	if db == nil { // 库还没就绪(不该发生),一律拒绝,别让请求裸奔
+		return perm.Identity{}, false
+	}
+	if sid := sessionOf(r); sid != "" {
+		if id, err := db.IdentityBySession(r.Context(), sid); err == nil {
+			return id, true
+		}
+		// 会话过期了不要在这里直接拒:下面还有卡这条路(设备/脚本会带卡来),
+		// 拒了会把它们一起误伤。
+	}
+	// 【会话 id 也能当 bearer 用】—— 这是给桌面客户端的。
+	//
+	// 客户端的页面跑在 tauri://localhost,访问服务端属于跨站;而跨站 cookie
+	// 必须 SameSite=None + Secure,明文 http 的局域网部署根本存不住它。
+	// 于是客户端登录后把会话 id 当 token 带在 Authorization 头里,
+	// WebSocket 那边走 ?token=(WS 也带不了跨站 cookie)。
+	//
+	// 安全性和 cookie 那条路【完全一样】:同一个随机串、同一张 sessions 表、
+	// 同样能被"踢下线"删掉。区别只是放在哪个头里。
+	if tok := tokenOf(r); tok != "" {
+		if id, err := db.IdentityBySession(r.Context(), tok); err == nil {
+			return id, true
+		}
+	}
+	id, err := db.IdentityByToken(r.Context(), tokenOf(r), allowAnonymous)
+	if err != nil {
+		return perm.Identity{}, false
+	}
+	return id, true
+}
+
+// withAuth 认证:解析身份并注入 context。【只管你是谁,不管你能做什么】——
+// 后者是 withPerm 的事,两层分开是为了让"哪条路要什么权限"能集中 review。
 func withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !tokenOK(r) {
+		id, ok := authTenant(r)
+		if !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		next(w, r)
+		next(w, r.WithContext(context.WithValue(r.Context(), ctxTenant, id)))
 	}
 }
 
-// withAuthH 给 Handler 套 token 校验(用于 /mcp)。
+// withAuthH 同上,用于 /mcp 这类 http.Handler。
 func withAuthH(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !tokenOK(r) {
+		id, ok := authTenant(r)
+		if !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxTenant, id)))
 	})
+}
+
+// route 是 HTTP 这条路的【执行点(PEP)】。
+//
+// 所有接口都从这里注册,权限点是必填参数 —— 想加一个不带权限的接口,
+// 得先绕过这个函数,而那在 review 时一眼可见。
+//
+// 之所以做成"注册时必须给",而不是"handler 里自己判断":
+// 后者依赖每个作者记得写,而我们已经吃过一次亏 —— MCP 那 77 个工具里
+// tap_by_vision 就是漏了守卫,任何人猜中设备 id 就能点别人的手机。
+func route(path string, p perm.Point, h http.HandlerFunc) {
+	http.HandleFunc(path, withAuth(func(w http.ResponseWriter, r *http.Request) {
+		if !identityOf(r.Context()).Can(p) {
+			http.Error(w, "当前角色无权执行此操作", http.StatusForbidden)
+			return
+		}
+		h(w, r)
+	}))
+}
+
+// routeRW 给"同一路径读写权限不同"的接口用:GET 要读权限,写方法要写权限。
+//
+// 设备接口是典型:看列表只要 device:view,改备注要 device:edit,移除要 device:remove。
+// 拆成三个路径反而会让前端记三个地址,不如在这里按方法分。
+func routeRW(path string, read, write, del perm.Point, h http.HandlerFunc) {
+	http.HandleFunc(path, withAuth(func(w http.ResponseWriter, r *http.Request) {
+		need := read
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch:
+			need = write
+		case http.MethodDelete:
+			need = del
+		}
+		if !identityOf(r.Context()).Can(need) {
+			http.Error(w, "当前角色无权执行此操作", http.StatusForbidden)
+			return
+		}
+		h(w, r)
+	}))
 }
 
 // staticCache 给静态资源加缓存头(见调用处注释:防发版后白屏)。
@@ -225,9 +417,9 @@ func main() {
 		// (接 MCP 平均掉 9.5% 效果,主因就是上下文被工具定义占满、注意力被稀释)。
 		// 外部宿主不带 ?tools= 时仍是全量,行为不变。
 		u := "http://127.0.0.1" + *addr + "/mcp?tools=agent"
-		if authToken != "" { // brain 自己调 MCP 也要带 token
-			u += "&token=" + authToken
-		}
+		// brain 自己调 MCP 时不带 token:它走的是环回地址,而且请求里没有"人"的身份 ——
+		// 真正的租户身份来自【发起任务的那个客户端】,由 brain 在调用时逐次传下去
+		// (见 mcp 工具层的归属校验)。在这里塞一个固定 token 等于给它开了后门。
 		_ = os.Setenv("MCP_URL", u)
 	}
 
@@ -250,38 +442,247 @@ func main() {
 		dataDir = "./data"
 	}
 	flows.SetDir(filepath.Join(dataDir, "flows"))
-	devices.SetDir(filepath.Join(dataDir, "devices"))
 	materials.SetDir(filepath.Join(dataDir, "materials"))
 	kernel.SetDir(filepath.Join(dataDir, "kernels")) // 内核包(agent 自更新用)
 	log.Printf("  数据目录: %s(脚本/设备档案/素材;AUTOGO_DATA_DIR 可改)", dataDir)
 
+	// 卡密加密密钥。【必须在开库之前】—— 发卡时要用它。
+	// 失败只警告不退出:显示不了卡只是不方便,而整个服务端起不来是真的不能用。
+	if err := store.InitSecretKey(dataDir); err != nil {
+		log.Printf("  卡密加密: 未启用(%v)—— 新发的卡仍然只能在生成时看一次", err)
+	}
+
+	// 持久层:租户 / token / 设备档案。和其它数据同一个目录,备份迁移一起走。
+	//
+	// 放在这么靠前的位置是因为鉴权中间件依赖它 —— 库没开,任何请求都会被拒
+	// (authTenant 里 db==nil 时直接返回 false,不让请求裸奔)。
+	if err := os.MkdirAll(dataDir, 0755); err != nil {
+		log.Fatalf("建数据目录失败: %v", err)
+	}
+	// 数据库是 MySQL,连接串必填。
+	//
+	// 【DSN 只从环境变量取,不做成命令行参数】—— 参数会完整出现在 ps 输出、
+	// systemd 的 status、shell history 里,而它里面带着数据库密码。
+	// 环境变量至少不会被随手 ps 一下就看见。
+	dsn := os.Getenv("AUTOGO_MYSQL_DSN")
+	if dsn == "" {
+		// 这里要给能照做的指引,不是一句"缺配置"。启动失败是运维最常撞的一堵墙,
+		// 而他手上往往只有这一屏输出。
+		log.Println("缺少数据库配置。服务端使用 MySQL,请设置环境变量:")
+		log.Println(`  AUTOGO_MYSQL_DSN="用户:密码@tcp(主机:3306)/autogov"`)
+		log.Println("")
+		log.Println("库还没建的话,先跑一次 dbinit(它只需要连到服务器,不需要库先存在):")
+		log.Println(`  dbinit -dsn "用户:密码@tcp(主机:3306)/" -db autogov`)
+		log.Fatal("启动中止")
+	}
+	var dbErr error
+	db, dbErr = store.Open(dsn)
+	if dbErr != nil {
+		log.Fatalf("打开数据库失败: %v", dbErr)
+	}
+	defer db.Close()
+	// 打出用的是哪个后端 —— 配错环境变量时最容易出现的误会就是
+	// "数据怎么全没了",而真相是它连到了另一个库。
+	log.Printf("  存储: %s", db.Driver())
+
+	// 模型配置:库优先,llm.env 兜底。
+	//
+	// 【为什么要有导入这一步】:升级到多模型之前,所有部署都靠 llm.env。
+	// 不导入的话,升上来一重启就变成"还没有配置任何模型",AI 执行全线不可用,
+	// 而管理员完全不知道要去哪儿重配 —— 配置文件明明还在原地躺着。
+	// 导入成【公共模型】(不属于任何租户)意味着所有人立刻能用,行为和升级前一致。
+	// 只在库里一条都没有时导入,否则每次重启都会多出一条重复的。
+	if c := brain.ConfigFromEnv(); c.APIKey != "" {
+		if done, err := db.ImportEnvModel(context.Background(), "默认模型(llm.env)", c.BaseURL, c.Model, c.APIKey); err != nil {
+			log.Printf("  [警告] llm.env 导入模型库失败: %v", err)
+		} else if done {
+			log.Printf("  ★ 已把 llm.env 导入成公共模型「默认模型(llm.env)」,以后在控制台「模型」页里管理")
+		}
+	}
+	// brain 不认识数据库(命令行版根本没有库),按 id 查配置这件事由这里注入。
+	brain.ResolveModel = func(tenantID, modelID string) (brain.ModelRef, error) {
+		cred, err := db.ResolveLLMCred(context.Background(), tenantID, modelID)
+		if err != nil {
+			return brain.ModelRef{}, err
+		}
+		return brain.ModelRef{ID: cred.ID, Name: cred.Name,
+			APIKey: cred.APIKey, BaseURL: cred.BaseURL, Model: cred.Model}, nil
+	}
+	// MCP 的视觉定位工具(tap_by_vision 等)也要模型。
+	//
+	// 【局限,先说清楚】:MCP 工具层拿不到"这次是哪个租户在调",所以这里只能用
+	// 公共/首个模型,而不是每个租户各自的。真要按租户分,得把身份从 MCP 会话
+	// 一路带到工具实现里 —— 那是另一件事。现状至少比只认 llm.env 强:
+	// 在控制台把模型改了,视觉定位跟着变,不用重启。
+	mcp.ResolveVision = func() (base, key, model string, ok bool) {
+		cred, err := db.ResolveLLMCred(context.Background(), "", "")
+		if err != nil {
+			return "", "", "", false
+		}
+		return cred.BaseURL, cred.APIKey, cred.Model, true
+	}
+
+	// 把代码里的权限矩阵(perm.Matrix)同步进库。每次启动都跑,幂等。
+	//
+	// 【必须每次都跑】而不是"首次建库时写一遍":矩阵改了就该立刻生效。
+	// 只在首次写的话,以后调整权限得手工改库 —— 那种"代码给了权限、实际没有"
+	// 的不一致最难查,因为代码看上去完全正确。
+	if err := db.SeedRoles(context.Background()); err != nil {
+		log.Fatalf("同步角色权限失败: %v", err)
+	}
+
+	// 空库时建出首个租户和一个 token。没有这一步会死锁:要 token 才能进控制台,
+	// 而 token 要在控制台里生成。明文只打印这一次,库里只有哈希。
+	if card, err := db.Bootstrap(context.Background(), "默认租户"); err != nil {
+		log.Fatalf("初始化租户失败: %v", err)
+	} else if card != "" {
+		log.Printf("  ★ 已创建默认租户,初始 token: %s", card)
+		log.Printf("    (只显示这一次。控制台【设置→token】填它;手机端 agent 用 -token 传它)")
+	}
+
+	// 库里一个账号都没有时,给首个租户配一个 admin。
+	//
+	// 这是【老库升级】的入口:多租户先上线、账号层后加,所以已经在跑的部署里
+	// 有租户有卡有设备,却没有任何账号 —— 不补一个的话,管理员自己也登不进去。
+	// 新装的库同理(Bootstrap 刚建完租户)。密码只打印这一次,和 token 同样的规矩。
+	if pw, name, err := ensureAdmin(context.Background()); err != nil {
+		log.Printf("  [警告] 创建 admin 账号失败: %v(仍可用 token 进控制台)", err)
+	} else if pw != "" {
+		log.Printf("  ★ 已创建账号 %s,密码: %s", name, pw)
+		log.Printf("    (只显示这一次。控制台用它登录;忘了就用 token 命令重置)")
+	}
+
 	flows.SeedDefaults() // 首次启动写入内置脚本模板(小红书发文等)
 
-	// 设备档案:加载 + 注入 hub 快照解析器(备注名覆盖显示名/补分组/备注,重连不丢)
-	devices.Load()
+	// 设备档案解析器:快照里用备注名覆盖显示名、补分组/备注(重连不丢)。
+	// 数据已经在库里,不再从 devices 包读文件。
 	hub.ProfileResolver = func(id string) (string, string, string, bool) {
-		p := devices.Get(id)
-		if p == nil {
+		p, err := db.DeviceByID(context.Background(), id)
+		if err != nil || p == nil {
 			return "", "", "", false
 		}
 		return p.Name, p.Group, p.Note, true
 	}
+	// 设备归属解析器:hub 广播时据此判断"这条消息该发给哪个租户的客户端"。
+	hub.TenantResolver = func(deviceID string) string {
+		return db.OwnerOf(context.Background(), deviceID)
+	}
+	// MCP 侧的两个注入点。mcp 包不该知道 context key 长什么样、也不该依赖 store,
+	// 所以把"取租户"和"能不能操作这台设备"都用回调解开。
+	//
+	// TenantGuard 是【MCP 层唯一的授权点】:76 个工具全部经 withDevice,
+	// 在那一处校验就全覆盖。不做的话,拿到任意一个合法 token 就能点击、输入、
+	// 下发 shell 操作别人的手机 —— 前面所有隔离都白做。
+	mcp.TenantFromCtx = tenantOf
+
+	// deviceScope 查设备的归属租户和分组。数据范围判断要用它。
+	//
+	// 查不到时返回空租户 —— 而空租户在 CanTouchDevice 里一律不通过。
+	// 这是刻意的默认拒绝:设备没档案通常意味着它还在半初始化状态,
+	// 那种时候更不该让人操作它。
+	deviceScope := func(deviceID string) (string, string) {
+		p, err := db.DeviceByID(context.Background(), deviceID)
+		if err != nil {
+			return "", ""
+		}
+		return p.TenantID, p.Group
+	}
+	router.DeviceScope = deviceScope
+
+	// MCP 这条路的授权:工具名 → 权限点 → 判角色,再判数据范围。
+	//
+	// 中间件本身在 mcp 包里(覆盖全部 77 个工具,包括没包 withDevice 的),
+	// 这里只提供"怎么判"—— mcp 包不该知道 perm 和 store 长什么样。
+	mcp.Authorize = func(ctx context.Context, toolName, deviceID string) (bool, string) {
+		id := identityOf(ctx)
+		need, ok := perm.Tool[toolName]
+		if !ok {
+			// 正常到不了这里:注册时就自检过了(见 mcp/tools.go 的 add)。
+			// 留着是因为默认拒绝比"信任上游检查过"更可靠。
+			return false, "该工具未开放"
+		}
+		if !id.Can(need) {
+			return false, "当前角色无权执行此操作"
+		}
+		if deviceID != "" {
+			tid, grp := deviceScope(deviceID)
+			if !id.CanTouchDevice(tid, grp) {
+				// 不区分"没这台设备"和"有但不是你的"—— 后者等于告诉对方
+				// 这台设备确实存在,而设备 id 本来就好猜。
+				return false, "设备不存在或无权访问: " + deviceID
+			}
+		}
+		return true, ""
+	}
 
 	http.HandleFunc("/agent", withAuth(handleAgent))
 	http.HandleFunc("/client", withAuth(handleClient))
-	http.HandleFunc("/api/flows", withAuth(handleFlows))                     // 脚本管理 CRUD
-	http.HandleFunc("/api/devices", withAuth(handleDevices))                 // 设备档案 CRUD
-	http.HandleFunc("/api/materials", withAuth(handleMaterials))             // 素材库 CRUD
-	http.HandleFunc("/api/materials/upload", withAuth(handleMaterialUpload)) // 素材图片上传
-	http.HandleFunc("/api/dispatch", withAuth(handleDispatch))               // 素材派发到设备(预览/执行)
-	http.HandleFunc("/api/kernels", withAuth(handleKernels))                 // 内核包列表/最新版
-	http.HandleFunc("/api/kernels/file/", withAuth(handleKernelFile))        // 内核包下载(设备取)
-	http.HandleFunc("/api/kernels/push", withAuth(handleKernelPush))         // 推送更新到设备
-	http.HandleFunc("/api/shell", withAuth(handleShell))                     // 下发 shell 脚本到设备并回传输出
-	http.HandleFunc("/api/dispatch/status", withAuth(handleDispatchStatus))  // 派发队列状态(任务页)
+	// 试用【不套 withAuth】:申请的人还没有 token,套上就成了"要有票才能领票"。
+	// 限流是它自带的(每天封顶 + 到期自动失效),见 store/trial.go。
+	http.HandleFunc("/api/trial", handleTrial)
+	// 账号:同样【不套 withAuth】—— 还没有身份的人才需要它们。
+	// 注册的门槛是邀请码(AUTOGO_INVITE_CODE),登录的门槛是密码。
+	http.HandleFunc("/api/register", handleRegister)
+	http.HandleFunc("/api/login", handleLogin)
+	http.HandleFunc("/api/logout", handleLogout)
+	// /api/me 只报"我是谁",任何登录身份都该看得到自己,所以只认证不鉴权。
+	http.HandleFunc("/api/me", withAuth(handleMe))
+	http.HandleFunc("/api/menus", withAuth(handleMenus)) // 按角色返回可见菜单,同上
+
+	// 以下全部经 route/routeRW 注册 —— 权限点是必填参数,漏了写不出来。
+	routeRW("/api/tokens", perm.TokenView, perm.TokenIssue, perm.TokenRevoke, handleTokens)
+	// 单独一条路,权限比"看列表"更高一档(TokenIssue)——
+	// 这是把一个凭证读出来,不是普通查询。而且每次都记审计。
+	route("/api/tokens/reveal", perm.TokenIssue, handleTokenReveal)
+	// 重新生成 = 发一张 + 吊销一张,所以要 TokenIssue(发卡权比看列表高一档)。
+	route("/api/tokens/regenerate", perm.TokenIssue, handleTokenRegenerate)
+	// 邀请码只有能管人的角色看得到 —— 拿到它就能注册出一个新客户。
+	route("/api/invite", perm.MemberManage, handleInvite)
+	// 开客户 = 卖额度,【只有平台管理员(卖家自己)能做】。
+	//
+	// 原来挂在 member:manage 上,而客户注册出来就是自己租户的 owner、天生带这个权限 ——
+	// 于是客户能无限开下级,每个下级又能再开下级。实测确认过。
+	// 标平台管理员:token -db <DSN> -platform-admin <账号>
+	route("/api/customers", perm.PlatformAdmin, handleCustomers)
+	// 装机前问"这台归谁"。带 force 才是真接管 —— 那一下等同于把机器
+	// 从别人名下拿走,所以要 device:remove(和删自己的设备同一档)。
+	route("/api/devices/claim", perm.DeviceRemove, handleDeviceClaim)
+	// 恢复已移除的设备。权限和移除同一档(device:remove)——
+	// 它会重新占一个名额,是移除的反向操作,不该比移除更容易做到。
+	route("/api/devices/restore", perm.DeviceRemove, handleDeviceRestore)
+	routeRW("/api/devices", perm.DeviceView, perm.DeviceEdit, perm.DeviceRemove, handleDevices)
+	routeRW("/api/flows", perm.FlowView, perm.FlowEdit, perm.FlowEdit, handleFlows)
+	routeRW("/api/materials", perm.MaterialView, perm.MaterialEdit, perm.MaterialEdit, handleMaterials)
+	route("/api/materials/upload", perm.MaterialEdit, handleMaterialUpload)
+	// 模型管理。【读的门槛比写低一档】:能跑 AI 的人都要在对话框里选模型,
+	// 而改配置(等于改所有人用的 key)属于设置。列表本来就不含完整 key。
+	routeRW("/api/models", perm.FlowRun, perm.SettingsEdit, perm.SettingsEdit, handleModels)
+	route("/api/models/test", perm.SettingsEdit, handleModelTest)
+	route("/api/models/default", perm.SettingsEdit, handleModelDefault)
+	route("/api/dispatch", perm.DeviceControl, handleDispatch) // 派发 = 对设备下发操作
+	route("/api/dispatch/status", perm.DeviceView, handleDispatchStatus)
+	route("/api/kernels", perm.DeviceView, handleKernels)
+	route("/api/kernels/push", perm.DeviceEdit, handleKernelPush)
+	route("/api/shell", perm.DeviceControl, handleShell)
+	route("/api/members", perm.MemberManage, handleMembers)
+	route("/api/audit", perm.AuditView, handleAudit)
+	// 内核包下载是【设备】来取的,不是人 —— 它带的是卡,给最低要求的读权限。
+	route("/api/kernels/file/", perm.DeviceView, handleKernelFile)
 	// 素材图片静态服务。单独挂而不是塞进 webDir:素材是运行时数据,
 	// 和前端构建产物混在一起会被下次发版覆盖掉。
-	http.Handle("/materials/img/", http.StripPrefix("/materials/img/", http.FileServer(http.Dir(materials.ImageDir()))))
+	//
+	// 【必须鉴权】—— 改之前这里是裸的 FileServer:不用登录、不用 token,
+	// 知道文件名就能下载任意租户的图。素材名是可枚举的(时间戳/序号),
+	// 等于整个素材库对外公开。
+	//
+	// 注意 <img> 标签发不了 Authorization 头,所以浏览器侧有两条路:
+	// 已登录走 cookie(自动带),用 token 的走 ?token=(前端会给 src 追加)。
+	// 两者都由 withAuth 统一识别,这里不用特殊处理。
+	//
+	// 【当前的局限】:素材文件还没按租户分目录,所以这一层只能做到"必须是本站用户",
+	// 做不到"只能看自己租户的图"。真正的隔离要等素材改造(路径带租户 id)。
+	http.Handle("/materials/img/", withAuthH(http.StripPrefix("/materials/img/",
+		http.FileServer(http.Dir(materials.ImageDir())))))
 	http.Handle("/mcp", withAuthH(mcp.Handler(h))) // MCP 工具端点(与 /client 并存,供 LLM 宿主驱动)
 	// 静态控制台页不鉴权(没 token 也只是空壳)。
 	// 缓存策略必须区分对待,否则每次发版用户都会白屏:
@@ -296,22 +697,65 @@ func main() {
 	log.Printf("  Client 连接: ws://<ip>%s/client", *addr)
 	log.Printf("  MCP    端点: http://<ip>%s/mcp (StreamableHTTP)", *addr)
 	log.Printf("  控制台: http://<ip>%s/", *addr)
-	if authToken != "" {
-		log.Printf("  鉴权: 已开启(AUTOGO_TOKEN);连接需带 ?token= 或 Authorization: Bearer")
+	if allowAnonymous {
+		log.Printf("  鉴权: token 可留空(本地开发,落到首个租户);公网部署请设 AUTOGO_STRICT=1")
 	} else {
-		log.Printf("  鉴权: 未开启(本地开发);公网部署务必设 AUTOGO_TOKEN 环境变量")
+		log.Printf("  鉴权: 严格模式(AUTOGO_STRICT);所有连接必须带有效 token")
 	}
 	// 把模型配置有没有加载上打出来 —— 否则要等到点了「AI 执行」才知道没配,
-	// 而那时报的是"缺 LLM_API_KEY",看不出到底是文件没找到还是内容不对。
-	if c := brain.ConfigFromEnv(); c.APIKey != "" && c.BaseURL != "" && c.Model != "" {
-		log.Printf("  模型: %s @ %s(llm.env 已加载)", c.Model, c.BaseURL)
+	// 而那时报的错看不出到底是没配、key 不对,还是模型名写错。
+	if n, err := db.ListLLMModels(context.Background(), ""); err == nil && len(n) > 0 {
+		if c, err := db.ResolveLLMCred(context.Background(), "", ""); err == nil {
+			log.Printf("  模型: 共 %d 个公共模型,默认「%s」(%s @ %s)", len(n), c.Name, c.Model, c.BaseURL)
+		} else {
+			log.Printf("  模型: 共 %d 个公共模型,但取默认失败: %v", len(n), err)
+		}
 	} else {
 		wd, _ := os.Getwd()
-		log.Printf("  模型: 未配置 —— AI 执行/视觉定位不可用。把 llm.env 放到二进制同目录(当前工作目录 %s)", wd)
+		log.Printf("  模型: 没有公共模型 —— 各租户可在控制台「模型」页自行配置;")
+		log.Printf("        也可以把 llm.env 放到二进制同目录(当前工作目录 %s),启动时会自动导入成公共模型", wd)
 	}
-	if err := http.ListenAndServe(*addr, nil); err != nil {
+	if err := http.ListenAndServe(*addr, withCORS(http.DefaultServeMux)); err != nil {
 		log.Fatal("服务端启动失败: ", err)
 	}
+}
+
+// clientOrigins 是【桌面/手机客户端】页面的来源。
+//
+// Tauri 把打进包里的前端用自定义协议托管,来源固定是这几个之一
+// (Windows 上是 http://tauri.localhost,macOS/Linux 上是 tauri://localhost)。
+// 网页版不在此列 —— 它由本服务端托管,同源,压根不走 CORS。
+var clientOrigins = map[string]bool{
+	"http://tauri.localhost":  true,
+	"https://tauri.localhost": true,
+	"tauri://localhost":       true,
+}
+
+// withCORS 只给客户端壳放行跨域。
+//
+// 【白名单,不是 *】。客户端的页面和服务端不同源,不放行的话它每个接口
+// 都会被 webview 拦掉 —— 现象是"连不上服务端",很容易误判成地址填错。
+//
+// 【不发 Allow-Credentials】:客户端不靠 cookie,它把会话 id 放在
+// Authorization 头里(见 authTenant)。不开这一项,就算有人诱导浏览器
+// 带着 cookie 来打这些接口,响应也拿不走。
+func withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if clientOrigins[origin] {
+			h := w.Header()
+			h.Set("Access-Control-Allow-Origin", origin)
+			h.Add("Vary", "Origin") // 别让缓存把某个来源的响应发给另一个来源
+			h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			h.Set("Access-Control-Max-Age", "86400") // 预检缓存一天,别每个请求都来一次
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // loadLLMEnv 找并载入 llm.env。
@@ -366,6 +810,47 @@ func handleAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 认领设备:用这台 agent 带的 token 解出的租户登记档案,并在这张卡的额度上占一个名额。
+	//
+	// 设备归属看租户(跟着账号走),名额记在卡上 —— 换卡重装不改主人,只是名额挪个位置。
+	// 已经属于【别人】的设备抢不走(EnsureDevice 规则 2),额度再多也不行。
+	if tid := tenantOf(r.Context()); tid != "" {
+		th := ""
+		if tok := tokenOf(r); tok != "" {
+			th = store.HashToken(tok)
+		}
+		err := db.EnsureDevice(r.Context(), tid, th, reg.DeviceID, reg.Name, reg.Model)
+		switch {
+		case err == store.ErrQuotaFull:
+			// 【名额满了要当场断开】,不能放它进来。
+			//
+			// 放进来的话现象极其难查:设备连着、日志正常,但档案不存在,
+			// 于是 hub 那边谁也看不到它(visibleTo 查不到归属就一律拦)——
+			// 用户看到的是"装成功了却不在线",完全猜不到是名额问题。
+			//
+			// 这里不给 agent 发说明消息:ServerMsg 是发给控制台的类型,agent 不认它,
+			// 发了也只是白发。原因留在服务端日志,并且【在装之前】就告诉用户 ——
+			// /api/me 会带上这张卡的名额,安装器在写配置前就把"还剩几个"摆出来。
+			used, max, _ := db.TokenQuota(r.Context(), th)
+			log.Printf("[拒绝] %s 名额已满(%d/%d),这张卡不能再接入新设备", reg.DeviceID, used, max)
+			return
+		case err == store.ErrRemoved:
+			// 【移除必须挡在这里才算数】。少了这条,移除就只是"消失几秒钟":
+			// 手机上的 agent 一重连就被当成新设备重新登记,名额也被抢回去。
+			//
+			// 拒绝的话说清楚是哪一种拒绝 —— 这台机器的日志会一直刷这条,
+			// 而"已被移除"和"名额满了""是别人的机器"的处理方式完全不同。
+			log.Printf("[拒绝] %s 已被主人移除,不允许自己连回来(去控制台点「恢复接入」,或重新装机)", reg.DeviceID)
+			return
+		case err == store.ErrForbidden:
+			log.Printf("[拒绝] %s 已登记在另一个账号下,不能用这张卡接入", reg.DeviceID)
+			return
+		case err != nil:
+			// 其它错误(库写不进去之类)不阻断连接:设备还能被操作,只是暂时没档案。
+			log.Printf("登记设备档案失败 %s: %v", reg.DeviceID, err)
+		}
+	}
+
 	dev := hub.NewDevice(reg, conn)
 	// 经反向代理(nginx/frp)转发时,WS 远端地址是回环(127.0.0.1)→ 会被误判成 adb。
 	// nginx 已传 X-Forwarded-For/X-Real-IP(见 deploy-server/nginx-autogov.conf),用它重判真实连接类型。
@@ -377,7 +862,13 @@ func handleAgent(w http.ResponseWriter, r *http.Request) {
 	defer h.RemoveDevice(dev)
 
 	// B 方案:把本机 LAN 端点下发给 agent,拔 USB / 换网也能自己连回来(APK 不写死 IP)。
-	if eps := lanAgentEndpoints(); len(eps) > 0 {
+	//
+	// 【按对端地址筛一遍】不筛的话,公网上的手机会拿到我们的内网地址(如 10.0.16.8),
+	// 还会把它持久化下来,以后每次重连都要先在那条死地址上等 32 秒 TCP 超时 ——
+	// 真机上表现为"公网时好时坏"(实际是大半时间在等超时)。见 endpointsFor。
+	//
+	// dev.Addr 已经在上面被反代头(X-Forwarded-For)校正过,比 conn 的远端地址准。
+	if eps := endpointsFor(dev.Addr, lanAgentEndpoints()); len(eps) > 0 {
 		_ = conn.WriteJSON(map[string]any{"type": "cmd", "cmd": "server_endpoints", "text": strings.Join(eps, ",")})
 	}
 
@@ -445,7 +936,15 @@ func handleClient(w http.ResponseWriter, r *http.Request) {
 	conn := hub.NewSafeConn(raw)
 	defer conn.Close()
 
-	c := hub.NewClient(conn)
+	// 租户身份来自握手时的 token(withAuth 已校验并塞进 context),之后整条连接不变。
+	// WS 是长连接,中间件只在握手时跑一次 —— 所以必须在这里把身份"钉"在 Client 上,
+	// 后续所有广播、订阅、命令都据此过滤。
+	// 可回连的凭证也一起钉上:brain 跑 AI 任务时要以这个用户的身份回连 /mcp,
+	// 那条链路没有请求头可取,而库里只存 hash、反推不出明文。
+	//
+	// 【用 credOf 而不是 tokenOf】—— 浏览器登录的人 ?token=/Bearer 两处都是空的
+	// (身份在 cookie 里),钉空串的后果是 AI 任务 401 而界面其它一切正常。见 credOf。
+	c := hub.NewClient(conn, identityOf(r.Context()), credOf(r))
 	h.AddClient(c)
 	defer h.RemoveClient(c)
 	pushTasksTo(c) // 新控制端接上先补一份任务快照,不然要等下次状态变化才看得到
@@ -570,6 +1069,171 @@ func handleMaterials(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// defaultModelName 这个租户默认会用哪个模型(给界面当标题)。
+//
+// 取不到就返回空串,不返回错误 —— /api/me 是"我是谁",不该因为
+// 没配模型就整个失败:那会让人连不上控制台,而真正的问题只是少配了一项。
+func defaultModelName(ctx context.Context, tenantID string) string {
+	cred, err := db.ResolveLLMCred(ctx, tenantID, "")
+	if err != nil {
+		// 【"没配模型"以外的失败必须留痕】。静默吞掉的话,界面上只是显示"模型未配置",
+		// 而真实原因可能是 key 解不开(换了台服务端、钥匙不一样)——
+		// 那种情况下用户会去反复重配模型,而配几次都还是这个样子。
+		if !errors.Is(err, store.ErrNoModel) {
+			log.Printf("[模型] 取租户 %q 的默认模型失败: %v", tenantID, err)
+		}
+		return ""
+	}
+	return cred.Model
+}
+
+// handleModels 模型配置 CRUD:
+//
+//	GET    /api/models              列出(自己的 + 平台公共的)
+//	POST   /api/models              保存(body 见 modelReq;id 为空则新建)
+//	DELETE /api/models?id=X         删除
+//
+// 【返回的列表里永远没有完整 API Key】—— 只有尾四位(keyTail)。
+// 存进去就再也读不出来,和卡密那套一个规矩。
+func handleModels(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	ctx := r.Context()
+	id := identityOf(ctx)
+
+	switch r.Method {
+	case http.MethodGet:
+		list, err := db.ListLLMModels(ctx, id.TenantID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"items": list,
+			// canEdit 决定界面上显不显示「新增/编辑」。不给的话,只读角色会看到
+			// 一堆点了就 403 的按钮 —— 那比看不见更让人困惑。
+			"canEdit": id.Can(perm.SettingsEdit),
+			// canShare 只有平台管理员有:公共模型是给所有租户兜底用的,
+			// 让客户能建公共模型等于让他改别人的配置。
+			"canShare": id.Can(perm.PlatformAdmin),
+		})
+
+	case http.MethodPost:
+		var in modelReq
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if in.Shared && !id.Can(perm.PlatformAdmin) {
+			http.Error(w, "只有平台管理员能配置公共模型", http.StatusForbidden)
+			return
+		}
+		saved, err := db.SaveLLMModel(ctx, id.TenantID, store.LLMModel{
+			ID: in.ID, Name: in.Name, BaseURL: in.BaseURL, Model: in.Model, Note: in.Note,
+		}, in.APIKey, in.Shared)
+		if err != nil {
+			// 名称为空/地址填错属于用户输入问题,给 400,前端才能如实提示
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		// 审计只记"改了哪条",【绝不记 key】—— 审计日志的可见范围比模型配置更广。
+		db.Audit(ctx, id, "model:save", saved.Name,
+			fmt.Sprintf("%s @ %s", saved.Model, saved.BaseURL), clientIP(r))
+		_ = json.NewEncoder(w).Encode(saved)
+
+	case http.MethodDelete:
+		mid := r.URL.Query().Get("id")
+		shared := r.URL.Query().Get("shared") == "1"
+		if shared && !id.Can(perm.PlatformAdmin) {
+			http.Error(w, "只有平台管理员能删除公共模型", http.StatusForbidden)
+			return
+		}
+		if err := db.DeleteLLMModel(ctx, id.TenantID, mid, shared); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		db.Audit(ctx, id, "model:delete", mid, "", clientIP(r))
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// modelReq 保存模型的请求体。APIKey 留空 = 保留原来那把(见 store.SaveLLMModel)。
+type modelReq struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	BaseURL string `json:"baseUrl"`
+	Model   string `json:"model"`
+	APIKey  string `json:"apiKey"`
+	Note    string `json:"note"`
+	Shared  bool   `json:"shared"`
+}
+
+// handleModelDefault 设默认模型:POST /api/models/default?id=X
+func handleModelDefault(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	id := identityOf(r.Context())
+	if err := db.SetDefaultLLMModel(r.Context(), id.TenantID, r.URL.Query().Get("id")); err != nil {
+		// 公共模型设不成"我的默认"—— 它不属于这个租户,SetDefault 的 WHERE 会落空。
+		// 这不是 bug:公共模型本来就只是兜底,想让它当默认就先复制一份到自己名下。
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	db.Audit(r.Context(), id, "model:default", r.URL.Query().Get("id"), "", clientIP(r))
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+}
+
+// handleModelTest 自检一个模型配置:POST /api/models/test
+//
+// 两种用法:
+//   - body 带完整的 baseUrl/model/apiKey → 测【还没保存】的配置(先试再存)
+//   - body 只带 id → 测【已保存】的那条(key 从库里解出来,前端本来就拿不到)
+//
+// 【为什么必须有这个按钮】:配错模型的四种原因(连不上/key 错/模型名错/不认图片)
+// 在业务日志里长得一模一样,都是"AI 执行失败"。没有自检的话,用户只能靠
+// 反复真机试错来排除,而每次试错都要占一台设备几分钟。
+func handleModelTest(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var in modelReq
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	id := identityOf(r.Context())
+
+	cfg := brain.Config{
+		BaseURL: strings.TrimSpace(in.BaseURL),
+		Model:   strings.TrimSpace(in.Model),
+		APIKey:  strings.TrimSpace(in.APIKey),
+	}
+	// 编辑已有条目时,界面上 key 是空的(看不到就没法回填)。这时从库里取原来那把 ——
+	// 否则"改个模型名再测一下"会被迫重新粘贴 key,而用户手上多半已经没有了。
+	if cfg.APIKey == "" && in.ID != "" {
+		cred, err := db.ResolveLLMCred(r.Context(), id.TenantID, in.ID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		cfg.APIKey = cred.APIKey
+		if cfg.BaseURL == "" {
+			cfg.BaseURL = cred.BaseURL
+		}
+		if cfg.Model == "" {
+			cfg.Model = cred.Model
+		}
+	}
+	_ = json.NewEncoder(w).Encode(brain.Probe(r.Context(), cfg))
+}
+
 // handleMaterialUpload 图片上传(multipart,字段名 file,可多选)。
 // 返回 {urls:[...]},前端把它填进素材的 images。
 func handleMaterialUpload(w http.ResponseWriter, r *http.Request) {
@@ -614,24 +1278,153 @@ func handleMaterialUpload(w http.ResponseWriter, r *http.Request) {
 //	POST /api/devices    保存一台(body=Profile JSON),存后立即重广播设备列表
 func handleDevices(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	tid := tenantOf(r.Context()) // 中间件保证有值
 	switch r.Method {
 	case http.MethodGet:
-		_ = json.NewEncoder(w).Encode(devices.List())
+		// ?removed=1 → 已移除的那些(可恢复)。同一条路而不是新开一个接口:
+		// 它回的是同一种对象、同一套租户隔离,只是换了一个 WHERE。
+		var list []*store.Device
+		var err error
+		if r.URL.Query().Get("removed") == "1" {
+			list, err = db.ListRemovedDevices(r.Context(), tid)
+		} else {
+			list, err = db.ListDevicesFor(r.Context(), identityOf(r.Context()))
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if list == nil {
+			list = []*store.Device{} // 前端要数组,别给 null
+		}
+		_ = json.NewEncoder(w).Encode(list)
 	case http.MethodPost:
-		var p devices.Profile
+		var p store.Device
 		if err := json.NewDecoder(r.Body).Decode(&p); err != nil || p.ID == "" {
 			http.Error(w, "bad profile", http.StatusBadRequest)
 			return
 		}
-		if err := devices.Save(&p); err != nil {
+		// 只能改自己名下的设备:SaveDevice 的 upsert 带 tenant_id 条件,
+		// 改别人的会静默不生效 —— 这里先查一次,好给出明确的 404。
+		if _, err := db.GetDevice(r.Context(), tid, p.ID); err != nil {
+			http.Error(w, "设备不存在", http.StatusNotFound)
+			return
+		}
+		if err := db.SaveDevice(r.Context(), tid, &p); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		h.BroadcastDeviceList() // 立即让控制台看到新名字/分组
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+
+	case http.MethodDelete:
+		// 移除设备 = 释放它占的那个卡名额 + 让这台机器连不回来。
+		//
+		// 【这是名额唯一的回收途径】(我们选的是手动移除,不做离线自动回收),
+		// 所以它必须存在 —— 否则卡一旦装满就永久锁死,换台手机都不行。
+		//
+		// 三件事要一起做,少一件这个功能就是假的:
+		//   ① 库里改成"无主行"(store.RemoveDevice)—— 名额释放、控制台看不见、
+		//      而且下次重连会被 ErrRemoved 拒掉。原来这里是 DELETE,于是设备
+		//      几秒后自己回来、把名额抢回去,"腾名额换手机"根本做不成。
+		//   ② 断开当前连接(h.Kick)—— 不断的话它是"看不见但还连着"的僵尸,
+		//      继续上传缩略图和心跳,而界面上谁也看不到。
+		//   ③ 记审计 —— 这是有后果的动作,将来一定会有人问"谁移的"。
+		//
+		// 手机本身不动:agent 还在跑,只是连不上了。真要它彻底停,得在手机上卸载。
+		id := r.URL.Query().Get("id")
+		if id == "" {
+			http.Error(w, "缺 id", http.StatusBadRequest)
+			return
+		}
+		// ?wipe=1 → 顺手把手机也清干净(卸 AutoAgent + 删内核文件)。
+		//
+		// 【顺序不能反,这是这段代码唯一的陷阱】必须【先】把卸载命令发下去、
+		// 再解绑 + 断连。反过来的话:解绑之后 Kick 断了连接,而卸载命令再也发不出去 ——
+		// 手机上留着一个连不上服务端、却还在后台跑着耗电的 agent,永远清不掉
+		// (它也不会自己回来,因为无主行拦着)。
+		//
+		// 【为什么由 agent 自己卸而不是 adb】移除最常用的场景是"那台机器不在手边"。
+		// 只做 adb 卸载,这个功能对远程机器等于不存在;而 agent 就在设备上、是 root/shell 身份,
+		// 卸 APK + 删文件它全干得了。adb 那条路留给桌面客户端做兜底(agent 已经连不上时)。
+		wipe := r.URL.Query().Get("wipe") == "1"
+		wiped, wipeMsg := false, ""
+		if wipe {
+			// 等回执:拿到回执才说明清理脚本真的起来了。
+			// 【离线就清不了】—— 这是物理事实,不是 bug:命令要有连接才发得出去。
+			// 如实告诉前端,让它显示"手机上的软件没清掉,等它上线再清或用 USB 清",
+			// 而不是假装成功 —— 那样用户会以为手机干净了。
+			rep, err := h.Query(id, &proto.Cmd{Cmd: "self_uninstall"}, 10*time.Second)
+			switch {
+			case err != nil:
+				wipeMsg = "手机未清空(" + err.Error() + ")"
+			case !rep.OK:
+				wipeMsg = "手机未清空(设备回执:" + rep.Msg + ")"
+			default:
+				wiped, wipeMsg = true, "已下发清空(卸载 AutoAgent + 删内核文件)"
+			}
+			log.Printf("[device] %s 清空手机: %s", id, wipeMsg)
+		}
+		if err := db.RemoveDevice(r.Context(), tid, id); err != nil {
+			if err == store.ErrNotFound {
+				http.Error(w, "设备不存在", http.StatusNotFound)
+				return
+			}
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		db.Audit(r.Context(), identityOf(r.Context()), "device:remove", id, wipeMsg, clientIP(r))
+		wasOnline := h.Kick(id, "已被移除")
+		log.Printf("[device] %s 已从租户 %s 移除(当时在线=%v,清空手机=%v),名额已释放", id, tid, wasOnline, wiped)
+		h.BroadcastDeviceList()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true, "wasOnline": wasOnline, "wiped": wiped, "wipeMsg": wipeMsg,
+		})
+
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// handleDeviceRestore 把移除掉的设备放回来(POST /api/devices/restore?id=xxx)。
+//
+// 【为什么移除要可恢复】。移除的正当用途是"这台不用了,把名额腾给别的机器",
+// 但点错一下的代价原来是:要么扛着 USB 线去手机跟前重装一遍,要么这台机器就废了。
+// 一个每天都可能被点到的按钮,不该有这种量级的后果 —— 所以移除留了行(见 store.RemoveDevice),
+// 备注名/分组/备注都还在,恢复就是把主人写回去。
+//
+// 权限用 device:remove 而不是 device:edit:恢复会【重新占一个名额】,
+// 和移除是同一件事的两个方向,该由同一个人拍板。
+func handleDeviceRestore(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	tid := tenantOf(r.Context())
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		http.Error(w, "缺 id", http.StatusBadRequest)
+		return
+	}
+	switch err := db.RestoreDevice(r.Context(), tid, id); {
+	case err == nil:
+	case err == store.ErrNotFound:
+		http.Error(w, "没有这台已移除的设备(可能已被恢复或已重新装机)", http.StatusNotFound)
+		return
+	case err == store.ErrQuotaFull:
+		// 【409 而不是 500】。这不是服务端出错,是名额在移除之后被别的机器占掉了 ——
+		// 用户要先移除另一台才能把这台放回来,得让界面能说出这句话。
+		http.Error(w, "名额已满:移除它之后你已经装了别的机器,先腾一个名额再恢复", http.StatusConflict)
+		return
+	default:
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	db.Audit(r.Context(), identityOf(r.Context()), "device:restore", id, "", clientIP(r))
+	log.Printf("[device] %s 已恢复到租户 %s(等它自己重连即可上线)", id, tid)
+	h.BroadcastDeviceList()
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 }
 
 // handleDispatch 素材派发:选素材 + 选流程 + 选设备 → 展开 → 下发回放。
@@ -683,7 +1476,7 @@ func handleDispatch(w http.ResponseWriter, r *http.Request) {
 	// 每一步都"成功"。队列保证同设备一条接一条,不同设备之间照旧并行。
 	batch := dispatchQ.Submit(plan.Flow, plan.Jobs)
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"ok": true, "任务数": len(plan.Jobs), "批次": batch.ID,
+		"ok": true, "jobCount": len(plan.Jobs), "batchId": batch.ID,
 	})
 }
 
@@ -726,7 +1519,7 @@ func kernelJSON(r *http.Request, k kernel.Info) map[string]any {
 		scheme = "https"
 	}
 	return map[string]any{
-		"版本": k.Version, "架构": k.Arch, "大小": k.Size, "sha256": k.SHA256,
+		"version": k.Version, "arch": k.Arch, "size": k.Size, "sha256": k.SHA256,
 		"url": scheme + "://" + r.Host + "/api/kernels/file/" + filepath.Base(k.File),
 	}
 }
@@ -744,7 +1537,7 @@ func handleKernelFile(w http.ResponseWriter, r *http.Request) {
 
 // handleKernelPush 把更新推给指定设备。
 //
-//	POST /api/kernels/push {"设备":["phone"],"版本":"1.2.3","架构":"arm64"}
+//	POST /api/kernels/push {"deviceIds":["phone"],"version":"1.2.3","arch":"arm64"}
 //
 // 版本留空 = 推该架构的最新包。
 func handleKernelPush(w http.ResponseWriter, r *http.Request) {
@@ -754,9 +1547,9 @@ func handleKernelPush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Devices []string `json:"设备"`
-		Version string   `json:"版本"`
-		Arch    string   `json:"架构"`
+		Devices []string `json:"deviceIds"`
+		Version string   `json:"version"`
+		Arch    string   `json:"arch"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "请求解析失败: "+err.Error(), http.StatusBadRequest)
@@ -787,14 +1580,16 @@ func handleKernelPush(w http.ResponseWriter, r *http.Request) {
 		// val=包地址 text=sha256 path=版本号(复用现有字段,不改 proto)
 		h.SendCmd(id, &proto.Cmd{Cmd: "self_update", Val: url, Text: k.SHA256, Path: k.Version})
 	}
+	db.Audit(r.Context(), identityOf(r.Context()), "kernel:push",
+		strings.Join(req.Devices, ","), k.Version, clientIP(r))
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"ok": true, "版本": k.Version, "设备数": len(req.Devices),
+		"ok": true, "version": k.Version, "count": len(req.Devices),
 	})
 }
 
 // handleShell 把一段 shell 脚本下发给指定设备执行,并把输出原样带回。
 //
-//	POST /api/shell {"设备":["phone"],"脚本":"...","超时":60}
+//	POST /api/shell {"deviceIds":["phone"],"script":"...","timeoutSec":60}
 //
 // 用 Query 而不是 SendCmd:运维要看的就是输出,即发不等回执等于什么都没做。
 // 多台设备并发跑,各自的输出分开返回 —— 合并成一坨的话,排查时根本分不清是哪台。
@@ -805,9 +1600,9 @@ func handleShell(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Devices []string `json:"设备"`
-		Script  string   `json:"脚本"`
-		Timeout int      `json:"超时"`
+		Devices []string `json:"deviceIds"`
+		Script  string   `json:"script"`
+		Timeout int      `json:"timeoutSec"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "请求解析失败: "+err.Error(), http.StatusBadRequest)
@@ -826,10 +1621,10 @@ func handleShell(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type result struct {
-		Device string `json:"设备"`
-		OK     bool   `json:"成功"`
-		Output string `json:"输出"`
-		Err    string `json:"错误,omitempty"`
+		Device string `json:"deviceId"`
+		OK     bool   `json:"ok"`
+		Output string `json:"output"`
+		Err    string `json:"error,omitempty"`
 	}
 	out := make([]result, len(req.Devices))
 	var wg sync.WaitGroup
@@ -863,7 +1658,10 @@ func handleShell(w http.ResponseWriter, r *http.Request) {
 		}(i, id)
 	}
 	wg.Wait()
-	_ = json.NewEncoder(w).Encode(map[string]any{"结果": out})
+	// shell 是后果最大的一个动作:它能在设备上跑任意命令。必须留痕。
+	db.Audit(r.Context(), identityOf(r.Context()), "shell:run",
+		strings.Join(req.Devices, ","), firstLine(req.Script), clientIP(r))
+	_ = json.NewEncoder(w).Encode(map[string]any{"results": out})
 }
 
 // ---- 派发队列状态推送 ----
@@ -891,4 +1689,881 @@ func broadcastDispatch() {
 func handleDispatchStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(dispatchQ.Batches())
+}
+
+// handleMe 返回当前身份。前端启动时调它:200 → 进主界面;401 → 显示 token 输入页。
+//
+// 单独一个轻接口而不是让前端拿 /api/devices 试探:那个要查库、可能返回一大坨数据,
+// 而这里只回答"你是谁",顺带把租户名给前端显示("当前账号:默认租户")。
+//
+// 匿名标记要如实告诉前端 —— 本地开发不填 token 也能进,界面上得能看出来
+// "现在是没有鉴权的状态",否则公网忘了开 STRICT 也没人察觉。
+func handleMe(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	tid := tenantOf(r.Context())
+	name := tid
+	if ts, err := db.ListTenants(r.Context()); err == nil {
+		for _, t := range ts {
+			if t.ID == tid {
+				name = t.Name
+				break
+			}
+		}
+	}
+	id := identityOf(r.Context())
+	// 权限点列表给前端做按钮显隐用。
+	//
+	// 【它只是体验,不是安全】—— 前端拿它决定"显示还是灰掉",
+	// 而真正拦住人的是三个执行点(HTTP route / WS Dispatch / MCP 中间件)。
+	// 把这两件事分清楚很重要:前端少判一处只是按钮多显示了一个,点了会 403;
+	// 后端少判一处才是越权。
+	perms := make([]string, 0, 20)
+	for _, p := range id.Perms() {
+		perms = append(perms, string(p))
+	}
+	out := map[string]any{
+		"tenant":    tid,
+		"name":      name,
+		"anonymous": id.Anonymous, // 既没登录也没带卡却进来了 = 本地开发后门
+		"role":      string(id.Role),
+		"roleName":  perm.RoleName[id.Role],
+		"perms":     perms,
+		"scope":     string(id.Scope),
+		// 到期时间给试用账号用:界面上显示"试用中,还剩 42 分钟"。
+		// 永久 token 是 0,前端据此不显示倒计时。
+		"expiresAt": db.TokenExpiry(r.Context(), tokenOf(r)),
+		// 当前【这个租户】默认用的大模型名,给会话面板当标题(像聊天窗那样显示模型)。
+		//
+		// 【必须从配置读,不能在前端写死】换个默认模型,界面就该跟着变;
+		// 写死的话会出现"界面写着 autoglm-phone、实际在调另一个模型"这种最误导的状态。
+		// 未配置时给空串 —— 前端据此显示"模型未配置",而不是假装有一个。
+		"model": defaultModelName(r.Context(), id.TenantID),
+	}
+	// 登录的话把账号名给出去,界面上显示"当前账号:xxx"。
+	//
+	// 【按 Identity 判断,不要按 cookie 判断】。桌面客户端把会话 id 放在
+	// Authorization 头里(跨站 cookie 存不住,见 authTenant),按 cookie 判断的话
+	// 客户端里账号名永远是空的 —— 而那正是"看不出自己是谁"这类事故的温床。
+	// UserID 非空 = 这是个人;卡密和匿名都没有 UserID。
+	if id.UserID != "" {
+		out["username"] = id.Username
+		out["loggedIn"] = true
+	}
+	// 带卡来的(安装器、设备)顺带把这张卡的名额报出来。
+	//
+	// 【在这里给,是为了让安装器在装之前就能拦住】—— 名额满了才在设备注册时拒绝的话,
+	// 用户看到的是"装完了却不在线",猜不到原因;装之前显示"还剩 0/3",他当场就明白了。
+	if tok := tokenOf(r); tok != "" {
+		if used, max, err := db.TokenQuota(r.Context(), store.HashToken(tok)); err == nil {
+			out["maxDevices"] = max // 999 = 不限(库里的历史 0 也是不限,见 store.IsUnlimited)
+			out["usedSlots"] = used
+		}
+	}
+	// 【租户配额一律给】—— 这是上级卖给他的那个总数(tenants.max_devices),
+	// 客户自己改不了。上面那两个字段说的是"我进来用的这张卡"还剩几个名额,
+	// 而登录进来的人根本没带卡,于是界面上什么都看不到 —— 发卡时也就不知道
+	// 总共几台、还能发几台,只能一头撞在"超出配额"上才反应过来。
+	//
+	//   tenantMax    总共能装几台(999 = 不限)
+	//   tenantUsed   已经装了几台(真实设备数)
+	//   issuedSlots  已经发出去的卡加起来占了多少名额 —— 发新卡的上限是 tenantMax - issuedSlots
+	//
+	// 注意 tenantUsed 和 issuedSlots 是两个数,不要混:发了一张 7 台的卡但只装了 2 台,
+	// 前者 2、后者 7,而"还能发几台"看的是后者。
+	if used, max, err := db.TenantQuota(r.Context(), tid); err == nil {
+		out["tenantMax"] = max
+		out["tenantUsed"] = used
+		if issued, err := db.IssuedSlots(r.Context(), tid); err == nil {
+			out["issuedSlots"] = issued
+		}
+	}
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+// handleTokens 自助管理【本租户】的 token:列出 / 新发 / 吊销。
+//
+// 只能管自己的 —— tenantID 来自中间件,不接受前端传参。想管别人的租户
+// 就得先有别人的 token,那本身就已经是那个租户了。
+//
+// 开新租户【不在这里】:那是运营动作(发卡给客户),走服务器上的 token 命令。
+// 放进客户界面等于让任何人都能凭空造账号。
+func handleTokens(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	tid := tenantOf(r.Context())
+	switch r.Method {
+	case http.MethodGet:
+		list, err := db.ListTokens(r.Context(), tid)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if list == nil {
+			list = []*store.Token{}
+		}
+		_ = json.NewEncoder(w).Encode(list)
+
+	case http.MethodPost:
+		var req struct {
+			Label      string `json:"label"`
+			Days       int    `json:"days"`
+			MaxDevices int    `json:"maxDevices"` // 999 = 不限
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		// 归一化:0 和负数一律当"不限"存成 999。
+		// 不归一的话库里会同时存在 0 和 999 两种"不限",
+		// 以后写 SQL 统计的人只会想到其中一种。
+		if req.MaxDevices <= 0 || req.MaxDevices > store.Unlimited {
+			req.MaxDevices = store.Unlimited
+		}
+		tok, err := store.NewToken()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		var exp int64
+		if req.Days > 0 {
+			exp = time.Now().AddDate(0, 0, req.Days).Unix()
+		}
+		if err := db.AddTokenWithQuota(r.Context(), tid, tok, req.Label, exp, req.MaxDevices); err != nil {
+			// 超配额【不是服务端出错】,是用户要发的比他买的多。回 409 而不是 500 ——
+			// 前端据此把这句话原样摆给用户看,而 500 会被当成"系统坏了"去查日志。
+			if errors.Is(err, store.ErrQuotaExceeded) {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		db.Audit(r.Context(), identityOf(r.Context()), "token:issue", req.Label,
+			fmt.Sprintf("名额 %d", req.MaxDevices), clientIP(r))
+		// 明文只在这一次响应里出现,库里存的是 hash。前端必须提示用户立刻保存。
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "token": tok})
+
+	case http.MethodDelete:
+		// 两种吊销方式:
+		//   ?id=<指纹>   界面用。指纹是 ListTokens 给出的 key_hash 前 10 位。
+		//   ?token=<明文> 手上还有明文时用(命令行、脚本)。
+		//
+		// 【指纹这条路必须限定租户】—— 指纹是显示在界面上的,
+		// 不限定的话,拿到别人截图里的一串指纹就能吊销别人的卡。
+		if id := r.URL.Query().Get("id"); id != "" {
+			if err := db.RevokeTokenByID(r.Context(), tid, id); err != nil {
+				http.Error(w, "这张卡不存在或不属于当前账号", http.StatusNotFound)
+				return
+			}
+			db.Audit(r.Context(), identityOf(r.Context()), "token:revoke", id, "", clientIP(r))
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+			return
+		}
+		tok := r.URL.Query().Get("token")
+		if tok == "" {
+			http.Error(w, "缺少 id 或 token 参数", http.StatusBadRequest)
+			return
+		}
+		// 先确认这个 token 确实属于本租户,否则就成了"拿自己的号吊销别人的 token"
+		if got, err := db.VerifyToken(r.Context(), tok, false); err != nil || got != tid {
+			http.Error(w, "token 不存在或不属于当前账号", http.StatusNotFound)
+			return
+		}
+		if err := db.RevokeToken(r.Context(), tok); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		db.Audit(r.Context(), identityOf(r.Context()), "token:revoke", "", "", clientIP(r))
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleTokenReveal 按指纹取回卡密明文,供运营复制给别人。
+//
+// 【每一次都记审计】。这是把凭证读出来 —— 将来真出了"卡怎么泄露的"这种事,
+// 日志里得能查到谁在什么时候看过哪张。不记的话这个功能就是个无痕后门。
+func handleTokenReveal(w http.ResponseWriter, r *http.Request) {
+	id := identityOf(r.Context())
+	fp := r.URL.Query().Get("id")
+	plain, err := db.RevealToken(r.Context(), id.TenantID, fp)
+	if err != nil {
+		// 三种失败的处置完全不同,别糊成一句"失败":
+		//   老卡没存过 -> 只能重新生成
+		//   钥匙不对   -> 多台服务端各用各的钥匙(运维问题)
+		//   不存在     -> 指纹错了或不是你的卡
+		switch {
+		case errors.Is(err, store.ErrNoSecret):
+			http.Error(w, "这张卡是旧版发的,没有存过明文 —— 只能重新生成一张", http.StatusGone)
+		case errors.Is(err, store.ErrWrongKey):
+			http.Error(w, "这张卡是用另一把密钥加密的,当前服务端看不了(多台服务端要共用同一把 AUTOGO_TOKEN_KEY)", http.StatusConflict)
+		default:
+			http.Error(w, "这张卡不存在或不属于当前账号", http.StatusNotFound)
+		}
+		return
+	}
+	db.Audit(r.Context(), id, "token:reveal", fp, "", clientIP(r))
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	// 【不要缓存】。凭证进了磁盘缓存就等于多了一份副本。
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{"token": plain})
+}
+
+// handleTokenRegenerate 换一张新卡:同备注/同名额/同到期,旧的当场吊销。
+//
+// 【为什么要有服务端这条路】。前端原来是"先调发卡、再调吊销"两步做的,
+// 中间那一瞬间两张卡同时有效,名额加起来超过配额 —— 于是名额刚好用满的账号
+// (配额 7 台 + 手里一张 7 台的卡)点「重新生成」永远失败,报的还是"超出配额",
+// 而用户根本没想多要名额。挪到服务端一个事务里做,见 store.RegenerateToken。
+func handleTokenRegenerate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store") // 响应里带着明文
+	id := identityOf(r.Context())
+	fp := r.URL.Query().Get("id")
+	tok, err := store.NewToken()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	label, err := db.RegenerateToken(r.Context(), id.TenantID, fp, tok)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			http.Error(w, "这张卡不存在、已吊销,或不属于当前账号", http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	// 两条审计都要记:对旧卡是吊销,对新卡是发放。只记一条的话
+	// 日志里会出现"卡凭空多了一张"或"凭空少了一张"。
+	db.Audit(r.Context(), id, "token:revoke", fp, "重新生成", clientIP(r))
+	db.Audit(r.Context(), id, "token:issue", label, "重新生成", clientIP(r))
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "token": tok})
+}
+
+// handleCustomers 直接开一个【客户】:独立租户、自己的设备和卡,和你互不可见。
+//
+// 【为什么必须有这个入口】。系统里原来只有两条路,都不对:
+//   加成员   -> 建的是同租户的员工,他一登录就看到你全部设备(误用过)
+//   邀请注册 -> 要把链接发给对方、由他自己填账号密码;而且注册页只在【没登录】时
+//               才出现,你想自己代注册就得先把自己登出去
+// 卖卡这门生意里"给客户开个号"是最高频的动作,不该绕这么大一圈。
+//
+// GET  列出所有客户(租户 + 他的账号 + 卡/设备数)
+// POST {username, password, maxDevices} -> 建账号(自带租户和 owner 角色)
+//      maxDevices > 0 时顺手发一张卡,明文只在这次响应里给一遍。
+//
+// 权限暂时用 member:manage(能管人的就能开客户)。等真的有了多个客户租户,
+// 这里该收紧成平台管理员 —— 否则客户 A 也能开出客户 B。
+func handleCustomers(w http.ResponseWriter, r *http.Request) {
+	id := identityOf(r.Context())
+	ctx := r.Context()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+
+	switch r.Method {
+	case http.MethodGet:
+		// 【只列我开的】。早先这里是"列出全部、排除自己",看着差不多,
+		// 实际把其它所有租户的名字都端了出去 —— 而租户名往往就是客户名。
+		// 实测:新开的客户登录后,在自己的客户列表里看到了上级的租户。
+		ts, err := db.ListChildTenants(ctx, id.TenantID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		us, _ := db.ListUsers(ctx)
+		out := make([]map[string]any, 0, len(ts))
+		for _, t := range ts {
+			names := []string{}
+			for _, u := range us {
+				if u.TenantID == t.ID {
+					names = append(names, u.Username)
+				}
+			}
+			cards, _ := db.ListTokens(ctx, t.ID)
+			slots, used := 0, 0
+			for _, c := range cards {
+				if c.Status == "active" {
+					slots += c.MaxDevices
+					used += c.UsedSlots
+				}
+			}
+			// 【配额和"已发名额"是两个数,都要给】。原来只给 slots(他名下几张卡
+			// 加起来的名额),于是客户把卡吊销掉之后这一列显示 0 ——
+			// 看起来像"他的额度没了",而实际卖给他的 7 台一直在 tenants.max_devices 里。
+			// 卖出去多少台以配额为准,slots 只说明他自己怎么分的。
+			quota := 0
+			if _, max, err := db.TenantQuota(ctx, t.ID); err == nil {
+				quota = max
+			}
+			out = append(out, map[string]any{
+				"tenant": t.ID, "name": t.Name, "status": t.Status,
+				"users": names, "cards": len(cards), "slots": slots, "used": used,
+				"quota": quota, "createdAt": t.CreatedAt,
+			})
+		}
+		_ = json.NewEncoder(w).Encode(out)
+
+	case http.MethodPost:
+		var in struct {
+			Username   string `json:"username"`
+			Password   string `json:"password"`
+			MaxDevices int    `json:"maxDevices"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, "请求格式不对", http.StatusBadRequest)
+			return
+		}
+		// CreateUser 会【自带一个租户】并赋 owner 角色 —— 这正是"客户"的定义:
+		// 他是自己那一套的主人。和 CreateUserForTenant(加成员)是两个函数,别混。
+		u, err := db.CreateUserWithParent(ctx, strings.TrimSpace(in.Username), in.Password, id.TenantID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		out := map[string]any{"username": u.Username, "tenant": u.TenantID}
+
+		// 【配额写在租户上,这才是你卖出去的那个数】。
+		//
+		// 只发一张卡是不够的:客户是自己租户的 owner,天生能发卡,
+		// 他给自己再开一张就突破了。租户配额他没有任何接口碰得到,
+		// 而发卡和装机两处都会拿它来卡(见 AddTokenWithQuota / EnsureDevice)。
+		if in.MaxDevices > 0 {
+			if err := db.SetTenantQuota(ctx, u.TenantID, in.MaxDevices); err != nil {
+				log.Printf("[account] 设配额失败 %s: %v", u.TenantID, err)
+			}
+			out["quota"] = in.MaxDevices
+		}
+
+		// 顺手发一张卡。开客户和给额度本来就是同一件事,分两步做只会让人漏掉第二步,
+		// 然后客户拿着账号却装不了任何设备。
+		if in.MaxDevices > 0 {
+			tok, err := store.NewToken()
+			if err == nil {
+				if err = db.AddTokenWithQuota(ctx, u.TenantID, tok, u.Username+" 的卡", 0, in.MaxDevices); err == nil {
+					out["token"] = tok
+					out["maxDevices"] = in.MaxDevices
+				}
+			}
+			if err != nil {
+				// 账号已经建好了,卡没发出来 —— 说清楚,别让人以为整件事失败了
+				out["cardError"] = "账号已创建,但发卡失败: " + err.Error()
+			}
+		}
+		db.Audit(ctx, id, "customer:add", u.Username, u.TenantID, clientIP(r))
+		log.Printf("[account] 开客户 %s (租户 %s) by %s", u.Username, u.TenantID, id.Username)
+		_ = json.NewEncoder(w).Encode(out)
+
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleDeviceClaim 装机前确认这台设备归谁,必要时接管。
+//
+// 装机器在推 agent【之前】调它。三种结果:
+//   没登记过 / 已经是自己的  -> ok,直接装
+//   属于别人 + 没带 force    -> 告诉界面归谁,让人自己决定
+//   属于别人 + 带了 force    -> 从原主人那儿摘掉,记审计,然后就能装了
+//
+// 【为什么装机能接管而远程注册不能】:本地装机需要物理接触 + USB 调试,
+// 到那一步拒绝已经拦不住任何人(对方能恢复出厂),只会卡死正当的机器换主人。
+// 而 agent 远程连上来只需要知道 device_id,那条必须严 —— 所以两条路分开处理。
+func handleDeviceClaim(w http.ResponseWriter, r *http.Request) {
+	id := identityOf(r.Context())
+	dev := strings.TrimSpace(r.URL.Query().Get("id"))
+	if dev == "" {
+		http.Error(w, "缺少设备 id", http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	owner := db.OwnerOf(r.Context(), dev)
+
+	// 这台是【被移除过】的机器(库里留着一行无主行,专门用来挡它自己连回来)。
+	//
+	// 装机必须能清掉它,否则用户重装一台自己移除过的手机会被 ErrRemoved 拒,
+	// 而现象是"装完了却不在线" —— 最难联想的那类问题。
+	// 允许在这里清是有道理的:装机需要 USB + 物理接触,和 TakeoverDevice 同一个尺度。
+	//
+	// 【放在 owner == "" 的早退之前】:无主行的 OwnerOf 正好也返回空串,
+	// 顺序反了就直接 ok:true 走掉、墓碑还在,然后 agent 连上来被拒。
+	if from, err := db.DiscardRemoved(r.Context(), dev); err != nil {
+		http.Error(w, "清理已移除记录失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	} else if from != "" {
+		db.Audit(r.Context(), id, "device:reinstall", dev, "原属(已移除)"+from, clientIP(r))
+		log.Printf("[device] %s 之前被租户 %s 移除过,装机时已清掉记录,可重新接入", dev, from)
+	}
+
+	// 没登记过,或者本来就是自己的 —— 直接装,不用问
+	if owner == "" || owner == id.TenantID {
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		return
+	}
+
+	ownerName := owner
+	if ts, err := db.ListTenants(r.Context()); err == nil {
+		for _, t := range ts {
+			if t.ID == owner {
+				ownerName = t.Name
+				break
+			}
+		}
+	}
+	if r.URL.Query().Get("force") != "1" {
+		// 只是问一问。把"归谁"给出去,让界面弹窗说人话。
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": false, "owner": ownerName,
+		})
+		return
+	}
+
+	from, err := db.TakeoverDevice(r.Context(), dev)
+	if err != nil {
+		http.Error(w, "接管失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	// 【这一下必须记】。把一台机器从别人名下拿走,将来一定会有人问"谁干的"。
+	db.Audit(r.Context(), id, "device:takeover", dev, "原属 "+from, clientIP(r))
+	log.Printf("[device] %s 被 %s 从租户 %s 接管", dev, id.Username, from)
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "takenFrom": ownerName})
+}
+
+// handleInvite 给管理员看的邀请注册链接。
+//
+// 【为什么要有这个】:系统里"加人"有两个入口,产出的东西完全不同 ——
+//   成员管理 -> 团队里的同事,和你共享【同一批设备和卡】
+//   邀请注册 -> 一个【独立客户】,自己的租户、自己的设备,互相看不见
+// 而邀请码原来只存在于服务端的环境变量里,管理员在界面上根本无从得知,
+// 于是只剩"加成员"一条看得见的路 —— 想开客户的人就会误用它,
+// 结果是新人一登录就看到别人的全部设备。把码露出来,两条路才都走得通。
+func handleInvite(w http.ResponseWriter, r *http.Request) {
+	// 注册链接直接给完整的:带上 ?code= 打开就是填好码的注册页(见 TokenGate)。
+	// 用请求里的 Host 拼,而不是配置项 —— 部署在哪个域名下就给哪个,不会发错。
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	code := inviteCode()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"code": code,
+		"url":  fmt.Sprintf("%s://%s/?code=%s", scheme, r.Host, code),
+	})
+}
+
+// ensureAdmin 库里没有任何账号时,给【首个租户】建一个 admin,返回明文密码(只此一次)。
+// 已有账号则返回空串,什么都不做。
+//
+// 关键在于它接管的是首个租户而不是新建一个:老部署里设备、卡、素材全挂在那个租户下,
+// 新建租户的话 admin 登进去会看到一个空界面,而他的东西都在另一个"看不见的"租户里。
+func ensureAdmin(ctx context.Context) (password, username string, err error) {
+	us, err := db.ListUsers(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	if len(us) > 0 {
+		return "", "", nil
+	}
+	ts, err := db.ListTenants(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	if len(ts) == 0 {
+		return "", "", nil // 连租户都没有,Bootstrap 会先建;下次启动再补
+	}
+	pw, err := store.NewToken() // 32 位随机十六进制当初始密码,足够强
+	if err != nil {
+		return "", "", err
+	}
+	pw = pw[:12] // 截短一点,人还要手输一次
+	if err := db.CreateUserForTenant(ctx, "admin", pw, ts[0].ID); err != nil {
+		return "", "", err
+	}
+	// 【必须给角色】。建了账号不给角色 = 建了个登得进去但什么都干不了的号:
+	// 侧栏一项菜单都没有、每个接口都 403,而现象看起来像"系统坏了"。
+	// 这个坑真的踩过一次(admin 是 RBAC 之前建的,没人给它补角色)。
+	u, err := db.UserByUsername(ctx, "admin")
+	if err != nil {
+		return "", "", err
+	}
+	if err := db.AssignRole(ctx, u.ID, perm.RoleOwner); err != nil {
+		return "", "", err
+	}
+	return pw, "admin", nil
+}
+
+// menuItem 侧栏的一项。
+type menuItem struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+	Icon  string `json:"icon"`
+}
+
+// menuDefs 菜单及其所需权限。顺序就是侧栏顺序。
+//
+// 【菜单不写在前端】—— 写在前端的话,"这个角色能看到什么"就有了两个来源
+// (前端的判断 + 后端的拦截),两边迟早不一致;而不一致的表现是
+// "菜单点得进去但里面全是 403",用户会以为系统坏了。
+var menuDefs = []struct {
+	menuItem
+	Need perm.Point
+}{
+	// 【菜单 key 不跟着改名】。"devices" 这个 key 串着前端路由、store 的 view、
+	// 权限点和多处判断;改文案是改文案,改 key 是改协议 —— 后者一旦漏改一处,
+	// 表现是"点了没反应"或"菜单点得进去但里面是空的",而这类问题很难联想到改名上。
+	{menuItem{"devices", "AI员工", "🤖"}, perm.DeviceView},
+	{menuItem{"scripts", "工作流", "🔀"}, perm.FlowView},
+	{menuItem{"content", "素材库", "🗂"}, perm.MaterialView},
+	{menuItem{"tasks", "任务", "📋"}, perm.DeviceView},
+	// 成员和客户【必须分成两项】。它们产出的东西完全不同(团队里的人 vs 独立客户),
+	// 挤在一起的话,想开客户的人只会看到"添加成员"然后建错 —— 已经发生过一次,
+	// 后果是新账号一登录就看到了别人的全部设备。名字本身就是最好的说明。
+	{menuItem{"members", "成员", "👥"}, perm.MemberManage},
+	{menuItem{"customers", "客户", "🏢"}, perm.PlatformAdmin},
+	{menuItem{"tokens", "卡密", "🎫"}, perm.TokenView},
+	// 模型单列一项而不是塞进「系统设置」:它是每天要碰的东西(换模型、看哪个更稳),
+	// 埋在设置里等于每次都多两步。而且它有自己的列表形态,和设置那种表单不是一类。
+	{menuItem{"models", "模型", "🧠"}, perm.SettingsEdit},
+	{menuItem{"audit", "操作日志", "📜"}, perm.AuditView},
+	{menuItem{"settings", "系统设置", "⚙"}, perm.SettingsEdit},
+}
+
+// handleMenus 返回当前身份可见的菜单。前端拿到什么就渲染什么。
+func handleMenus(w http.ResponseWriter, r *http.Request) {
+	id := identityOf(r.Context())
+	out := make([]menuItem, 0, len(menuDefs))
+	for _, m := range menuDefs {
+		if id.Can(m.Need) {
+			out = append(out, m.menuItem)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+// handleMembers 成员管理:列出 / 加人 / 改角色和范围 / 移除。
+func handleMembers(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	id := identityOf(r.Context())
+	ctx := r.Context()
+
+	switch r.Method {
+	case http.MethodGet:
+		list, err := db.ListMembers(ctx, id.TenantID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		for _, m := range list {
+			m.IsSelf = m.UserID == id.UserID
+		}
+		_ = json.NewEncoder(w).Encode(list)
+
+	case http.MethodPost:
+		var in struct {
+			Username string   `json:"username"`
+			Password string   `json:"password"`
+			Role     string   `json:"role"`
+			Scope    string   `json:"scope"`
+			Groups   []string `json:"groups"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, "请求格式不对", http.StatusBadRequest)
+			return
+		}
+		role := perm.Role(in.Role)
+		if _, ok := perm.Matrix[role]; !ok {
+			http.Error(w, "未知角色", http.StatusBadRequest)
+			return
+		}
+		// 【建到当前租户下】,不是新建租户 —— 成员是"同一个账号空间里的另一个人"。
+		if err := db.CreateUserForTenant(ctx, in.Username, in.Password, id.TenantID); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		u, err := db.UserByUsername(ctx, in.Username)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if err := db.AssignRole(ctx, u.ID, role); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		scope := perm.Scope(in.Scope)
+		if scope != perm.ScopeGroup {
+			scope = perm.ScopeAll
+		}
+		if err := db.SetScope(ctx, u.ID, scope, in.Groups); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		db.Audit(ctx, id, "member:add", in.Username, string(role), clientIP(r))
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+
+	case http.MethodPut:
+		var in struct {
+			UserID string   `json:"id"`
+			Role   string   `json:"role"`
+			Scope  string   `json:"scope"`
+			Groups []string `json:"groups"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.UserID == "" {
+			http.Error(w, "请求格式不对", http.StatusBadRequest)
+			return
+		}
+		// 只能改本租户的人。不查这一步的话,拿到别的租户的 user_id 就能改他的角色。
+		if !db.UserInTenant(ctx, in.UserID, id.TenantID) {
+			http.Error(w, "成员不存在", http.StatusNotFound)
+			return
+		}
+		// 【不能改自己的角色】—— 否则唯一的管理员可以把自己降级,
+		// 之后这个租户再也没人能管成员和卡密了,只能找我们从命令行救。
+		if in.UserID == id.UserID {
+			http.Error(w, "不能修改自己的角色", http.StatusBadRequest)
+			return
+		}
+		if role := perm.Role(in.Role); in.Role != "" {
+			if _, ok := perm.Matrix[role]; !ok {
+				http.Error(w, "未知角色", http.StatusBadRequest)
+				return
+			}
+			if err := db.AssignRole(ctx, in.UserID, role); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+		scope := perm.Scope(in.Scope)
+		if scope != perm.ScopeGroup {
+			scope = perm.ScopeAll
+		}
+		if err := db.SetScope(ctx, in.UserID, scope, in.Groups); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		// 角色/范围变了,把他的会话踢掉 —— 身份是在登录时解析的,
+		// 不踢的话新权限要等他下次登录才生效,而"改了没生效"最容易被当成 bug。
+		_ = db.KickUser(ctx, in.UserID)
+		db.Audit(ctx, id, "member:update", in.UserID, in.Role+"/"+in.Scope, clientIP(r))
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+
+	case http.MethodDelete:
+		uid := r.URL.Query().Get("id")
+		if uid == "" {
+			http.Error(w, "缺 id", http.StatusBadRequest)
+			return
+		}
+		if uid == id.UserID {
+			http.Error(w, "不能移除自己", http.StatusBadRequest)
+			return
+		}
+		if err := db.RemoveMember(ctx, id.TenantID, uid); err != nil {
+			if err == store.ErrNotFound {
+				http.Error(w, "成员不存在", http.StatusNotFound)
+				return
+			}
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		db.Audit(ctx, id, "member:remove", uid, "", clientIP(r))
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleAudit 操作日志查询。
+func handleAudit(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	id := identityOf(r.Context())
+	list, err := db.ListAudit(r.Context(), id.TenantID, 200)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(list)
+}
+
+// clientIP 取真实来源 IP。经 nginx/frp 转发时 RemoteAddr 是回环,要看转发头。
+func clientIP(r *http.Request) string {
+	if a := forwardedAddr(r); a != "" {
+		return a
+	}
+	return r.RemoteAddr
+}
+
+// inviteCode 注册邀请码。默认值是给自己人开局用的,公网部署【务必】用环境变量改掉 ——
+// 不改的话等于开放注册,谁读过这份代码谁就能建号。
+func inviteCode() string {
+	if c := os.Getenv("AUTOGO_INVITE_CODE"); c != "" {
+		return c
+	}
+	return "tcodev"
+}
+
+// handleRegister 注册账号。需要邀请码,否则任何人都能刷出一堆空账号。
+//
+// 【故意不套 withAuth】—— 来注册的人还没有身份,套上就是"要有账号才能建账号"。
+// 这和 /api/trial 是同一类接口,所以同样要自带门槛(那边是每日配额,这边是邀请码)。
+func handleRegister(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var in struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+		Code     string `json:"inviteCode"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		http.Error(w, "请求格式不对", http.StatusBadRequest)
+		return
+	}
+	// 邀请码也接受从地址栏传(?code=xxx),方便直接发一条带码的注册链接出去。
+	if in.Code == "" {
+		in.Code = r.URL.Query().Get("code")
+	}
+	if in.Code != inviteCode() {
+		// 不说"邀请码错了"还是"没填",两者都是同一句 —— 不给试探的人任何反馈差异。
+		http.Error(w, "邀请码无效", http.StatusForbidden)
+		return
+	}
+	u, err := db.CreateUser(r.Context(), in.Username, in.Password)
+	if err != nil {
+		// 这里的错误是给人看的("用户名已被占用"/"密码至少 6 位"),原样透出。
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	log.Printf("[account] 新账号 %s (租户 %s)", u.Username, u.TenantID)
+
+	// 注册完直接登录,省一步 —— 刚建好账号还要再填一次密码是没道理的。
+	sid, err := db.CreateSession(r.Context(), u.ID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	setSessionCookie(w, r, sid)
+	_ = json.NewEncoder(w).Encode(map[string]any{"username": u.Username, "ok": true})
+}
+
+// handleLogin 登录。
+func handleLogin(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var in struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		http.Error(w, "请求格式不对", http.StatusBadRequest)
+		return
+	}
+	u, err := db.Authenticate(r.Context(), in.Username, in.Password)
+	if err != nil {
+		// 用户名不存在和密码错误回同一句:分开报等于把"这个用户名存在"送给爆破的人。
+		http.Error(w, "用户名或密码不对", http.StatusUnauthorized)
+		return
+	}
+	sid, err := db.CreateSession(r.Context(), u.ID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	setSessionCookie(w, r, sid)
+	_ = json.NewEncoder(w).Encode(map[string]any{"username": u.Username, "ok": true})
+}
+
+// handleLogout 退出登录:删库里的会话 + 让 cookie 立刻过期。
+// 两件事都要做 —— 只删 cookie 的话那个会话 id 还能被别处继续用。
+func handleLogout(w http.ResponseWriter, r *http.Request) {
+	if sid := sessionOf(r); sid != "" {
+		_ = db.DeleteSession(r.Context(), sid)
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true,
+	})
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+}
+
+// setSessionCookie 下发会话 cookie。
+//
+// HttpOnly:JS 读不到,XSS 偷不走会话。
+// SameSite=Lax:防 CSRF,同时不影响正常的页面跳转。
+// Secure 只在 https 下加 —— 本地开发走 http,加了浏览器会直接丢掉这个 cookie。
+func setSessionCookie(w http.ResponseWriter, r *http.Request, sid string) {
+	https := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookie,
+		Value:    sid,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   https,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   30 * 24 * 3600,
+	})
+}
+
+// handleTrial 试用账号:GET 查名额,POST 领一个。
+//
+// 【故意不套 withAuth】—— 来申请的人手里还没有 token,套上鉴权就成了死循环。
+// 代价是这是全站唯一一个匿名可写的接口,所以限流必须在 store 层做死
+// (每天封顶 + token 自带过期),不能指望调用方守规矩。
+func handleTrial(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	switch r.Method {
+	case http.MethodGet:
+		used, total, err := db.TrialQuota(r.Context())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"used": used, "total": total, "remaining": total - used, "hours": 1,
+		})
+
+	case http.MethodPost:
+		tok, exp, err := db.CreateTrial(r.Context())
+		if err == store.ErrForbidden {
+			// 429 而不是 403:名额用尽是"稍后再来",不是"你没权限"。
+			// 前端据此显示"今日名额已发完,明天再来",而不是"被拒绝"。
+			http.Error(w, "今日试用名额已发完", http.StatusTooManyRequests)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		used, total, _ := db.TrialQuota(r.Context())
+		log.Printf("[trial] 发放试用账号,今日 %d/%d", used, total)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token": tok, "expiresAt": exp, "remaining": total - used,
+		})
+
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// firstLine 取脚本第一行做审计摘要。
+//
+// 不存整段:脚本可能几百行,而日志表是会长得最快的那张。
+// 第一行通常就能认出"这是干什么的",要看全文去查当时的操作记录。
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
+		s = s[:i] + " …"
+	}
+	if len(s) > 120 {
+		s = s[:120] + "…"
+	}
+	return s
 }

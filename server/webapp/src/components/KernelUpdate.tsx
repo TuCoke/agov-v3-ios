@@ -7,7 +7,7 @@ import { useStore } from '../store'
 // 新内核连不上服务端会自动退回旧槽。所以这里点下去是【不可逆但可自愈】的操作 ——
 // 界面上不做二次确认弹窗,但默认只勾一台(见下面"先更一台"的提示)。
 
-type Kernel = { 版本: string; 架构: string; 大小: number; sha256: string; url: string }
+type Kernel = { version: string; arch: string; size: number; sha256: string; url: string }
 
 export function KernelUpdate({ onClose }: { onClose: () => void }) {
   const devices = useStore((s) => s.devices)
@@ -24,7 +24,7 @@ export function KernelUpdate({ onClose }: { onClose: () => void }) {
       .then((d: Kernel[]) => {
         const list = d || []
         setKernels(list)
-        setVer((v) => v || list[0]?.版本 || '')
+        setVer((v) => v || list[0]?.version || '')
       })
       .catch((e) => setErr('读取内核包失败: ' + (e.message || e)))
   }, [])
@@ -39,13 +39,13 @@ export function KernelUpdate({ onClose }: { onClose: () => void }) {
       const r = await fetch('/api/kernels/push', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
-        body: JSON.stringify({ 设备: [...sel], 版本: ver, 架构: 'arm64' }),
+        body: JSON.stringify({ deviceIds: [...sel], version: ver, arch: 'arm64' }),
       })
       if (!r.ok) throw new Error((await r.text()).trim() || 'HTTP ' + r.status)
       const d = await r.json()
       // 设备要下载十几 MB 再切槽重启,不是点完就好了 —— 说清楚接下来会发生什么,
       // 免得看到设备短暂离线以为出了问题
-      setMsg(`已推送 ${d.版本} 给 ${d.设备数} 台。设备会自行下载→校验→切槽→重启(约 10-60 秒,取决于网络),期间会短暂离线。`)
+      setMsg(`已推送 ${d.version} 给 ${d.count} 台。设备会自行下载→校验→切槽→重启(约 10-60 秒,取决于网络),期间会短暂离线。`)
       setSel(new Set())
     } catch (e: any) {
       setErr(String(e.message || e))
@@ -55,7 +55,7 @@ export function KernelUpdate({ onClose }: { onClose: () => void }) {
   }
 
   const online = devices.filter((d) => d.online)
-  const cur = kernels.find((k) => k.版本 === ver)
+  const cur = kernels.find((k) => k.version === ver)
 
   return (
     <div className="overlay" onClick={onClose}>
@@ -78,8 +78,8 @@ export function KernelUpdate({ onClose }: { onClose: () => void }) {
             <label>目标版本</label>
             <select className="search" style={{ width: '100%' }} value={ver} onChange={(e) => setVer(e.target.value)}>
               {kernels.map((k) => (
-                <option key={k.版本 + k.架构} value={k.版本}>
-                  {k.版本} · {k.架构} · {(k.大小 / 1048576).toFixed(1)} MB
+                <option key={k.version + k.arch} value={k.version}>
+                  {k.version} · {k.arch} · {(k.size / 1048576).toFixed(1)} MB
                 </option>
               ))}
             </select>

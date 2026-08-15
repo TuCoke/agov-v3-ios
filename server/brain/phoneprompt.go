@@ -117,8 +117,10 @@ func buildPhonePrompt() string {
 //
 // 不从 prompt 里删它们,是因为删了就得改官方原文。模型偶尔用到时在这儿兜住,
 // 比让它面对一份被裁剪过的动作表安全。
+//
+// Note 已经【不在这张表里】了:它现在是真做事的动作(记一条进度,见 actproto 的 noteTool),
+// 不再是降级项。留在表里会让人以为它还是空操作。
 var phoneUnsupported = map[string]string{
-	"note":     "记录页面内容 —— 本地记一笔,不下发设备",
 	"callapi":  "总结/评论页面 —— 我们没有这个能力,跳过",
 	"interact": "让用户在多个选项里挑 —— 按需要人介入处理",
 }

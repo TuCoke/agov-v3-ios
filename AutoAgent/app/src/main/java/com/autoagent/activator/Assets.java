@@ -103,7 +103,9 @@ public final class Assets {
         // utils.dex 每次都铺:它是随 APK 走的桥,和内核版本无关,而且很小,不进槽
         sh.append("[ -f $S/utils.dex ] && cp -f $S/utils.dex $D/utils.dex\n");
         sh.append("chmod 755 $K/agent.bin\n");
-        sh.append("pkill -f agent.bin 2>/dev/null\n");
+        // -x 按进程名精确匹配。全项目统一这一种写法(见 Activator.PGREP_AGENT):
+        // -f 匹 cmdline 会把看护它的 sh、乃至这条脚本自己都算进去。
+        sh.append("pkill -x agent.bin 2>/dev/null\n");
         // 顺手清掉可能残留的 utils 桥(app_process):正常情况桥随 agent 退出(stdin EOF 后 System.exit),
         // 但硬崩/异常可能留孤儿占着 UiAutomation 连接,导致新桥连不上、控件树/滚动失效——这里兜底清一次。
         sh.append("pkill -f com.autogov.utils.Utils 2>/dev/null\n");

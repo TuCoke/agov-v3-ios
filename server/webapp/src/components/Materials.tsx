@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Button, Checkbox, Modal, Radio, Select, TagsInput, Textarea, TextInput } from '@mantine/core'
-import { useStore } from '../store'
+import { useStore, assetURL } from '../store'
 import { PLATFORMS, labelOf, platformOf } from '../platforms'
 
 // 内容管理 —— 素材库。
@@ -159,10 +159,10 @@ export function Materials() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
         body: JSON.stringify({
-          素材: [...sel],
-          流程: flow,
-          设备: [...devSel].filter((id) => !(skipDup && isDup(id))),
-          配对: pairMode,
+          materialIds: [...sel],
+          flow,
+          deviceIds: [...devSel].filter((id) => !(skipDup && isDup(id))),
+          pair: pairMode,
         }),
       })
       // 服务端把校验失败的原因写在响应体里(素材比设备多、插槽没数据……),
@@ -267,7 +267,7 @@ export function Materials() {
               >
                 <div className="mat-thumb">
                   {m.images?.length ? (
-                    <img src={m.images[0]} alt="" />
+                    <img src={assetURL(m.images[0])} alt="" />
                   ) : (
                     <div className="mat-noimg">无图</div>
                   )}
@@ -469,7 +469,7 @@ export function Materials() {
                   const isCover = (draft.cover ?? 0) === i
                   return (
                     <div key={src} className={'mat-shot' + (isCover ? ' cover' : '')}>
-                      <img src={src} alt="" />
+                      <img src={assetURL(src)} alt="" />
                       {/* 移除改成角标按钮:原先整张图都是"点击移除",
                           想设主图就没法点了,而且误删概率高 */}
                       <span
@@ -564,7 +564,7 @@ export function Materials() {
           <div className="mat-form">
             <div className="mat-shots">
               {detail.images?.length
-                ? detail.images.map((src) => <div key={src} className="mat-shot"><img src={src} alt="" /></div>)
+                ? detail.images.map((src) => <div key={src} className="mat-shot"><img src={assetURL(src)} alt="" /></div>)
                 : <span className="hint">没有图片</span>}
             </div>
             <div className="mat-field">

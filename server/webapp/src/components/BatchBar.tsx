@@ -57,9 +57,9 @@ export function BatchBar() {
         <span className="sep" />
         <button className="btn" onClick={() => batch({ cmd: 'wake' })}>亮屏</button>
         <button className="btn" onClick={() => batch({ cmd: 'sleep' })}>息屏</button>
-        <button className="btn" title="立即刷新已选设备的缩略图快照" onClick={() => batch({ cmd: 'snap' })}>截屏刷新</button>
+        <button className="btn" title="立即刷新已选AI员工的缩略图快照" onClick={() => batch({ cmd: 'snap' })}>截屏刷新</button>
         <span className="spacer" />
-        <button className="btn" title="重启选中设备的 agent(看护自动重拉)" onClick={restartAgent}>重启agent</button>
+        <button className="btn" title="重启选中AI员工的 agent(看护自动重拉)" onClick={restartAgent}>重启agent</button>
       </div>
 
       <RunFlowModal
@@ -135,7 +135,7 @@ function RunFlowModal({
 
         {needContent && (
           <>
-            <label style={{ marginTop: 12 }}>② 内容池 <span className="dim">(一行一条,按顺序一对一分给设备)</span></label>
+            <label style={{ marginTop: 12 }}>② 内容池 <span className="dim">(一行一条,按顺序一对一分给AI员工)</span></label>
             <Textarea
               autosize
               minRows={4}

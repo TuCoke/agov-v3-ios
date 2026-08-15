@@ -43,7 +43,14 @@ type Cmd struct {
 	By     string  `json:"by"`     // ui_click: 选择器类型 text|textContains|desc|id|class
 	Val    string  `json:"val"`    // ui_click: 选择器值
 	Color  string  `json:"color"`  // find_color: 颜色串 "RRGGBB-偏色|..." / 多点色串
-	Sim    float64 `json:"sim"`    // find_color: 相似度 0.1..1(默认 0.9)
+	// 投屏参数(video_start / video_cfg)。0 = 用 agent 启动时的默认值(-bitrate / -vwidth)。
+	//
+	// 【为什么下发而不是只用启动参数】启动参数是每台机器一个固定值,改一次要改设备上的
+	// 启动脚本再重启 agent;而"网络卡了当场降码率"必须能在控制台上随时下发。
+	Bitrate int `json:"bitrate"` // H.264 码率(bps)
+	VWidth  int `json:"vwidth"`  // 编码宽度上限,按设备比例等比缩
+	VFps    int `json:"vfps"`   // 编码帧率(0 = agent 自己的默认值 20)
+	Sim     float64 `json:"sim"` // find_color: 相似度 0.1..1(默认 0.9)
 	Dir    int     `json:"dir"`    // find_color: 查找方向 0-3
 	Intent *Intent `json:"intent"` // start_activity: Intent 规格
 }
@@ -84,30 +91,41 @@ func Register(name string, h Handler) {
 
 // ---- 连接方式切换(switch_conn 命令 → main 重连循环消费)----
 
-// preferCh 传"下次连接优先哪种端点"的提示(缓冲 1,新的覆盖旧的)。
-var preferCh = make(chan string, 1)
+// switchCh 传"下次连哪个具体地址"(缓冲 1,新的覆盖旧的)。
+//
+// 【为什么是"一个具体地址",不是"一种偏好"】
+// 老实现传的是 adb|lan|wan 这种偏好,由重连循环去【重排整张端点表】。那张表是长期变量,
+// 每次切换都把它永久改一次,而且会累积:
+//   切 WiFi → LAN 排最前;再切公网 → 公网插最前、LAN 还留在第二
+//   → 公网一掉线立刻跑回 LAN(而不是重试公网)
+// 也就是"切换的结果取决于你之前切过什么" —— 用户实测到的就是这个。
+// 现在:kind→地址在命令层解析好,这里只传地址;重连循环【只连它】,
+// 连不上就如实报错并退回原表(表本身一个字节都不改)。
+var switchCh = make(chan string, 1)
 
-// RequestSwitch 由 switch_conn 命令处理器调用:记下要优先的连接方式(via:adb|lan|wan|auto),
-// 并关闭当前连接 → 触发 Run() 读循环报错返回 → 外层重连循环据 via 重排端点后重连。
-func RequestSwitch(ctx *Ctx, via string) {
+// RequestSwitch 由 switch_conn 命令处理器调用:记下要连的【具体地址】,
+// 并关闭当前连接 → 触发 Run() 读循环报错返回 → 外层重连循环去连它。
+//
+// 调用方注意:关连接之后回执就发不出去了,所以【先回执、再调这个】。
+func RequestSwitch(ctx *Ctx, url string) {
 	select { // 清掉未消费的旧请求
-	case <-preferCh:
+	case <-switchCh:
 	default:
 	}
 	select {
-	case preferCh <- via:
+	case switchCh <- url:
 	default:
 	}
-	log.Printf("[conn] 收到切换连接请求: %s(断开当前连接重连)", via)
+	log.Printf("[conn] 切换连接:只连 %s(先断开当前连接)", url)
 	if ctx != nil && ctx.Conn != nil {
 		ctx.Conn.Close()
 	}
 }
 
-// TakePrefer 由 main 重连循环非阻塞取一次切换请求;无则返回 ""。
-func TakePrefer() string {
+// TakeSwitch 由 main 重连循环非阻塞取一次切换请求;无则返回 ""。
+func TakeSwitch() string {
 	select {
-	case v := <-preferCh:
+	case v := <-switchCh:
 		return v
 	default:
 		return ""
@@ -323,6 +341,16 @@ var OnUpdateConfirmed func()
 
 var ForegroundApp func() string
 
+// OnScreenSize 每次心跳把【当前】屏幕尺寸报给上层(由 main 注入,实际是 motion.SetScreen)。
+//
+// 屏幕尺寸不是常量:竖屏 1440×3200 转横屏后是 3200×1440。而它原来只在 agent 启动时
+// 读一次就一路用到底 —— 打开强制横屏的 App 后,归一化坐标仍按竖屏换算,
+// (0.5,0.1) 会落到完全不同的像素上,表现为"点不中"。
+//
+// 用回调注入而不是让 core import motion:core 是薄核心,不该反过来依赖能力包
+// (和上面 OnUpdateConfirmed 同样的理由)。
+var OnScreenSize func(w, h int)
+
 func (s *Session) heartbeat(conn *transport.Conn, stop <-chan struct{}) {
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
@@ -334,6 +362,13 @@ func (s *Session) heartbeat(conn *transport.Conn, stop <-chan struct{}) {
 			fg := ""
 			if ForegroundApp != nil {
 				fg = ForegroundApp()
+			}
+			// 搭心跳的车刷新屏幕尺寸:旋转是低频事件,不值得给每次点击加一次
+			// shell 往返(`wm size` 几十毫秒,而点击是最高频操作)。
+			if OnScreenSize != nil {
+				if w, h := device.CurrentSize(); w > 0 && h > 0 {
+					OnScreenSize(w, h)
+				}
 			}
 			_ = conn.WriteJSON(map[string]any{"type": "heartbeat", "battery": device.Battery(), "fgApp": fg})
 		}

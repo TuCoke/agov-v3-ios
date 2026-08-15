@@ -58,7 +58,10 @@ func main() {
 	_ = exec.Command("svc", "power", "stayon", "true").Run()
 
 	// 视频改由设备本地 screenrecord 提供(见 video.go),不再依赖被关的 core。
+	vv := "hello"
+	fmt.Println("测试打印 %s", vv)
 
+	fmt.Printf("测试打印 %s", vv)
 	// 断线重连主循环
 	for {
 		if err := a.run(); err != nil {

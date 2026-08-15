@@ -70,19 +70,26 @@ public final class Activator {
         return null;
     }
 
-    /** agent 是否在跑:root 用 su pgrep;无 root 用内置 adb(adb-tcp)pgrep —— 解决无root误报"未运行"。 */
+    /** agent 是否在跑:root 用 su pgrep;无 root 用内置 adb(adb-tcp)pgrep —— 解决无root误报"未运行"。
+     *
+     *  【判活的匹配模式全项目只有这一种写法:pgrep -x agent.bin】。
+     *  按【进程名】精确匹配,不要按 cmdline 匹路径:
+     *    - 匹全路径:老的启动脚本用 `cd /tmp; ./agent.bin`,cmdline 里是相对路径,永远落空
+     *    - 匹 "agent.bin" 子串:会把看护它的那条 sh 也算进来(它的命令行里也有这个词)
+     *  真机实测过这三种,只有 -x 是对的。stop() 用的 pkill -x 也是同一套。 */
+    private static final String PGREP_AGENT = "pgrep -x agent.bin";
+
     public static boolean agentRunning(Context c) {
         try {
             if (Shell.getShell().isRoot()) {
-                return !Shell.cmd("pgrep -f /data/local/tmp/agent.bin").exec().getOut().isEmpty();
+                return !Shell.cmd(PGREP_AGENT).exec().getOut().isEmpty();
             }
         } catch (Throwable ignored) {
         }
         int port = adbTcpPort();
         if (port > 0) {
             try {
-                // -f 匹配完整路径(setsid exec 后 comm 未必是 agent.bin,-x 会漏);路径足够specific避免误匹配
-                return AdbConnectionManager.get(c).exec("127.0.0.1", port, "pgrep -f /data/local/tmp/agent.bin").trim().length() > 0;
+                return AdbConnectionManager.get(c).exec("127.0.0.1", port, PGREP_AGENT).trim().length() > 0;
             } catch (Exception ignored) {
             }
         }

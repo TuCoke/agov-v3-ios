@@ -175,6 +175,7 @@ func TestActionSpaceAllExecutable(t *testing.T) {
 		"Back":       `do(action="Back")`,
 		"Home":       `do(action="Home")`,
 		"Wait":       `do(action="Wait")`,
+		"Note":       `do(action="Note", message="露营装备开箱｜完成")`,
 		"Take_over":  `do(action="Take_over", message="需要登录")`,
 	}
 	for _, a := range actionSpace {

@@ -1,6 +1,10 @@
 :root {
-  --bg: #0e1013; --panel: #161a20; --panel2: #1c222b; --line: #2a313c;
-  --fg: #e6e9ef; --dim: #8b93a3; --accent: #3b82f6; --ok: #22c55e; --off: #ef4444; --warn: #f59e0b;
+  --bg: #0b0e0c; --panel: #121614; --panel2: #1a201d; --line: #262e2a;
+  --fg: #e6ece8; --dim: #8b968f; --accent: #22c55e; --ok: #22c55e; --off: #ef4444; --warn: #f59e0b;
+  /* 主色的浅/深两档:按钮悬停、边框、半透明底色都从这里取,
+     不要在各处手写 rgba —— 换主色时会漏掉几处,那几处就成了上一个版本的遗迹 */
+  --accent-dim: rgba(34, 197, 94, .14);
+  --accent-hi: #4ade80;
   --cell: 150px;
 }
 * { box-sizing: border-box; }
@@ -8,16 +12,50 @@ html, body, #root { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--fg); font: 13px/1.5 system-ui, "Microsoft YaHei", sans-serif; overflow: hidden; }
 .app { height: 100%; display: flex; flex-direction: column; }
 
-/* 顶部工具栏 */
-header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); flex: 0 0 auto; }
+/* 顶栏第一行:页面身份(标题 + 在线/离线 + 主操作 + 全局图标) */
+header { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--line); flex: 0 0 auto; }
 header .brand { font-weight: 700; font-size: 14px; margin-right: 6px; }
-.search { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; color: var(--fg); width: 180px; }
+.page-name { font-weight: 700; font-size: 16px; margin-right: 4px; }
+
+/* 在线/离线计数。做成胶囊而不是纯文字:它是状态不是标签,
+   一眼要能和旁边的按钮区分开 */
+.stat {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: var(--panel2); border: 1px solid var(--line); border-radius: 999px;
+  padding: 3px 10px; font-size: 12.5px; color: var(--dim);
+}
+.stat .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+.stat.on { color: var(--ok); border-color: rgba(34, 197, 94, .35); background: var(--accent-dim); }
+.stat.on .dot { background: var(--ok); }
+
+/* 顶栏第二行:AI员工 的搜索 / 筛选 / 批量 */
+.toolbar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--line); flex: 0 0 auto;
+}
+.chips { display: inline-flex; gap: 4px; }
+.chip {
+  background: transparent; border: 1px solid var(--line); color: var(--dim);
+  border-radius: 999px; padding: 4px 12px; cursor: pointer; font-size: 12.5px; white-space: nowrap;
+}
+.chip:hover { color: var(--fg); border-color: var(--accent); }
+.chip.on { color: var(--accent); border-color: var(--accent); background: var(--accent-dim); font-weight: 600; }
+
+/* 浏览器里做不了装机时的说明。做成灰字而不是禁用按钮:
+   禁用按钮会让人一直点、一直没反应,而这句话直接说了该去哪做 */
+.hint-inline { color: var(--dim); font-size: 12.5px; }
+
+.search { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; color: var(--fg); width: 260px; }
+.search:focus { outline: none; border-color: var(--accent); }
 .sep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
 .chk { display: inline-flex; align-items: center; gap: 5px; color: var(--dim); cursor: pointer; user-select: none; padding: 4px 6px; border-radius: 6px; }
 .chk:hover { background: var(--panel2); }
 .chk input { accent-color: var(--accent); }
-.btn { background: var(--panel2); border: 1px solid var(--line); color: var(--fg); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+.btn { background: var(--panel2); border: 1px solid var(--line); color: var(--fg); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
 .btn:hover { border-color: var(--accent); }
+/* 主操作按钮:一屏只该有一个(接入新AI员工)。多了就等于没有重点 */
+.btn.primary { background: var(--accent-dim); border-color: var(--accent); color: var(--accent-hi); font-weight: 600; }
+.btn.primary:hover { background: rgba(34, 197, 94, .22); }
 .btn:active { transform: translateY(1px); }
 .btn:disabled { opacity: .5; cursor: default; }
 .spacer { flex: 1; }
@@ -59,8 +97,15 @@ header .brand { font-weight: 700; font-size: 14px; margin-right: 6px; }
 .dev-row .dedit:hover { color: var(--accent); }
 
 /* 手机窄屏适配:侧边栏→顶部横向导航,设备树收起(用设备网格代替),Header 换行,表格可横滑 */
+/* only-narrow / only-wide:同一处内容在手机和桌面要两种形态时用它。
+   【别拿它当"手机上藏东西"的万能锤】—— 藏掉的功能在手机上就等于没有。
+   只用在"换个形态还在"的地方:文字变图标、一行拆成开关。 */
+.only-narrow { display: none !important; }
+
 @media (max-width: 720px) {
   .app-shell { flex-direction: column; }
+  .only-narrow { display: inline-flex !important; }
+  .only-wide { display: none !important; }
   .sidebar { width: 100%; flex-direction: row; align-items: center; overflow-x: auto; overflow-y: hidden;
     border-right: none; border-bottom: 1px solid var(--line); }
   .sidebar .brand { padding: 10px 12px; white-space: nowrap; font-size: 14px; }
@@ -68,8 +113,84 @@ header .brand { font-weight: 700; font-size: 14px; margin-right: 6px; }
   .side-item { white-space: nowrap; padding: 8px 12px; }
   .side-item.on { border-bottom: none; }
   .side-sep, .dev-tree { display: none; } /* 手机上设备列表用主区网格看,侧边只留导航 */
-  header { flex-wrap: wrap; row-gap: 6px; }
-  header .search { width: 130px; }
+
+  /* ================= 手机浏览器上的两个真 bug ================= */
+
+  /* 【一】输入框聚焦时页面被自动放大,放大之后右边的按钮再也点不到。
+     根因不是 viewport(那个是对的),是 iOS/Android 的规则:
+     输入类元素字号【小于 16px】时,聚焦会自动放大页面来"帮你看清"。
+     我们的输入框是 12~13px,所以每次点搜索框、输入指令都会放大一次,
+     而放大后的横向偏移不会自己回去 —— 表现就是"界面忽然变大、按钮按不着"。
+     修法是标准做法:手机上把所有输入类元素撑到 16px。不要用
+     maximum-scale=1 去禁缩放 —— 那会连手动放大一起禁掉(无障碍问题),
+     而且 iOS 新版本本来就忽略它。 */
+  input, textarea, select, .search, .composer textarea { font-size: 16px !important; }
+
+  /* 双击放大也一起关掉:控制台上双击是"再点一次"的高频操作,
+     被浏览器当成放大手势之后同样会让布局跑掉。 */
+  button, .btn, .opbtn, .chip, .navtab, .side-item { touch-action: manipulation; }
+
+  /* 【二】顶栏/工具条换行摊成四五行,占掉半屏,内容区只剩一条缝。
+     改成【横向滚动一行】:手机上横滑找按钮是通行交互(微信、抖音的标签条都是),
+     比把屏幕吃掉两百像素好得多。 */
+  header, .toolbar, .batchbar {
+    flex-wrap: nowrap;            /* 关键:不许换行 */
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;        /* 手机上那条滚动条纯占地方 */
+  }
+  header::-webkit-scrollbar, .toolbar::-webkit-scrollbar, .batchbar::-webkit-scrollbar { display: none; }
+  header, .toolbar { padding: 6px 10px; }
+
+  /* 不换行之后必须防"被压成竖排"。截图里「跑脚本」「开App」竖着排成一列,
+     就是 flex 把按钮压到比文字还窄、文字只能逐字换行造成的。
+     两件事一起做:不许缩(flex 0 0 auto)+ 不许断行(nowrap)。 */
+  header > *, .toolbar > *, .batchbar > * { flex: 0 0 auto; }
+  .btn, .opbtn, .chip, .chk, .stat, .bcount { white-space: nowrap; }
+
+  header .search, .toolbar .search { width: 42vw; min-width: 120px; }
+  /* 缩放滑块在手机上没有意义(网格本来就一列),还要占掉一整行 */
+  .zoom { display: none; }
+  /* 顶栏那句"接入新员工请用桌面客户端"在手机上是废话,占的还是最贵的横向空间 */
+  header .hint-inline { display: none; }
+
+  /* ---- 顶栏再压一轮:文字变图标,一行装得下 ---- */
+  /* 按钮只留图标。功能没少,只是不写字 —— 顶栏原来横向放不下,
+     要横滑才够得着「设置」,而横滑找按钮在最常用的那一行里是很差的体验。 */
+  .btxt { display: none; }
+  header .btn { padding: 6px 9px; }
+  /* 页面名跟侧栏那排导航重复(当前项本来就高亮着),手机上让位给操作按钮 */
+  .page-name { display: none; }
+  /* 「N 离线」去掉:离线是常态、数字天天变,而进来第一眼真正要知道的是"几台能干活"。
+     离线的那几台在网格里灰着,看得见。 */
+  header .stat.off { display: none; }
+  /* 账号只留头像和名字,名额那块收起来(它是装机前才看的,不是每屏都要看的) */
+  .acct-quota { display: none; }
+  .acct-name { max-width: 88px; overflow: hidden; text-overflow: ellipsis; }
+  /* ---- 筛选条默认收起 ---- */
+  /* 【为什么收起】手机上竖直空间是最紧的资源。搜索和筛选是"偶尔用一次"的东西,
+     却常驻占一整行,而设备网格才是主角。收起后设备页从四行壳子降到两行。
+     入口是顶栏那个 🔍,点一下就展开 —— 不是藏掉,是按需出现。 */
+  .toolbar:not(.open) { display: none; }
+
+  /* 首页太挤的根因是"横条太多":侧栏导航 + 顶栏 + 筛选条 + 批量条 + 群发坞 + 日志条。
+     上面已经把它们各压成一行横滚,这里继续把边距和字号收一档 ——
+     手机上垂直空间是最紧的资源,设备网格才是主角。 */
+  .sidebar .brand { padding: 7px 10px; font-size: 13px; }
+  .side-item { padding: 6px 10px; font-size: 13px; }
+  .batchbar { padding: 5px 10px; }
+  .gchat-head { padding: 5px 10px; }
+  main { padding: 8px; }
+  .grid { gap: 8px; }
+  /* 缩略图矮一点:两列布局下 9/19 的高度会把一屏吃掉,看清是哪台就够了 */
+  .cell .shot { aspect-ratio: 9/16; min-height: 0; }
+
+  /* 群发指令坞:进度行只留两行高(还能滚),输入框边距收紧 */
+  .gchat-rows { max-height: 84px; }
+  .grow .glast { max-width: 34vw; }
+  .composer { margin: 6px; padding: 6px 8px 4px; }
+  .composer textarea { min-height: 38px; max-height: 96px; }
   .dev-row .dedit { opacity: 1; } /* 触屏没 hover,常显 */
   .scripts { overflow-x: auto; }
   .sc-table { min-width: 520px; }
@@ -189,6 +310,22 @@ main { flex: 1; overflow-y: auto; padding: 14px; }
 .cell .pick { position: absolute; top: 6px; left: 6px; width: 18px; height: 18px; accent-color: var(--accent); z-index: 2; }
 .empty { color: var(--dim); padding: 50px 16px; grid-column: 1/-1; text-align: center; }
 
+/* 空态卡片。占满整行、居中一块虚线卡片 —— 空屏幕上必须有一个明确的下一步动作,
+   否则新用户进来看到一片黑,不知道是没接入、还是没加载出来、还是坏了。 */
+.empty-card {
+  grid-column: 1/-1; justify-self: center; max-width: 460px; width: 100%;
+  margin: 48px auto; padding: 40px 28px; text-align: center;
+  background: var(--panel); border: 1px dashed var(--line); border-radius: 14px;
+}
+.empty-ic {
+  width: 64px; height: 64px; margin: 0 auto 18px; border-radius: 16px;
+  background: var(--panel2); border: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: center; font-size: 30px;
+}
+.empty-card h3 { margin: 0 0 8px; font-size: 16px; color: var(--fg); }
+.empty-card p { margin: 0 0 18px; color: var(--dim); font-size: 13px; }
+.empty-card p.dim { margin-bottom: 0; }
+
 /* 底部状态栏 */
 footer { flex: 0 0 auto; display: flex; align-items: center; gap: 18px; padding: 6px 14px; background: var(--panel); border-top: 1px solid var(--line); font-size: 12px; color: var(--dim); }
 footer b { color: var(--ok); font-weight: 600; }
@@ -231,8 +368,109 @@ footer .traffic b { color: var(--warn); }
 #yoloOverlay { position: absolute; left: 0; top: 0; pointer-events: none; }
 .hint { color: var(--dim); font-size: 12px; min-height: 16px; }
 
-/* 本机日志(详情内) */
-.devlog { width: 250px; flex: 0 0 auto; display: flex; flex-direction: column; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+/* ================= 详情中栏:AI 会话 ================= */
+/* 会话吃掉中栏的高度,本机日志折叠条钉在它下面 */
+.midcol { display: flex; flex-direction: column; gap: 8px; width: 420px; flex: 1 1 420px; min-width: 320px; max-height: 88vh; }
+.chat { display: flex; flex-direction: column; flex: 1; min-height: 0;
+  background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.chat-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--line); flex: 0 0 auto; }
+.chat-head .cm { font-size: 12.5px; font-weight: 600; color: var(--fg); }
+.chat-clear { background: transparent; border: 1px solid var(--line); border-radius: 6px; color: var(--dim);
+  font-size: 11.5px; padding: 3px 8px; cursor: pointer; }
+.chat-clear:hover { color: var(--accent); border-color: var(--accent); }
+
+.chat-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.chat-empty { margin: auto; text-align: center; color: var(--dim); font-size: 12.5px; line-height: 1.8; }
+.chat-empty .ghost { font-size: 40px; opacity: .35; }
+.chat-empty p { margin: 2px 0; }
+.chat-empty .warn-t { color: var(--warn); }
+
+/* 【新任务分隔线】不是装饰:上下文到这里断了(brain 每次执行都是独立任务),
+   不画出来的话用户会以为"接着上一句说"是有效的。 */
+.chat-sep { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 11px; margin: 6px 0 2px; }
+.chat-sep::before, .chat-sep::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+
+.bub { border-radius: 8px; padding: 7px 10px; font-size: 12.5px; line-height: 1.65; max-width: 92%; word-break: break-word; }
+.bub.user { align-self: flex-end; background: var(--accent-dim); border: 1px solid var(--accent); color: var(--fg); }
+.bub.ai { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); }
+.bub.ai .stepno { display: block; font-size: 11px; color: var(--accent); margin-bottom: 2px; }
+.bub.ai .think { color: var(--fg); }
+/* 动作行用等宽:tap {"x":0.5,...} 这种一眼要能对齐着看 */
+.bub.ai .act { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; color: var(--dim); margin-top: 3px; }
+.bub.ai .act.ret { color: #7fd88f; padding-left: 12px; }
+.bub.sys { align-self: center; background: transparent; border: 1px dashed var(--line); color: var(--dim); font-size: 11.5px; }
+.bub.sys.err { border-color: #5c2b2b; color: #ff9b9b; }
+.bub.sys.warn { border-color: #6b5220; color: var(--warn); }
+.bub.sys.takeover { border-color: var(--warn); color: var(--warn); }
+.bub.sys.done { border-color: #2b5c3a; color: #7fd88f; }
+
+.chat-status { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 12px;
+  color: var(--dim); border-top: 1px solid var(--line); flex: 0 0 auto; }
+.chat-status .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.chat-status .dot.running { animation: twpulse 1.2s ease-in-out infinite; }
+.chat-status .dot.paused { background: var(--warn); animation: none; }
+
+/* 输入框(两处共用 ChatComposer)。照市面上通行的那套:一个大圆角框,
+   输入区自动长高,工具行【在框里面】,发送键圆的、在右下角。 */
+.composer { margin: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  padding: 8px 10px 6px; display: flex; flex-direction: column; gap: 4px; flex: 0 0 auto; }
+.composer:focus-within { border-color: var(--accent); }
+.composer.off { opacity: .75; }
+.composer textarea { width: 100%; box-sizing: border-box; border: none; background: transparent; resize: none;
+  color: var(--fg); outline: none; overflow-y: auto; min-height: 42px; max-height: 180px;
+  font: 13px/1.6 system-ui, "Microsoft YaHei", sans-serif; }
+.composer textarea::placeholder { color: var(--dim); }
+.composer-bar { display: flex; align-items: center; gap: 8px; }
+.composer-bar .cmodel { font-size: 11px; color: var(--dim); white-space: nowrap; }
+.composer-bar .ctarget { font-size: 11.5px; color: var(--accent); white-space: nowrap; }
+.composer-bar .chip { padding: 2px 8px; font-size: 11.5px; }
+/* 模型选择器长得像旁边那些 chip,而不是系统原生下拉 —— 它就在输入框里,
+   突兀的原生控件会把这一条工具行的节奏打断。max-width 是必需的:
+   模型名可能很长(moonshot-v1-8k-vision-preview),不封顶会把发送键挤出去。 */
+.composer-bar .cmodel-sel {
+  font-size: 11.5px; color: var(--dim); background: transparent; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 14px; padding: 2px 6px;
+  max-width: 190px; text-overflow: ellipsis;
+}
+.composer-bar .cmodel-sel:hover { color: var(--fg); border-color: var(--accent); }
+.composer-bar .cmodel-sel option { background: var(--panel); color: var(--fg); }
+.chat-send { flex: 0 0 auto; width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--accent);
+  background: var(--accent-dim); color: var(--accent-hi); cursor: pointer; font-size: 13px; line-height: 1; }
+.chat-send:disabled { opacity: .4; cursor: default; border-color: var(--line); background: var(--panel); color: var(--dim); }
+
+/* ---- 最外层的群发指令坞(AI员工 页,网格下面) ---- */
+.gchat { flex: 0 0 auto; background: var(--panel); border-top: 1px solid var(--line); display: flex; flex-direction: column; }
+.gchat-head { display: flex; align-items: center; gap: 10px; padding: 6px 12px; cursor: pointer; user-select: none; }
+.gchat-head .gt { font-weight: 600; font-size: 12.5px; color: var(--fg); }
+.gchat-rows { max-height: 132px; overflow-y: auto; padding: 0 8px; display: flex; flex-direction: column; gap: 2px; }
+/* 一台一行:名字 · 第几步 · 最新那句思考。点一行进详情看完整对话。 */
+.grow { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 6px;
+  font-size: 12px; color: var(--dim); cursor: pointer; }
+.grow:hover { background: var(--panel2); }
+.grow .gname { color: var(--fg); font-weight: 600; white-space: nowrap; }
+.grow .gstep { color: var(--accent); white-space: nowrap; font-size: 11px; }
+.grow .glast { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46vw; }
+.gdot { width: 7px; height: 7px; border-radius: 50%; background: var(--line); flex: 0 0 auto; }
+.gdot.running { background: var(--accent); animation: twpulse 1.2s ease-in-out infinite; }
+.gdot.paused { background: var(--warn); }
+/* ---- 手机端:对话面板挂在播放器下沿,【占位而不是浮层】 ----
+   浮层(抽屉)会把画面盖住,而人要的是"一边看画面、一边看 AI 走到哪一步"。
+   .pvideo 是 flex:1,这块一展开画面就自动缩到上半屏,两者同屏。 */
+.pchat { flex: 0 0 auto; display: flex; flex-direction: column; min-height: 0;
+  background: var(--panel); border-top: 1px solid var(--line); }
+.pchat.open { height: 46vh; }
+/* 收起时就这一行:AI 现在在干什么。画面之外唯一需要一直看见的信息。 */
+.pchat-bar { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  background: transparent; border: none; color: var(--dim); font-size: 12px; padding: 8px 10px; cursor: pointer; }
+.pchat-last { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pchat-caret { flex: 0 0 auto; color: var(--accent); font-size: 11px; }
+/* 展开后对话吃满剩余高度;去掉外框和圆角 —— 它已经是底部面板,不需要再画一个盒子 */
+.pchat .chat { flex: 1; min-height: 0; border: none; border-radius: 0; background: transparent; }
+.pchat .chat-head { padding: 4px 10px; }
+
+/* 本机日志(详情内)。改成中栏底部的折叠条 —— AI 的思考/动作已经在会话里,
+   原始日志退回成"排查时才看"的东西,不该再占一整栏。 */
+.devlog { flex: 0 0 auto; max-height: 34vh; display: flex; flex-direction: column; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .dlbar { padding: 6px 10px; border-bottom: 1px solid var(--line); color: var(--dim); font-weight: 600; display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 .devloglist { flex: 1; overflow-y: auto; padding: 4px 0; font: 12px/1.5 ui-monospace, Consolas, "Microsoft YaHei", monospace; }
 .devloglist .logline { white-space: pre-wrap; word-break: break-all; }
@@ -272,16 +510,68 @@ footer .traffic b { color: var(--warn); }
 .bat { font-size: 11px; color: var(--dim); white-space: nowrap; }
 .bat.low { color: var(--off); }
 
+/* 卡片/详情栏上的 ⋯ 更多操作。
+   平时是灰的、悬停才提亮:它不是主操作(主操作是点卡片进投屏),
+   但【必须一直可见】—— 只在 hover 时出现的入口等于不存在,这正是移除功能
+   之前找不到的原因(它藏在侧栏悬停出来的 ✏ 里)。 */
+.moreb {
+  background: transparent; border: none; color: var(--dim); cursor: pointer;
+  font-size: 15px; line-height: 1; padding: 2px 5px; border-radius: 5px;
+}
+.moreb:hover { color: var(--fg); background: var(--panel2); }
+
+/* 危险操作说明块(移除确认框里的"会发生什么")。
+   左侧一条红边 + 分段小标题:后果要能扫读,不能糊成一段话。 */
+.danger-box {
+  background: var(--panel2); border: 1px solid var(--line); border-left: 3px solid #b3423f;
+  border-radius: 6px; padding: 10px 12px; font-size: 12.5px; color: var(--dim); line-height: 1.7;
+}
+.danger-box .db-title { color: var(--fg); font-weight: 600; margin-top: 8px; }
+.danger-box .db-title:first-child { margin-top: 0; }
+.danger-box ul { margin: 2px 0 0; padding-left: 18px; }
+.danger-box b { color: var(--fg); }
+
+/* 二选一的卡片式单选(移除方式)。
+   做成卡片而不是两个光秃秃的 radio:这里选的是一个不可逆动作,
+   每个选项都要能把"清掉什么、还能不能回来"写在标签下面。 */
+.pickrow { display: flex; flex-direction: column; gap: 8px; }
+.pickcard {
+  display: flex; gap: 9px; align-items: flex-start; cursor: pointer;
+  background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+}
+.pickcard:hover { border-color: var(--accent); }
+.pickcard.on { border-color: var(--accent); background: var(--accent-dim); }
+.pickcard.off { opacity: .5; cursor: not-allowed; }
+.pickcard input { margin-top: 3px; accent-color: var(--accent); }
+.pickcard b { display: block; font-size: 13px; color: var(--fg); margin-bottom: 2px; }
+.pickcard span { font-size: 12px; color: var(--dim); line-height: 1.6; }
+.pickcard span b { display: inline; color: #ff9b9b; }
+
+/* 「已移除」列表的一行 */
+.rmrow { display: flex; align-items: center; gap: 10px; font-size: 13px;
+  padding: 7px 2px; border-bottom: 1px solid var(--line); }
+.rmrow:last-of-type { border-bottom: none; }
+.rmrow .rmname { color: var(--fg); font-weight: 600; }
+.rmrow .ip { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
+/* 筛选条上的「已移除」用琥珀色:它既不是正常状态、也不该像报错那样刺眼 */
+.chip.warn { border-color: #6b5220; color: var(--warn); }
+
 /* 设备信息条(详情顶部) */
 .devinfo { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 4px 2px 2px; font-size: 12px; color: var(--dim); }
 .devinfo b { color: var(--fg); font-weight: 600; }
 .devinfo .kv { display: inline-flex; align-items: center; gap: 4px; }
 .devinfo .ip { font-family: ui-monospace, Consolas, monospace; color: var(--fg); }
 
-/* ================= 移动端 / 窄屏(手机打开控制台) ================= */
+/* ================= 移动端 / 窄屏(手机打开控制台)· 第二块 =================
+   ⚠️【这个文件里有两个 max-width:720px 块】,上面还有一个(搜"手机浏览器上的两个真 bug")。
+   同一个选择器在两块里都写的话,【后写的这块赢】—— 而这块在下面。
+
+   踩过一次:上面那块把 header 设成 flex-wrap:nowrap + 横向滚动(专门为了不让顶栏
+   摊成两行),这里却留着一句 `header { flex-wrap: wrap }` 把它整个推翻了。
+   结果是"改了没用":代码里明明写着不许换行,手机上顶栏照样摊成两行占掉半屏。
+   已删掉那句。往这里加规则前先看一眼上面那块有没有同名选择器。 */
 @media (max-width: 720px) {
-  /* 顶栏换行不挤 */
-  header { flex-wrap: wrap; row-gap: 6px; padding: 6px 8px; }
+  header { padding: 6px 8px; }
   header .brand { font-size: 13px; }
   .search { width: 110px; }
   main { padding: 8px; }
@@ -373,6 +663,21 @@ footer .traffic b { color: var(--warn); }
   border-radius: 8px; cursor: pointer; }
 .pnav button:active { background: var(--accent); border-color: var(--accent); }
 .pnav .pmore { color: var(--accent); }
+
+/* 横屏(看横屏 App/游戏):键条从底部横铺改成右侧竖排。
+   横屏时稀缺的是【高度】—— 底部那条 36px 加上安全区,在 412 高的窗口里
+   要吃掉近一成,而画面正好是受高度限制的那一维。挪到右侧只占宽度,
+   而宽度在横屏时是富余的。 */
+@media (orientation: landscape) {
+  .pstage { flex-direction: row; }
+  .pnav {
+    grid-template-columns: 1fr; grid-auto-rows: 1fr;
+    width: 56px; height: 100%;
+    padding: 6px 4px; padding-bottom: 6px;
+    padding-right: max(4px, env(safe-area-inset-right));
+    border-top: none; border-left: 1px solid var(--line);
+  }
+}
 
 /* ===== 内容管理 · 素材库 ===== */
 .mat { padding: 14px 16px 84px; }
@@ -561,3 +866,298 @@ footer .traffic b { color: var(--warn); }
              font-size: 13px; cursor: pointer; opacity: 0; transition: opacity .15s; }
 .mat-shot:hover .mat-shotx { opacity: 1; }
 .mat-shotx:hover { background: var(--off); }
+
+/* ===== Token 门(进主界面前先验明身份)=====
+   居中一张卡片,不用主界面的三栏骨架 —— 这时候还没有身份,
+   侧栏/设备网格全是空的,渲染出来只会让人以为系统坏了。 */
+.gate {
+  position: fixed; inset: 0; z-index: 200;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--bg);
+  padding: 20px;
+}
+.gate-box {
+  width: 100%; max-width: 420px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  padding: 28px 24px;
+  display: flex; flex-direction: column; gap: 12px;
+}
+.gate-box h2 { margin: 0; font-size: 18px; }
+.gate-box .search { width: 100%; font-family: ui-monospace, Menlo, Consolas, monospace; }
+.gate-err { color: #ff6b6b; font-size: 13px; margin: 0; }
+/* 按钮行:进入 + 试用 + 名额。换行是必要的 —— 手机竖屏下三样并排会挤出卡片 */
+.gate-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.gate-quota { font-size: 12px; color: var(--muted); }
+/* 登录/注册/Token 三种入口的切换。做成文字链而不是按钮:
+   同时摆三个按钮会让人以为要选一个"方案",而实际上登录才是主路径。 */
+/* 顶栏账号标。常驻显示"当前是谁",多账号下这一条能省掉大量误判 */
+.acct { display: inline-flex; align-items: center; gap: 8px; margin-left: 4px; }
+.acct-name { font-size: 12px; color: var(--fg); white-space: nowrap; }
+.acct-quota {
+  font-size: 11px; color: var(--muted);
+  border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px;
+}
+
+.gate-switch { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 4px; }
+.linkbtn {
+  background: none; border: none; padding: 0; cursor: pointer;
+  color: var(--muted); font-size: 12px; text-decoration: underline;
+}
+.linkbtn:hover { color: var(--accent); }
+
+/* 未鉴权提示条:占一行、常驻顶部。刻意不做成可关闭的 ——
+   它提示的是"任何人都能进来"这件事,关掉就等于忘掉。 */
+.gate-warn {
+  padding: 6px 12px; font-size: 12px;
+  background: #7a4a00; color: #ffd591;
+  border-bottom: 1px solid var(--line);
+}
+
+/* ===== 管理类页面(成员/卡密/日志)=====
+   这三页是表格为主的运营界面,和设备网格那种"看画面"的页面不同:
+   信息密度优先,一屏能扫完比好看重要。 */
+.page { padding: 16px 18px; overflow: auto; height: 100%; }
+.page-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 12px; margin-bottom: 14px; flex-wrap: wrap;
+}
+.page-title { font-size: 16px; font-weight: 650; margin: 0; }
+.page-sub { color: var(--dim); font-size: 12px; margin: 3px 0 0; }
+.page-err {
+  background: #2a1c1c; border: 1px solid #5c2b2b; color: #ffc9c9;
+  padding: 8px 12px; border-radius: 6px; font-size: 12.5px; margin-bottom: 12px;
+}
+.page-note { color: var(--dim); font-size: 12px; line-height: 1.75; margin: 14px 0 0; max-width: 70ch; }
+.page-note b { color: var(--fg); }
+
+/* 配额条:总名额 / 已发 / 还能发。
+   放在页头下面而不是塞进表格 —— 它是【这一页的前提】,用户第一个决定
+   ("这张卡给几台")就依赖它,而在有这行之前界面上根本没有这个数。 */
+.quotabar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  padding: 8px 12px; margin-bottom: 12px; font-size: 12.5px; color: var(--muted);
+}
+.quotabar b { color: var(--fg); }
+.q-ok { color: var(--ok); }
+.q-warn { color: var(--warn); }
+
+.tablewrap { border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; background: var(--panel); }
+.dtable { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+.dtable th, .dtable td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.dtable thead th { background: var(--panel2); color: var(--dim); font-size: 11px; font-weight: 600; }
+.dtable tbody tr:last-child td { border-bottom: 0; }
+.dtable tbody tr:hover { background: var(--panel2); }
+.dtable .dim { color: var(--dim); }
+.row-off { opacity: .5; }
+.act-danger { color: #ffb4b4; }
+
+.pill {
+  display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px;
+  border: 1px solid var(--line); background: var(--panel2); color: var(--dim);
+}
+.pill.ok { color: var(--ok); border-color: #1c4a30; background: #10251a; }
+.pill.warn { color: var(--warn); border-color: #4a3a12; background: #241d0e; }
+.pill.role { color: var(--accent); border-color: #1e3a5f; background: #0f1d2e; }
+.minipill {
+  margin-left: 6px; font-size: 10px; padding: 0 6px; border-radius: 999px;
+  background: #10251a; border: 1px solid #1c4a30; color: var(--ok);
+}
+.minipill.off { background: #2a1c1c; border-color: #5c2b2b; color: #ffb4b4; }
+.minipill.warn-t { background: #241d0e; border-color: #4a3a12; color: var(--warn); }
+
+/* 模型自检结果。成功和失败用两种底色 —— 这一格的全部价值是"一眼看出成没成",
+   而失败时那段话是要照着改配置的,所以给足行高、不截断。 */
+.probe-box {
+  border: 1px solid #1c4a30; background: #10251a; color: var(--fg);
+  border-radius: 6px; padding: 9px 11px; font-size: 12.5px; line-height: 1.55;
+  word-break: break-word;
+}
+.probe-box.bad { border-color: #5c2b2b; background: #2a1c1c; }
+.probe-box .warn-t { color: var(--warn); }
+
+/* 弹窗里的表单 */
+.form { display: flex; flex-direction: column; gap: 12px; }
+.form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.form-hint { color: var(--dim); font-size: 12px; margin: 0; line-height: 1.7; }
+.form-hint b, .form-warn b { color: var(--fg); }
+.form-warn { color: var(--warn); font-size: 12px; margin: 0; }
+.form-err { color: #ff6b6b; font-size: 12.5px; margin: 0; }
+/* 只读信息字段。用来放"系统自己定、人不用管"的值(如画面分辨率)——
+   做成灰掉的下拉会被当成坏了,做成纯文本才读得出"这里没有选择题"。
+   字号/间距刻意对齐 Mantine 的 Select,免得夹在一堆输入框里显得错位。 */
+.ro-field { display: flex; flex-direction: column; gap: 3px; }
+.ro-field .ro-label { font-size: 14px; font-weight: 500; color: var(--fg); }
+.ro-field .ro-value { font-size: 14px; color: var(--fg); }
+.ro-field .ro-desc { font-size: 12px; color: var(--dim); line-height: 1.5; }
+/* 新发的卡:字要大、要能整串选中 —— 这串只显示一次,看错一个字符就白发了 */
+.tokenbox {
+  background: var(--panel2); border: 1px solid var(--accent); border-radius: 6px;
+  padding: 12px 14px; margin: 10px 0; font-size: 14px; word-break: break-all;
+  user-select: all; color: var(--fg);
+}
+
+/* ===== 装机页(只在客户端壳里出现)=====
+   面向普通人:字大、可点区域大、一屏一件事。
+   类名全带 fl- 前缀 —— 和控制台共用一张样式表,不加前缀会撞上 .log / .actions / .opt。 */
+.fl-wrap { max-width: 700px; margin: 0 auto; padding: 20px 22px 30px; overflow-y: auto; height: 100%; }
+.fl-h1 { font-size: 20px; margin: 0 0 6px; }
+.fl-sub { color: var(--dim); margin: 0 0 18px; }
+.fl-hint { color: var(--dim); font-size: 13px; line-height: 1.8; margin: 0; }
+.fl-hint b, .fl-sub b { color: var(--fg); }
+.fl-wrap code { background: var(--panel2); border-radius: 4px; padding: 1px 6px; font-size: 12.5px; color: var(--dim); }
+
+.fl-steps { display: flex; gap: 6px; margin-bottom: 20px; }
+.fl-st { flex: 1; display: flex; align-items: center; gap: 7px; color: var(--dim); font-size: 12.5px;
+         border-top: 2px solid var(--line); padding-top: 8px; }
+.fl-st i { width: 19px; height: 19px; border-radius: 50%; background: var(--panel2); color: var(--dim);
+           display: grid; place-items: center; font-size: 11px; font-style: normal; flex: 0 0 auto; }
+.fl-st.on { color: var(--fg); border-top-color: var(--accent); }
+.fl-st.on i { background: var(--accent); color: #fff; }
+.fl-st.ok { color: var(--ok); border-top-color: var(--ok); }
+.fl-st.ok i { background: #10251a; color: var(--ok); }
+
+/* 整块可点,不是只有那个小圆点可点 —— 小圆点对不熟练的人是障碍 */
+.fl-opt { display: flex; gap: 12px; align-items: flex-start; width: 100%;
+          background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+          padding: 13px 15px; margin-bottom: 10px; cursor: pointer; }
+.fl-opt:hover { border-color: #3b4453; }
+.fl-opt.on { border-color: var(--accent); background: #0f1723; }
+.fl-opt.dis { opacity: .5; cursor: default; }
+.fl-opt input { margin-top: 4px; accent-color: var(--accent); flex: 0 0 auto; }
+.fl-opt div { flex: 1; min-width: 0; }
+.fl-opt b { display: inline-block; margin-right: 8px; }
+.fl-opt span { display: block; color: var(--dim); font-size: 12.5px; margin-top: 3px; }
+.fl-warn2 { color: var(--warn); }
+
+.fl-inp { width: 100%; margin-top: 8px; background: var(--panel2); border: 1px solid var(--line);
+          border-radius: 7px; padding: 9px 11px; color: var(--fg); font-size: 14px; }
+.fl-inp:focus { outline: none; border-color: var(--accent); }
+.fl-inp.big { margin: 0 0 12px; padding: 12px 14px; font-size: 15px; }
+
+.fl-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+.fl-btn { background: var(--panel2); border: 1px solid var(--line); color: var(--fg);
+          border-radius: 8px; padding: 9px 20px; font-size: 14px; cursor: pointer; }
+.fl-btn:hover:not(:disabled) { border-color: var(--accent); }
+.fl-btn:disabled { opacity: .45; cursor: default; }
+.fl-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.fl-btn.primary:hover:not(:disabled) { background: #2f6fd6; }
+
+.fl-err { color: #ff8080; }
+.fl-warn { color: var(--warn); }
+.fl-ok { color: var(--ok); margin: 6px 0 0; }
+.fl-missing { color: #ff8080; line-height: 1.9; }
+
+.fl-box { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+          padding: 13px 15px; margin-top: 12px; }
+.fl-box p { margin: 0 0 8px; }
+.fl-box p:last-child { margin-bottom: 0; }
+.fl-acct { background: var(--panel2); border-radius: 7px; padding: 10px 13px; margin-bottom: 10px; }
+.fl-acct b { font-size: 16px; }
+.fl-role { display: inline-block; margin-left: 8px; font-size: 11.5px; color: var(--accent);
+           background: #0f1d2e; border: 1px solid #1e3a5f; border-radius: 999px; padding: 1px 8px; }
+.fl-quota { display: block; color: var(--dim); font-size: 12.5px; margin-top: 3px; }
+
+.fl-waiting { display: flex; gap: 14px; background: var(--panel); border: 1px solid var(--line);
+              border-radius: 10px; padding: 16px; }
+.fl-waiting ol { margin: 8px 0 0; padding-left: 20px; color: var(--dim); font-size: 13px; line-height: 1.9; }
+.fl-spin { width: 20px; height: 20px; flex: 0 0 auto; margin-top: 3px;
+           border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%;
+           animation: fl-spin 0.9s linear infinite; }
+@keyframes fl-spin { to { transform: rotate(360deg); } }
+
+/* 等 20 秒不给东西看,人会以为卡死了 */
+.fl-log { background: #0b0d10; border: 1px solid var(--line); border-radius: 10px;
+          padding: 12px 14px; height: 240px; overflow-y: auto;
+          font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
+.fl-ln { padding: 2px 0; color: var(--dim); }
+.fl-stp { display: inline-block; width: 34px; color: #5a6472; }
+.fl-ln.ok { color: var(--ok); }
+.fl-ln.warn { color: var(--warn); }
+.fl-ln.err { color: #ff8080; }
+.fl-done { margin-top: 13px; }
+.fl-done p { margin: 0 0 8px; }
+
+/* 门页上的服务端地址(只在客户端壳里出现)。
+   放在最上面:先说清楚"连哪儿",再问"你是谁" —— 顺序反了的话,
+   用户会对着一个连不上的服务端反复试密码。 */
+.gate-srv { margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.gate-srv label { display: block; color: var(--dim); font-size: 12px; margin-bottom: 5px; }
+
+/* 装机页顶部:这台手机要装进谁的账号。
+   踩过一次:手机装进 A 账号、控制台登着 B 账号,两边都显示"成功",
+   而设备死活不出现 —— 所以这行必须常驻。 */
+.fl-who { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+          background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+          padding: 9px 13px; margin-bottom: 16px; font-size: 13px; color: var(--dim); }
+.fl-who b { color: var(--fg); font-size: 15px; }
+.fl-dim { color: var(--dim); }
+
+/* 卡密列:平时显示指纹,点「显示」换成明文 + 复制 */
+.cardshow { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.cardshow code { font-size: 12.5px; background: var(--panel2); border-radius: 4px; padding: 2px 7px;
+                 user-select: all; color: var(--fg); }
+.cardshow code.dim { color: var(--dim); user-select: all; }
+.linkbtn { background: transparent; border: none; color: var(--accent); cursor: pointer;
+           font-size: 12px; padding: 0; }
+.linkbtn:hover { text-decoration: underline; }
+
+/* 装机页:用哪张卡 + 还剩几个名额。
+   这两条必须在"开始安装"旁边 —— 装完才发现名额早满了,那台手机就是白装的。 */
+.fl-cardpick { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.fl-cardpick b { font-size: 15px; }
+.fl-sel { background: var(--panel2); border: 1px solid var(--line); color: var(--fg);
+          border-radius: 6px; padding: 6px 10px; font-size: 13.5px; max-width: 320px; }
+.fl-sel:focus { outline: none; border-color: var(--accent); }
+.fl-quota-ok { color: var(--ok); font-size: 12.5px; }
+
+/* 装机:多选 + 一台一行的进度。
+   批量是这个产品的常态(几十台手机),状态必须摊开 ——
+   混在一条日志流里的话,出错了根本分不出是哪台。 */
+.fl-selall { display: flex; align-items: center; gap: 14px; margin-bottom: 10px; font-size: 13px; }
+.fl-chk { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+.fl-chk input { accent-color: var(--accent); }
+
+.fl-jobs { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+.fl-job { display: flex; align-items: center; gap: 10px; background: var(--panel);
+          border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; font-size: 13px; }
+.fl-job code { font-size: 12px; color: var(--dim); }
+.fl-jmsg { color: var(--dim); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-jdot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: 0 0 auto; }
+.fl-job.doing { border-color: var(--accent); }
+.fl-job.doing .fl-jdot { background: var(--accent); animation: fl-pulse 1s ease-in-out infinite; }
+.fl-job.ok .fl-jdot { background: var(--ok); }
+.fl-job.pending .fl-jdot { background: var(--warn); }
+.fl-job.fail { border-color: #5c2b2b; }
+.fl-job.fail .fl-jdot { background: var(--off); }
+.fl-job.fail .fl-jmsg { color: #ff8080; }
+@keyframes fl-pulse { 50% { opacity: .3; } }
+
+/* 侧栏「装机」上的进行中计数 */
+.side-badge { margin-left: auto; background: var(--accent); color: #fff; font-size: 11px;
+              border-radius: 999px; padding: 0 7px; min-width: 18px; text-align: center; }
+
+/* 装机第一屏的标题栏:左边说明,右边刷新按钮 */
+.fl-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.fl-headbtns { display: flex; gap: 8px; flex: 0 0 auto; }
+.fl-headbtns .fl-btn { padding: 6px 14px; font-size: 13px; }
+
+/* 设备当前装成什么样(装之前就看得见) */
+.fl-inst { display: flex !important; gap: 12px; flex-wrap: wrap; margin-top: 4px; font-size: 12px; }
+.fl-inst b { font-size: 12px; }
+.fl-inst b.ok { color: var(--ok); }
+.fl-inst b.warn { color: var(--warn); }
+.fl-inst b.dim { color: var(--dim); font-weight: 400; }
+.fl-inst span { display: inline !important; margin: 0 !important; color: var(--dim); }
+
+/* 成员页底部:开独立客户的入口(和"加成员"区分开) */
+.invite { margin-top: 22px; padding: 16px 18px; background: var(--panel);
+          border: 1px solid var(--line); border-radius: 10px; max-width: 70ch; }
+.invite h3 { margin: 0 0 8px; font-size: 14.5px; }
+.invite-row { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; flex-wrap: wrap; }
+.invite-row code { background: var(--panel2); border-radius: 5px; padding: 4px 9px;
+                   font-size: 12.5px; user-select: all; color: var(--fg); }
+
+/* 弹窗里的危险动作(移除设备)。放左边、和"保存"拉开,免得点错 */
+.btn.danger { color: #ff8080; border-color: #5c2b2b; }
+.btn.danger:hover { background: #2a1c1c; border-color: #7c3b3b; }

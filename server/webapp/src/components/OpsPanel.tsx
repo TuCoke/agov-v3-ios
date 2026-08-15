@@ -24,10 +24,10 @@ export function OpsPanel({
   const [appBatch, setAppBatch] = useState(false)
   const [taskInput, setTaskInput] = useState('')
   const [taskResult, setTaskResult] = useState('')
-  const [aiInput, setAiInput] = useState('')
-  const [aiResult, setAiResult] = useState('Ctrl+Enter 执行;每步看左侧「本机日志」')
-  const [periodic, setPeriodic] = useState(false)
-  const [brainState, setBrainState] = useState<BrainState>('idle')
+  // AI 执行的输入、周期开关、运行状态都搬到 ChatPanel 了(见下面 h4「AI 执行」处的注释)。
+  // 这里留的 aiResult 只服务两件事:旧版 agent 执行的回执(agent_result)、
+  // 以及「全部停止」点下去之后的一句反馈。
+  const [aiResult, setAiResult] = useState('')
   const [keepAlive, setKeepAlive] = useState(false)
   const [yoloResult, setYoloResult] = useState('实时检测:你操作屏幕,框会跟着刷新')
   const [yoloLive, setYoloLive] = useState(false)
@@ -82,13 +82,9 @@ export function OpsPanel({
         case 'agent_result':
           setAiResult((m.ok ? '✅ ' : '❌ ') + (m.msg || ''))
           break
-        case 'brain_result':
-          setAiResult((m.ok ? '✅ ' : /停止/.test(m.msg || '') ? '⏹ ' : '❌ ') + (m.msg || ''))
-          if (m.deviceId === cur) setBrainState('idle')
-          break
-        case 'brain_state':
-          if (m.deviceId === cur) setBrainState(m.msg === 'paused' ? 'paused' : 'running')
-          break
+        // brain_result / brain_state / brain_running 现在由 ChatPanel 消费(它显示运行状态)。
+        // 【这里不能也订阅一份】—— 两个组件各存一份运行状态,迟早出现一边显示"执行中"、
+        // 另一边显示"空闲",而用户不知道该信哪个。
         case 'findtap_result':
           setFtResult((r) => (m.ok ? '✅' : '❌') + ' ' + (m.deviceId || '') + ' ' + (m.msg || '') + '\n' + r)
           break
@@ -117,28 +113,17 @@ export function OpsPanel({
     setYoloLive(false)
     setOcrLive(false)
     clearYolo()
-    setBrainState('idle')
     setKeepAlive(false)
+    // AI 任务的运行状态由 ChatPanel 负责(它换设备时会问一次 brain_running)。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openId])
 
   const setLive = (on: boolean) => { setYoloLive(on); if (on) sendYolo() }
   const setLiveOcr = (on: boolean) => { setOcrLive(on); if (on) sendOcr() }
 
-  const runBrain = () => {
-    const g = aiInput.trim()
-    if (!g) return
-    if (!openId) { alert('先打开一台设备'); return }
-    setAiResult('🧠 执行中…' + (periodic ? ' 周期模式' : '') + '(看左侧本机日志)')
-    send({ type: 'brain', deviceId: openId, instruction: g, periodic })
-    setBrainState('running')
-  }
-  const pauseResume = () => {
-    if (!openId) return
-    if (brainState === 'running') { send({ type: 'brain_pause', deviceId: openId }); setBrainState('paused') }
-    else if (brainState === 'paused') { send({ type: 'brain_resume', deviceId: openId }); setBrainState('running') }
-  }
-  const stopBrain = () => { if (openId) { send({ type: 'brain_stop', deviceId: openId }); setAiResult('⏹ 正在停止…') } }
+  // 全局急停:不带 deviceId,服务端自己查谁在跑。刷新过 / 换标签页 / 不知道哪台在跑时靠它兜底。
+  // 【留在这里而不是搬进会话面板】它是跨设备的,不属于任何一台设备的对话。
+  const stopAllBrain = () => { send({ type: 'brain_stop_all' }); setAiResult('⏹ 已请求停止全部任务…') }
 
   const launchApp = () => {
     const v = appInput.trim()
@@ -217,24 +202,18 @@ export function OpsPanel({
         <button className="opbtn" style={{ flex: '0 0 auto' }} onClick={launchApp}>打开</button>
       </div>
 
-      {/* 高级折叠 */}
-      <details className="acc" open>
-        <summary>🤖 AI 执行(MCP·多步)</summary>
-        <div className="acc-body">
-          <textarea className="ta" rows={3} value={aiInput} onChange={(e) => setAiInput(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runBrain() } }}
-            placeholder="用一句或一段话描述要做的事,例如:&#10;打开设置,进入 WiFi 页面并把 WiFi 关掉" />
-          <label className="hint" style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-            <input type="checkbox" checked={periodic} onChange={(e) => setPeriodic(e.target.checked)} /> 周期/持续模式(重复动作不中止,手动停止)
-          </label>
-          <div className="row">
-            <button className="opbtn" disabled={brainState !== 'idle'} onClick={runBrain}>执行</button>
-            <button className="opbtn" disabled={brainState === 'idle'} onClick={pauseResume}>{brainState === 'paused' ? '继续' : '暂停'}</button>
-            <button className="opbtn" disabled={brainState === 'idle'} onClick={stopBrain}>停止</button>
-          </div>
-          <div className="hint" dangerouslySetInnerHTML={{ __html: aiResult }} />
-        </div>
-      </details>
+      {/* 【「AI 执行」已经搬到详情中间那栏的会话面板(ChatPanel)】。
+          这里【不留第二个入口】—— 同一件事两个地方能发,迟早出现"在这儿点了执行、
+          去那边看不到状态"的错位,而且两处的暂停/停止按钮会互相打脸。
+          留在这里的只有一个全局急停,理由见下。 */}
+      <h4>🤖 AI 执行</h4>
+      <div className="row">
+        <span className="hint" style={{ flex: 1 }}>{aiResult || '指令和每一步的思考在中间的会话里'}</span>
+        {/* 全局急停:不带 deviceId,由服务端查"现在有谁在跑"再一律掐掉。
+            刷新过、换了标签页、根本不知道哪台在跑时,靠这个兜底 ——
+            所以它【不能】只待在某台设备的会话面板里。 */}
+        <button className="opbtn" onClick={stopAllBrain} title="掐掉所有设备上正在跑的 MCP 任务">全部停止</button>
+      </div>
 
       <details className="acc">
         <summary>🔀 自动化(识别→点击)</summary>

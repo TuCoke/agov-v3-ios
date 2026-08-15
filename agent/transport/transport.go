@@ -3,8 +3,10 @@ package transport
 
 import (
 	"encoding/json"
+	"net"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -40,8 +42,26 @@ type Conn struct {
 	wmu sync.Mutex
 }
 
+// dialer 带超时的拨号器。
+//
+// 【为什么不能用 websocket.DefaultDialer】它的 HandshakeTimeout 是 0 = 不限,
+// 于是连不通的端点要等【操作系统的 TCP 超时】——真机实测 32 秒。
+// 而 agent 是按端点列表逐个试的:一条死地址(比如服务端下发过来的它自己的内网 IP)
+// 排在前面,就意味着每轮重连先离线 32 秒。表现是"公网时好时坏",
+// 而实际上大半时间都在等那条死地址超时。
+//
+// 8 秒的取法:公网 + TLS 握手在 4G 上偶尔要 3~5 秒,给一倍余量;
+// 再长就失去"快速跳到下一个端点"的意义了。
+var dialer = &websocket.Dialer{
+	HandshakeTimeout: 8 * time.Second,
+	NetDial: (&net.Dialer{
+		Timeout:   6 * time.Second, // TCP 连接阶段
+		KeepAlive: 30 * time.Second,
+	}).Dial,
+}
+
 func Dial(url string) (*Conn, error) {
-	c, _, err := websocket.DefaultDialer.Dial(withToken(url), nil)
+	c, _, err := dialer.Dial(withToken(url), nil)
 	if err != nil {
 		return nil, err
 	}

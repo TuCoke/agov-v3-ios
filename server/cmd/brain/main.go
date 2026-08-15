@@ -17,6 +17,9 @@ func main() {
 	envPath := flag.String("env", "../llm.env", "模型配置文件(KEY=VALUE)")
 	mcpURL := flag.String("mcp", "", "MCP 端点(默认取 MCP_URL 或 http://127.0.0.1:9091/mcp)")
 	deviceID := flag.String("device", "", "目标设备 id(骨架阶段必填)")
+	// 连本地宽松模式的服务端可以不填;连公网(AUTOGO_STRICT=1)必须填,
+	// 否则 MCP 每个工具都会以"设备不存在或无权访问"回绝 —— 那台设备不属于"匿名"。
+	token := flag.String("token", "", "身份 token(公网/严格模式必填;本地宽松模式可留空)")
 	flag.Parse()
 
 	if err := brain.LoadEnvFile(*envPath); err != nil {
@@ -36,7 +39,7 @@ func main() {
 	}
 
 	ctx := context.Background()
-	bridge, err := brain.NewMCPBridge(ctx, cfg.MCPURL)
+	bridge, err := brain.NewMCPBridge(ctx, cfg.MCPURL, *token)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "连接 MCP 失败: %v\n", err)
 		os.Exit(1)

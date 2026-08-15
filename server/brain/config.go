@@ -7,6 +7,7 @@ package brain
 
 import (
 	"bufio"
+	"errors"
 	"os"
 	"strconv"
 	"strings"
@@ -19,7 +20,62 @@ type Config struct {
 	Model    string // LLM_MODEL(如 qwen3-vl-plus)
 	MCPURL   string // MCP server 端点(默认 http://127.0.0.1:9091/mcp)
 	MaxSteps int
+
+	// Label 是这条配置在界面上的名字(「手机专训」之类),只用于日志和回执。
+	// 日志里只写 API 模型名的话,同一个模型配了两条(不同 key/不同端点)就分不清用的哪条。
+	Label string
 }
+
+// ModelRef 一个可用的模型端点。由注入方(main)查库后返回。
+type ModelRef struct {
+	ID      string
+	Name    string
+	APIKey  string
+	BaseURL string
+	Model   string
+}
+
+// ResolveModel 由 main 注入:按(租户, 模型 id)取配置。
+//
+// 【为什么是注入而不是直接 import store】:brain 是"脑",它只该关心模型怎么调,
+// 不该知道配置存在 MySQL 里还是文件里。命令行版(cmd/brain)根本没有数据库,
+// 直接依赖 store 会让它编不过。这和 agent 那边 core.EndpointsSnapshot 是同一个手法。
+var ResolveModel func(tenantID, modelID string) (ModelRef, error)
+
+// PickConfig 取一次任务该用的模型配置。
+//
+// 【点名的模型取不到时必须报错,绝不悄悄回落】。悄悄换一条的后果是:
+// 用户在对话里选了 A、界面上显示 A、日志里写着 A,实际跑的是 B ——
+// 效果对不上而毫无线索。宁可让这次任务失败在启动那一刻。
+//
+// 没点名(modelID 为空)才允许回落:注入方给不出默认模型时退回 llm.env,
+// 这是为了让"没接数据库的本地开发 / 命令行版"照样能跑。
+func PickConfig(tenantID, modelID string) (Config, error) {
+	base := ConfigFromEnv() // MCPURL / MaxSteps 仍来自环境,它们不是"模型"的属性
+
+	if ResolveModel != nil {
+		ref, err := ResolveModel(tenantID, modelID)
+		if err == nil {
+			base.APIKey, base.BaseURL, base.Model, base.Label = ref.APIKey, ref.BaseURL, ref.Model, ref.Name
+			return base, nil
+		}
+		if strings.TrimSpace(modelID) != "" {
+			return Config{}, err
+		}
+		// 没点名 + 取不到 → 往下走 llm.env 兜底。err 在这里被吞掉是有意的:
+		// 库里一条都没配时,回落成功比报"还没有配置任何模型"更有用。
+	}
+
+	if base.APIKey == "" || base.BaseURL == "" || base.Model == "" {
+		return Config{}, errNoModel
+	}
+	if base.Label == "" {
+		base.Label = base.Model
+	}
+	return base, nil
+}
+
+var errNoModel = errors.New("还没有配置可用的模型 —— 到「模型管理」里加一个,或在服务端放 llm.env")
 
 // LoadEnvFile 读简单 KEY=VALUE 文件(如 llm.env)到环境变量;不覆盖已存在的。
 func LoadEnvFile(path string) error {

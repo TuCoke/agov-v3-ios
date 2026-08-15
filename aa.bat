@@ -181,7 +181,7 @@ set "AARGS=%AARGS% -keepalive"
 REM Watchdog respawn: a tiny sh loop restarts agent 2s after the OS (LMK) kills it. sh is far smaller than
 REM agent, so much less likely to be killed. Heavy foreground app + OCR memory spikes can kill a non-root
 REM agent; the durable fix is the root APK foreground service.
-"%ADB%" %SFLAG% shell "nohup sh -c ': >%TMP%/agent.log; cd %TMP%; while true; do LD_LIBRARY_PATH=%TMP% ./agent.bin %AARGS% >>%TMP%/agent.log 2>&1; echo [watchdog] agent exited, restart in 2s >>%TMP%/agent.log; sleep 2; done' </dev/null >/dev/null 2>&1 &"
+"%ADB%" %SFLAG% shell "nohup sh -c ': >%TMP%/agent.log; cd %TMP%; while true; do LD_LIBRARY_PATH=%TMP% ./agent.bin %AARGS% >>%TMP%/agent.log 2>&1; rc=$?; if [ $rc = 3 ]; then echo [watchdog] duplicate agent, stop watching >>%TMP%/agent.log; break; fi; echo [watchdog] agent exited ($rc), restart in 2s >>%TMP%/agent.log; sleep 2; done' </dev/null >/dev/null 2>&1 &"
 echo [5/5] wait then tail log...
 ping -n 6 127.0.0.1 >nul
 "%ADB%" %SFLAG% shell "tail -n 12 %TMP%/agent.log"

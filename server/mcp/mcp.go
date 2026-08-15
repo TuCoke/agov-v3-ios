@@ -9,13 +9,46 @@
 package mcp
 
 import (
+	"context"
 	"net/http"
 	"sync"
 
+	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	"autogov1/server/hub"
 )
+
+// Authorize 由 main 注入:判断当前身份能不能调这个工具、能不能碰这台设备。
+//
+// 用回调而不是让 mcp 包直接依赖 perm/store —— 本包是【门面】,
+// 它只该知道"有个地方能回答允不允许",不该知道权限矩阵和数据库长什么样。
+// 这和 TenantGuard、hub.TenantResolver 是同一个路子。
+//
+// 返回 (false, 原因) 时,原因会原样回给调用方,所以措辞要经得起外传:
+// 不能泄露"这台设备确实存在"这类信息。
+var Authorize func(ctx context.Context, toolName, deviceID string) (bool, string)
+
+// authMiddleware 是【MCP 这条路上唯一的授权执行点(PEP)】。
+//
+// 所有工具调用都经过它,包括那些没有包 withDevice 的 —— 这正是它存在的意义。
+// 改造前 77 个工具里有 76 个包了守卫、tap_by_vision 漏了,于是任何人猜中
+// device_id 就能截图并点击别人的手机。靠"记得加"必然会再漏第二次;
+// 放在这里之后,新工具想绕都绕不过。
+//
+// 没注入 Authorize 时【一律拒绝】,不留"忘了接线就全放行"的口子。
+func authMiddleware(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if Authorize == nil {
+			return mcp.NewToolResultError("服务端未就绪"), nil
+		}
+		ok, why := Authorize(ctx, r.Params.Name, r.GetString("device_id", ""))
+		if !ok {
+			return mcp.NewToolResultError(why), nil
+		}
+		return next(ctx, r)
+	}
+}
 
 // Handler 建 MCP StreamableHTTP 处理器,挂到已有 mux 的 /mcp 即可用。
 //
@@ -45,6 +78,13 @@ func Handler(h *hub.Hub) http.Handler {
 		s := mcpserver.NewMCPServer("autogov-mcp", "0.1.0",
 			mcpserver.WithToolCapabilities(true),
 			mcpserver.WithRecovery(),
+			// 授权拦在【框架层】,不靠每个工具自己包一层守卫。
+			//
+			// 这条不是洁癖:改之前 77 个工具里有 76 个包了 withDevice、tap_by_vision
+			// 漏了,于是任何人只要猜中 device_id 就能截图并点击别人的手机
+			// (device id 是手机序列号,xiaomi14 这种本来就好猜)。
+			// 靠"记得加"必然会再漏第二次 —— 放在这里,新工具想绕都绕不过。
+			mcpserver.WithToolHandlerMiddleware(authMiddleware),
 		)
 		registerTools(s, h, wantedGroups(key))
 		// 无状态模式(WithStateLess):每个请求独立,便于自研 client 与 curl 冒烟;

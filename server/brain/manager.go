@@ -3,6 +3,7 @@ package brain
 import (
 	"context"
 	"fmt"
+	"sort"
 	"sync"
 	"sync/atomic"
 )
@@ -28,12 +29,22 @@ func NewManager() *Manager { return &Manager{tasks: map[string]*runningTask{}} }
 
 // Start 启动一个任务。log 每步打点;onDone 结束回调(ok, 收尾说明)。
 // 一台设备已有任务在跑时返回错误(不自动顶替,更安全)。
-func (m *Manager) Start(deviceID, goal string, opts RunOptions,
+//
+// token 是发起者的凭证,原样带给 MCP —— 任务跑在自己的 goroutine 里,
+// 用的是 context.Background()(它得活过发起它的那个请求),身份不会自己跟过来,
+// 必须显式传。传空 = 匿名,只在本地开发说得通。
+//
+// cfg 由调用方用 PickConfig 解析好再传进来,【不在这里读全局配置】。
+// 原来这里是 ConfigFromEnv() —— 那意味着整个进程只能有一个模型,
+// 两个任务想用不同模型时后一个会悄悄用上前一个的配置。
+func (m *Manager) Start(deviceID, goal, token string, cfg Config, opts RunOptions,
 	log func(kind, msg string), onDone func(ok bool, msg string)) error {
 
-	cfg := ConfigFromEnv()
 	if cfg.APIKey == "" || cfg.BaseURL == "" || cfg.Model == "" {
-		return fmt.Errorf("MCP 执行未启用(缺 LLM_API_KEY/BASE_URL/MODEL)")
+		return fmt.Errorf("模型配置不完整(接口地址/模型名/API Key 缺一不可)")
+	}
+	if cfg.MCPURL == "" {
+		cfg.MCPURL = ConfigFromEnv().MCPURL
 	}
 
 	m.mu.Lock()
@@ -48,7 +59,7 @@ func (m *Manager) Start(deviceID, goal string, opts RunOptions,
 
 	go func() {
 		var runErr error
-		bridge, err := NewMCPBridge(ctx, cfg.MCPURL)
+		bridge, err := NewMCPBridge(ctx, cfg.MCPURL, token)
 		if err != nil {
 			runErr = err
 		} else {
@@ -74,6 +85,39 @@ func (m *Manager) Start(deviceID, goal string, opts RunOptions,
 		}
 	}()
 	return nil
+}
+
+// Running 返回当前有任务在跑的设备 id。
+//
+// 给前端【刷新后恢复状态】用:控制台的运行状态本来只存在浏览器的 useState 里,
+// 一刷新就回到 idle,而后端任务还在跑 —— 于是停止按钮被 disabled 锁死,
+// 眼看着它一直调模型却点不了停。真相只有服务端知道,得能问出来。
+func (m *Manager) Running() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ids := make([]string, 0, len(m.tasks))
+	for id := range m.tasks {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids) // 顺序稳定,免得前端列表每次刷新都跳
+	return ids
+}
+
+// StopAll 停掉所有设备上的任务,返回停了几个。
+//
+// 存在的意义是【不依赖前端状态】的兜底闸门:哪怕浏览器那边什么都不知道
+// (刷新过、换了标签页、setState 丢了),这一下也能把全部任务掐掉。
+func (m *Manager) StopAll() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, t := range m.tasks {
+		t.cancel()
+		n++
+	}
+	// 不在这里 delete:每个任务的 goroutine 结束时会自己清理并回调 onDone,
+	// 提前删掉的话那次回调就找不到自己的条目,状态反而对不上。
+	return n
 }
 
 // Stop 停止某设备的任务。返回是否有任务被停。

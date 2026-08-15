@@ -76,7 +76,7 @@ func (h *Hub) OnScreenshot(deviceID string, img []byte) {
 
 // RelayThumbnail 把某设备的缩略图转发给所有客户端(网格态)。
 func (h *Hub) RelayThumbnail(deviceID string, payload []byte) {
-	h.broadcastBinary(packBinary(proto.BinThumbnail, deviceID, payload))
+	h.broadcastBinary(deviceID, packBinary(proto.BinThumbnail, deviceID, payload))
 }
 
 // HasClients 报告当前是否有控制端在线。

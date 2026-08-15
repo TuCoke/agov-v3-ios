@@ -7,7 +7,7 @@ import { useStore } from '../store'
 // 反复要用的操作应该沉淀成流程动作(flows)或 agent 能力,而不是每次手敲脚本 ——
 // 手敲的东西没人记得、也没法批量复用。
 
-type Result = { 设备: string; 成功: boolean; 输出: string; 错误?: string }
+type Result = { deviceId: string; ok: boolean; output: string; error?: string }
 
 export function ShellRun({ onClose }: { onClose: () => void }) {
   const devices = useStore((s) => s.devices)
@@ -30,11 +30,11 @@ export function ShellRun({ onClose }: { onClose: () => void }) {
       const r = await fetch('/api/shell', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
-        body: JSON.stringify({ 设备: [...sel], 脚本: script, 超时: timeout_ }),
+        body: JSON.stringify({ deviceIds: [...sel], script, timeoutSec: timeout_ }),
       })
       if (!r.ok) throw new Error((await r.text()).trim() || 'HTTP ' + r.status)
       const d = await r.json()
-      setResults(d.结果 || [])
+      setResults(d.results || [])
     } catch (e: any) {
       setErr(String(e.message || e))
     } finally {
@@ -88,13 +88,13 @@ export function ShellRun({ onClose }: { onClose: () => void }) {
 
         {/* 每台设备的输出分开显示 —— 合成一坨的话,排查时分不清哪条是哪台的 */}
         {results.map((r) => (
-          <div key={r.设备} className="shell-out">
+          <div key={r.deviceId} className="shell-out">
             <div className="shell-out-head">
-              <b>{r.设备}</b>
-              <span className={r.成功 ? 'ok' : 'bad'}>{r.成功 ? '成功' : '失败'}</span>
-              {r.错误 && <span className="hint">{r.错误}</span>}
+              <b>{r.deviceId}</b>
+              <span className={r.ok ? 'ok' : 'bad'}>{r.ok ? '成功' : '失败'}</span>
+              {r.error && <span className="hint">{r.error}</span>}
             </div>
-            <pre>{r.输出 || '(无输出)'}</pre>
+            <pre>{r.output || '(无输出)'}</pre>
           </div>
         ))}
 

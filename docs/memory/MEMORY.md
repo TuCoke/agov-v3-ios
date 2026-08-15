@@ -1,18 +1,19 @@
 - [实现前必读AutoGo真源码](read-autogo-source-first.md) — 实现任何能力先读 AutoGo-src(真身克隆,非 android-agent 那份 mock 空壳);别凭函数名乱写
-- [视频源待办](video-capture-todo.md) — 现用screenrecord(隐藏flag/180s/单屏/模拟器差);升级=自研MediaCodec+VirtualDisplay;capture.go已留VideoSource接口+NewVideoSource工厂当唯一切换点
+- [视频源待办+全原生实锤](video-capture-todo.md) — 现用screenrecord(码率/分辨率是启动参数、180s上限);2026-08-14真机验证:shell身份dlopen libgui+binder通、createDisplay全套符号在、读出1080x1920 → 全原生取屏成立不用Java桥;坑=C调C++的sp<>返回值必须伪造成>16字节结构体走x8
 - [取帧成熟方案](video-capture-todo.md) — 高频找图再上官方android.os.SharedMemory+ImageReader(别手搓ashmem/别用minicap);现screencap够用
 - [架构定档](architecture-scope.md) — 不要虚拟屏/一机一实例,自研薄栈不绑AutoGo,识别混合,只自研编排+控制台+LLM
 - [设备端框架](agent-framework.md) — agent/ 按能力分包(motion/images/capture/device,仿AutoGo);cgo-OpenCV找图+ /dev/input点击真机闭环已通;NDK+OpenCV构建法;run.bat+Magisk自启已改新agent
 - [LD_LIBRARY_PATH坑](ldlibrarypath-appprocess-trap.md) — cgo-OpenCV agent的LD_LIBRARY_PATH污染input/svc的app_process致keyevent/text静默失效;修法=启动os.Unsetenv
 - [兼容性硬性要求](compat-first-requirement.md) — 必须跨手机/ROM/环境,不能只在本机跑
 - [AutoGo core 视频被关](autogo-core-video-disabled.md) — 1.16.2 关闭 H.264,改走 adb/scrcpy + WS + frp
-- [必须用 Nox 的 adb](adb-must-use-nox.md) — E:\Program Files\Nox\bin\adb.exe(v1.0.36),否则和插件 adb 冲突
+- [adb版本要对上](adb-must-use-nox.md) — client 必须和正在跑的 server 同版本(不是无脑用Nox);v41环境用 tools/adb/adb.exe,只开Nox时用 Nox v36;错配=每条命令12秒+输出被搅烂
 - [注入免root看ROM](injection-no-root-needed.md) — 老机型shell/dev/input可,HyperOS被SELinux拦需开USB安全设置;纯手机能投屏但控制必须root/adb/Shizuku
 - [投屏静止黑屏根因](video-static-idr-hold.md) — 静止画面IDR被扣留发不出→黑屏;修法=agent空闲刷新+server关键帧缓存;多用户/多设备隔离说明
 - [离线仍显示在线](device-liveness-offline.md) — PC侧桥接替死机发心跳;修法=adbagent自检get-state断连+server心跳超时巡检
 - [WebCodecs需安全上下文](video-static-idr-hold.md) — 视频解码只在 localhost/HTTPS 可用;局域网HTTP打开会 VideoDecoder undefined 黑屏,远程需HTTPS
 - [LLM视觉决策已接通](llm-vision-integration.md) — 模型选qwen3-vl-plus;locate-adapter适配;自然语言→截图→归一化坐标→点击真机验证通过;key只放env勿入库
-- [.bat必须纯ASCII](bat-must-be-ascii.md) — 中文注释在GBK的cmd被拆乱码当命令跑致ROOT空;.bat只用ASCII+CRLF+无BOM;别从MSYS调(find/timeout被顶)
+- [.bat编码规矩](bat-must-be-ascii.md) — 自己人的bat纯ASCII;**面向用户的可用中文=GBK存+开头chcp936**(缺chcp在Win11 UTF-8代码页整屏乱码);别从MSYS调(find/timeout被顶)
+- [手机端一键安装器](phone-installer.md) — deploy-phone/就是要发出去的整个文件夹(bat+adb+APK+内核就地打包),真机通;三个bat坑(for/f单引号、echo管道JSON、验证不吭声);待办=模拟器adb打架/219MB
 - [直接拉起App](open-app-direct.md) — 打开App不靠视觉,按包名monkey拉起(仿AutoGo app.launch);agent/app包+服务端名字→包名表;浏览器等秒开
 - [远程剪贴板待实现](remote-clipboard-todo.md) — 复制/粘贴还没做,用户要先记录后实现;含中文输入需求;8.1 shell设不了剪贴板(cmd clipboard需10+),两路:ADBKeyboard / cmd clipboard
 - [YOLO自研so](yolo-ncnn-own-so.md) — YOLO用ncnn但自研libyolo.so(不用AutoGo闭源);三平台自编;全链路接通(agent命令+server转发+控制台叠框)雷电x86真机验证;构建坑(whole-archive/static-openmp/landroid)
@@ -60,3 +61,15 @@
 - [测试脚本别进仓库](test-scripts-isolation.md) — 探测/验证脚本一律写 scratchpad 不放项目里(会被打包、分不清产品代码);值得留的验证写成 _test.go
 - [改动前先读官方源码](read-official-source-before-changes.md) — 接第三方模型/框架每次改动前必读官方文档+GitHub源码(prompt原文/消息组装/动作分发表),别猜;猜错三次都是编译能过、真机才炸
 - [autoglm-phone接入](autoglm-phone-integration.md) — 已跑通(坐标2‰);待办4项:控件树弃用取舍/敏感操作确认(需拍板)/Note+Call_API接种草话术/时序配置化;prompt界线=接口照抄+设备行为按实际改
+- [截图三种能力缺口](screenshot-capability-gap.md) — 感知/回传/落盘三种只做了前两种;模型动作表无截图动作(照抄官方10动作的后果)故"完成后截图"发不出;相册看不到是因纯内存回传从没写过文件;补则需MediaStore;不重要暂缓
+- [卡密名额三个数](card-quota-model.md) — 租户配额(只上级能改)/卡名额/已装;还能发=配额-已发名额;界面原来不显示总数与剩余;重新生成两步做在满额必失败(改事务)、到期卡永久占名额
+- [控件树规模+四条计划](uitree-scale-plan.md) — 无限下拉不涨(真机实测:滑10屏节点恒104-126,RecyclerView回收);流式是投屏不是控件树;真风险=WebView摊平DOM/waitForIdle白等3s/MCP裸吐全树;计划未动手
+- [投屏改造已实现(C方案/Java桥)](video-capture-todo.md) — 桥里虚拟屏+MediaCodec硬编,码率在线可改不断流/无180s/关键帧按需;探测失败自动回退screenrecord;真机249帧8秒验证;纯原生方案8.1通9即死已弃用
+- [移除设备生命周期](device-remove-lifecycle.md) — 移除原来是DELETE=手机重连自己回来把名额抢回(最主要用途失效)+入口只在侧栏hover的✏里;改成留无主行(tenant_id=''+removed_from)+EnsureDevice规则0拒+Kick断连+可恢复;不加blocked列因为要改10处查询
+- [投屏默认参数定档](video-capture-todo.md) — 码率默认1Mbps且默认值钉在服务端(agent版本参差);画面宽度不给人选,按屏幕长边≤1280自动(对标scrcpy--max-size),1080x1920算出来正好还是720x1280不变
+- [UiAutomation独占槽位](uiautomation-single-slot.md) — 孤儿scrcpy占着唯一槽位→控件树/粘贴/滚动全废但投屏点击照常(最难查);确诊=dumpsys accessibility崩NPE就是有人占着;已做白名单自动清理+错误码细化;顺带修了VideoEncoder.stop()锁反转卡桥2秒
+- [设备详情改AI会话](device-detail-chat.md) — 画面|会话|操控三栏;会话靠解析已有🧠日志流生成(零服务端改动,还白拿"别人发的也看得见"+刷新自动接上);brain是单轮的→用「新任务」分隔线如实标;OpsPanel只留全局急停;手机端布局没动只加对话tab
+- [OBS录屏参数定档](obs-recording-config.md) — 卡顿真因=recordEncoder.json空导致CBR2500编4K(不是掉帧是码率饿死)+窗口1280x820被放大1.79倍+WebView2失焦限帧;已定CQP18/1080p60/WGC必手选(自动会给BitBlt);配置在OBS目录不在仓库,备份_backup-20260814
+- [切换本地/公网切不动](conn-switch-endpoints.md) — 五个bug叠加:lan≡wan判定/切不过去先断连/装机只给一个端点/APK versionCode写死导致装了新APK还跑旧内核(最坑)/服务端把内网地址发给公网手机致每轮等32秒;附排查五步
+- [模型管理进库](llm-model-management.md) — llm.env→MySQL(多模型/按租户/对话里切/自检按钮);已做且真库验证;坑=自检图必须≥224px(8×8被智谱回500还伪装成"网络错误"→把好模型判成不能看图)、模型名错智谱回400不是404;规矩=点名的模型取不到必须报错别悄悄回落
+- [勾素材→对话发布设计](material-dispatch-chat-design.md) — 只探讨没实现;"AI生成json"分三层(派发单/内容能生成,操作步骤凭空写不出→靠brain探路固化+必须语义化);35步×95%=17%;份数会炸(B+每台都发=14份);四个决策点未拍板;顺带记了长期发布计划层缺失

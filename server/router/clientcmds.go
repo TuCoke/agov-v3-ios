@@ -2,12 +2,14 @@ package router
 
 import (
 	"fmt"
+	"strings"
 
 	"autogov1/server/agentv2"
 	"autogov1/server/automation"
 	"autogov1/server/brain"
 	"autogov1/server/flows"
 	"autogov1/server/hub"
+	"autogov1/server/perm"
 	"autogov1/server/proto"
 )
 
@@ -19,10 +21,18 @@ func (r *Router) registerAll() {
 	r.routes["subscribe"] = func(c *hub.Client, m *proto.ClientMsg) { h.Subscribe(c, m.DeviceID) }
 	r.routes["unsubscribe"] = func(c *hub.Client, m *proto.ClientMsg) { h.Unsubscribe(c, m.DeviceID) }
 
+	// 投屏参数(码率 / 画面宽度)。
+	//
+	// 权限不在这里判 —— 走 perm.WSCommand["video_cfg"] = DeviceControl,由 Dispatch 统一拦。
+	// (在路由里各写一遍迟早漏一处,而漏在鉴权上就是越权。)
+	r.routes["video_cfg"] = func(c *hub.Client, m *proto.ClientMsg) {
+		h.SetVideoCfg(m.DeviceID, m.Bitrate, m.VWidth)
+	}
+
 	// 任务编排:脚本 × 内容池 × 设备集
 	r.routes["task_create"] = func(c *hub.Client, m *proto.ClientMsg) {
 		names := map[string]string{}
-		for _, d := range h.Snapshot() {
+		for _, d := range h.Snapshot(c.Tenant()) {
 			names[d.ID] = d.Name
 		}
 		if _, err := r.tm.Create(m.Flow, m.VarName, m.DeviceIDs, m.Contents, names); err != nil {
@@ -36,6 +46,9 @@ func (r *Router) registerAll() {
 	// 直接下发 / 群控
 	r.routes["cmd"] = func(c *hub.Client, m *proto.ClientMsg) {
 		if m.Cmd != nil {
+			if !allowInner(c, m.DeviceID, m.Cmd.Cmd) {
+				return
+			}
 			// 人工优先:控制端直接操作设备 → 该设备上正在跑的任务立刻暂停。
 			// 只认真正的操作类命令,别让订阅/截图这种旁路动作误伤任务。
 			if isManualAction(m.Cmd.Cmd) {
@@ -50,6 +63,9 @@ func (r *Router) registerAll() {
 	}
 	r.routes["batch"] = func(c *hub.Client, m *proto.ClientMsg) {
 		if m.Cmd != nil {
+			if !allowInner(c, "", m.Cmd.Cmd) {
+				return
+			}
 			for _, id := range m.DeviceIDs {
 				cp := *m.Cmd
 				h.SendCmd(id, &cp)
@@ -94,7 +110,18 @@ func (r *Router) registerAll() {
 			h.Logf(deviceID, lvl, "🧠 %s", msg)
 			_ = c.Send(proto.ServerMsg{Type: "brain_result", DeviceID: deviceID, OK: ok, Msg: msg})
 		}
-		if err := r.bm.Start(deviceID, instruction, brain.RunOptions{Periodic: periodic}, logStep, onDone); err != nil {
+		// 选模型:m.Model 是「模型管理」里的 id,空 = 该租户的默认模型。
+		// 解析失败就【当场停在这里】,不试着凑合跑 —— 用错模型的表现是
+		// "每一步都点空",而那看起来完全像是设备的问题。
+		cfg, err := brain.PickConfig(c.Tenant(), m.Model)
+		if err != nil {
+			h.Logf(deviceID, "err", "🧠 %s", err.Error())
+			_ = c.Send(proto.ServerMsg{Type: "brain_result", DeviceID: deviceID, OK: false, Msg: err.Error()})
+			return
+		}
+		// c.Token():以【发起这次任务的用户】的身份去调 MCP。
+		// 不传的话 brain 那条连接是无名的,严格模式下每一步都会被挡在 401。
+		if err := r.bm.Start(deviceID, instruction, c.Token(), cfg, brain.RunOptions{Periodic: periodic}, logStep, onDone); err != nil {
 			h.Logf(deviceID, "err", "🧠 %s", err.Error())
 			_ = c.Send(proto.ServerMsg{Type: "brain_result", DeviceID: deviceID, OK: false, Msg: err.Error()})
 			return
@@ -103,13 +130,29 @@ func (r *Router) registerAll() {
 		if periodic {
 			note = "(周期模式)"
 		}
-		h.Logf(deviceID, "info", "🧠 MCP 执行开始%s: %q", note, instruction)
+		// 把模型名写进日志:同一句话用不同模型效果差很远,事后回看必须知道当时用的哪个。
+		h.Logf(deviceID, "info", "🧠 MCP 执行开始%s〔%s〕: %q", note, cfg.Label, instruction)
 		_ = c.Send(proto.ServerMsg{Type: "brain_state", DeviceID: deviceID, Msg: "running"})
 	}
 	r.routes["brain_stop"] = func(c *hub.Client, m *proto.ClientMsg) {
 		if r.bm.Stop(m.DeviceID) {
 			h.Logf(m.DeviceID, "warn", "🧠 收到停止指令")
 		}
+	}
+	// brain_stop_all 全局急停 —— 不带 deviceId,不依赖前端知道谁在跑。
+	//
+	// 为什么需要它:控制台的运行状态存在浏览器的 useState 里,刷新一次就回到 idle,
+	// 停止按钮跟着被 disabled 锁死,而后端任务还在调模型 —— 眼看着停不下来。
+	// 这个闸门只问服务端"现在有谁在跑",一律掐掉。
+	r.routes["brain_stop_all"] = func(c *hub.Client, m *proto.ClientMsg) {
+		n := r.bm.StopAll()
+		h.Logf("", "warn", "🧠 全部停止:掐掉 %d 个任务", n)
+		_ = c.Send(proto.ServerMsg{Type: "brain_running", Msg: ""}) // 空 = 现在没有在跑的
+	}
+	// brain_running 查询当前在跑的设备 —— 前端刷新后靠它恢复按钮状态。
+	// 逗号分隔;空串表示一个都没有。
+	r.routes["brain_running"] = func(c *hub.Client, m *proto.ClientMsg) {
+		_ = c.Send(proto.ServerMsg{Type: "brain_running", Msg: strings.Join(r.bm.Running(), ",")})
 	}
 	r.routes["brain_pause"] = func(c *hub.Client, m *proto.ClientMsg) {
 		if r.bm.Pause(m.DeviceID, true) {
@@ -284,6 +327,29 @@ func describeCmd(c *proto.Cmd) string {
 	default:
 		return c.Cmd
 	}
+}
+
+// allowInner 对【内层命令名】再判一次权限,只针对少数后果远超"操控"的命令。
+//
+// 【为什么必须补这一道】WS 的权限判定在 Dispatch 里,按的是信封类型:`cmd` → device:control。
+// 内层那个 cmd 名字一个都不判 —— 对点击/滑动/输入没问题(它们就是 device:control 的内容),
+// 但 self_uninstall(把我们自己从手机上卸干净)、reboot_device、restart_agent
+// 挤在同一个信封里进来,后果完全不是一个量级。
+// 也就是说:改之前,一个只有操控权限的操作员手写一条 WS 消息就能把设备清空。
+//
+// 名单外的命令一律放行(沿用信封的权限)—— 不然就得把上百条命令全登记一遍,
+// 漏一条就是一个"这功能怎么用不了"的报障,而收益只在那三条上。
+func allowInner(c *hub.Client, deviceID, inner string) bool {
+	need, ok := perm.DangerousCmd[inner]
+	if !ok {
+		return true
+	}
+	if c.Identity().Can(need) {
+		return true
+	}
+	c.Deny(deviceID, "「%s」需要更高权限:%s(你的角色是 %s)",
+		inner, need, perm.RoleName[c.Identity().Role])
+	return false
 }
 
 // isManualAction 判断一条命令是不是"人在直接操作设备"。

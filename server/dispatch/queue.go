@@ -33,17 +33,17 @@ const (
 // Item 队列里的一份活 = 一条素材发到一台设备。
 type Item struct {
 	ID         string    `json:"id"`
-	DeviceID   string    `json:"设备"`
-	MaterialID string    `json:"素材id"`
-	Title      string    `json:"素材"`
-	Flow       string    `json:"流程"`
-	State      ItemState `json:"状态"`
-	Step       int       `json:"当前步"`
-	Steps      int       `json:"总步数"`
-	Err        string    `json:"错误,omitempty"`
-	Queued     int64     `json:"入队"`
-	Started    int64     `json:"开始,omitempty"`
-	Ended      int64     `json:"结束,omitempty"`
+	DeviceID   string    `json:"deviceId"`
+	MaterialID string    `json:"materialId"`
+	Title      string    `json:"title"`
+	Flow       string    `json:"flow"`
+	State      ItemState `json:"state"`
+	Step       int       `json:"step"`
+	Steps      int       `json:"steps"`
+	Err        string    `json:"error,omitempty"`
+	Queued     int64     `json:"queuedAt"`
+	Started    int64     `json:"startedAt,omitempty"`
+	Ended      int64     `json:"endedAt,omitempty"`
 
 	steps  []flows.Step
 	params map[string]string
@@ -52,9 +52,9 @@ type Item struct {
 // Batch 一次派发(用户点一次"立即派发"产生的一批活)。
 type Batch struct {
 	ID      string  `json:"id"`
-	Flow    string  `json:"流程"`
-	Created int64   `json:"创建"`
-	Items   []*Item `json:"任务"`
+	Flow    string  `json:"flow"`
+	Created int64   `json:"createdAt"`
+	Items   []*Item `json:"jobs"`
 }
 
 // Queue 派发队列。

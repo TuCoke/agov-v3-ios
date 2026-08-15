@@ -28,11 +28,11 @@ import (
 	"unsafe"
 
 	"autogov1/agent/motion/curve"
+	screenpkg "autogov1/agent/motion/screen"
 	"autogov1/agent/shell"
 )
 
 var (
-	scrW, scrH = 1080, 1920
 	// dpPx 1dp 对应多少像素(= dpi/160)。抖动幅度必须按 dp 而不是像素定义:
 	// 手指落点误差是【物理量】,同样的像素数在 1080p 和 2K 屏上物理大小差一倍。
 	dpPx    = 3.0
@@ -43,9 +43,7 @@ var (
 // Init 记录屏幕尺寸与像素密度,打开并探测 /dev/input 注入器。返回是否拿到低延迟注入器。
 // dpi 传 0 表示未知,按 xxhdpi(480)估。
 func Init(screenW, screenH, dpi int) bool {
-	if screenW > 0 && screenH > 0 {
-		scrW, scrH = screenW, screenH
-	}
+	screenpkg.Set(screenW, screenH)
 	if dpi > 0 {
 		dpPx = float64(dpi) / 160 // Android 定义:1dp = dpi/160 像素
 	}
@@ -68,7 +66,18 @@ func Init(screenW, screenH, dpi int) bool {
 // HasInjector 是否有低延迟注入器。
 func HasInjector() bool { return haveInj }
 
-func px(nx, ny float64) (int, int) { return int(nx * float64(scrW)), int(ny * float64(scrH)) }
+// screen 读当前屏幕尺寸。真身在 motion/screen 子包(那儿能跨平台测)。
+func screen() (int, int) { return screenpkg.Get() }
+
+// SetScreen 更新屏幕尺寸。屏幕旋转后必须调,否则归一化坐标会算到错的像素上。
+//
+// 为什么不在每次点击前现读:`wm size` 是一次 shell 往返(几十毫秒),
+// 而点击是最高频的操作,加在这条路上等于给每个动作都上税。
+// 旋转是低频事件,搭心跳(5s)的车刷新足够 —— 代价是转屏后最多 5s 内
+// 的点击可能还按旧朝向算,但那几秒里人/模型通常也还在等页面稳定。
+func SetScreen(w, h int) { screenpkg.Set(w, h) }
+
+func px(nx, ny float64) (int, int) { return screenpkg.Px(nx, ny) }
 
 // Tap 归一化点击(整个点击原子:down+抬起间不容其它手势插入)。
 // ---- 拟人化(轨迹与节奏)----
@@ -121,7 +130,8 @@ func humanPath(x1, y1, x2, y2 float64, steps, durMs int) [][2]float64 {
 	// 生理震颤:人手有 8~12Hz 的微幅抖动。这一条来自一个反直觉的研究结论 ——
 	// 人偏好的运动是"略粗糙于最小急动度"的,数学上完美平滑的轨迹反而不像人手。
 	// 沿【垂线】方向叠加,避免干扰主方向上的进度分布。
-	tremAmp := 0.35 * dpPx / float64(scrW) // 0.35dp,同样按物理尺寸而非固定像素
+	sw, _ := screen()
+	tremAmp := 0.35 * dpPx / float64(sw) // 0.35dp,同样按物理尺寸而非固定像素
 	tremFreq := 8 + rnd()*4
 	tremPhase := rnd() * 2 * math.Pi
 	durSec := float64(durMs) / 1000
@@ -168,8 +178,9 @@ func gauss() float64 {
 func jitterPoint(nx, ny float64) (float64, float64) {
 	const sigmaDp = 0.5
 	s := sigmaDp * dpPx
-	return clamp01(nx + gauss()*s/float64(scrW)),
-		clamp01(ny + gauss()*s/float64(scrH))
+	w, h := screen()
+	return clamp01(nx + gauss()*s/float64(w)),
+		clamp01(ny + gauss()*s/float64(h))
 }
 
 // microMove 抬手位置相对按下点的微移(真人按下到抬起,手指会轻微滑动)。
@@ -178,8 +189,9 @@ func jitterPoint(nx, ny float64) (float64, float64) {
 func microMove(nx, ny float64) (float64, float64) {
 	const dDp = 0.3
 	s := dDp * dpPx
-	return clamp01(nx + gauss()*s/float64(scrW)),
-		clamp01(ny + gauss()*s/float64(scrH))
+	w, h := screen()
+	return clamp01(nx + gauss()*s/float64(w)),
+		clamp01(ny + gauss()*s/float64(h))
 }
 
 func clamp01(v float64) float64 { return math.Max(0, math.Min(1, v)) }
@@ -259,8 +271,9 @@ const (
 // (server/brain)不知道设备多大,也不该知道,它只表达"从哪滑到哪"。
 func Swipe(x1, y1, x2, y2 float64, durMs int) {
 	if durMs <= 0 {
-		dx := (x2 - x1) * float64(scrW)
-		dy := (y2 - y1) * float64(scrH)
+		sw, sh := screen()
+		dx := (x2 - x1) * float64(sw)
+		dy := (y2 - y1) * float64(sh)
 		durMs = int(math.Hypot(dx, dy) / flingTargetPxPerSec * 1000)
 		if durMs < minSwipeMs {
 			durMs = minSwipeMs
@@ -469,8 +482,9 @@ func Pinch(cnx, cny, fromR, toR float64, durMs int) bool {
 		durMs = 300
 	}
 	cx, cy := px(cnx, cny)
-	fr := int(fromR * float64(scrW))
-	tr := int(toR * float64(scrW))
+	sw, _ := screen()
+	fr := int(fromR * float64(sw))
+	tr := int(toR * float64(sw))
 	if !utilsPointer("d", 0, cx-fr, cy) { // 首指按下失败=无 utils,放弃
 		return false
 	}

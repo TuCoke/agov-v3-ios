@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -135,13 +136,33 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 		}
 		b.Log("decide", act.Tool+argsBrief(act.Args)+" — "+act.Reason)
 
-		// ③ 执行。Wait 是本地等待,不下发设备。
+		// ③ 执行。Wait 和 Note 都是本地动作,不下发设备。
 		var out string
 		var e error
-		if act.Tool == waitTool {
+		switch act.Tool {
+		case waitTool:
 			time.Sleep(2500 * time.Millisecond)
 			out = "已等待 2.5 秒"
-		} else {
+
+		case noteTool:
+			// 进度记账。模型处理完一个条目(做完了、或判断该跳过)就记一行,
+			// 清单每轮回灌到 user 消息末尾 —— 它因此不需要从二十轮历史里数。
+			//
+			// 【跳过也要记】。不记的话模型下一轮又滑到同一个东西前面,再纠结一次,
+			// 来回打转 —— 那正是 loopWarning 在打的补丁。Manus 的经验也是这条:
+			// 失败和跳过的记录不要从上下文里删掉,留着模型才不会重复踩。
+			msg := strings.TrimSpace(fmt.Sprint(act.Args["message"]))
+			if msg == "" {
+				msg = "(没写内容)"
+			}
+			st.Notes = append(st.Notes, msg)
+			out = fmt.Sprintf("已记录第 %d 条", len(st.Notes))
+			// 单独打一条 ok 级日志:这是"进度"这件事在控制台上唯一看得见的地方。
+			// 没有它,任务跑完报"完成了 7 个"时,你无从知道另外 3 个是没找到、
+			// 跳过了、还是它自己以为做完了。
+			b.Log("ok", fmt.Sprintf("📝 第 %d 条:%s", len(st.Notes), truncate(msg, 80)))
+
+		default:
 			out, e = b.Bridge.CallAction(ctx, task.DeviceID, act.Tool, act.Args)
 		}
 		st.LastAction = act.Tool
@@ -180,10 +201,13 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 		}
 
 		// 卡死判定:执行报错、或界面根本没动,才算无进展。
-		// Wait 天然不改变界面,豁免 —— 否则等页面加载会被误判成卡死。
+		//
+		// Wait 和 Note 天然不改变界面,都要豁免:
+		//   Wait 不豁免的话,等页面加载会被误判成卡死;
+		//   Note 不豁免的话,连记三条进度就把任务判死 —— 而那恰恰是任务【正在推进】的证据。
 		if e != nil {
 			noProgress++
-		} else if act.Tool != waitTool && !screenChanged(prev, obs) {
+		} else if act.Tool != waitTool && act.Tool != noteTool && !screenChanged(prev, obs) {
 			// 注意这里比的是"动作前 prev"和"本步开头感知到的 obs",下一轮开头会再算一次真正的效果
 			noProgress++
 		} else {

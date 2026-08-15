@@ -33,6 +33,25 @@ func (h *Hub) Logf(deviceID, level, format string, args ...any) {
 	h.broadcast(proto.ServerMsg{Type: "log", Log: &e})
 }
 
+// Deny 把一条"你不能这么干"回执【只发给当事人】。
+//
+// 为什么不用 Logf:Logf 是按设备频道广播的,
+//   - 批量命令的 DeviceID 为空,那条日志谁都收不到 —— 操作者按下按钮之后
+//     界面上毫无反应,分不清是"没权限"还是"服务端挂了";
+//   - 就算有设备 id,拒绝这件事也没必要抄送给同租户的其他人。
+//
+// 拒绝必须让当事人看见,否则前端隐藏按钮就成了唯一的提示手段,
+// 而那层一绕过(F12)就什么都不剩了。
+func (c *Client) Deny(deviceID, format string, args ...any) {
+	e := proto.LogEntry{
+		Time:     time.Now().Format("15:04:05"),
+		Level:    "err",
+		DeviceID: deviceID,
+		Text:     fmt.Sprintf(format, args...),
+	}
+	_ = c.Send(proto.ServerMsg{Type: "log", Log: &e})
+}
+
 // sendLogsTo 给新连上的客户端补发最近历史日志。
 func (h *Hub) sendLogsTo(c *Client) {
 	h.logMu.Lock()

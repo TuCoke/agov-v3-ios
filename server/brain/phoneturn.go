@@ -124,6 +124,7 @@ func phoneUserText(st *State, obs Observation, first bool) string {
 	var sb strings.Builder
 	if first {
 		sb.WriteString(st.Task.Goal)
+		sb.WriteString(notesGuide)
 		sb.WriteString("\n\n")
 		sb.WriteString(screen)
 	} else {
@@ -145,6 +146,63 @@ func phoneUserText(st *State, obs Observation, first bool) string {
 		sb.WriteString("\n")
 		sb.WriteString(st.LastEffect)
 	}
+	// 进度清单【放在最后】。这不是排版偏好,位置本身就是机制:
+	//
+	// 官方协议首步之后不再重复总目标(靠对话历史记着),而二十轮之后那条目标
+	// 已经埋在上下文中间 —— 正是 lost-in-the-middle 的靶心。Manus 的做法是
+	// 反复重写 todo 把计划"背诵"到注意力最近端,这里就是那一下。
+	sb.WriteString(notesBlock(st))
+	return sb.String()
+}
+
+// notesGuide 只在【首轮】随总目标发一次,告诉模型这条记账通道怎么用。
+//
+// 【为什么不写进系统提示词】phoneprompt 那段是官方原文,是模型的接口,一字不改
+// (改过一版精简的,真机上模型直接不打 <think>/<answer> 标签了)。
+// 记账是【我们的任务要求】,属于任务这一侧,写在目标后面才是对的位置。
+//
+// 【为什么条件写在句子里,而不是我们判断】"这个任务算不算多条目"要看懂任务本身。
+// 我们去猜(正则抓"N 个"之类)就又回到了让程序做判断的老路,漏判和误判都很难查。
+// 写成一句带条件的话,由模型自己决定用不用 —— 单条目任务它自然不会记。
+//
+// 【触发条件按"任务里有没有数量"来说,不按"是不是条目"】。
+//
+// 第一版写的是"要处理多个条目的任务",真机上立刻暴露了太窄:用户说"滑动 10 次",
+// 模型不会把"滑一下"当成一个条目,于是一条也不记,继续在心里数 ——
+// 日志里连着四步都是同一句「我已经完成了6次滑动,还需要4次」,参数一模一样,
+// 永远停在 6。它不是算错,是每一轮都从零重数一遍,而历史里那几次滑动长得完全一样。
+//
+// 所以触发条件改成模型一眼能认的东西:【目标里出现数量就记账】。
+// 举例也横跨"N 个不同对象"和"同一个动作 N 次"两种形态,免得又被理解窄了。
+//
+// 「不要自己在心里数」这句是直接冲着上面那个现象去的 —— 必须明说,
+// 因为模型的默认行为就是在心里数,而它在这件事上不可靠。
+const notesGuide = `
+
+【任务里带数量就必须记账】只要目标里出现"N 个""N 次""N 遍"这类数量
+(看 10 个视频、滑动 10 次、点赞 5 篇笔记、给 3 个人发消息……),
+每完成一个/一次,都先记一条,再做下一个:
+  完成了     do(action="Note", message="能认出这一次的一句话｜完成")
+  跳过了     do(action="Note", message="能认出这一次的一句话｜跳过:原因")
+括号里那句写什么由你定 —— 有标题就写标题(《露营装备开箱》),没有就写能把它
+和别的区分开的信息(第几次、店名、人名、金额都行)。
+
+【不要自己在心里数】—— 你数不准。已记录的清单会在每一轮末尾原样回显给你,
+数一数清单有几行,就知道做了几次、还差几次。清单里没有的才是还没做的。
+拿不准算不算数就照实记(比如"｜跳过:是广告"),不要不记 —— 不记的话你下次
+还会滑到它面前再纠结一遍。数量够了就 finish,不要多做。`
+
+// notesBlock 拼进度清单。没记过就返回空串,不给短任务添噪声。
+func notesBlock(st *State) string {
+	if len(st.Notes) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "\n\n** 已记录 %d 条 **\n", len(st.Notes))
+	for i, n := range st.Notes {
+		fmt.Fprintf(&sb, "%d. %s\n", i+1, truncate(n, 80))
+	}
+	sb.WriteString("以上是你已经处理过的,不要重复。对照总目标看还差几个;够了就 finish。")
 	return sb.String()
 }
 

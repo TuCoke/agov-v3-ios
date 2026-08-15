@@ -1,21 +1,19 @@
 import { useState } from 'react'
-import { useStore, type View } from '../store'
+import { useStore, inTauri, type View } from '../store'
 import { DeviceEdit } from './DeviceEdit'
 import { PLATFORMS } from '../platforms'
 import type { DeviceInfo } from '../types'
 
-const TABS: { k: View; label: string; icon: string }[] = [
-  { k: 'devices', label: '设备', icon: '📱' },
-  { k: 'scripts', label: '自动化', icon: '🤖' },
-  { k: 'content', label: '素材库', icon: '🗂' },
-  { k: 'tasks', label: '任务', icon: '📋' },
-]
-
 // 左侧边栏:导航 + 按分组归类的设备列表(点开投屏详情;✏ 改备注名/分组)。
-// 没有「任务」这一项 —— 任务在设备页里做(勾选设备 → 跑脚本,进度显示在卡片角标)。
+//
+// 【菜单来自服务端】(store.menus,由 /api/menus 按角色算出)。
+// 前端不再自己写死一份 —— 写死的话"该显示什么"就有了前后端两个来源,
+// 迟早不一致,而不一致的表现是"菜单点得进去、里面全是 403"。
 export function Sidebar() {
   const view = useStore((s) => s.view)
   const setView = useStore((s) => s.setView)
+  const menus = useStore((s) => s.menus)
+  const flashing = useStore((s) => s.flashing)
   const matPlatform = useStore((s) => s.matPlatform)
   const setMatPlatform = useStore((s) => s.setMatPlatform)
   const devices = useStore((s) => s.devices)
@@ -33,16 +31,30 @@ export function Sidebar() {
 
   return (
     <aside className="sidebar">
-      <div className="brand">🎛 云控台</div>
+      {/* 手机上只留图标(.btxt 被隐藏):导航条和它挤在同一行,每个字都在跟按钮抢位置 */}
+      <div className="brand">🎛<span className="btxt"> 云控台</span></div>
       <nav className="side-nav">
-        {TABS.map((t) => (
-          <div key={t.k}>
-            <button className={'side-item' + (view === t.k ? ' on' : '')} onClick={() => setView(t.k)}>
+        {/* 装机只在客户端壳里有 —— 浏览器里没有 adb,做不了这件事。
+            它不走服务端菜单表:那张表是按【角色】算的,而这一项取决于
+            【你在哪运行】,两回事混进一处会让两边都变得难解释。 */}
+        {inTauri() && (
+          <button className={'side-item' + (view === 'flash' ? ' on' : '')} onClick={() => setView('flash')}>
+            <span className="ic">🔌</span>
+            接入AI员工
+            {/* 【装机时切走了也得看得见还在跑】。之前切页面会把装机页整个卸载,
+                回来是第一屏,人以为停了又点一次装同一台。现在页面不卸载了,
+                这个数字是给"人在别的页面"时看的。 */}
+            {flashing > 0 && <span className="side-badge">{flashing}</span>}
+          </button>
+        )}
+        {menus.map((t) => (
+          <div key={t.key}>
+            <button className={'side-item' + (view === t.key ? ' on' : '')} onClick={() => setView(t.key)}>
               <span className="ic">{t.icon}</span>
               {t.label}
             </button>
             {/* 素材库展开平台子项。素材本身平台无关,这里只是筛选入口;加平台改 platforms.ts */}
-            {t.k === 'content' && view === 'content' && (
+            {t.key === 'content' && view === 'content' && (
               <div className="side-sub">
                 <button
                   className={'side-subitem' + (matPlatform === null ? ' on' : '')}
@@ -65,9 +77,9 @@ export function Sidebar() {
           </div>
         ))}
       </nav>
-      <div className="side-sep">设备({devices.length})</div>
+      <div className="side-sep">AI员工({devices.length})</div>
       <div className="dev-tree">
-        {!devices.length && <div className="hint" style={{ padding: '4px 12px' }}>等待设备上线…</div>}
+        {!devices.length && <div className="hint" style={{ padding: '4px 12px' }}>等待AI员工上线…</div>}
         {groupNames.map((g) => (
           <div key={g} className="dev-group">
             <div className="dg-name">{g} · {groups[g].length}</div>

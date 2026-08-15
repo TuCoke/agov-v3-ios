@@ -65,8 +65,16 @@ public class AgentLauncher {
 
     /** agent 进程在不在。无 root 时走 adb-tcp,否则会一律误报"未运行"。 */
     public static boolean running(Context c) {
-        // -f 匹完整路径:setsid exec 之后 comm 未必还是 agent.bin,-x 会漏
-        String out = priv(c, "pgrep -f " + TMP + "/agent.bin");
+        // 【匹进程名,不能匹全路径】。
+        //
+        // 原来写的是 pgrep -f <全路径>,而 agent 是用 `cd /data/local/tmp; ./agent.bin`
+        // 起来的 —— cmdline 里是【相对路径】"./agent.bin ...",全路径永远匹不上,
+        // 于是内核明明在跑,壳上一直显示"未运行"。真机实测:
+        //   pgrep -f /data/local/tmp/agent.bin -> 空
+        //   pgrep -f agent.bin                 -> 两个 pid(把看护的 sh 也算进来了)
+        //   pgrep -x agent.bin                 -> 一个,就是它
+        // 和下面 stop() 用的 pkill -x 也就一致了。
+        String out = priv(c, "pgrep -x agent.bin");
         return out != null && out.trim().length() > 0;
     }
 

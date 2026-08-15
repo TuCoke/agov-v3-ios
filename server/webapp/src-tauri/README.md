@@ -1,52 +1,57 @@
-# src-tauri —— Tauri 壳(Rust 这层到底干了啥)
+# 客户端壳(Tauri v2)
 
-> 给不熟 Rust 的人看:**这一层几乎没有我们写的代码**,就是 Tauri 自动生成的一层"薄壳"。它的唯一职责:**开一个原生窗口,把 `../dist` 里的 React 前端装进系统 WebView 显示,并打包成 Windows exe / Android apk**。业务逻辑一行都不在这里——业务在 React 前端和 Go `server`/`agent` 里。
+一个程序两块，侧栏切换：
 
-## 一句话原理
+- **控制台** —— 和网页版是**同一份 React 代码**（`server/webapp/src`），不 fork。
+  `frontendDist` 指向 `server/web`，也就是 Go 服务端托管的那份产物：
+  **一次构建，网页和客户端共用**，不存在两边不一致。
+- **装机** —— 内置 adb + APK + 内核，把手机烧好。只在桌面端存在
+  （`src/flash/`，整块挂在 `#[cfg(desktop)]` 下，安卓端连编都不编）。
 
+## 为什么合成一个而不是发两个程序
+
+这两件事本来就是同一个人做的：先把手机装出来，再管它们。
+分开发只会让人问"我该开哪个"。
+
+## 接口基址
+
+网页版的相对路径（`/api/...`）天然打到托管它的服务端上；
+客户端壳里 origin 是 `tauri://localhost`，后面没有服务端，
+所以 `store.ts` 的 fetch 拦截器会在 `inTauri()` 时把相对路径补成绝对地址
+（基址来自设置里的服务端，装机页登录成功后会自动写进去）。
+
+**补在拦截器那一处，30 个接口自动生效** —— 不用去改每个调用点。
+`<img>` 不经过 fetch，所以 `assetURL()` 里又补了一次。
+
+## 配置文件分工
+
+| 文件 | 管什么 |
+|---|---|
+| `tauri.conf.json` | 通用：窗口、图标、前端产物位置 |
+| `tauri.windows.conf.json` | **装机素材**（app.apk / agent / tools）只打进 Windows 桌面包 |
+
+素材没写进通用配置，是因为安卓包不该背着这 300 多 MB ——
+手机上既没有 adb，也装不了别的手机。
+
+## 构建
+
+```powershell
+cd server/webapp
+npm run build                       # 前端 → server/web
+cd src-tauri
+cargo build --release               # 出 exe
+cargo tauri build                   # 出安装包(NSIS)
 ```
-main.rs → lib.rs 启动 Tauri → 读 tauri.conf.json → 开原生窗口(系统 WebView)
-        → 加载 ../dist 的 React 前端 → React 用 WebSocket 连 Go server(不变)
+
+免安装便携包见 `deploy-client/build-portable.ps1`：
+exe 旁边放一个 `payload/` 目录（就是 `deploy-phone/` 的内容），解压即用。
+
+验证包完不完整，不用点界面：
+
+```powershell
+.\AutoGov云控台.exe --selfcheck
 ```
 
-Rust 在这里**只当"外壳"**:不碰视频、不碰设备、不碰 WS 协议。所以你改功能基本都在 `src/`(前端 React)和 Go 后端,**很少动这里**。
-
-## 每个文件是啥
-
-| 文件/目录 | 作用 | 你要不要动 |
-|---|---|---|
-| **`tauri.conf.json`** | **最主要的配置**:窗口标题/大小、App 标识 `identifier`、`frontendDist`(=`../dist`,前端构建产物)、构建前跑 `npm run build`、图标、安卓配置 | ✅ 常改(窗口/标识) |
-| `src/main.rs` | 桌面入口,就一句 `app_lib::run()` | ❌ 基本不动 |
-| `src/lib.rs` | 真正入口(桌面+手机共用),~15 行:建 Tauri app、debug 下挂个日志插件、`run()`。**只有当你想加"JS 能调的原生命令"时才在这里写 Rust**——我们没这需求 | ❌ 基本不动 |
-| `Cargo.toml` | Rust 的依赖清单(相当于 Rust 版 package.json):tauri / serde / log | ⚠️ 加 Tauri 插件时才动 |
-| `Cargo.lock` | 依赖锁定(自动生成,入库保证可复现) | ❌ 自动 |
-| `build.rs` | 构建脚本,跑 `tauri_build`(处理 conf + 权限) | ❌ 不动 |
-| `capabilities/default.json` | **Tauri v2 权限白名单**:窗口/前端能调用哪些原生能力。默认 `core:default`。要用某些原生 API 才在这加 | ⚠️ 需要时动 |
-| `icons/` | App 图标(各平台各尺寸) | 换 logo 时动 |
-| `gen/`(不入库) | `tauri android/ios init` 生成的**平台工程**(Android gradle 工程等)+ 编出的 `libapp_lib.so`。换机重跑 init 生成 | ❌ 自动生成 |
-| `target/`(不入库) | Rust 编译产物(几 GB) | ❌ 自动 |
-
-## `tauri.conf.json` 关键字段(要改就改这)
-
-```jsonc
-"productName": "autogov-console",       // App 名
-"identifier": "com.autogov.console",    // 包标识(安卓包名/桌面 App ID,不能是默认 com.tauri.dev)
-"build": {
-  "frontendDist": "../dist",            // 加载哪儿的前端(npm run build 出的 dist)
-  "devUrl": "http://localhost:5173",    // tauri dev 时连 vite 开发服
-  "beforeBuildCommand": "npm run build" // 构建前自动先构建前端
-},
-"app": { "windows": [{ "title": "...", "width": 1280, "height": 820 }] }
-```
-
-## 前端怎么找到 Go server
-
-Rust 壳**不代理网络**;是 React 前端自己用 WS 连 server。见前端 `src/store.ts` 的 `serverBase()`:Tauri 里默认连 `ws://127.0.0.1:9091`,可在 App「⚙ 设置 → 服务端地址」改(手机填 PC/VPS 的 ip:port)。
-
-## 构建/使用
-
-见上级 [`../README.md`](../README.md)(桌面 `tauri build`、安卓 `tauri android build`、以及 Windows 符号链接 / MIUI 装 APK 两个坑的解法)。
-
-## 注:crate 名叫 `app`
-
-`Cargo.toml` 里 crate 名是 `app`,所以 `--no-bundle` 编出的可执行文件是 `app.exe`;正式产物名看 `tauri.conf.json` 的 `productName`(autogov-console)。想让 exe 直接叫 autogov-console 可改 crate 名,非必需。
+它会打印素材根目录、adb 位置、带了哪些架构的内核。
+**打完包必须验这一下** —— 开发机上程序会回溯到仓库里的 `deploy-phone/`，
+所以"在我这好好的"完全说明不了发出去的包是完整的。

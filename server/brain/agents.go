@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // 每步只调一次模型 —— 规划和反思都内化进 <think>,对齐 Open-AutoGLM。
@@ -60,7 +61,7 @@ func (d *Decider) Decide(ctx context.Context, st *State, obs Observation) (Actio
 		return d.decidePhone(ctx, st, obs)
 	}
 
-	brief := "总目标:" + st.Task.Goal
+	brief := "总目标:" + st.Task.Goal + notesGuide
 	if obs.FgApp != "" {
 		brief += "\n当前前台 App:" + obs.FgApp // 对标 AutoGLM 每步塞进 screen info 的 current_app
 	}
@@ -84,6 +85,10 @@ func (d *Decider) Decide(ctx context.Context, st *State, obs Observation) (Actio
 		brief += "\n当前可操作元素:(空 —— 读不到可点控件,可以 Swipe 换一屏再看)" +
 			"\n控件树(截断):" + truncate(obs.UITree, 4000)
 	}
+
+	// 进度清单放最后一段 —— 和 phone 那条路同一个道理:位置就是机制,
+	// 把"还差几个、哪些别重复"顶到注意力最近端(见 phoneturn.go 的 notesBlock)。
+	brief += notesBlock(st)
 
 	parts := []any{TextPart(brief)}
 	if len(obs.JPEG) > 0 {
@@ -137,9 +142,21 @@ func asText(content any) string {
 	return ""
 }
 
+// truncate 按【字节】截断,但绝不把一个字切成两半。
+//
+// 原来是裸的 s[:n]:中文一个字三字节,切在中间会产生半个字,前端和日志里
+// 显示成一个乱码方块。以前只出现在日志尾巴上,不太起眼;现在进度清单里全是
+// 中文标题,而那份清单每一轮都要发给模型 —— 喂一个乱码字符进去毫无必要。
+//
+// 【仍然按字节而不是按 rune 计数】:调用点都是在控上下文预算(truncate(UITree, 4000)
+// 之类),改成按字符数会让同一个数字对应的实际体积涨到三倍,悄悄撑大 prompt。
 func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n] + "…"
+	if len(s) <= n {
+		return s
 	}
-	return s
+	// 从 n 往回退到一个字符边界上。UTF-8 的后续字节都是 10xxxxxx,退最多 3 步。
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
 }

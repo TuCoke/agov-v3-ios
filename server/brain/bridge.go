@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -26,21 +27,57 @@ type mcpBridge struct {
 }
 
 // NewMCPBridge 连接 MCP server → Start → Initialize。
-func NewMCPBridge(ctx context.Context, mcpURL string) (ToolBridge, error) {
-	cli, err := client.NewStreamableHttpClient(mcpURL)
+//
+// token 是【发起这次任务的用户】的凭证,必须带上:MCP 那一侧每个工具都要过
+// TenantGuard("这台设备是不是你的"),而这条连接不经过浏览器,服务端不会
+// 凭空知道我们代表谁。不带的话,严格模式下每一步都 401,宽松模式下则一律
+// 被当成首个租户 —— 于是 B 租户点 AI 执行,操作的却是 A 的身份,当场被拒。
+//
+// 空串 = 匿名(本地开发)。这时行为和多租户改造之前一致。
+func NewMCPBridge(ctx context.Context, mcpURL, token string) (ToolBridge, error) {
+	var opts []transport.StreamableHTTPCOption
+	if token != "" {
+		opts = append(opts, transport.WithHTTPHeaders(map[string]string{
+			"Authorization": "Bearer " + token,
+		}))
+	}
+	cli, err := client.NewStreamableHttpClient(mcpURL, opts...)
 	if err != nil {
 		return nil, err
 	}
 	if err := cli.Start(ctx); err != nil {
-		return nil, err
+		return nil, authHint(err, token)
 	}
 	initReq := mcp.InitializeRequest{}
 	initReq.Params.ProtocolVersion = "2024-11-05"
 	initReq.Params.ClientInfo = mcp.Implementation{Name: "autogov-brain", Version: "0.1.0"}
 	if _, err := cli.Initialize(ctx, initReq); err != nil {
-		return nil, err
+		return nil, authHint(err, token)
 	}
 	return &mcpBridge{cli: cli}, nil
+}
+
+// authHint 把 MCP 那一跳的 401 翻译成能照着修的话。
+//
+// 【为什么值得专门写一个】。这条链路的报错落点离病因很远:凭证是在 WS 握手那一刻
+// 钉上的,而 401 在几十行之后的 brain 回连里才浮出来 —— 拿到"401"的人根本猜不到
+// 要回头看握手。真实发生过一次:浏览器登录能点设备、能看画面,只有 AI 任务 401。
+func authHint(err error, token string) error {
+	if err == nil {
+		return nil
+	}
+	s := strings.ToLower(err.Error())
+	if !strings.Contains(s, "401") && !strings.Contains(s, "unauthorized") {
+		return err
+	}
+	if token == "" {
+		return fmt.Errorf("回连 MCP 被拒(401):这次任务没有可用凭证 —— "+
+			"服务端开了严格模式(AUTOGO_STRICT)而发起方的身份取不到明文凭证。"+
+			"检查 handleClient 钉凭证那一步(应为 credOf,不是 tokenOf);"+
+			"临时可在控制台「设置」里填一张有效卡密: %w", err)
+	}
+	return fmt.Errorf("回连 MCP 被拒(401):凭证无效或已过期(会话被踢下线 / 卡被吊销 / "+
+		"卡不属于这台服务端)—— 重新登录或换一张本机有效的卡: %w", err)
 }
 
 func (b *mcpBridge) Perceive(ctx context.Context, deviceID string) (Observation, error) {

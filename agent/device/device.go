@@ -70,7 +70,34 @@ func SetClipShell(text string) error {
 // shq 单引号包裹,防止文本里的特殊字符被 shell 解释。
 func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
+// CurrentSize 返回【当前朝向】下的屏幕尺寸 —— 横屏时宽高是调过来的。
+//
+// 这才是坐标换算和投屏编码该用的值。Size() 给的是【物理】尺寸,永远是
+// "1440x3200" 这一组,屏幕转了它一动不动:
+//
+//	物理(wm size):  1440x3200      ← 不变
+//	当前(dumpsys):  cur=3200x1440  ← 横屏时是这个
+//
+// 用物理尺寸的后果:
+//   - 点击:归一化 (0.5,0.1) 按竖屏算,横屏 App 里落到完全不同的像素上,点不中
+//   - 投屏:screenrecord 拿到竖的 --size 去编码横屏画面,等比塞进去再补黑边,
+//     表现就是"打开某些 App 后画面成了中间一条,上下大片黑"
+//
+// 实现上不去解析 `dumpsys window displays` 里的 cur=WxH:那行格式在各 ROM 上
+// 差异大(还夹着 app=/rng= 等一堆字段),而"物理尺寸 + 旋转角度"两个都简单稳定,
+// 交换一下就得到答案。
+func CurrentSize() (int, int) {
+	w, h := Size()
+	if r := Rotation(); r == 1 || r == 3 { // 90° / 270° → 宽高对调
+		w, h = h, w
+	}
+	return w, h
+}
+
 // Size 返回物理屏幕分辨率(优先 Override,否则 Physical)。
+//
+// 注意:它【不随旋转变化】。要当前朝向下的尺寸(坐标换算/投屏编码都该用那个),
+// 用 CurrentSize()。
 func Size() (int, int) {
 	s, _ := shell.Out("wm size")
 	w, h := 1080, 1920
@@ -342,13 +369,47 @@ func Density() int {
 	return d
 }
 
-// Rotation 屏幕旋转(0/1/2/3),dumpsys 解析(跨 ROM 取多种字段)。
+// Rotation 屏幕旋转,返回 0/1/2/3(0=竖 1=右横90° 2=倒竖180° 3=左横270°)。读不到按 0。
+//
+// 先读 `dumpsys display` 的 mCurrentOrientation —— 它单独成行、值就是 0..3,最好解析。
+// HyperOS/A14 上实测干净:"    mCurrentOrientation=1"。
+//
+// 退回 `dumpsys window` 时要格外小心,原来那版在这台机器上是【坏的】:
+// 它 grep 到的是一整行 overrideConfig={...},里面塞着 mBounds=Rect(0, 0 - 3200, 1440)、
+// 1.0、560dpi 等一堆数字,而 mRotation 的值还是 "ROTATION_90" 这种【字符串】——
+// 从中 firstInt 出来的数根本不是旋转角。所以这里改成:既认 "ROTATION_90" 文字形式,
+// 也认裸数字;拿到 90/180/270 再折算成 1/2/3。
 func Rotation() int {
-	s, _ := shell.Out("dumpsys window 2>/dev/null | grep -m1 -iE 'mRotation|mCurrentRotation|orientation='")
-	for _, key := range []string{"mRotation=", "mCurrentRotation=", "orientation="} {
-		if i := strings.Index(s, key); i >= 0 {
-			return atoiSafe(firstInt(s[i+len(key):]))
+	if s, _ := shell.Out("dumpsys display 2>/dev/null | grep -m1 mCurrentOrientation"); s != "" {
+		if i := strings.Index(s, "mCurrentOrientation="); i >= 0 {
+			if n, err := strconv.Atoi(strings.Fields(strings.TrimSpace(s[i+len("mCurrentOrientation="):]))[0]); err == nil {
+				return normRotation(n)
+			}
 		}
+	}
+	s, _ := shell.Out("dumpsys window 2>/dev/null | grep -m1 -oE '(mRotation|mCurrentRotation)=[A-Z_0-9]+'")
+	if i := strings.Index(s, "="); i >= 0 {
+		v := strings.TrimSpace(s[i+1:])
+		v = strings.TrimPrefix(v, "ROTATION_") // "ROTATION_90" → "90"
+		if n, err := strconv.Atoi(firstInt(v)); err == nil {
+			return normRotation(n)
+		}
+	}
+	return 0
+}
+
+// normRotation 把 0/90/180/270 和 0/1/2/3 两种写法统一成 0..3。
+// 不同 ROM 给的形式不一样,而调用方只关心"转了几个直角"。
+func normRotation(n int) int {
+	switch n {
+	case 0, 1, 2, 3:
+		return n
+	case 90:
+		return 1
+	case 180:
+		return 2
+	case 270:
+		return 3
 	}
 	return 0
 }

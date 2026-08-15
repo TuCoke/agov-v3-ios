@@ -7,9 +7,51 @@ import "autogov1/server/proto"
 // 不设上限的话,一台迟迟不出关键帧的设备能把服务端内存吃干净。
 const maxGOPBytes = 4 << 20 // 4 MB
 
+// defaultBitrate 投屏默认码率(bps)。
+//
+// 【为什么服务端也要有一份默认值,而不是发 0 让 agent 自己定】
+// 界面上写着"1 Mbps(默认)",这句话必须是真的 —— 而设备上的 agent 版本参差不齐
+// (热更新是逐台推的),某台还是旧版就会按它自己的 2.5 Mbps 跑,界面和现实不符。
+// 由服务端把默认值钉死,新旧 agent 表现一致。
+//
+// 【为什么是 1 Mbps】手机 UI 大部分时间静止(静止时编码器不出帧),码率只在滚动/转场
+// 那几秒起作用;而观看端是公网、还可能多人同看,码率是成倍放大的成本。
+// 默认站在"不卡"那一边,要清晰的人自己往上调(界面有 5 档)。
+const defaultBitrate = 1000000
+
+// defaultFPS 投屏默认帧率。
+//
+// 【为什么 20 而不是 30】投的是手机 UI:大半时间静止(静止时编码器不出帧),
+// 变化集中在滚动/转场。同样码率下帧率低一点,每帧分到的比特更多,动起来更干净 ——
+// 弱网上尤其明显。30 的那 10 帧几乎全花在滚动中间态上,而人看的是滚完那一屏。
+//
+// 【和码率一样钉在服务端】设备上的 agent 版本参差不齐,让每台自己定就会出现
+// "界面写着 20fps、某台在跑 30fps"。
+//
+// 【建流时定死,运行中改不了】MediaCodec 的 KEY_FRAME_RATE 在 configure 时生效。
+// 所以界面上没有帧率下拉 —— 放个点了没反应的控件比不放更糟。
+const defaultFPS = 20
+
+// 画面宽度【不再由人选】,一律 0 = 让 agent 按这块屏的长边自己算。
+//
+// 原因:一个固定宽度不可能同时适配竖屏(1080x1920)、超长屏(1080x2400)和横屏
+// (1920x1080)—— 同一个"720 宽"在这三种屏上分别是合理、偏大、糊得没法看。
+// 界面上给用户三个数字选,只是把一个他判断不了的问题推给他。
+// agent 侧按长边限 1280(对标 scrcpy 的 --max-size),转屏时自动重算。
+//
+// 协议字段(proto.Cmd.VWidth)和 SetVideoCfg 的宽度分支都【保留】:
+// agent 的 -vwidth 仍可手动压尺寸,排查问题时用得上;只是控制台不再往里传值。
+
 // Subscribe 客户端订阅某设备视频流。首个观看者触发 Agent 开始编码;
 // 中途加入者补发缓存的整组 GOP —— 秒开且不花屏。
 func (h *Hub) Subscribe(c *Client, deviceID string) {
+	// 租户隔离:只能看自己名下设备的画面。
+	//
+	// 这一关必须在这里把,不能只靠"设备列表里看不到别人的" —— 设备 id 是可猜的
+	// (xiaomi14 这种),前端拿不到不等于攻击者发不出这条订阅命令。
+	if !c.visibleTo(deviceID) {
+		return
+	}
 	h.mu.Lock()
 	d := h.devices[deviceID]
 	if d == nil {
@@ -20,15 +62,26 @@ func (h *Hub) Subscribe(c *Client, deviceID string) {
 	d.subscribers[c] = true
 	c.subs[deviceID] = true
 	conn := d.conn
+	// 【在锁内取快照】。VidBitrate/VidWidth 会被 SetVideoCfg 并发改,
+	// 出了锁再读就是数据竞争(go test -race 会抓,线上表现是偶发发出错的码率)。
+	startCmd := h.videoStartCmd(deviceID)
 	h.mu.Unlock()
 
 	if wasEmpty {
 		h.Logf(deviceID, "info", "开始投屏")
-		if err := conn.WriteJSONTimeout(proto.Cmd{Type: "cmd", Cmd: "video_start"}, deviceWriteTimeout); err != nil {
+		if err := conn.WriteJSONTimeout(startCmd, deviceWriteTimeout); err != nil {
 			conn.Close()
 		}
 		return
 	}
+
+	// 已经有人在看:催一个关键帧,让新观众立刻有画面。
+	//
+	// 【和下面的 GOP 补发是互补的,不是重复】GOP 缓存能让他"立刻出画面",
+	// 但那一组可能是被截断的(gopCut);而静止画面下编码器压根不出新帧,
+	// 缓存也可能是空的。主动催一帧把这两种情况都兜住。
+	// 桥编码器支持;screenrecord 会回"不支持",fire-and-forget 无害。
+	_ = conn.WriteJSONTimeout(proto.Cmd{Type: "cmd", Cmd: "video_key"}, deviceWriteTimeout)
 
 	// 已经有人在看:把当前这一组 GOP 整个补给新观众。
 	// 只发孤立的 SPS+IDR 是不够的 —— 那样他解完 IDR 接到的是当前时刻的 P 帧,
@@ -69,6 +122,86 @@ func (h *Hub) Subscribe(c *Client, deviceID string) {
 		_, isKey := scanNAL(f)
 		c.pushVideo(packBinary(proto.BinVideo, deviceID, f), isKey)
 	}
+}
+
+// videoStartCmd 组装 video_start 命令,带上这台设备当前的投屏参数。
+//
+// 【所有下发 video_start 的地方都必须走这个函数】—— 现在有两处(首个观众、重连补发),
+// 各自手写就迟早漏一处,而漏掉的那处表现是"配置莫名其妙回默认",极难联想。
+//
+// 【参数取自 h.videoCfg 而不是 Device】—— Device 随连接重建,重连就丢(见 Hub.videoCfg)。
+// 调用方必须持 h.mu。
+func (h *Hub) videoStartCmd(deviceID string) proto.Cmd {
+	c := h.videoCfg[deviceID]
+	br := c.bitrate
+	if br <= 0 {
+		br = defaultBitrate // 没人调过 → 用服务端钉死的默认值(不留给 agent 自己定,见常量注释)
+	}
+	return proto.Cmd{
+		Type: "cmd", Cmd: "video_start",
+		Bitrate: br,
+		VWidth:  c.width, // 恒为 0(自动);控制台不再提供这一项,见文件头注释
+		VFps:    defaultFPS,
+	}
+}
+
+// SetVideoCfg 改这台设备的投屏参数。
+//
+// 【码率改动不重开流】:桥编码器支持 MediaCodec.setParameters,下发 video_cfg 即可,
+// 画面不断。这正是换掉 screenrecord 的首要动机 —— 它的 --bit-rate 是启动参数,
+// 改一次就要重开流、断 1~2 秒。
+//
+// 【分辨率改动必须重开流】:虚拟屏的尺寸在建流时定死,只能 stop→start,画面会断一下。
+// 所以两者分开处理,而不是一律重开。
+func (h *Hub) SetVideoCfg(deviceID string, bitrate, width int) bool {
+	// 【什么都没带就别发命令】。只改宽度但宽度没变、bitrate 又是 0 时,
+	// 老写法会发一条 video_cfg bitrate=0 出去,agent 只能回"缺 bitrate" —— 纯噪声。
+	if bitrate <= 0 && width <= 0 {
+		return false
+	}
+	h.mu.Lock()
+	d := h.devices[deviceID]
+	if d == nil {
+		h.mu.Unlock()
+		return false
+	}
+	cur := h.videoCfg[deviceID]
+	sizeChanged := width > 0 && width != cur.width
+	if bitrate > 0 {
+		cur.bitrate = bitrate
+	}
+	if width > 0 {
+		cur.width = width
+	}
+	h.videoCfg[deviceID] = cur
+	watching := len(d.subscribers) > 0
+	conn := d.conn
+	startCmd := h.videoStartCmd(deviceID)
+	h.mu.Unlock()
+
+	if !watching {
+		// 没人在看,不用动流 —— 配置已经存下,下次 video_start 自然带上。
+		return true
+	}
+	if sizeChanged {
+		// 分辨率改动只能重开流:虚拟屏的尺寸在建流时就定死了。
+		h.Logf(deviceID, "info", "投屏分辨率改为宽 %d,重开流(画面会断一下)", width)
+		_ = conn.WriteJSONTimeout(proto.Cmd{Type: "cmd", Cmd: "video_stop"}, deviceWriteTimeout)
+		return conn.WriteJSONTimeout(startCmd, deviceWriteTimeout) == nil
+	}
+	if bitrate <= 0 {
+		return true // 只带了宽度而且没变,不用发任何东西
+	}
+	h.Logf(deviceID, "info", "投屏码率改为 %d bps(不断流)", bitrate)
+	return conn.WriteJSONTimeout(proto.Cmd{Type: "cmd", Cmd: "video_cfg", Bitrate: bitrate}, deviceWriteTimeout) == nil
+}
+
+// VideoCfg 读回这台设备当前的投屏参数,给控制台回显(0 = agent 默认值)。
+func (h *Hub) VideoCfg(deviceID string) (bitrate, width int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c := h.videoCfg[deviceID]
+	return c.bitrate, c.width
 }
 
 // Unsubscribe 退订;观看者归零则通知 Agent 停止编码并清空 GOP 缓存。

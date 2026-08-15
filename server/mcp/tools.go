@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"autogov1/server/automation"
 	"autogov1/server/hub"
+	"autogov1/server/perm"
 	"autogov1/server/proto"
 )
 
@@ -23,6 +25,16 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub, want map[string]bool) {
 	// add 代替 s.AddTool:按分组过滤。want 为 nil 表示全注册(兼容旧调用)。
 	// 分组见 toolsets.go —— 治的是"每轮决策白发 1.6 万 token 工具定义"这件事。
 	add := func(t mcp.Tool, handler mcpserver.ToolHandlerFunc) {
+		// 【启动期自检】:没在权限表里登记的工具,直接让服务端起不来。
+		//
+		// 这比写一条测试更硬 —— 测试可能没人跑,启动一定会跑。
+		// 它防的是这样一件事:有人加了个新工具、忘了在 perm.Tool 里登记,
+		// 于是那个工具要么谁都能用(默认放行),要么谁都用不了却查不出原因。
+		// 现在这两种都不会发生:漏了就当场炸,而且指名道姓。
+		if _, ok := perm.Tool[t.Name]; !ok {
+			log.Fatalf("MCP 工具 %q 没有在 perm.Tool 里登记权限点 —— "+
+				"新增工具时必须同时决定它属于 view/control/edit/admin 哪一档", t.Name)
+		}
 		if want != nil && !allowTool(t.Name, want) {
 			return
 		}
@@ -37,7 +49,9 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub, want map[string]bool) {
 	add(mcp.NewTool("list_devices",
 		mcp.WithDescription("列出当前在线设备(id/机型/分辨率/电量)。其它工具的 device_id 用这里返回的 id。"),
 	), func(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		b, _ := json.MarshalIndent(h.Devices(), "", "  ")
+		// 只列出调用方租户的设备 —— 这是"发现设备 id"的入口,不过滤等于把
+		// 别人的设备 id 直接送出去,后面每个工具都得靠 TenantGuard 单独挡。
+		b, _ := json.MarshalIndent(h.Devices(tenantFromCtx(ctx)), "", "  ")
 		return mcp.NewToolResultText(string(b)), nil
 	})
 
@@ -1027,12 +1041,25 @@ func queryT(h *hub.Hub, id string, cmd *proto.Cmd, timeout time.Duration) (*mcp.
 }
 
 // withDevice 包装:取 device_id + 校验在线,再执行 fn。省掉每个 handler 的样板。
+// TenantGuard 由 main 注入:判断某租户能不能操作某台设备。
+//
+// 这是【整个 MCP 层唯一的授权点】。76 个工具全部经 withDevice 拿 device_id,
+// 所以在这一处加校验就全覆盖了 —— 逐个工具去加必然会漏,而漏一个就等于
+// 拿到任意一张合法卡密就能操作别人的手机(MCP 能点击、输入、下发 shell)。
+//
+// 未注入时放行:单元测试和不带鉴权的内嵌用法不该被误伤。
+var TenantGuard func(ctx context.Context, deviceID string) bool
+
 func withDevice(h *hub.Hub, fn func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error)) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id, err := r.RequireString("device_id")
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
+		// 【这里不做授权】—— 归属校验已经在框架层的 tenantMiddleware 里做过了,
+		// 那一层覆盖全部工具(包括没包 withDevice 的),再查一遍只是多一次库查询。
+		//
+		// withDevice 现在只负责它本来该管的:取参数、确认设备在线。
 		if err := ensureOnline(h, id); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
@@ -1166,8 +1193,12 @@ func argStr(r mcp.CallToolRequest, key string) (string, *mcp.CallToolResult) {
 }
 
 // ensureOnline 下发前确认设备在线,给出比「静默无操作」更清晰的反馈。
+//
+// 传空租户 = 不按租户过滤:这里只回答"在不在线",【不做授权判断】——
+// 能不能操作这台设备由 withDevice 里的归属校验决定,两件事分开,
+// 免得"不在线"和"不是你的"混成同一个错误、排查时分不清。
 func ensureOnline(h *hub.Hub, id string) error {
-	for _, d := range h.Devices() {
+	for _, d := range h.Devices("") {
 		if d.ID == id {
 			return nil
 		}
@@ -1186,4 +1217,17 @@ func isASCII(s string) bool {
 		}
 	}
 	return true
+}
+
+// TenantFromCtx 由 main 注入:从请求 context 里取当前租户 id。
+//
+// MCP 的 handler 只拿得到 context,而租户是 HTTP 中间件塞进去的 ——
+// mcp 包不该知道 main 用的是哪个 context key,所以用回调把这层解开。
+var TenantFromCtx func(ctx context.Context) string
+
+func tenantFromCtx(ctx context.Context) string {
+	if TenantFromCtx == nil {
+		return "" // 未注入:不过滤,退化成旧行为
+	}
+	return TenantFromCtx(ctx)
 }

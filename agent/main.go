@@ -36,6 +36,11 @@ const discoveryPort = 9092
 
 const defaultServer = "ws://127.0.0.1:9091/agent"
 
+// exitDuplicate 退出码:本机已经有 agent 在跑(单例锁被占),本进程是多余的。
+// 看护脚本看到这个码就【不要再重拉】—— 用 0 的话它分不清"崩了"和"多余",
+// 会变成每 2 秒重启一次的死循环。
+const exitDuplicate = 3
+
 // agentLock 单例锁:占着抽象命名空间 socket,进程存活期间一直持有(不可被 GC/关闭)。
 var agentLock net.Listener
 
@@ -69,6 +74,16 @@ func main() {
 
 	// 心跳带上前台应用包名(核心不依赖能力包,这里注入)。服务端/编排据此判断"现在在哪个 App"。
 	core.ForegroundApp = app.Foreground
+	// 心跳顺带把当前屏幕尺寸刷进 motion —— 屏幕会转,而 Init 那次只是启动快照。
+	// 不刷的话:横屏 App 里归一化坐标仍按竖屏换算,点全落在错的位置。
+	core.OnScreenSize = motion.SetScreen
+	// 投屏编码尺寸跟随手机朝向:转屏稳定后 capture 会重开编码流(对标 scrcpy 的 reset)。
+	// 【注入的是"真实尺寸",不是"编码尺寸"】。
+	// 旧版这里返回 core.VideoSize(w,h,capture.VideoWidth) —— 一个按【全局默认宽度】
+	// 算出来的编码尺寸。后果:任何用非默认宽度起的流,拿它做转屏判断都会立刻误判
+	// (两个值天然不等),表现是每隔几秒无故重开一次流。
+	// 真实尺寸才是和"屏幕转没转"一一对应的量;各条流按自己的 spec.TargetW 重算编码尺寸。
+	capture.CurrentScreen = device.CurrentSize
 
 	def := defaultServer
 	if env := os.Getenv("AGENT_SERVER"); env != "" {
@@ -87,16 +102,23 @@ func main() {
 	heartbeat := flag.String("heartbeat", "", "定时写心跳文件(供无root APK壳判活/看护;agent活着才更新其mtime)")
 	humanize := flag.Bool("humanize", true, "拟人化点击/滑动(曲线轨迹+速度缓动+时长与落点抖动);关掉走确定性直线,点小控件更准、可复现")
 	bitrate := flag.Int("bitrate", capture.VideoBitRate, "投屏码率 bps;带宽紧张(公网/4G/多人同看)调低,局域网可调高")
-	vwidth := flag.Int("vwidth", capture.VideoWidth, "投屏编码宽度上限;按设备比例等比缩")
+	// -vwidth 保留但默认 0(自动按屏幕长边算)。控制台【不再暴露这一项】——
+	// 一个固定宽度不可能同时适配竖屏/超长屏/横屏,让用户选只会选出更差的值。
+	// 这个开关只留给排查问题时手动压尺寸用。
+	vwidth := flag.Int("vwidth", capture.VideoWidth, "投屏编码宽度上限(0=按屏幕自动,推荐);>0 强制,仅排查用")
+	// 帧率建流时定死(MediaCodec 的 KEY_FRAME_RATE),所以只能在这里或建流命令里给。
+	vfps := flag.Int("vfps", capture.VideoFPS, "投屏帧率;手机 UI 20 够用,高了只是把码率摊薄")
 	flag.Parse()
 
 	transport.SetToken(*token) // 拨号时给每个端点带上 ?token=(公网服务端要求)
 
 	device.Wake()
-	w, h := device.Size()
+	// 用【当前朝向】的尺寸:device.Size() 给的是物理尺寸,横屏启动时它仍报竖屏那组,
+	// 坐标换算会整个偏掉。之后由心跳每 5s 刷新(core.OnScreenSize)。
+	w, h := device.CurrentSize()
 	motion.Init(w, h, device.Density()) // 传 dpi:抖动幅度按 dp 算,跨分辨率才一致
 	motion.Humanize = *humanize
-	capture.VideoBitRate, capture.VideoWidth = *bitrate, *vwidth
+	capture.VideoBitRate, capture.VideoWidth, capture.VideoFPS = *bitrate, *vwidth, *vfps
 
 	// 本地模式:直接验证 找图→点击 闭环(一次性,不联网,不占单例锁)
 	if *findTpl != "" {
@@ -120,7 +142,11 @@ func main() {
 	if ok, err := singleton(); !ok {
 		if errors.Is(err, syscall.EADDRINUSE) {
 			log.Printf("已有 agent 在运行(单例锁被占用),本次退出。重启请先杀旧 agent。")
-			return
+			// 【用一个专门的退出码,别用 0】看护脚本(`while true; do agent.bin; sleep 2; done`)
+			// 分不清"崩了要重拉"和"本来就多余",于是每 2 秒重启一次、每次都撞在单例锁上,
+			// 日志被刷满、白耗电。真机上撞过两次(mi5x 和 xiaomi14 都留过这种僵尸看护)。
+			// 看护脚本据此 break(见 aa.bat / 一键安装.bat 里的 `[ $? = 3 ] && break`)。
+			os.Exit(exitDuplicate)
 		}
 		log.Printf("[singleton] 抢锁异常(非地址占用),忽略并继续运行: %v", err)
 	}
@@ -176,6 +202,15 @@ func main() {
 	// 启动先并入上次持久化的、服务端上报过的 LAN 端点 —— 重启没插 USB 也能直接连 LAN(B 方案)。
 	endpoints := splitEndpoints(*server)
 	endpoints = mergeEndpoints(endpoints, core.LoadPersistedEndpoints())
+	// 【回环端点永远保留一个在末尾】。
+	//
+	// 装机时通常只写一个服务端地址(公网),于是端点表里压根没有 127.0.0.1 ——
+	// 控制台的「切到 ADB」按钮就永远不可能成功。真机上撞过:一台无 root 手机
+	// 只有 wss://frpc… 一个端点,点"切到本地"一直转"连接中"(旧版还会先把连接断掉)。
+	//
+	// 放在【最后】是有意的:没插 USB / 没建 adb reverse 时它会快速失败(~1s)再往下走,
+	// 代价可忽略;而插着线的时候,"切到 ADB"立刻就有目标可切。
+	endpoints = mergeEndpoints(endpoints, []string{defaultServer})
 	s := core.NewSession(endpoints[0], *id, *name, w, h)
 	log.Printf("agent 启动: %s %dx%d 端点=%v", s.Name, w, h, endpoints)
 	// 打印自身指纹:APK 每次启动都会用 assets 里的 agent 覆盖 /data/local/tmp,
@@ -186,23 +221,44 @@ func main() {
 		}
 	}
 
+	// 让 switch_conn 在【断连之前】能看到当前端点表(见 core.SwitchPossible)。
+	// 闭包捕获的是 endpoints 这个变量本身,所以每轮循环合并进来的新端点它都看得到。
+	core.EndpointsSnapshot = func() []string { return endpoints }
+
+	// chosen 用户最后一次明确选的地址(控制台点「切到 ADB/WiFi/公网」)。
+	//
+	// 【它只影响"先试谁",绝不改写 endpoints】老实现是每次切换都把 endpoints 永久重排一次,
+	// 于是切换效果会累积——切过 WiFi 再切公网,公网掉线会跑回 WiFi。
+	// 一个变量、每次覆盖、每轮临时拼到最前:切两次和切一次的行为完全一样。
+	chosen := ""
+	// justSwitched 这一轮是不是刚收到切换请求。是的话【只连 chosen 那一个】,
+	// 让"切换"真的是切换,而不是"把它排前面然后可能连到别处去"。
+	justSwitched := false
+
 	// 永久重连:静态端点全不通时,UDP 广播自动发现服务端(换网/IP 变也能自己找到)。
 	for {
 		// 先并入服务端上报的 LAN 端点(默认排静态端点之后:插 USB 仍先走 adb,拔了才用 LAN 兜底)。
 		endpoints = mergeEndpoints(endpoints, core.Learned())
-		// 控制台点了"切到 ADB/WiFi/公网" → switch_conn 命令断连并留下意向,这里据此调整端点。
-		// 关键:重排必须在合并 learned 之后——否则"切到 WiFi"时学到的 LAN 端点还没进列表,
-		// 会被漏掉(表里只剩 127.0.0.1,重排了个寂寞,又连回 adb)。
-		if via := core.TakePrefer(); via != "" {
-			if strings.HasPrefix(via, "ws://") || strings.HasPrefix(via, "wss://") {
-				endpoints = prependEndpoint(endpoints, via) // 切到公网:下发的地址加到最前
-				log.Printf("[conn] 切到指定地址: %s(端点: %v)", via, endpoints)
-			} else {
-				endpoints = reorderPrefer(endpoints, strings.ToLower(via))
-				log.Printf("[conn] 按切换请求重排端点(优先 %s): %v", via, endpoints)
-			}
+		if u := core.TakeSwitch(); u != "" {
+			chosen, justSwitched = u, true
 		}
-		if runEndpoints(s, endpoints) {
+
+		// 刚切换:只连选中的那一个。连上过就正常往下走;连不上如实说,并退回原表 ——
+		// 【必须有这个退路】否则一次误点(比如切到一个不通的 LAN)就把设备永久扔在离线里。
+		if justSwitched {
+			justSwitched = false
+			if runEndpoints(s, []string{chosen}) {
+				continue // 连上过又掉线 → 重头再试(下面那轮会把 chosen 排最前)
+			}
+			log.Printf("[conn] 切到 %s 没连上,退回原有端点(选择仍保留,下一轮先试它)", chosen)
+		}
+
+		// 常规轮次:选中的那个排最前,其余按原顺序 —— 【临时拼,不写回 endpoints】。
+		order := endpoints
+		if chosen != "" {
+			order = prependEndpoint(endpoints, chosen)
+		}
+		if runEndpoints(s, order) {
 			continue // 曾连上过(掉线)→ 重头再试
 		}
 		log.Printf("[conn] 静态端点均未连上,UDP 广播发现服务端…")
@@ -260,35 +316,8 @@ func prependEndpoint(eps []string, url string) []string {
 	return out
 }
 
-// reorderPrefer 按 via 把匹配的端点排到前面(adb=回环优先;lan/wan/ip/wifi=非回环优先)。
-// 没有匹配端点则保持原样(比如只配了 adb 却要切 WiFi)。匹配的排前、其余仍留作兜底。
-func reorderPrefer(eps []string, via string) []string {
-	var pref, rest []string
-	for _, ep := range eps {
-		if matchVia(ep, via) {
-			pref = append(pref, ep)
-		} else {
-			rest = append(rest, ep)
-		}
-	}
-	if len(pref) == 0 {
-		return eps
-	}
-	return append(pref, rest...)
-}
-
-// matchVia 判断端点是否属于目标连接方式(靠 URL 里是否回环地址区分 adb / ip)。
-func matchVia(ep, via string) bool {
-	loop := strings.Contains(ep, "127.0.0.1") || strings.Contains(ep, "localhost") || strings.Contains(ep, "[::1]")
-	switch via {
-	case "adb":
-		return loop
-	case "lan", "wan", "ip", "wifi":
-		return !loop
-	default: // auto 等:不重排
-		return false
-	}
-}
+// 端点分类与重排都在 core(core/endpoints.go)—— switch_conn 命令处理器也要用同一份判定,
+// 而它在 commands 包里。判定散成两份的后果:"切到 WiFi 命中公网地址"那类 bug 只修得掉一半。
 
 // runEndpoints 依次尝试每个端点。某端点曾连上过(会话跑了 >5s 才断)返回 true——
 // 让外层重头再试(下次仍先试 adb)。全部快速失败返回 false(交给 UDP 发现兜底)。

@@ -74,6 +74,7 @@ public final class Utils {
     private static Method injectMethod;
 
     private static UiAutomation ua; // 懒连接
+    private static String uaErr = ""; // ua() 失败原因(随错误回执带出,见 ua())
 
     // 桥用 Unix 抽象 socket 与 agent 通信(对标 AutoGo @ags.socket,取代原 stdin/stdout 管道):
     // Java 侧 LocalServerSocket("autogov-bridge") 监听,agent DialUnix("@autogov-bridge") 连。
@@ -207,17 +208,32 @@ public final class Utils {
             case "dev.vibcancel": return b(devVibCancel());           // 取消震动
             case "dev.screen": return devScreen();                    // -> ok true/false
             case "dev.locked": return devLocked();                    // -> ok true/false(锁屏是否显示)
-            case "dev.diag":   return "ok ctx=" + (ctx() != null) + " err=[" + ctxErr + "]";
+            // dev.diag:一条命令看清桥的两个基础能力。ua 那半截尤其重要 ——
+            // UiAutomation 是全系统独占的槽位,被 scrcpy/uiautomator 占着时这里会写明原因。
+            case "dev.diag":   return "ok ctx=" + (ctx() != null) + " err=[" + ctxErr + "]"
+                    + " ua=" + (ua() != null) + " uaerr=[" + uaErr + "]";
             case "ui.longclick": return b(uiAct2(p[1], d64(p[2]), AccessibilityNodeInfo.ACTION_LONG_CLICK)); // 长按控件
             case "ui.collapse":  return b(uiAct2(p[1], d64(p[2]), AccessibilityNodeInfo.ACTION_COLLAPSE));   // 折叠
             case "ui.expand":    return b(uiAct2(p[1], d64(p[2]), AccessibilityNodeInfo.ACTION_EXPAND));     // 展开
-            case "ui.copy":      return b(uiFocusAction(AccessibilityNodeInfo.ACTION_COPY));  // 复制焦点输入框选中文本
-            case "ui.cut":       return b(uiFocusAction(AccessibilityNodeInfo.ACTION_CUT));   // 剪切
-            case "ui.paste":     return b(uiFocusAction(AccessibilityNodeInfo.ACTION_PASTE)); // 粘贴到焦点输入框
+            // 焦点动作(复制/剪切/粘贴)【不套 b()】—— 它们要回具体原因,见 uiFocusAction。
+            // 只回 "err" 的话,Go 侧只能报"桥不可用/无匹配控件/无输入焦点"三选一,
+            // 而这三种的处理方式完全不同(重启 agent / 换选择器 / 先点输入框)。
+            case "ui.copy":      return uiFocusAction(AccessibilityNodeInfo.ACTION_COPY);  // 复制焦点输入框选中文本
+            case "ui.cut":       return uiFocusAction(AccessibilityNodeInfo.ACTION_CUT);   // 剪切
+            case "ui.paste":     return uiFocusAction(AccessibilityNodeInfo.ACTION_PASTE); // 粘贴到焦点输入框
             case "ui.setsel":    return b(uiSetSelection(p[1], d64(p[2]), i(p[3]), i(p[4]))); // 设选区(by/b64val 空=焦点框)
             case "dev.clipget":  return devClipGet();                  // -> ok <b64(剪贴板文本)>
             case "dev.clipset":  return b(devClipSet(d64(p[1])));      // 设剪贴板(b64)
             case "pkg.label":  return pkgLabel(p[1]);                  // -> ok <b64(应用名)>
+            // 投屏(虚拟屏 + MediaCodec 硬件编码,H.264 走独立 socket @autogov-video)。
+            // 见 VideoEncoder 的类注释:为什么在 Java 侧做、为什么单开一条 socket。
+            // 【必须收两组尺寸】:屏幕真实尺寸(投影的源)+ 编码尺寸(投影的目标)。
+            // 只收一组的老写法让桥把编码尺寸当成了源矩形 → 只抓屏幕左上角一块。
+            case "vid.start": return VideoEncoder.start(i(p[1]), i(p[2]), i(p[3]), i(p[4]), i(p[5]), i(p[6])); // dw dh ew eh bitrate fps
+            case "vid.stop":  return VideoEncoder.stop();
+            case "vid.cfg":   return VideoEncoder.setBitRate(i(p[1]));  // 运行中改码率,不断流
+            case "vid.key":   return VideoEncoder.requestKeyFrame();    // 新观众加入时催一个关键帧
+            case "vid.state": return VideoEncoder.isRunning() ? "ok 1" : "ok 0";
             default: return "err";
         }
     }
@@ -312,7 +328,16 @@ public final class Utils {
     }
 
     // ---------- 控件树(UiAutomation)----------
-    /** 懒建 UiAutomation 连接(需 shell/system 身份;= AutoGo/uiautomator 方案,不用无障碍服务)。 */
+    /** 懒建 UiAutomation 连接(需 shell/system 身份;= AutoGo/uiautomator 方案,不用无障碍服务)。
+     *
+     * 【失败原因必须留下来】(uaErr)。UiAutomation 是【全系统只有一个】的槽位:
+     * scrcpy、uiautomator、另一个 agent、任何 UiTestAutomation 客户端占着,
+     * 这里就会拿到 IllegalStateException: "UiAutomationService ... already registered!"。
+     * 真机踩过:一个【孤儿 scrcpy server】(adb 客户端早退了,进程还在)占着这个槽,
+     * 于是控件树/粘贴/滚动全废,而投屏照常(它走 SurfaceControl,和无障碍无关)——
+     * 界面上只看到一句"失败(桥不可用/无匹配控件/无输入焦点)",三种原因并列摆着,
+     * 谁也想不到去查 scrcpy。把异常原文带出去,这种问题就是一眼的事。
+     * 排查:adb shell dumpsys accessibility(能正常打印 services:{} = 槽位空着)。 */
     private static synchronized UiAutomation ua() {
         if (ua != null) return ua;
         try {
@@ -328,18 +353,65 @@ public final class Utils {
             try { UiAutomation.class.getMethod("connect").invoke(u); }
             catch (NoSuchMethodException e) { UiAutomation.class.getMethod("connect", int.class).invoke(u, 0); }
             ua = u;
+            uaErr = "";
             return ua;
         } catch (Throwable e) {
+            // 原文照带(含 "already registered!" 那句),别自己概括 —— 概括就丢信息。
+            uaErr = e.getClass().getSimpleName() + ": " + e.getMessage();
             return null;
+        }
+    }
+
+    /** 取当前窗口的根节点;取不到就把缓存的 UiAutomation 连接【重建一次】再取。
+     *
+     * 【为什么要重建】ua 是懒建之后一直缓存的。而设备闲很久之后,那条 UiAutomation
+     * 连接可能已经废了(binder 对端没了 / 系统在空闲期回收了它),此时
+     * getRootInActiveWindow() 恒返回 null,而缓存里那个非空对象让我们永远不会重建 ——
+     * 表现就是"这台机器的控件树和粘贴从某一刻起全废,重启 agent 才好"。
+     *
+     * 重建前必须 disconnect():UiAutomation 是全系统独占的槽位(见 ua() 的注释),
+     * 不先放手,新连接会撞上 "already registered"。 */
+    private static AccessibilityNodeInfo rootWithRetry(UiAutomation u) {
+        AccessibilityNodeInfo root = null;
+        try { root = u.getRootInActiveWindow(); } catch (Throwable ignored) {}
+        if (root != null) return root;
+        synchronized (Utils.class) {
+            // disconnect() 是 @hide,公开 SDK 里没有,只能反射 —— 和上面 connect() 同一个原因。
+            try { UiAutomation.class.getMethod("disconnect").invoke(u); } catch (Throwable ignored) {}
+            ua = null;
+        }
+        UiAutomation again = ua();
+        if (again == null) return null;
+        try { again.waitForIdle(300, 1500); } catch (Throwable ignored) {}
+        try { return again.getRootInActiveWindow(); } catch (Throwable e) { return null; }
+    }
+
+    /** 屏幕状态一句话,拼进错误回执:亮着还是灭着、锁没锁。
+     *  取不到就返回空串 —— 诊断信息拿不到不该让主流程失败。 */
+    private static String screenHint() {
+        try {
+            Context c = ctx();
+            if (c == null) return "";
+            android.os.PowerManager pm = (android.os.PowerManager) c.getSystemService(Context.POWER_SERVICE);
+            KeyguardManager km = (KeyguardManager) c.getSystemService(Context.KEYGUARD_SERVICE);
+            boolean on = pm != null && pm.isInteractive();
+            boolean locked = km != null && km.isKeyguardLocked();
+            return "screen=" + (on ? "on" : "off") + " locked=" + locked;
+        } catch (Throwable e) {
+            return "";
         }
     }
 
     private static String uiDump() {
         UiAutomation u = ua();
-        if (u == null) return "err";
+        // 【区分"槽位被占"和"这一帧没树"】。前者要 Go 侧去抢槽位(见 motion 的 reclaim),
+        // 后者只是当下取不到,重试即可。都回一个光秃秃的 "err" 时,Go 侧只能瞎退到
+        // `uiautomator dump` —— 而槽位被占时那条命令必然也失败,真机上白刷了 20 次进程。
+        if (u == null) return "err no_uiautomation " + uaErr;
         try { u.waitForIdle(400, 3000); } catch (Throwable ignored) {}
-        AccessibilityNodeInfo root = u.getRootInActiveWindow();
-        if (root == null) return "err";
+        // 同样走重建:闲久了那条连接可能已经废了,而缓存让我们永远不重建(见 rootWithRetry)
+        AccessibilityNodeInfo root = rootWithRetry(u);
+        if (root == null) return "err no_window " + screenHint();
         StringBuilder sb = new StringBuilder("[");
         int[] cnt = {0};
         walk(root, sb, cnt, -1, 0);
@@ -686,16 +758,29 @@ public final class Utils {
         try { return "ok " + km.isKeyguardLocked(); } catch (Throwable e) { return "err"; }
     }
 
-    /** 在当前焦点输入框上执行 action(复制/剪切/粘贴)。粘贴用系统剪贴板,复制/剪切作用于已选中文本。 */
-    private static boolean uiFocusAction(int action) {
+    /** 在当前焦点输入框上执行 action(复制/剪切/粘贴)。粘贴用系统剪贴板,复制/剪切作用于已选中文本。
+     *
+     * 【回具体原因,不回布尔】。这条路有四种失败,处理方式互不相同:
+     *   no_uiautomation  控件树服务没连上(桥活着也可能这样:另一个进程占着 UiAutomation)→ 重启 agent
+     *   no_window        取不到当前窗口(锁屏/黑屏/正在切窗口)                          → 亮屏解锁后重试
+     *   no_focus         没有输入焦点                                                  → 先点一下输入框
+     *   refused          焦点控件拒绝了这个动作(WebView 输入框常不支持粘贴;剪贴板空也会 false)→ 换逐字输入
+     * 只回一个 boolean 的后果实测过:界面上永远显示"失败(桥不可用/无匹配控件/无输入焦点)",
+     * 三种可能并列摆着,谁也不知道该做哪一步 —— 等于没有报错。
+     * refused 时把焦点控件的类名和 editable 一起带回去,这两个值基本能定位是哪种输入框。 */
+    private static String uiFocusAction(int action) {
         UiAutomation u = ua();
-        if (u == null) return false;
+        if (u == null) return "err no_uiautomation " + uaErr;
         try { u.waitForIdle(300, 2000); } catch (Throwable ignored) {}
-        AccessibilityNodeInfo root = u.getRootInActiveWindow();
-        if (root == null) return false;
+        AccessibilityNodeInfo root = rootWithRetry(u);
+        if (root == null) return "err no_window " + screenHint();
         AccessibilityNodeInfo focus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-        if (focus == null) return false;
-        return focus.performAction(action);
+        // 【把屏幕状态带上】"没有输入焦点"最常见的原因就是屏幕灭着/锁着 ——
+        // 设备闲很久之后正是这个状态。只回 no_focus 的话,人会以为是控件树坏了。
+        if (focus == null) return "err no_focus " + screenHint();
+        if (focus.performAction(action)) return "ok";
+        String cls = focus.getClassName() == null ? "?" : focus.getClassName().toString();
+        return "err refused cls=" + cls + " editable=" + focus.isEditable();
     }
 
     /** 设置输入框选区(ACTION_SET_SELECTION)。by/val 为空则作用于当前焦点输入框。 */

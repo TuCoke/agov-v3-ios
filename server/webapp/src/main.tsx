@@ -25,8 +25,11 @@ window.addEventListener('unhandledrejection', (e) => {
   showFatal('未处理的 Promise 拒绝: ' + String((e as PromiseRejectionEvent).reason))
 })
 
-// 暗色主题,主色蓝(与现有控制台一致)。
-const theme = createTheme({ primaryColor: 'blue' })
+// 暗色主题,主色绿。
+//
+// 【必须和 styles.css 的 --accent 同色】。两边各一套色的话,Mantine 的按钮/输入框
+// 和我们手写的那些控件会一个绿一个蓝,同一屏里像两个产品拼起来的。
+const theme = createTheme({ primaryColor: 'green' })
 
 try {
   ReactDOM.createRoot(document.getElementById('root')!).render(

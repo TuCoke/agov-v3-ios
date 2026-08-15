@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"autogov1/server/perm"
 	"autogov1/server/proto"
 )
 
@@ -25,6 +26,11 @@ type Device struct {
 
 	Conn string // 连接类型:adb|lan|wan(按远端地址判定)
 	Addr string // 客户端远端地址 ip:port
+
+	// 【投屏参数不在这里】。Device 对象是【随连接重建】的(AddDevice 直接
+	// h.devices[id] = 新对象),把设置存在这里,设备重连一次就丢 ——
+	// 表现是"设了码率,手机重连后悄悄回默认",而没人会把这两件事联系起来。
+	// 所以它存在 Hub.videoCfg(按设备 id 存,不随连接生死),见 hub/video.go。
 
 	conn *SafeConn
 
@@ -105,7 +111,26 @@ func ClassifyConn(addr string) string { return classifyConn(addr) }
 // Client 代表一个已连接的控制端(浏览器)。
 type Client struct {
 	conn *SafeConn
-	subs map[string]bool // 订阅了视频流的 deviceId 集合
+	// identity 这条连接是谁。握手时解析一次,之后整条连接不变 ——
+	// 它决定了这个客户端能看到哪些设备的快照、日志、视频,以及能对它们做什么。
+	//
+	// 【身份只在握手时解析一次】是个有意的取舍:每条指令都重查库太贵
+	// (点击/滑动是高频的),代价是改了角色不会立刻生效。所以改角色、
+	// 移除成员时必须主动踢掉他的会话和连接 —— 见 store.KickUser。
+	identity perm.Identity
+	// tenantID 从 identity 里冗余一份:广播过滤是每帧都要比的,
+	// 走一层结构体字段访问不值得,而它在连接生命周期内不会变。
+	tenantID string
+	// token 这条连接用的 token 明文。
+	//
+	// 存它【只为一件事】:服务端内部再次以这个用户的身份发起请求时要带上它 ——
+	// 目前就是 brain,它跑 AI 任务时要回连自己的 /mcp。那条链路不经过浏览器,
+	// 拿不到请求头,而库里只有 hash、反推不出明文,所以只能在连上时留一份。
+	//
+	// 不是新的暴露面:它本来就在这条连接的 URL query 里传过来。
+	// 宽松模式下匿名连接这里是空串,brain 也就照旧走匿名(和以前行为一致)。
+	token string
+	subs  map[string]bool // 订阅了视频流的 deviceId 集合
 
 	// 视频专用发送队列。视频是唯一的大流量,必须与 JSON 消息分开走:
 	// 转发时只往这个有界队列里塞(非阻塞),真正的网络写在自己的 goroutine 里做。
@@ -131,14 +156,54 @@ const videoQueueDepth = 256
 const videoWriteTimeout = 5 * time.Second
 
 // NewClient 包装一个控制端连接,并起一条视频发送协程。
-func NewClient(conn *SafeConn) *Client {
+//
+// tenantID 由 /client 端点的鉴权中间件解析卡密得出,连上之后就不会变 ——
+// 它是这条连接【能看到什么】的唯一依据。
+// token 是同一次鉴权里的明文,给服务端内部代表这个用户再发请求用(见 Client.token)。
+func NewClient(conn *SafeConn, id perm.Identity, token string) *Client {
 	c := &Client{
-		conn:    conn,
-		vidCh:   make(chan []byte, videoQueueDepth),
-		vidDone: make(chan struct{}),
+		conn:     conn,
+		identity: id,
+		tenantID: id.TenantID,
+		token:    token,
+		vidCh:    make(chan []byte, videoQueueDepth),
+		vidDone:  make(chan struct{}),
 	}
 	go c.videoPump()
 	return c
+}
+
+// Tenant 返回该客户端所属租户(广播过滤据此)。
+func (c *Client) Tenant() string { return c.tenantID }
+
+// Identity 返回这条连接的完整身份,命令分发处据此判权限和数据范围。
+func (c *Client) Identity() perm.Identity { return c.identity }
+
+// Token 返回这条连接的 token 明文(匿名连接为空串)。
+// 只给"服务端代表该用户再发一次请求"的场景用,别拿它做授权判断 —— 那是 Tenant() 的事。
+func (c *Client) Token() string { return c.token }
+
+// TenantResolver 由 main 注入:deviceID → 所属租户 id。设备不存在时返回空串。
+//
+// hub 不直接依赖 store —— 它是状态中枢,不该知道数据怎么存的。
+// 和 ProfileResolver 同样的路子(那个解析备注名,这个解析归属)。
+var TenantResolver func(deviceID string) string
+
+// visibleTo 判断某条与设备相关的消息该不该发给这个客户端。
+//
+// 规则:设备归属查不到时【谁都看不到】—— 宁可漏发一条日志,也不能把
+// 别人的设备状态推给不相干的租户。查不到通常意味着设备还没登记档案,
+// 那种半初始化状态下更不该扩散。
+//
+// deviceID 为空 = 全局消息(如任务列表),不做设备维度的过滤。
+func (c *Client) visibleTo(deviceID string) bool {
+	if deviceID == "" {
+		return true
+	}
+	if TenantResolver == nil {
+		return true // 未注入(单元测试等):退化成旧行为,不误伤
+	}
+	return TenantResolver(deviceID) == c.tenantID
 }
 
 // videoPump 串行把队列里的帧写给这个客户端。写失败/超时即收摊:
@@ -227,14 +292,28 @@ type Hub struct {
 	devices map[string]*Device
 	clients map[*Client]bool
 
+	// videoCfg 每台设备的投屏参数,按设备 id 存。
+	//
+	// 【为什么单开一张表,不放进 Device】Device 是随连接重建的(重连时 AddDevice
+	// 直接换成新对象),放里面的设置一重连就丢。这类"服务端记住的设备级设置"
+	// 都该活在连接之外 —— 以后加别的(比如默认画质档、是否允许投屏)照这个放。
+	videoCfg map[string]videoCfg
+
 	logMu  sync.Mutex
 	logBuf []proto.LogEntry
 }
 
+// videoCfg 一台设备的投屏参数。0 = 让 agent 用它自己的默认值。
+type videoCfg struct {
+	bitrate int
+	width   int
+}
+
 func New() *Hub {
 	h := &Hub{
-		devices: make(map[string]*Device),
-		clients: make(map[*Client]bool),
+		devices:  make(map[string]*Device),
+		clients:  make(map[*Client]bool),
+		videoCfg: make(map[string]videoCfg),
 	}
 	h.StartReaper(15*time.Second, 5*time.Second)
 	return h
@@ -263,6 +342,12 @@ const deviceWriteTimeout = 8 * time.Second
 
 func (h *Hub) broadcast(msg proto.ServerMsg) {
 	for _, c := range h.clientList() {
+		// 租户隔离:带 deviceId 的消息(日志、任务回执、设备状态)只发给
+		// 拥有这台设备的租户。A 能看到 B 的操作日志同样算泄露 ——
+		// 日志里有 App 名、点击坐标、任务内容,足够还原对方在做什么。
+		if !c.visibleTo(msg.DeviceID) {
+			continue
+		}
 		// 不能同步死等:Logf 走这条路,而它在 brain 的任务循环里每步都调 ——
 		// 有一个不读数据的客户端(切后台、脚本退出但没关连接),整个自动化任务就跟着停摆。
 		if err := c.conn.WriteJSONTimeout(msg, broadcastWriteTimeout); err != nil {
@@ -273,8 +358,13 @@ func (h *Hub) broadcast(msg proto.ServerMsg) {
 	}
 }
 
-func (h *Hub) broadcastBinary(frame []byte) {
+// broadcastBinary 广播二进制帧(缩略图)。deviceID 用来做租户过滤 ——
+// 帧本身也带 id(包头里),但那是给前端分发用的,这里要在【发出去之前】就拦住。
+func (h *Hub) broadcastBinary(deviceID string, frame []byte) {
 	for _, c := range h.clientList() {
+		if !c.visibleTo(deviceID) {
+			continue // 别人的设备缩略图 —— 那是实时画面,泄露程度不亚于视频
+		}
 		// 缩略图广播:每台设备每 3 秒一帧,设备多了这条路很热。
 		// 同步阻塞写会让一个不读数据的客户端拖住【所有】设备的缩略图上报。
 		if err := c.conn.WriteBinaryTimeout(frame, broadcastWriteTimeout); err != nil {
@@ -300,12 +390,15 @@ func (h *Hub) AddDevice(d *Device) {
 		}
 	}
 	conn := d.conn
+	// 【必须在锁内组装,并且必须带上投屏参数】——
+	// 这是"设了码率、手机重连一次就悄悄回默认"最容易发生的地方。
+	startCmd := h.videoStartCmd(d.ID)
 	h.mu.Unlock()
 
 	h.Logf(d.ID, "ok", "设备上线 %s %dx%d", d.Model, d.Width, d.Height)
 	if resub {
 		h.Logf(d.ID, "info", "重连:恢复投屏")
-		if err := conn.WriteJSONTimeout(proto.Cmd{Type: "cmd", Cmd: "video_start"}, deviceWriteTimeout); err != nil {
+		if err := conn.WriteJSONTimeout(startCmd, deviceWriteTimeout); err != nil {
 			conn.Close()
 		}
 	}
@@ -374,6 +467,30 @@ func (h *Hub) SendCmd(deviceID string, cmd *proto.Cmd) {
 	}
 }
 
+// Kick 主动断开某台设备的连接,返回它当时是否在线。
+//
+// 【移除设备时必须调】。移除只改库:设备档案没了,广播过滤(TenantResolver)立刻
+// 让所有控制台都看不到它 —— 但那条 WebSocket 还好好地挂着,agent 继续上传缩略图、
+// 继续发心跳,占着 hub 里的一个槽位,而界面上谁也看不到它。这种"看不见但还连着"的
+// 僵尸最难查:用户以为移除了,服务器上却还在跑流量。
+//
+// 断开的是连接、不是设备:手机上的 agent 会照常重连,而重连时 EnsureDevice
+// 会用移除后的库状态重新判一次(已移除 → ErrRemoved 拒掉)。也就是说
+// "断开 + 库里拒绝"两件事合起来才等于真的移除,少任何一半都不成立。
+func (h *Hub) Kick(deviceID, reason string) bool {
+	h.mu.RLock()
+	d := h.devices[deviceID]
+	h.mu.RUnlock()
+	if d == nil {
+		return false
+	}
+	// 先记日志再关:关掉之后读循环会走 RemoveDevice,那时这台设备已经从库里没了,
+	// 广播过滤会把日志丢掉 —— 顺序反了这行就永远看不到。
+	h.Logf(deviceID, "warn", "已断开连接:%s", reason)
+	d.conn.Close()
+	return true
+}
+
 // ---------- 设备列表广播 ----------
 
 // ProfileResolver 由 main 注入(指向 devices 档案查询),快照广播时套用备注名/分组/备注。
@@ -381,7 +498,26 @@ func (h *Hub) SendCmd(deviceID string, cmd *proto.Cmd) {
 var ProfileResolver func(id string) (name, group, note string, ok bool)
 
 // Snapshot 导出设备快照(router/tasks 拿设备备注名用)。
-func (h *Hub) Snapshot() []proto.DeviceInfo { return h.snapshot() }
+// Snapshot 返回某租户可见的在线设备。
+func (h *Hub) Snapshot(tenantID string) []proto.DeviceInfo { return h.snapshotFor(tenantID) }
+
+// snapshotFor 返回某租户可见的在线设备快照。
+//
+// tenantID 为空 = 不过滤(内部诊断用)。正常路径一定要带,
+// 否则控制台会看到别人的设备 —— 那是这次改造要防的第一件事。
+func (h *Hub) snapshotFor(tenantID string) []proto.DeviceInfo {
+	all := h.snapshot()
+	if tenantID == "" || TenantResolver == nil {
+		return all
+	}
+	out := make([]proto.DeviceInfo, 0, len(all))
+	for _, d := range all {
+		if TenantResolver(d.ID) == tenantID {
+			out = append(out, d)
+		}
+	}
+	return out
+}
 
 func (h *Hub) snapshot() []proto.DeviceInfo {
 	h.mu.RLock()
@@ -416,12 +552,24 @@ func (h *Hub) Broadcast(msg proto.ServerMsg) { h.broadcast(msg) }
 // SendTo 只发给某一个控制端(新连接时补发快照)。
 func (h *Hub) SendTo(c *Client, msg proto.ServerMsg) { _ = c.Send(msg) }
 
+// BroadcastDeviceList 把设备列表推给所有控制端。
+//
+// 【每个客户端拿到的是各自租户的那一份】,所以不能像别的消息那样广播同一条 ——
+// 设备列表本身就是要隔离的内容。这里逐个构造、逐个发。
+//
+// 代价是租户多了会重复算快照;真成问题的时候按 tenantID 缓存一轮即可,
+// 但现在设备数是个位数,先要正确性。
 func (h *Hub) BroadcastDeviceList() {
-	h.broadcast(proto.ServerMsg{Type: "devices", Devices: h.snapshot()})
+	for _, c := range h.clientList() {
+		msg := proto.ServerMsg{Type: "devices", Devices: h.snapshotFor(c.tenantID)}
+		if err := c.conn.WriteJSONTimeout(msg, broadcastWriteTimeout); err != nil {
+			c.conn.Close()
+		}
+	}
 }
 func (h *Hub) sendDeviceListTo(c *Client) {
 	// 新客户端补发快照:慢客户端不该拖住注册流程
-	if err := c.conn.WriteJSONTimeout(proto.ServerMsg{Type: "devices", Devices: h.snapshot()}, broadcastWriteTimeout); err != nil {
+	if err := c.conn.WriteJSONTimeout(proto.ServerMsg{Type: "devices", Devices: h.snapshotFor(c.tenantID)}, broadcastWriteTimeout); err != nil {
 		c.conn.Close()
 	}
 }

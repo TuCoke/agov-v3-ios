@@ -1,0 +1,95 @@
+// Package store 是持久化层:租户、账号、token,以及各租户名下的设备/素材/流程/任务。
+//
+// 后端是 MySQL(8.0+)。曾经短暂支持过 SQLite 双跑,已经去掉 ——
+// 两套方言并存的下场必然是分叉,而且"本地好好的、线上炸了"会变成常态。
+// 本地开发也连 MySQL,行为和线上完全一致。
+//
+// 设计要点(改之前先读完这几条,它们决定了这一层为什么长这样):
+//
+//  1. 【共享表 + tenant_id 列】。不是每租户一个库 —— 主流多租户就是这么做的。
+//     代价是"漏写一个 WHERE tenant_id 就跨租户泄露",所以三道防线:
+//     方法签名强制带 tenantID、SQL 只许出现在本包、读出来再断言一次。
+//
+//  2. 【SQL 只在这个包里】。业务层一句 SQL 都不写,review 时一个目录扫完。
+//     这条约束在接 MySQL 时兑现了:换掉整个存储后端,包外一行没改。
+//
+//  3. 【不定义 Repository 接口】。只有一种实现时接口是负债 —— 多一层跳转、
+//     造成"随时能换存储"的错觉,而真换后端时该改的 SQL 一句也少不了。
+//     Go 的惯例是"接受接口、返回结构体",接口该由消费方按需定义。
+//
+//  4. 【什么不该进这里】:设备在线状态、心跳、前台 App、操作日志 ——
+//     它们 5 秒一写、丢了也无所谓,不该去占数据库的写入和连接。
+//     那些留在 hub 的内存里(将来 Redis)。
+//
+// 驱动 go-sql-driver/mysql 是纯 Go:服务端要交叉编译成 Linux
+// (build-package.ps1 里 GOOS=linux CGO_ENABLED=0),一旦引入 cgo,
+// 交叉编译就得配目标平台工具链,整条打包流程都要重做。
+package store
+
+import (
+	"database/sql"
+	"fmt"
+	"strings"
+	"time"
+
+	_ "github.com/go-sql-driver/mysql" // 注册名 "mysql"
+)
+
+// DB 是持久化入口。所有方法都要显式收 tenantID —— 见包注释第 1 条。
+type DB struct{ db *sql.DB }
+
+// Open 连接 MySQL 并把 schema 补齐到最新。
+//
+// dsn 形如 user:pass@tcp(host:3306)/autogov
+// 查询参数可以不写,Open 会补上必需的那几个。
+func Open(dsn string) (*DB, error) {
+	dsn = strings.TrimSpace(dsn)
+	if dsn == "" {
+		return nil, fmt.Errorf("缺少数据库连接串(设 AUTOGO_MYSQL_DSN)")
+	}
+	// 一眼能认出填错的情况:有人可能沿用旧习惯填了个文件路径。
+	// 与其让 driver 抛一句难懂的解析错误,不如当场说清楚。
+	if !strings.Contains(dsn, "@tcp(") {
+		return nil, fmt.Errorf("连接串格式不对,应形如 user:pass@tcp(host:3306)/autogov(当前: %q)", dsn)
+	}
+
+	// 补齐必要参数,而不是要求调用方每次写全 —— 少一个就是一类线上故障:
+	//   parseTime  不加的话 DATETIME 扫进 time.Time 会报错(我们只存 int64,留作后用)
+	//   charset    不加可能落到 latin1,中文和 emoji 直接写不进去
+	//   loc=Local  时间按本地时区解释,否则日志时间和运营看到的差 8 小时
+	if !strings.Contains(dsn, "?") {
+		dsn += "?parseTime=true&charset=utf8mb4&loc=Local"
+	}
+
+	sqldb, err := sql.Open("mysql", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("打开数据库失败: %w", err)
+	}
+
+	// 上限不设太大 —— 我们的查询都很短,25 条足够,而每条连接在数据库那边也是成本。
+	sqldb.SetMaxOpenConns(25)
+	sqldb.SetMaxIdleConns(5)
+	// 云数据库/中间件常有几分钟的空闲断连,而 database/sql 拿到的死连接
+	// 会直接把错误抛给调用方。设短于服务端 wait_timeout 就能自己换新的。
+	sqldb.SetConnMaxLifetime(3 * time.Minute)
+
+	// Open 本身不建连接(懒连接),所以必须 Ping 一次 —— 否则地址填错、
+	// 密码不对这类问题要等到第一个请求进来才暴露,而那时已经在对外服务了。
+	if err := sqldb.Ping(); err != nil {
+		sqldb.Close()
+		return nil, fmt.Errorf("连不上数据库(检查地址/账号密码/防火墙是否放行本机): %w", err)
+	}
+
+	d := &DB{db: sqldb}
+	if err := d.migrate(); err != nil {
+		sqldb.Close()
+		return nil, err
+	}
+	return d, nil
+}
+
+// Driver 返回后端名,给启动日志用。
+func (d *DB) Driver() string { return "mysql" }
+
+// Close 关闭数据库。
+func (d *DB) Close() error { return d.db.Close() }

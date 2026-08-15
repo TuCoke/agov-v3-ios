@@ -37,6 +37,17 @@ node_modules/
 # Tauri 客户端 Rust 产物 / 生成的平台工程(另见 src-tauri/.gitignore)
 /server/webapp/src-tauri/target/
 /server/webapp/src-tauri/gen/
+# 装机器(client/):Rust 产物和前端打包产物,都能重新编出来
+/client/src-tauri/target/
+/client/src-tauri/gen/
+/client/dist/
+# 装机器的便携包产物(含 328MB 素材,每次重新打)
+/client/portable/
+# 控制台便携包产物(deploy-client\build-portable.ps1 出的东西,313MB;每次重新打)。
+# 【必须忽略】它和旁边那个 zip 原来都是未跟踪状态躺在仓库根目录,
+# 一次 git add -A 就会把 600MB 提进去 —— 而且这种误提交事后很难从历史里摘干净。
+/client-portable/
+/client-portable.zip
 
 # ===== 单独版本化的子仓库(有自己的 .git + gitee 远程)=====
 /agent-cgo/
@@ -75,3 +86,38 @@ biz/llm.env
 
 # Cygwin/MSYS 崩溃转储
 *.stackdump
+
+# 手机端一键安装器:产物【就地】输出在 deploy-phone/ 里 —— 那个目录本身
+# 就是要整个发给用户的东西。所以只忽略产物(每次打包重建、200MB+),
+# 安装脚本和打包脚本仍然进版本库。
+/deploy-phone/app.apk
+/deploy-phone/tools/
+/deploy-phone/agent/
+/AutoAgent安装包.zip
+# -Zip 打出来的那个压缩包(108MB)。上面漏了它,而它就躺在 deploy-phone 里,
+# 一次 git add -A 就会被提进去 —— 和 client-portable 那条是同一类事故。
+/deploy-phone/*.zip
+# 装机器的旧产物目录(adb + dll)。名字带中文,以前只忽略了同名的 .zip,
+# 目录本身漏了。
+/AutoAgent安装包/
+
+# ===== 其它会被 git add -A 顺手带走的产物 / 备份 =====
+# 内核热更新用的临时新内核。/agent/agent.bin 和 agent-386.bin 都忽略了,
+# 唯独这个漏了(10MB)。
+/agent/agent-new.bin
+# 换数据目录时留下的整份备份(135MB,含素材原图)。/server/data/ 已忽略,
+# 但 .bak-时间戳 这种名字躲开了它。用通配盖住所有备份。
+/server/data.bak-*/
+# Tauri 客户端调试时在 webapp 下生成的运行时数据(含 token.key)
+/server/webapp/data/
+
+# 数据库连接串(含密码),只存在于打包产物和部署机上
+db.env
+
+# 卡密加密密钥。【绝不能入库,也不能进 git】——
+# 它和数据库是分开保管的两半:库被拖走、钥匙没泄露,拿到的卡密就是一堆解不开的字节。
+# 两者放一起就等于没加密。
+token.key
+
+# 上次部署到哪台机器(deploy-to-server.ps1 记的),每个人不一样,不入库
+/deploy-server/.last-target

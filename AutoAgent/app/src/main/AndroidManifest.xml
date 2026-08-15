@@ -20,9 +20,15 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.AutoAgent">
 
+        <!-- 锁竖屏。这是个状态展示界面,没有横屏需求,而不声明方向的后果是实打实的:
+             它是我们唯一走 unspecified(跟随传感器)的界面,手机横放在桌上、又恰好接近
+             临界角时,系统会在竖/横之间反复判定 —— 屏幕自己抖起来,投屏跟着反复重开编码流。
+             configChanges 顺带避免转屏时 Activity 重建(状态刷新会闪一下)。 -->
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

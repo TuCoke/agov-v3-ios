@@ -43,15 +43,23 @@ export function Settings() {
         </div>
 
         <div className="setgroup">
-          <label>公网鉴权 token(与服务端 AUTOGO_TOKEN 一致)</label>
+          <label>Token</label>
           <input
             className="search"
             style={{ width: '100%' }}
             value={token}
             onChange={(e) => setToken(e.target.value)}
-            placeholder="公网服务端的密钥;本地(无鉴权)可留空"
+            placeholder="已登录的话留空即可"
           />
-          <p className="hint">公网部署时服务端会校验它;不对连不上(设备列表空)。本地开发服务端没设 token 时留空即可。</p>
+          <p className="hint">
+            <b>登录之后这里留空</b> —— 身份由账号决定,不需要再填 Token。
+            <br />
+            Token 是<b>设备接入凭证</b>(一张卡 = N 台设备的授权),给手机用的:
+            装机时填在一键安装器里,那台设备就归到卡所属的账号名下。
+            <br />
+            这个框只在<b>没登录</b>时才起作用(用别人给的卡临时进来看看,或者调试)。
+            已登录时服务端一律以账号为准,填了也不会生效。
+          </p>
         </div>
 
         <div className="setgroup">

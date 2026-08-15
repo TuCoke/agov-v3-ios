@@ -48,12 +48,50 @@ func by0(by string) string {
 
 // uiActResult 发一条 utils.dex 动作命令,把成败作为 ui_result 回(动作类,和 ui_click 同信封)。
 func uiActResult(ctx *core.Ctx, c core.Cmd, line, label string) {
-	_, ok := motion.UtilsExec(line)
-	msg := "成功"
-	if !ok {
-		msg = "失败(桥不可用 / 无匹配控件 / 无输入焦点)"
+	reply, ok := motion.UtilsExec(line)
+	if ok {
+		opResult(ctx, c.ID, true, label+": 成功", nil)
+		return
 	}
-	opResult(ctx, c.ID, ok, label+": "+msg, nil) // 同上:动作回执统一 op_result,ui_result 只留给控件树
+	// 【把桥回的原因带出来】。原来这里一律报"失败(桥不可用 / 无匹配控件 / 无输入焦点)",
+	// 三种可能并列摆着 —— 而它们的下一步完全不同(重启 agent / 换选择器 / 先点输入框)。
+	// 真实事故:LLM 执行"输入中文"时报这一句,查了半天才能确定是哪一种。
+	opResult(ctx, c.ID, false, label+": "+bridgeReason(reply), nil)
+}
+
+// bridgeReason 把桥的错误码翻成"接下来该做什么"。
+//
+// 【为什么错误文案值得写这么细】报错的读者不只是人:LLM 拿到回执后要自己决定下一步
+// (再点一次输入框?换逐字输入?还是这台机器有问题该放弃?)。一句含糊的"失败"
+// 只会让它原地重试到超时。空回执和有回执是两回事 —— 前者是【传输层】断了(桥没起来),
+// 后者说明桥活着、只是这个动作做不成,后一种重启 agent 完全没用。
+func bridgeReason(reply string) string {
+	code := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(reply), "err"))
+	switch {
+	case strings.TrimSpace(reply) == "":
+		// 空回执 = 连接已废且重连后仍然没送出去(motion 那边已经自动重试过一次)。
+		return "桥连不上(重连也没成功;看 agent 日志里的 [utils] 行)"
+	case strings.HasPrefix(code, "no_bridge"):
+		return "utils 桥起不来(app_process/dex 有问题;看 agent 日志的 [utils] 行)"
+	case strings.HasPrefix(code, "bridge_lost"):
+		// 【不能自动重试的那一种】:命令已经发到桥里了,回执丢了 ——
+		// 它可能已经执行完、执行了一半、或者压根没执行。重试会造成重复粘贴/重复点击,
+		// 所以这里如实说"状态不确定",让人(或模型)自己看一眼屏幕再决定。
+		return "桥在执行过程中断开,这一步是否生效不确定(先看一眼屏幕,别直接重试)"
+	case strings.HasPrefix(code, "no_uiautomation"):
+		return "控件树服务连不上 —— 桥活着但 UiAutomation 没连上(多半被别的进程占着),重启 agent"
+	case strings.HasPrefix(code, "no_window"):
+		return "取不到当前窗口(锁屏 / 黑屏 / 正在切窗口),亮屏解锁后重试"
+	case strings.HasPrefix(code, "no_focus"):
+		return "当前没有输入焦点 —— 先点一下输入框,再输入"
+	case strings.HasPrefix(code, "refused"):
+		// 带上焦点控件的类名和 editable(桥给的),这两个值基本能认出是哪种输入框。
+		return "焦点控件拒绝了这个动作(" + code + ")—— WebView 里的输入框常不支持粘贴,可改逐字输入;剪贴板为空也会这样"
+	case code == "":
+		return "失败(没找到匹配控件,或该控件不支持这个动作)"
+	default:
+		return "失败(桥回:" + strings.TrimSpace(reply) + ")"
+	}
 }
 
 // uiWait 轮询等待控件出现(对标 AutoGo uiacc.WaitFor)。By/Val 为选择器,Value=超时 ms(默认 5000)。

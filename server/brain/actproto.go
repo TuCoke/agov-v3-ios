@@ -32,6 +32,20 @@ import (
 // 走一趟设备只为了空等没有意义,而且 Open-AutoGLM 的 Wait 也只是本地等待。
 const waitTool = "__wait"
 
+// noteTool 是"记一条进度"的内部标记,同样不是 MCP 工具 —— 编排器把它存进 State.Notes。
+//
+// 【它解决的是"十个视频做成了七个"】。根因不是提示词不好,是没有一个地方存这个数:
+// 官方协议首步带一次总目标,之后每轮只发屏幕状态,模型只能从自己二十来轮的历史里
+// 重新数一遍,而历史里"看完了一个"和"点进去又退出来"长得一模一样。
+//
+// 成熟方案的分工是【模型写、程序存】:Manus 让 agent 自己写 todo.md,程序只提供
+// 文件读写、不理解内容;Mobile-Agent-v2 让一个角色把历史压成纯文本进度,程序只负责传递。
+// 两家都不让程序去猜"什么算完成一个" —— 那需要一堆只对某个 App 成立的启发式。
+//
+// 于是模型不需要"数":它只做两件容易的事 —— 处理完一个就往清单里【加一行】,
+// 下一轮【看一眼清单】就知道还差几个。清单每轮拼在 user 消息末尾(见 phoneturn.go)。
+const noteTool = "__note"
+
 // actionSpec 一个动作在协议里的样子 + 怎么落到 MCP 工具上。
 type actionSpec struct {
 	Name string // 协议里的动作名(大小写不敏感匹配)
@@ -51,6 +65,14 @@ var actionSpace = []actionSpec{
 	{"Back", `do(action="Back") —— 返回上一页。`},
 	{"Home", `do(action="Home") —— 回到系统桌面。`},
 	{"Wait", `do(action="Wait") —— 页面还在加载时等一会儿。最多连用 3 次。`},
+	// Note 在官方那套动作表里本来就有(见 phoneprompt),这里给通用模型补齐 ——
+	// 两条协议都能记账,行为才一致。少了它,"处理 N 个"这类任务在通用模型上
+	// 又会退回"模型自己从历史里数"的老样子。
+	//
+	// 【触发条件说"带数量",不说"多个条目"】。真机上踩过:说成"多个条目"时,
+	// "滑动 10 次"这种重复同一动作的任务模型一条也不记,继续在心里数,
+	// 于是连着四步都说"已完成 6 次,还需 4 次",永远停在 6。详见 phoneturn.go 的 notesGuide。
+	{"Note", `do(action="Note", message="能认出这一次的一句话｜完成") —— 每完成一个/一次就记一行。凡是目标里带数量的任务(N 个 / N 次)都必须记,别在心里数;清单会在每轮末尾回显给你。`},
 	{"Take_over", `do(action="Take_over", message="需要你手动登录") —— 遇到登录/验证码/支付这类必须由人来做的事,交还给用户。`},
 }
 
@@ -337,10 +359,24 @@ func (p parsedAction) toAction() (Action, error) {
 		}
 		return Action{Takeover: true, Reason: msg}, nil
 
-	// Note / Call_API:官方用来"记下这页内容,最后汇总"。我们没有这条链路,
-	// 但它们【本来就没有设备副作用】—— 当成本地记一笔往下走即可。
+	// Note:官方语义是"记录当前页面内容以便后续总结"。我们把这条现成的通道
+	// 用作【进度记账】—— 处理完一个条目就记一行,清单每轮回灌给模型。
+	//
+	// 原来这里把 message 整个丢掉、降级成空操作,等于把官方留好的记账通道浪费了,
+	// 而"十个视频做成七个"恰恰缺的就是这个记账。
+	case "note":
+		msg, _ := p.Args["message"].(string)
+		if msg == "" {
+			// 模型偶尔只写 do(action="Note") 不带 message。用它这一步的思考兜底,
+			// 总比记一条空白强 —— 空白条目会让清单变成一串看不懂的编号。
+			msg = strings.TrimSpace(p.Think)
+		}
+		a.Tool, a.Args["message"] = noteTool, msg
+
+	// Call_API:官方用来"总结或评论已记录的内容"。我们没有这条链路,
+	// 但它【本来就没有设备副作用】—— 当成本地空操作往下走即可,
 	// 报错反而会打断一个其实正常的任务。
-	case "note", "callapi":
+	case "callapi":
 		why, _ := describeUnsupported(key)
 		a.Tool = waitTool // 复用本地空操作通道,不下发设备
 		a.Reason = strings.TrimSpace(p.Think + " (" + why + ")")

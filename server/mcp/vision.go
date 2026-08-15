@@ -14,14 +14,32 @@ import (
 	"time"
 )
 
-// visionLocate 用 OpenAI 兼容多模态模型(环境变量 LLM_*,如 qwen3-vl)在截图里定位 target,
+// ResolveVision 由 main 注入:从模型库里取一套可用的视觉模型配置。
+//
+// 【为什么是注入】:mcp 是工具层,不该知道配置存在数据库里 —— 那会让它
+// 反向依赖持久层。没注入(或库里没配)时回落到 LLM_* 环境变量,
+// 本地开发和命令行版照样能用。
+//
+// 【局限】:这里拿不到"这次是哪个租户在调",所以取的是公共/首个模型,
+// 而不是各租户自己配的那个。要按租户分,得把身份从 MCP 会话一路传进工具实现。
+var ResolveVision func() (base, key, model string, ok bool)
+
+// visionLocate 用 OpenAI 兼容多模态模型(如 qwen3-vl)在截图里定位 target,
 // 返回归一化坐标(0..1)。found=false 表示模型认为屏幕上没有该目标。
-// 自包含:只依赖 LLM_* 环境变量,不耦合 brain 包。
 func visionLocate(ctx context.Context, jpeg []byte, target string) (found bool, x, y float64, err error) {
-	base, key, model := os.Getenv("LLM_BASE_URL"), os.Getenv("LLM_API_KEY"), os.Getenv("LLM_MODEL")
-	if base == "" || key == "" || model == "" {
-		return false, 0, 0, fmt.Errorf("未配置 LLM_BASE_URL/LLM_API_KEY/LLM_MODEL")
+	var base, key, model string
+	if ResolveVision != nil {
+		if b, k, m, ok := ResolveVision(); ok {
+			base, key, model = b, k, m
+		}
 	}
+	if base == "" || key == "" || model == "" {
+		base, key, model = os.Getenv("LLM_BASE_URL"), os.Getenv("LLM_API_KEY"), os.Getenv("LLM_MODEL")
+	}
+	if base == "" || key == "" || model == "" {
+		return false, 0, 0, fmt.Errorf("还没有配置可用的模型 —— 到控制台「模型」页里加一个")
+	}
+	base = strings.TrimRight(base, "/")
 	const sys = `你是精准的手机界面定位助手。给你一张手机截图和一个目标描述,请找到目标在截图中的中心位置。
 只输出一行 JSON:{"found":true,"x":0.xx,"y":0.xx},坐标为归一化 0..1(x=距左边比例,y=距顶端比例)。
 若截图里确实没有该目标,输出 {"found":false}。不要输出任何多余内容。`

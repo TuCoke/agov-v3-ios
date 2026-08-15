@@ -1,16 +1,50 @@
+// 桌面/手机客户端的壳。
+//
+// 一个程序两块,侧栏切换:
+//   控制台 —— 和网页版是同一份 React 代码(不 fork),只是接口基址指向远程服务端;
+//   装机   —— 内置 adb + APK + 内核,把手机烧好,只在桌面端存在。
+//
+// 合成一个而不是发两个程序,是因为这两件事本来就是同一个人做的 ——
+// 分开发只会让人问"我该开哪个"。
+
+// 烧录只在桌面端:安卓 webview 里没有 adb,也不该背着 300MB 素材。
+#[cfg(desktop)]
+mod flash;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-  tauri::Builder::default()
-    .setup(|app| {
-      if cfg!(debug_assertions) {
-        app.handle().plugin(
-          tauri_plugin_log::Builder::default()
-            .level(log::LevelFilter::Info)
-            .build(),
-        )?;
-      }
-      Ok(())
-    })
-    .run(tauri::generate_context!())
-    .expect("error while running tauri application");
+    // --selfcheck 不开窗口,只打印"素材找全了没"(打完包验证 + 用户排障)
+    #[cfg(desktop)]
+    if flash::selfcheck() {
+        return;
+    }
+
+    let builder = tauri::Builder::default().setup(|app| {
+        if cfg!(debug_assertions) {
+            app.handle().plugin(
+                tauri_plugin_log::Builder::default()
+                    .level(log::LevelFilter::Info)
+                    .build(),
+            )?;
+        }
+        Ok(())
+    });
+
+    #[cfg(desktop)]
+    let builder = builder
+        .manage(flash::Flash::default())
+        .invoke_handler(tauri::generate_handler![
+            flash::flash_probe,
+            flash::flash_devices,
+            flash::flash_rescan,
+            flash::flash_status,
+            // 登录必须走 Rust:webview 里跨站 cookie 存不住,
+            // 在这儿发能拿到会话 id 交给前端当 bearer 用。
+            flash::flash_login,
+            flash::flash_install,
+        ]);
+
+    builder
+        .run(tauri::generate_context!())
+        .expect("客户端启动失败");
 }

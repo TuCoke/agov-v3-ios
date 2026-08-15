@@ -23,9 +23,9 @@ import (
 
 // Info 描述一个可分发的内核包。
 type Info struct {
-	Version string `json:"版本"`
-	Arch    string `json:"架构"` // arm64 | x86
-	Size    int64  `json:"大小"`
+	Version string `json:"version"`
+	Arch    string `json:"arch"` // arm64 | x86
+	Size    int64  `json:"size"`
 	SHA256  string `json:"sha256"`
 	File    string `json:"-"` // 服务端本地路径,不外传
 }

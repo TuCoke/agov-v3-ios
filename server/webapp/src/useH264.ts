@@ -52,6 +52,9 @@ export function useH264(canvasRef: React.RefObject<HTMLCanvasElement>) {
   const ts = useRef(0)
   const err = useRef(false)
   const [hint, setHint] = useState(hasWebCodecs ? '连接视频…' : noCodecMsg())
+  // frame 当前视频帧的尺寸(= 设备当前朝向下的画面尺寸,横屏时宽>高)。
+  // 给调用方判断朝向用 —— 竖窗口里放横画面只能占两成高度,得把容器转过来。
+  const [frame, setFrame] = useState<{ w: number; h: number } | null>(null)
 
   const reset = useCallback(() => {
     try { if (dec.current && dec.current.state !== 'closed') dec.current.close() } catch { /* ignore */ }
@@ -90,7 +93,18 @@ export function useH264(canvasRef: React.RefObject<HTMLCanvasElement>) {
         output: (f) => {
           const canvas = canvasRef.current
           if (canvas) {
-            if (canvas.width !== f.displayWidth) { canvas.width = f.displayWidth; canvas.height = f.displayHeight }
+            // 宽高【都要】比。编码宽度恒定 720(VideoWidth,按比例缩的是高),
+            // 于是竖屏 720×1600 和横屏 720×324 的宽度一模一样 —— 只比宽度的话,
+            // 横竖切换时这个条件永远为假,canvas 尺寸从不更新:1600 高的竖帧被画进
+            // 还停留在 324 高的 canvas 里,drawImage 只画得下最上面那 324 行,
+            // 表现就是"转回竖屏后画面被拦腰截断、放大错位"。
+            if (canvas.width !== f.displayWidth || canvas.height !== f.displayHeight) {
+              canvas.width = f.displayWidth
+              canvas.height = f.displayHeight
+              // 把帧尺寸透出去:外面要靠它判断"画面是横的还是竖的"。
+              // 这个信息本来只活在这个回调里,而画面朝向决定了容器该不该转横。
+              setFrame({ w: f.displayWidth, h: f.displayHeight })
+            }
             canvas.getContext('2d')!.drawImage(f, 0, 0)
           }
           f.close()
@@ -142,5 +156,5 @@ export function useH264(canvasRef: React.RefObject<HTMLCanvasElement>) {
     }
   }, [initDecoder])
 
-  return { feed, reset, hint }
+  return { feed, reset, hint, frame }
 }

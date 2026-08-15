@@ -79,6 +79,14 @@ type Cmd struct {
 	By     string  `json:"by,omitempty"`     // ui_click: 选择器类型
 	Val    string  `json:"val,omitempty"`    // ui_click: 选择器值 / find_text: 目标文字
 	Color  string  `json:"color,omitempty"`  // find_color/cmp_color/color_count: 颜色串
+
+	// 投屏参数(video_start / video_cfg)。0 = 让 agent 用它自己的默认值。
+	//
+	// 【omitempty + 老 agent 会忽略未知字段】所以服务端可以先上,内核慢慢推 ——
+	// 老 agent 收到这两个字段直接跳过,行为和现在完全一样。
+	Bitrate int `json:"bitrate,omitempty"` // H.264 码率(bps)
+	VWidth  int `json:"vwidth,omitempty"`  // 编码宽度上限,按设备比例等比缩
+	VFps    int `json:"vfps,omitempty"`    // 编码帧率;建流时定死,改它要重开流
 	Sim    float64 `json:"sim,omitempty"`    // find_color 等: 相似度 0.1..1
 	Dir    int     `json:"dir,omitempty"`    // find_color: 查找方向 0-3
 	Intent *Intent `json:"intent,omitempty"` // start_activity: Intent 规格
@@ -106,6 +114,10 @@ type ClientMsg struct {
 	// task/agent: 图片识别→点击 / 多步执行
 	Instruction string `json:"instruction,omitempty"`
 	Periodic    bool   `json:"periodic,omitempty"` // brain: 周期/持续模式(重复动作不中止)
+	// Model 这一次用哪个模型(模型管理里的 id)。空 = 用租户的默认模型。
+	// 【按次传而不是全局设】:换模型不该影响正在跑的别的任务,
+	// 而"想拿两个模型跑同一件事比一比"是最常见的用法。
+	Model string `json:"model,omitempty"`
 	Recognizer  string `json:"recognizer,omitempty"`
 	Tap         bool   `json:"tap,omitempty"`
 
@@ -127,6 +139,14 @@ type ClientMsg struct {
 	// flow_run: 回放脚本模板名 + 变量槽的值(内容)
 	Flow   string            `json:"flow,omitempty"`
 	Params map[string]string `json:"params,omitempty"`
+
+	// video_cfg: 控制台改这台设备的投屏参数。
+	//
+	// 【这是设备级设置,不是观众级】一台设备只有一条编码流:A 调高码率,
+	// 同时在 4G 上看的 B 会一起变。要做成"每人自己的画质"得服务端转码或多档流,
+	// 成本高一个量级 —— 界面上要写明"会影响所有正在观看的人"。
+	Bitrate int `json:"bitrate,omitempty"`
+	VWidth  int `json:"vwidth,omitempty"`
 
 	// 任务编排(task_create / task_stop / task_retry)
 	Contents []string `json:"contents,omitempty"` // 内容池:一对一分给设备,用完即止
