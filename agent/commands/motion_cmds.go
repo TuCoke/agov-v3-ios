@@ -39,6 +39,24 @@ func init() {
 // 输入法被 ROM 拦、中文走 shell 丢字符,都会真的失败。以前一律当成功,
 // 模型据此以为已经填好了,后面全错。
 func inputText(ctx *core.Ctx, c core.Cmd) {
+	// 第一梯队:ADBKeyBoard 输入法(用时临时切过去,用完切回,人工打字不受影响)。
+	//
+	// 【为什么排在桥前面】它走 commitText,和人打字同一条路径,联想/TextWatcher 都会触发;
+	// 而桥的 ui.input(setText)在"要联想的搜索框"上经常塞进去却不触发后续。
+	// 【为什么不常驻】它没可见键盘,设成默认人就打不了字了(养号机要人登录/验证码),
+	// 所以 IMEInputText 内部是"记住当前输入法→切过去→广播→切回",每次多约 1 秒。
+	// 只在装了它时试;失败(没焦点/切换超时/读不到当前输入法)自动退回桥,不把话说死。
+	if motion.IMEInstalled() {
+		if err := motion.IMEInputText(c.Text); err == nil {
+			time.Sleep(300 * time.Millisecond)
+			if ok, _ := verifyInput(c.Text); ok {
+				opResult(ctx, c.ID, true, "已输入(ADBKeyBoard)", nil)
+				return
+			}
+			// 广播发了但没落进框:可能没焦点,也可能这个框不认。退回桥再试一次。
+		}
+	}
+
 	via, err := motion.Text(c.Text)
 	if err != nil {
 		opResult(ctx, c.ID, false, "输入失败: "+err.Error(), nil)

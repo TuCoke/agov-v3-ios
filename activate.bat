@@ -56,13 +56,39 @@ REM OCR: libppocr.so + PP-OCRv5 models (device uses ocr_ prefix). x86 libppocr m
 "%ADB%" -s %SERIAL% push "%ROOT%\agent\resources\models\ocr\rec.param" %T%/ocr_rec.param
 "%ADB%" -s %SERIAL% push "%ROOT%\agent\resources\models\ocr\rec.bin" %T%/ocr_rec.bin
 "%ADB%" -s %SERIAL% shell "chmod 755 %T%/agent.bin"
+REM ADBKeyBoard: automation IME for reliable Chinese input (triggers suggestions where setText fails).
+REM MUST pm install ON THE DEVICE, not `adb install` -- MIUI/HyperOS blocks adb-initiated installs
+REM (INSTALL_FAILED_USER_RESTRICTED). On-device `pm install -i com.android.shell` bypasses it. Verified A14.
+REM Install + ENABLE only, do NOT `ime set` it default -- it has no visible keyboard, so making it
+REM default would stop a human typing on this phone. The agent switches to it on demand and switches
+REM back (see motion/ime.go). Best-effort: absent/failed install just falls the agent back to the bridge.
+set "ADBKB=%ROOT%\third_party\adbkeyboard\ADBKeyboard.apk"
+if exist "%ADBKB%" (
+  "%ADB%" -s %SERIAL% push "%ADBKB%" %T%/ADBKeyboard.apk >nul 2>&1
+  "%ADB%" -s %SERIAL% shell "pm install -r -i com.android.shell %T%/ADBKeyboard.apk" >nul 2>&1
+  "%ADB%" -s %SERIAL% shell "ime enable com.android.adbkeyboard/.AdbIME" >nul 2>&1
+  echo    ADBKeyBoard installed + enabled (switched on demand, not default)
+)
 
 echo [2/3] stopping old + starting DETACHED under watchdog (shell uid, survives unplug)...
 "%ADB%" -s %SERIAL% shell "pkill -f agent.bin" >nul 2>&1
 REM Watchdog respawn loop: restarts agent 2s after the OS (LMK) kills it (heavy app + OCR spikes can kill a
 REM low-priority non-root agent). The tiny sh survives where the agent gets killed. `& exit` returns adb now;
 REM nohup + reparent-to-init keeps it running after USB unplug. Durable fix = root APK foreground service.
-"%ADB%" -s %SERIAL% shell "nohup sh -c ': >%T%/agent.log; cd %T%; while true; do LD_LIBRARY_PATH=%T% ./agent.bin -server %WSURL% >>%T%/agent.log 2>&1; echo [watchdog] agent exited, restart in 2s >>%T%/agent.log; sleep 2; done' </dev/null >/dev/null 2>&1 & exit"
+REM Watchdog checks the pause gate each round (file written by the APK's "stop kernel"
+REM checkbox). Without it the checkbox is useless here: this loop is setsid'd, unrelated to
+REM the APK, and cannot read its SharedPreferences -- it restarts the agent 2s after the
+REM APK kills it. continue (not break) so unticking the box resumes watching.
+set "PAUSEF=/sdcard/Android/data/com.autoagent/files/agent.paused"
+REM Remote wake: while the gate is down the agent is gone and the server cannot reach this phone
+REM at all -- this sh loop is the only thing left, so it polls. See aa.bat for why the URL has no
+REM & (parse-time background operator) and why the test is written [ x$R = xrun ].
+REM agent.paused.local = stopped by hand on the phone (APK checkbox); the server must not override.
+set "APIB=http://%SRVIP%:%PORT%"
+"%ADB%" -s %SERIAL% shell "rm -f %PAUSEF% %PAUSEF%.local" >nul 2>&1
+REM Lift the gate first -- re-activating a previously stopped device would otherwise look
+REM like "installed but never online" (the agent checks the gate at startup and exits).
+"%ADB%" -s %SERIAL% shell "nohup sh -c ': >%T%/agent.log; cd %T%; G(){ curl -s -m 8 $1 || wget -q -O - $1; }; WB=%APIB%/api/agent/wake/$(getprop ro.serialno); while true; do if [ -f %PAUSEF% ]; then U=$WB; if [ -f %PAUSEF%.local ]; then U=$WB/local; fi; R=$(G $U); [ x$R = xrun ] && rm -f %PAUSEF% %PAUSEF%.local && continue; sleep 60; continue; fi; LD_LIBRARY_PATH=%T% ./agent.bin -server %WSURL% >>%T%/agent.log 2>&1; rc=$?; if [ $rc = 3 ]; then echo watchdog: another agent holds the lock, recheck in 5min >>%T%/agent.log; sleep 300; continue; fi; echo watchdog: agent exited rc=$rc, restart in 2s >>%T%/agent.log; sleep 2; done' </dev/null >/dev/null 2>&1 & exit"
 
 echo [3/3] done.
 echo    Agent is running detached; you can unplug USB now.

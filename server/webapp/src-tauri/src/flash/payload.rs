@@ -51,6 +51,13 @@ impl Payload {
         self.root.join("tools/adb/adb.exe")
     }
 
+    /// ADBKeyBoard 输入法 apk(自动化中文输入用,可选)。装机脚本把它放在包根,
+    /// 缺了不影响别的 —— 输入会退回桥(setText)。返回 None 表示这个包没带。
+    pub fn adbkeyboard(&self) -> Option<PathBuf> {
+        let p = self.root.join("ADBKeyboard.apk");
+        p.is_file().then_some(p)
+    }
+
     /// 这个包带了哪些架构的内核。列表是给设备列表标"支持/不支持"用的。
     pub fn abis(&self) -> Vec<String> {
         [("arm64-v8a", "agent.bin"), ("x86", "agent-386.bin")]

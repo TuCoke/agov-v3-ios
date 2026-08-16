@@ -217,6 +217,26 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="开机自启" />
+
+                <!-- 【停止做成勾选,不是按钮】。
+                     按钮表达一次动作,而用户要的是"保持停着" —— 原来那个「停止」按钮
+                     只掐掉了三处拉起来源里的一处(看护循环),剩下 START_STICKY 重建服务、
+                     开机自启这两处照样把内核拉回来,体感就是"点了停止过一会儿又自己活了"。
+                     勾选框表达状态,配合 Config.paused 那个持久标志,三处每次拉之前都先看它。 -->
+                <CheckBox
+                    android:id="@+id/cbPause"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="4dp"
+                    android:text="停止内核(勾上后不再自动拉起)" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="勾上会停掉内核,并且看护、开机自启都不再把它拉起来;取消勾选立刻恢复。"
+                    android:textColor="@color/muted"
+                    android:textSize="11sp"
+                    android:paddingStart="32dp" />
             </LinearLayout>
 
             <!-- 悬浮窗设置(滑块) -->
@@ -247,25 +267,16 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="horizontal">
+                <!-- 「停止」挪到上面变成勾选框了(见 cbPause)。启动独占一行 ——
+                     它是这一页的主动作,原来和停止五五分,反而不像主按钮。 -->
                 <Button
                     android:id="@+id/btnStart"
-                    android:layout_width="0dp"
+                    android:layout_width="match_parent"
                     android:layout_height="52dp"
-                    android:layout_weight="1"
-                    android:layout_marginEnd="6dp"
                     android:background="@drawable/btn_primary"
                     android:text="启动"
                     android:textColor="#FFFFFFFF"
                     android:textStyle="bold" />
-                <Button
-                    android:id="@+id/btnStop"
-                    android:layout_width="0dp"
-                    android:layout_height="52dp"
-                    android:layout_weight="1"
-                    android:layout_marginStart="6dp"
-                    android:background="@drawable/btn_neutral"
-                    android:text="停止"
-                    android:textColor="@color/textMain" />
             </LinearLayout>
 
             <LinearLayout

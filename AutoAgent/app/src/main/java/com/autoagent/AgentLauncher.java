@@ -17,6 +17,37 @@ public class AgentLauncher {
     static final String TMP = AgentDeployer.TMP;
 
     /**
+     * 【闸文件】—— 存在 = 用户勾了「停止内核」,谁都不许把 agent 拉起来。
+     *
+     * 【为什么是文件,而不是 SharedPreferences】
+     * 拉起 agent 的一共三方,前两方读得到 SharedPreferences,第三方读不到:
+     *
+     *   1. AgentService 的 15 秒看护   —— APK 自己,读 Config ✓
+     *   2. BootReceiver 开机自启        —— APK 自己,读 Config ✓
+     *   3. 装机器种下的 sh 看护循环     —— 【shell 身份的进程】,读不了 APK 私有的
+     *      shared_prefs,它根本不知道你勾了停止
+     *
+     * 第三方就是"勾了停止内核却还在线"的真凶:它 setsid 过、PPID=1,和 APK 毫无关系。
+     * 真机实测:`pkill -x agent.bin` 杀掉 agent 之后 4 秒,新的 agent.bin 就带着
+     * PPID=看护循环回来了 —— 因为 pkill -x 按【进程名】精确匹配,杀得掉 agent.bin,
+     * 杀不掉那条名字叫 sh 的循环。
+     *
+     * 【为什么不干脆杀掉那个循环】守护是要留的。杀了之后 agent 被系统回收(非 root
+     * 机器上 LMK 会静默杀掉重 App 期间的 agent)就再也没人拉它了,而 APK 自己那套
+     * 15 秒看护只在 APK 活着时有效。所以正确做法是让守护【看得见这个闸】,
+     * 停的时候它空转,恢复的时候它自己继续 —— 守护全程不下岗。
+     *
+     * 路径选 APK 的 external files 目录:APK 写得了,shell 读得了(/sdcard 全局可读),
+     * 而且心跳文件 agent.alive 本来就在这儿,两个放一块儿好找。
+     */
+    static final String PAUSE_FILE = "/sdcard/Android/data/com.autoagent/files/agent.paused";
+
+    // 这里曾经有一个 KILL_LEGACY_WATCHDOG(pkill 掉不认闸的老守护循环)。
+    // 删掉了 —— agent 现在自己认闸,启动时先查、看到就立刻退,老循环再怎么拉也是白拉。
+    // 留着它反而有害:它是 pkill -f,而 pkill -f 会匹配到执行它的那个 shell 自己
+    // (这个项目在 `pkill -f agent.bin` 上踩过一次),多一个不必要的自杀风险。
+
+    /**
      * 跑一条特权命令:先试 root,再试 adb-tcp(免 root 通道)。
      * 返回 null 表示两条路都不通 —— 调用方必须据此报错,不能当作成功。
      */
@@ -61,7 +92,40 @@ public class AgentLauncher {
         return priv(c, cmd) != null;
     }
 
-    public static void stop(Context c) { priv(c, "pkill -x agent.bin"); }
+    /**
+     * 停 agent。【真正管用的是闸,不是这里的 pkill】。
+     *
+     * 闸已经由 Config.setPaused 写好了(写的是 APK 自己的目录,一定成功),
+     * agent 每 5 秒看一眼、看到就自己退出。所以这个方法只是"顺手快一点":
+     * 有特权通道就立刻杀掉、省掉那最多 5 秒;没有通道也完全无所谓。
+     *
+     * 【为什么不再等、不再检查】。上一版是「pkill → 睡 3.5 秒 → 还活着就杀守护」,
+     * 两个毛病:
+     *   · 慢 —— 界面卡 5~10 秒(pkill 走 su/adb-tcp 本身就是往返,通道不通还要等超时)
+     *   · 会说谎 —— 非 root 且 adb-tcp 没开时 priv() 返回 null:pkill 压根没执行,
+     *     而判活用的 pgrep 同样执行不了、也返回 null,于是判定"已经停了",
+     *     界面报「已停止」而 agent 一直跑着。这就是"勾了停止有时候不停"的真凶。
+     * 现在停止不依赖任何通道,这两个毛病一起没了。
+     *
+     * 【也不再杀守护循环】。守护是要留的(非 root 机器上 agent 会被 LMK 静默回收)。
+     * 升级前装的老循环不认闸、会每 2 秒拉一次 —— 但拉起来的新 agent 启动时先查闸、
+     * 立刻就退,设备照样是停的,只是多一点进程开销。重装一次就换成认闸的循环了。
+     */
+    public static void stop(Context c) {
+        // 【这里【什么都不做】,是有意的】。
+        //
+        // 闸已经由 Config.setPaused 写好(写的是 APK 自己的目录,一定成功),
+        // agent 每秒查一次、查到就自己退 —— 停止这件事在写完闸的那一刻就已经确定了。
+        //
+        // 这里曾经有一句"尽力而为的 pkill",想让它停得更快一点。撤掉了,因为那点收益
+        // 完全抵不过代价:pkill 要走 su 或 adb-tcp,是【阻塞】调用,通道不通时还要等
+        // 连接超时 —— 用户点完停止,勾选框灰着不动好几秒,反而比等 agent 自己退还慢。
+        // 而它换来的只是"立刻停"和"1 秒内停"的差别。
+        //
+        // 顺带治掉的老毛病:priv() 没通道时返回 null,而判活的 pgrep 同样返回 null,
+        // 于是代码判定"已经停了"、界面报「已停止」,agent 却一直跑着。现在不依赖它,
+        // 也就不会再说这种谎。
+    }
 
     /** agent 进程在不在。无 root 时走 adb-tcp,否则会一律误报"未运行"。 */
     public static boolean running(Context c) {

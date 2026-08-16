@@ -25,7 +25,8 @@ import { useStore } from '../store'
 // 一组就可能撑爆缓存,触发截断,反而让中途加入的观众只拿到关键帧(见 hub/video.go)。
 const BITRATES = [
   { value: '500000', label: '0.5 Mbps(省流量 / 弱网)' },
-  { value: '1000000', label: '1 Mbps(默认)' },
+  { value: '1000000', label: '1 Mbps(省流量)' },
+  { value: '1500000', label: '1.5 Mbps(默认)' },
   { value: '2000000', label: '2 Mbps' },
   { value: '2500000', label: '2.5 Mbps' },
   { value: '4000000', label: '4 Mbps(清晰 / 局域网)' },
@@ -35,8 +36,8 @@ export function VideoSettings({ deviceId, onClose }: { deviceId: string; onClose
   const send = useStore((s) => s.send)
   const dev = useStore((s) => s.devices.find((x) => x.id === deviceId))
   // 服务端存的是权威值,但它不通过 WS 回推 —— 这里只做本地回显,
-  // 默认值和服务端的 defaultBitrate 保持一致(1 Mbps),避免打开弹窗就显示一个错的档位。
-  const [bitrate, setBitrate] = useState<string | null>('1000000')
+  // 默认值和服务端的 defaultBitrate 保持一致(1.5 Mbps),避免打开弹窗就显示一个错的档位。
+  const [bitrate, setBitrate] = useState<string | null>('1500000')
 
   const apply = () => {
     // 【不传 vwidth】。宽度已改为设备自动,传 0 表示"不动它" ——

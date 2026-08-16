@@ -34,6 +34,10 @@ node_modules/
 /server/webapp/dist/
 # APK 产物(AutoAgent / Tauri 客户端;大二进制,不入库)
 *.apk
+# 例外:vendored 的 ADBKeyBoard(17KB 第三方输入法,固定不变,提交进来打包才不用每次联网下载)
+!/third_party/adbkeyboard/ADBKeyboard.apk
+# 打包时从 third_party 复制进 deploy-phone 的那份是产物,照旧忽略
+/deploy-phone/ADBKeyboard.apk
 # Tauri 客户端 Rust 产物 / 生成的平台工程(另见 src-tauri/.gitignore)
 /server/webapp/src-tauri/target/
 /server/webapp/src-tauri/gen/
@@ -43,10 +47,16 @@ node_modules/
 /client/dist/
 # 装机器的便携包产物(含 328MB 素材,每次重新打)
 /client/portable/
-# 控制台便携包产物(deploy-client\build-portable.ps1 出的东西,313MB;每次重新打)。
+# 控制台便携包产物(client-portable\build-portable.ps1 出的东西,313MB;每次重新打)。
 # 【必须忽略】它和旁边那个 zip 原来都是未跟踪状态躺在仓库根目录,
 # 一次 git add -A 就会把 600MB 提进去 —— 而且这种误提交事后很难从历史里摘干净。
-/client-portable/
+#
+# 【写成 /client-portable/* 而不是 /client-portable/】:打包脚本本身就住在这个目录里
+# (它是源码,必须跟踪)。而 git 对【被排除的目录】根本不往里看 ——
+# 目录级排除之后,任何 ! 例外规则都不会生效。排除"内容"才留得住例外。
+/client-portable/*
+!/client-portable/build-portable.ps1
+!/client-portable/一键打包.bat
 /client-portable.zip
 
 # ===== 单独版本化的子仓库(有自己的 .git + gitee 远程)=====

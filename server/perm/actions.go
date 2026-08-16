@@ -129,6 +129,9 @@ var DangerousCmd = map[string]Point{
 	"self_uninstall": DeviceRemove,
 	"reboot_device":  DeviceAdmin,
 	"restart_agent":  DeviceAdmin,
+	// 停内核。比 restart 重一档的地方在于它【不会自己回来】——
+	// 恢复要等设备上的守护轮询,所以按 restart 同一档来管,别让它比点一下还随意。
+	"pause_kernel": DeviceAdmin,
 }
 
 // WSCommand 是控制台 WebSocket 的命令类型 → 权限点。

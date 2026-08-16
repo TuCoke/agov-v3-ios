@@ -650,6 +650,13 @@ func main() {
 	// 恢复已移除的设备。权限和移除同一档(device:remove)——
 	// 它会重新占一个名额,是移除的反向操作,不该比移除更容易做到。
 	route("/api/devices/restore", perm.DeviceRemove, handleDeviceRestore)
+	// 停/起这台的内核。和 restart_agent 同一档(device:admin)——
+	// 停下来的机器要靠守护 sh 轮询才叫得醒,不是随手点的按钮。
+	route("/api/devices/pause", perm.DeviceAdmin, handleDevicePause)
+	// 【这条是给设备端的,不是给人的】守护 sh 停机期间每分钟来问一句"能起了吗"。
+	// 它带的是卡(和 agent 连 /agent 用的同一张),所以给最低要求的读权限,
+	// 和内核包下载那条一个道理。
+	route("/api/agent/wake/", perm.DeviceView, handleAgentWake)
 	routeRW("/api/devices", perm.DeviceView, perm.DeviceEdit, perm.DeviceRemove, handleDevices)
 	routeRW("/api/flows", perm.FlowView, perm.FlowEdit, perm.FlowEdit, handleFlows)
 	routeRW("/api/materials", perm.MaterialView, perm.MaterialEdit, perm.MaterialEdit, handleMaterials)
@@ -848,6 +855,17 @@ func handleAgent(w http.ResponseWriter, r *http.Request) {
 		case err != nil:
 			// 其它错误(库写不进去之类)不阻断连接:设备还能被操作,只是暂时没档案。
 			log.Printf("登记设备档案失败 %s: %v", reg.DeviceID, err)
+		}
+		// 连上来了就说明它没停 —— 把停机位清掉。
+		//
+		// 【少了这一句会很难查】:用 adb 手动删闸文件、或者重装了一次机的设备,
+		// 库里那个 paused=1 会一直留着。它自己跑得好好的,可只要哪天被 LMK 杀一次、
+		// 守护重启前扫到闸(或者用户再点一次停止),这条陈旧记录就把它按死 ——
+		// 而用户记忆里"我早就唤醒过了"。以连接为准,连接是最硬的事实。
+		if err == nil {
+			if e := db.SetDevicePaused(r.Context(), tid, reg.DeviceID, false); e != nil {
+				log.Printf("清除停机位失败 %s: %v", reg.DeviceID, e)
+			}
 		}
 	}
 
@@ -1425,6 +1443,179 @@ func handleDeviceRestore(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[device] %s 已恢复到租户 %s(等它自己重连即可上线)", id, tid)
 	h.BroadcastDeviceList()
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+}
+
+// handleDevicePause 停/起这台设备的内核。
+//
+//	/api/devices/pause?id=xxx&on=1&token=yyy   停:落库 + 下发 pause_kernel,agent 自己退出
+//	/api/devices/pause?id=xxx&on=0&token=yyy   起:落库,守护 sh 最迟 60 秒后把它拉回来
+//
+// 【GET 也放行,虽然它有副作用】。按 REST 的规矩这该是 POST-only —— 但控制台上
+// 不做这个开关(明确砍掉了),那"人怎么用它"就只剩浏览器地址栏一条路,而地址栏
+// 只会发 GET。为一个用不上的教条把唯一的入口堵死,不值得。
+//
+// 代价是知道的:浏览器/聊天软件的链接预加载有可能替你点一下。所以
+// 【on 必须显式写】—— 原来缺省是"停",一个手滑少打 &on=1 就把机器停了。
+// 【为什么停和起不对称】停的时候设备还在线,一条命令就够;起的时候它已经下线了,
+// 服务端够不着 —— 只能改库,等设备上那个守护 sh 自己回来问(见 handleAgentWake)。
+// 这个不对称是物理事实,不是实现偷懒:agent 停了,连接就没了。
+//
+// 【停止只对在线设备开放】离线设备的真实状态没人知道:它可能是没电了、可能是
+// 网断了、也可能守护根本没起来。这时候写一个 paused=1 进去,等它某天重连上来
+// 反而会被这条陈旧的记录停掉 —— 用户早忘了自己点过。所以离线直接拒绝,说清原因。
+func handleDevicePause(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if r.Method != http.MethodPost && r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	tid := tenantOf(r.Context())
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		http.Error(w, "缺 id", http.StatusBadRequest)
+		return
+	}
+	// 参数名叫 paused 不叫 on:这条链接是给人手输、手贴的,
+	// "on=1" 到底是"开着"还是"停止开着"要想一下,而 paused=1 只有一个读法。
+	//
+	// 【必须显式给】。缺省值在这里是个陷阱 —— 少打一截就变成"停"。
+	//
+	// 【参数校验排在查设备之前】:手贴 URL 最常见的错就是漏了 &paused=1,
+	// 而先查设备的话报出来的是"设备不存在" —— 把人往完全错误的方向指。
+	var on bool
+	switch strings.TrimSpace(r.URL.Query().Get("paused")) {
+	case "0":
+		on = false
+	case "1":
+		on = true
+	default:
+		http.Error(w, "缺 paused 参数:paused=1 停内核,paused=0 唤醒", http.StatusBadRequest)
+		return
+	}
+	if !db.BelongsTo(r.Context(), tid, id) {
+		http.Error(w, "设备不存在", http.StatusNotFound)
+		return
+	}
+
+	if !on { // ---- 唤醒 ----
+		// 【记成"有人按过唤醒"而不是简单的"没停"】。两者对设备端是不同的答案:
+		// 手机上亲手勾停的机器只认前者,后者会被它当成"没人管我,继续停着"。
+		if err := db.RequestWake(r.Context(), tid, id); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		db.Audit(r.Context(), identityOf(r.Context()), "device:wake", id, "", clientIP(r))
+		h.Logf(id, "info", "已唤醒:设备最迟 %d 秒后自己起来", wakePollSeconds)
+		log.Printf("[device] %s 已唤醒(等守护轮询,最迟 %d 秒)", id, wakePollSeconds)
+		// msg 是给【浏览器地址栏】看的:这条接口没有界面,回一坨裸 JSON
+		// 等于让人自己翻译 paused:false 是什么意思。
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true, "paused": false, "etaSeconds": wakePollSeconds,
+			"msg": fmt.Sprintf("已唤醒 %s,它最迟 %d 秒后自己起来", id, wakePollSeconds),
+		})
+		return
+	}
+
+	// ---- 停止 ----
+	//
+	// 【先落库再下发】。反过来的话,agent 收到命令立刻退出、连带把连接断掉,
+	// 而库还没写 —— 这中间它的守护要是刚好来问一句,会拿到 "run",
+	// 于是刚停下来的机器 2 秒后自己又起来了。
+	if err := db.SetDevicePaused(r.Context(), tid, id, true); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	// 等回执:agent 是先回执、再 sleep 500ms、才退出的(见 agent/commands/pause_cmds.go),
+	// 所以这条 Query 拿得到结果。拿不到就说明它压根不在线。
+	rep, err := h.Query(id, &proto.Cmd{Cmd: "pause_kernel"}, 8*time.Second)
+	if err != nil || !rep.OK {
+		// 命令没送到 → 把库改回去。留着 paused=1 的话,这台设备下次正常重连
+		// 会被守护当成"该停",而用户看到的是"我什么都没干,它自己停了"。
+		_ = db.SetDevicePaused(r.Context(), tid, id, false)
+		msg := "设备不在线,停不了(它本来也没在跑)"
+		if err == nil {
+			msg = "设备回执:" + rep.Msg
+		}
+		http.Error(w, msg, http.StatusConflict)
+		return
+	}
+	db.Audit(r.Context(), identityOf(r.Context()), "device:pause", id, "", clientIP(r))
+	log.Printf("[device] %s 内核已停止(守护空转,等唤醒)", id)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok": true, "paused": true,
+		"msg": "内核已停止。要恢复:把这条地址的 paused=1 改成 paused=0",
+	})
+}
+
+// wakePollSeconds 守护 sh 停机期间的轮询间隔,和装机脚本里烧进去的那个数【必须一致】。
+//
+// 它就是"点唤醒到它真起来"的全部延迟。放在这里只为了让界面/日志能说出这个数,
+// 服务端本身不依赖它 —— 真正生效的是设备上那一行 sleep。
+const wakePollSeconds = 60
+
+// handleAgentWake 设备端问:"我还要停着吗?"
+//
+//	GET /api/agent/wake/<deviceID>?token=<卡密>         →  纯文本 run | stop
+//	GET /api/agent/wake/<deviceID>/local?token=<卡密>   →  同上,但语义不同(见下)
+//
+// 【/local 是什么】设备端在说:"这一闸是人在【我这台手机上】亲手落的
+// (APK 勾选框,见 agent.paused.local)。" 服务端并不知道这件事 —— 库里记的是"没停"。
+//
+// 于是同一个"没停"要分开答:
+//   - 普通问法:没停 → run。这是远程停止之后被唤醒的正常路径。
+//   - /local 问法:只有【有人真按过唤醒】(PauseWakeAsked)才答 run;
+//     单纯的"没停"要答 stop —— 否则手机上刚勾的停止,60 秒后自己就复活了。
+//
+// 【为什么把标记放在路径里而不是 &local=1】URL 里不能出现 &:整条守护命令在
+// sh -c '...' 里,& 在解析期就是后台运算符,会把命令拦腰截断(见装机脚本注释)。
+//
+// 【为什么不新增一个回复词(比如 wake)】老设备上已经装好的守护只认 run/stop,
+// 多一个词它一个都不匹配 —— 远程唤醒会在【已经装出去的机器】上静默失效。
+// 把区分放在【问法】上,回复词永远只有两个,新老守护都读得懂。
+//
+// 【三个都不像 Go 服务的设计,都是被 sh 逼的】:
+//
+//  1. 回纯文本不回 JSON。问的人是装机脚本种下的一行 `sh` + curl,
+//     在那里解 JSON 要 grep/sed,而每个 ROM 的 toybox 都差一点。
+//     `[ x$R = xrun ]` 这种判断不会因为 ROM 不同而失效。
+//  2. 设备 id 走【路径段】不走 query。整条守护命令是 `sh -c '...'` 一行,
+//     URL 里出现 `&`(比如 ?id=x&token=y)会在【解析期】被当成后台运算符,
+//     整条命令当场断掉 —— 而且断得毫无痕迹。只留一个 `?` 就安全。
+//  3. 任何异常都回 stop。这条路的猜错代价不对称:误答 run 会把用户手动停掉的
+//     机器叫醒(而他就在旁边看着),误答 stop 顶多晚一分钟。
+func handleAgentWake(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	id := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/agent/wake/"))
+	// 尾巴上的 /local = "这一闸是人在手机上亲手落的"。
+	local := false
+	if rest, ok := strings.CutSuffix(id, "/local"); ok {
+		id, local = rest, true
+	}
+	if id == "" {
+		_, _ = w.Write([]byte("stop"))
+		return
+	}
+	state, err := db.DevicePauseState(r.Context(), tenantOf(r.Context()), id)
+	if err != nil {
+		// 查不到 = 不是这张卡名下的设备,或者已被移除。别把它叫醒。
+		log.Printf("[wake] %s 问了但查不到(可能已移除或换了卡): %v", id, err)
+		_, _ = w.Write([]byte("stop"))
+		return
+	}
+	switch {
+	case state == store.PauseStopped:
+		_, _ = w.Write([]byte("stop"))
+	case local && state != store.PauseWakeAsked:
+		// 人在手机上停的,而控制台这边没人按过唤醒 —— 让它继续停着。
+		_, _ = w.Write([]byte("stop"))
+	default:
+		if local {
+			log.Printf("[wake] %s 可以起来了(覆盖手机上勾的停止)", id)
+		} else {
+			log.Printf("[wake] %s 可以起来了", id)
+		}
+		_, _ = w.Write([]byte("run"))
+	}
 }
 
 // handleDispatch 素材派发:选素材 + 选流程 + 选设备 → 展开 → 下发回放。

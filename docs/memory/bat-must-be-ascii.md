@@ -26,4 +26,9 @@ cmd 默认代码页就是 65001,GBK 字节整屏变乱码 —— 实测踩到,**
 注意用 Edit 类工具改 GBK 文件会毁掉编码(它按 UTF-8 读写),改动要走 PowerShell
 `[IO.File]::ReadAllText($p,[Text.Encoding]::GetEncoding('GBK'))`。见 [[phone-installer]]。
 
+**又一个坑(2026-08-16)——用 Write/Edit 工具创建的 .bat 默认是 LF 换行,cmd 会崩。**
+症状:双击报一串 `'xxx' is not recognized as an internal or external command`,而那些 xxx 全是**注释行里的英文碎片**(如 `'ble-click'` 来自 `REM Double-click`)—— 因为 LF-only 时 cmd 连 `REM` 行都当命令执行。
+根因:Write/Edit 按 `\n` 写文件,产出 **LF-only**;.bat 必须 **CRLF**。
+修法:创建 .bat 后【必须】用 PowerShell 重写成 CRLF:`$t=($lines -join "`r`n")+"`r`n"; [IO.File]::WriteAllText($p,$t,[Text.Encoding]::ASCII)`;校验 `([IO.File]::ReadAllBytes($p) -contains 13)` 应为 True。**别用 Write 工具直接落 .bat 就完事**。
+
 **又一个坑(2026-07-20)**:`if ... ( echo (no Go/NDK/OpenCV) ... )` —— **echo 文本里的圆括号会被 cmd 当成 if 块的括号提前闭合**,报 `xxx was unexpected at this time`,整脚本 exit 255。修:块内 echo **绝不放裸 `(` `)`**,要么删掉、要么 `^(` `^)` 转义。另外 run.bat 已改成**默认用预编译 agent.bin 秒起**(不每次 cgo 重编,慢又脆);要重编设 `REBUILD=1`。捕获输出跑 .bat 时 `timeout /t` 会报 "Input redirection is not supported"(无害)、`pause` 会一直等——都是非交互假象,双击正常。

@@ -43,7 +43,7 @@ cargo build --release               # 出 exe
 cargo tauri build                   # 出安装包(NSIS)
 ```
 
-免安装便携包见 `deploy-client/build-portable.ps1`：
+免安装便携包见 `client-portable/build-portable.ps1`：
 exe 旁边放一个 `payload/` 目录（就是 `deploy-phone/` 的内容），解压即用。
 
 验证包完不完整，不用点界面：

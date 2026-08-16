@@ -53,6 +53,12 @@ if (-not $apk) {
     Ok ("APK: {0}  {1} MB" -f (Split-Path $apk -Leaf), [math]::Round((Get-Item $apk).Length / 1MB, 1))
 }
 
+# ADBKeyBoard:自动化中文输入(vendored 第三方,见 third_party/adbkeyboard/README.md)。
+# 缺了不算致命 —— 少的只是"顽固框中文输入"这一项兜底,别的照跑,所以只 Warn 不 ++bad。
+$adbkb = Join-Path $Root 'third_party\adbkeyboard\ADBKeyboard.apk'
+if (Test-Path $adbkb) { Ok ("ADBKeyBoard: {0} KB" -f [math]::Round((Get-Item $adbkb).Length / 1KB, 1)) }
+else { Warn 'third_party\adbkeyboard\ADBKeyboard.apk 缺失,包里不带自动化输入法' }
+
 # agent 内核:arm64 必须有;x86 只在不加 -NoX86 时要
 $abis = @(@{abi = 'arm64-v8a'; bin = 'agent\agent.bin' })
 if (-not $NoX86) { $abis += @{abi = 'x86'; bin = 'agent\agent-386.bin' } }
@@ -68,7 +74,7 @@ Step 2 '组装安装包'
 # 【只删产物,不碰源文件】—— 输出目录就是 deploy-phone 自己,
 # 整个 Remove-Item 会把安装脚本和本打包脚本一起删掉。
 Set-Location $Root
-foreach ($stale in @('app.apk', 'tools', 'agent')) {
+foreach ($stale in @('app.apk', 'ADBKeyboard.apk', 'tools', 'agent')) {
     $t = Join-Path $Out $stale
     if (Test-Path $t) {
         try { Remove-Item $t -Recurse -Force -ErrorAction Stop }
@@ -84,6 +90,9 @@ Ok 'adb + 驱动 dll'
 
 Copy-Item $apk (Join-Path $Out 'app.apk')
 Ok 'app.apk'
+
+# ADBKeyBoard 一起打进去(装机脚本会在设备上 pm install 它,见 third_party/adbkeyboard/README.md)。
+if (Test-Path $adbkb) { Copy-Item $adbkb (Join-Path $Out 'ADBKeyboard.apk'); Ok 'ADBKeyboard.apk' }
 
 # agent 内核 + 每个架构的 so + 模型
 New-Item -ItemType Directory -Path (Join-Path $Out 'agent\resources\libs') -Force | Out-Null
@@ -154,11 +163,14 @@ Ok ("共 {0} 个文件, {1} MB" -f $files.Count, $mb)
 if ($Zip) {
     # 打给用户的 zip 里【不放本打包脚本】—— 那是我们自己构建用的,
     # 对拿到手机的人只是个看不懂的文件,点开还会弹 PowerShell。
-    $zip = Join-Path $Root 'AutoAgent安装包.zip'
-    if (Test-Path $zip) { Remove-Item $zip -Force }
+    # 【变量名不能叫 $zip】—— PowerShell 变量不区分大小写,它就是上面那个
+    # [switch]$Zip 参数本身,给它赋一个字符串会当场报类型错("Cannot convert
+    # String to SwitchParameter"),而前面 4 步全都成功了,看起来像打包失败。
+    $zipPath = Join-Path $Root 'AutoAgent安装包.zip'
+    if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
     $items = Get-ChildItem $Out -Exclude 'build-installer.ps1', '*.md'
-    Compress-Archive -Path $items -DestinationPath $zip
-    Ok ("已压缩: {0}  ({1} MB)" -f (Split-Path $zip -Leaf), [math]::Round((Get-Item $zip).Length / 1MB, 1))
+    Compress-Archive -Path $items -DestinationPath $zipPath
+    Ok ("已压缩: {0}  ({1} MB)" -f (Split-Path $zipPath -Leaf), [math]::Round((Get-Item $zipPath).Length / 1MB, 1))
 }
 
 Write-Host ''

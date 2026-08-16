@@ -42,6 +42,19 @@ pub fn run() {
             // 在这儿发能拿到会话 id 交给前端当 bearer 用。
             flash::flash_login,
             flash::flash_install,
+            // 文件管理(双栏 · 走 adb)。本地磁盘 + 设备 adb 读写。
+            flash::fs::fs_local_home,
+            flash::fs::fs_local_list,
+            flash::fs::fs_local_mkdir,
+            flash::fs::fs_local_rename,
+            flash::fs::fs_local_delete,
+            flash::fs::fs_device_default,
+            flash::fs::fs_device_list,
+            flash::fs::fs_device_mkdir,
+            flash::fs::fs_device_rename,
+            flash::fs::fs_device_delete,
+            flash::fs::fs_push,
+            flash::fs::fs_pull,
         ]);
 
     builder

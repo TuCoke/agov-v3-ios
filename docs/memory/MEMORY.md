@@ -15,7 +15,7 @@
 - [.bat编码规矩](bat-must-be-ascii.md) — 自己人的bat纯ASCII;**面向用户的可用中文=GBK存+开头chcp936**(缺chcp在Win11 UTF-8代码页整屏乱码);别从MSYS调(find/timeout被顶)
 - [手机端一键安装器](phone-installer.md) — deploy-phone/就是要发出去的整个文件夹(bat+adb+APK+内核就地打包),真机通;三个bat坑(for/f单引号、echo管道JSON、验证不吭声);待办=模拟器adb打架/219MB
 - [直接拉起App](open-app-direct.md) — 打开App不靠视觉,按包名monkey拉起(仿AutoGo app.launch);agent/app包+服务端名字→包名表;浏览器等秒开
-- [远程剪贴板待实现](remote-clipboard-todo.md) — 复制/粘贴还没做,用户要先记录后实现;含中文输入需求;8.1 shell设不了剪贴板(cmd clipboard需10+),两路:ADBKeyboard / cmd clipboard
+- [远程剪贴板+ADBKeyBoard输入法](remote-clipboard-todo.md) — 剪贴板UI仍没做;ADBKeyBoard开源输入法已集成(motion/ime.go走commitText破联想搜索框)编译通过;**plan B=用时切、用完切回**(不设默认,免挡人工打字;A14真机切100ms+切回OK);装机只enable不set默认;AutoGo其实不切IME(走剪贴板);待端到端真跑
 - [YOLO自研so](yolo-ncnn-own-so.md) — YOLO用ncnn但自研libyolo.so(不用AutoGo闭源);三平台自编;全链路接通(agent命令+server转发+控制台叠框)雷电x86真机验证;构建坑(whole-archive/static-openmp/landroid)
 - [触控注入用C修32位](motion-inject-c-32bit.md) — 注入挪到inject.c;根因struct input_event 32位16字节Go硬编码24致雷电写失败;C自动取对;真执行在C/Go只调
 - [前后端分层重构](backend-layering.md) — P1 agent(core/commands/能力包)、P2 server(proto/hub/automation/router 包DAG)、P3 native+magisk同步;加能力只加文件不改核心
@@ -66,10 +66,15 @@
 - [控件树规模+四条计划](uitree-scale-plan.md) — 无限下拉不涨(真机实测:滑10屏节点恒104-126,RecyclerView回收);流式是投屏不是控件树;真风险=WebView摊平DOM/waitForIdle白等3s/MCP裸吐全树;计划未动手
 - [投屏改造已实现(C方案/Java桥)](video-capture-todo.md) — 桥里虚拟屏+MediaCodec硬编,码率在线可改不断流/无180s/关键帧按需;探测失败自动回退screenrecord;真机249帧8秒验证;纯原生方案8.1通9即死已弃用
 - [移除设备生命周期](device-remove-lifecycle.md) — 移除原来是DELETE=手机重连自己回来把名额抢回(最主要用途失效)+入口只在侧栏hover的✏里;改成留无主行(tenant_id=''+removed_from)+EnsureDevice规则0拒+Kick断连+可恢复;不加blocked列因为要改10处查询
-- [投屏默认参数定档](video-capture-todo.md) — 码率默认1Mbps且默认值钉在服务端(agent版本参差);画面宽度不给人选,按屏幕长边≤1280自动(对标scrcpy--max-size),1080x1920算出来正好还是720x1280不变
+- [投屏默认参数定档](video-capture-todo.md) — 码率默认**1.5Mbps**(2026-08-16;原1M太糊,拆机看Ailin投屏6M@488×1080清晰→码率比分辨率重要;生效要重部署服务端);默认值钉在服务端;画面宽度不给人选,按屏幕长边≤1280自动(对标scrcpy--max-size)
 - [UiAutomation独占槽位](uiautomation-single-slot.md) — 孤儿scrcpy占着唯一槽位→控件树/粘贴/滚动全废但投屏点击照常(最难查);确诊=dumpsys accessibility崩NPE就是有人占着;已做白名单自动清理+错误码细化;顺带修了VideoEncoder.stop()锁反转卡桥2秒
 - [设备详情改AI会话](device-detail-chat.md) — 画面|会话|操控三栏;会话靠解析已有🧠日志流生成(零服务端改动,还白拿"别人发的也看得见"+刷新自动接上);brain是单轮的→用「新任务」分隔线如实标;OpsPanel只留全局急停;手机端布局没动只加对话tab
 - [OBS录屏参数定档](obs-recording-config.md) — 卡顿真因=recordEncoder.json空导致CBR2500编4K(不是掉帧是码率饿死)+窗口1280x820被放大1.79倍+WebView2失焦限帧;已定CQP18/1080p60/WGC必手选(自动会给BitBlt);配置在OBS目录不在仓库,备份_backup-20260814
 - [切换本地/公网切不动](conn-switch-endpoints.md) — 五个bug叠加:lan≡wan判定/切不过去先断连/装机只给一个端点/APK versionCode写死导致装了新APK还跑旧内核(最坑)/服务端把内网地址发给公网手机致每轮等32秒;附排查五步
+- [无APK精简模式(主力形态)](apkless-mode.md) — aa.bat非root分支只推dex+内核+守护不装APK,早已实现且是主力;dex给能力(全)/APK给存活;无APK也能压Doze+屏幕常亮(挡不住手动锁屏);远程重启=远程自杀;APK里的停止勾选主力用不上→该把闸接控制台
 - [模型管理进库](llm-model-management.md) — llm.env→MySQL(多模型/按租户/对话里切/自检按钮);已做且真库验证;坑=自检图必须≥224px(8×8被智谱回500还伪装成"网络错误"→把好模型判成不能看图)、模型名错智谱回400不是404;规矩=点名的模型取不到必须报错别悄悄回落
 - [勾素材→对话发布设计](material-dispatch-chat-design.md) — 只探讨没实现;"AI生成json"分三层(派发单/内容能生成,操作步骤凭空写不出→靠brain探路固化+必须语义化);35步×95%=17%;份数会炸(B+每台都发=14份);四个决策点未拍板;顺带记了长期发布计划层缺失
+- [远程停止/唤醒内核](remote-wake.md) — 已实现+真机验证(唤醒41秒);轮询只能由守护sh做;URL烧命令行不写进闸文件;挖出三个存量bug(echo里的($rc)是语法错→aa.bat装的守护从来没跑起来 / rc=3的break掐死唤醒 / APK只认SharedPreferences不认闸致每15秒空转);页面开关没做
+- [harness设计方案(未实现)](agent-harness-design.md) — 市面共识分层ETCLOVG;我们T/G领先、V评测=0、O只有300条全局环形日志(一次长任务冲光且会话tab靠它)、brain零落库、usage根本没解析、Publication是覆盖式JSON无租户;四方案=Run/Step统一+token记账+程序化reward(写flow.json不写Go)+checkpoint(恢复≠重放);六个决策点待拍板
+- [拆com.ailin的APK](ailin-apk-teardown.md) — 16.6MB=钥匙+下载器(业务ailin.dex云端下载,零opencv/ncnn/模型/内核,自己只有12个类,dex大半是BouncyCastle);Shizuku式Binder常驻(ServiceManager.addService+AIDL,激活后不依赖adb)+三源热更新+USB代理借电脑网+绕VPN;两个洞=下载dex零校验+疑似信任所有证书
+- [规模带宽+端上LLM可行性](scale-bandwidth-ondevice-llm.md) — 流量大头=brain逐步截图(服务器进出各一次);缩略图+按需视频已省(但缩略图无条件3s推、可门控);Ailin省=端上确定性决策非云LLM→我们正解=flow固化;端上跑LLM旗舰POC~75%但机群不值(准度/延迟/便宜机);省服务器流量三路(手机直连云须短token/端上模型/少brain多flow)

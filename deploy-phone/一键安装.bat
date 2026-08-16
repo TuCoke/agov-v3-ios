@@ -290,10 +290,32 @@ echo [5/5] 部署内核并启动 ^(约 20 秒^)...
 "%ADB%" -s %SERIAL% push "%ROOT%\agent\resources\models\ocr\rec.param" %T%/ocr_rec.param >nul 2>&1
 "%ADB%" -s %SERIAL% push "%ROOT%\agent\resources\models\ocr\rec.bin" %T%/ocr_rec.bin >nul 2>&1
 "%ADB%" -s %SERIAL% shell "chmod 755 %T%/agent.bin"
+REM ADBKeyBoard:自动化中文输入法(顽固框 setText 塞不进时靠它,走 commitText 触发联想)。
+REM 必须在设备上 pm install,不能 adb install —— MIUI/HyperOS 拦 adb 发起的安装
+REM (INSTALL_FAILED_USER_RESTRICTED);设备内 pm install -i com.android.shell 可绕过,A14 实测通。
+REM 只装 + enable,【不设默认】—— 它没可见键盘,设成默认人就打不了字了(养号机要人登录/验证码)。
+REM agent 用时临时切过去、用完切回(见 motion/ime.go)。缺失或装失败,输入自动退回桥,不影响别的。
+set "ADBKB=%ROOT%\ADBKeyboard.apk"
+if not exist "%ADBKB%" set "ADBKB=%ROOT%\third_party\adbkeyboard\ADBKeyboard.apk"
+if exist "%ADBKB%" (
+  "%ADB%" -s %SERIAL% push "%ADBKB%" %T%/ADBKeyboard.apk >nul 2>&1
+  "%ADB%" -s %SERIAL% shell "pm install -r -i com.android.shell %T%/ADBKeyboard.apk" >nul 2>&1
+  "%ADB%" -s %SERIAL% shell "ime enable com.android.adbkeyboard/.AdbIME" >nul 2>&1
+  echo    ADBKeyBoard 已安装并启用(用时切换,不设默认)
+)
 "%ADB%" -s %SERIAL% shell "pkill -f agent.bin" >nul 2>&1
 
 REM 脱离 adb 运行(拔线也不停) + 看护循环(被系统杀掉后 2 秒重启)。
-"%ADB%" -s %SERIAL% shell "nohup sh -c ': >%T%/agent.log; cd %T%; while true; do LD_LIBRARY_PATH=%T% ./agent.bin -server %WSURL% -token %TOKEN% >>%T%/agent.log 2>&1; rc=$?; if [ $rc = 3 ]; then echo [watchdog] duplicate agent, stop watching >>%T%/agent.log; break; fi; echo [watchdog] agent exited ($rc), restart in 2s >>%T%/agent.log; sleep 2; done' </dev/null >/dev/null 2>&1 & exit"
+REM 先抬闸:之前停过的机器重装时,agent 启动查到闸会立刻退,现象是「装完了却不上线」。
+REM 远程唤醒:落闸之后 agent 就没了,服务端再也够不着这台手机 —— 还活着的只有这个 sh 循环,
+REM 所以只能由它每 60 秒回来问一句。地址烧在这里,和 -server/-token 同一个来源(都是装机配置)。
+REM 三处写法是被逼的(详见 aa.bat):URL 里不能有 &(解析期就当后台运算符,整条命令断掉,
+REM 所以设备 id 走路径段)、不能加双引号(外层是 cmd 的引号)、curl 不保证有所以 wget 兜底。
+REM agent.paused.local = 人在手机上亲手勾的停止(APK 勾选框)。照样轮询,但改问 /local ——
+REM 服务端只在【真有人按过唤醒】时才对它答 run,不会因为"库里没记录"就把它叫醒。
+set "PAUSEF=/sdcard/Android/data/com.autoagent/files/agent.paused"
+"%ADB%" -s %SERIAL% shell "rm -f %PAUSEF% %PAUSEF%.local" >nul 2>&1
+"%ADB%" -s %SERIAL% shell "nohup sh -c ': >%T%/agent.log; cd %T%; G(){ curl -s -m 8 $1 || wget -q -O - $1; }; WB=%APIBASE%/api/agent/wake/$(getprop ro.serialno); TK=?token=%TOKEN%; while true; do if [ -f %PAUSEF% ]; then U=$WB$TK; if [ -f %PAUSEF%.local ]; then U=$WB/local$TK; fi; R=$(G $U); [ x$R = xrun ] && rm -f %PAUSEF% %PAUSEF%.local && continue; sleep 60; continue; fi; LD_LIBRARY_PATH=%T% ./agent.bin -server %WSURL% -token %TOKEN% >>%T%/agent.log 2>&1; rc=$?; if [ $rc = 3 ]; then echo watchdog: another agent holds the lock, recheck in 5min >>%T%/agent.log; sleep 300; continue; fi; echo watchdog: agent exited rc=$rc, restart in 2s >>%T%/agent.log; sleep 2; done' </dev/null >/dev/null 2>&1 & exit"
 echo    内核已启动。
 echo.
 

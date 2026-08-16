@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button, Drawer, Menu, Tabs } from '@mantine/core'
+import { Button, Drawer, Tabs } from '@mantine/core'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useMediaQuery } from '@mantine/hooks'
-import { connMeta, targets, TASK_META, taskOf, usePerm, useStore } from '../store'
+import { connMeta, inTauri, targets, TASK_META, taskOf, usePerm, useStore } from '../store'
 import { useH264 } from '../useH264'
 import { OpsPanel } from './OpsPanel'
+import { FileManager } from './FileManager'
 import { LogLine } from './LogLine'
 import { VideoSettings } from './VideoSettings'
 import { DeviceEdit } from './DeviceEdit'
@@ -83,6 +85,8 @@ export function DeviceDetail() {
   const chats = useStore((s) => (s.openId ? s.chats[s.openId] : undefined))
   const brainSt = useStore((s) => (s.openId ? s.brainState[s.openId] : undefined))
   const [vidCfg, setVidCfg] = useState(false) // 连接设置弹窗(投屏码率)
+  const [fileMgr, setFileMgr] = useState(false) // 双栏文件管理(走 adb,仅桌面客户端)
+  const [pinned, setPinned] = useState(false) // 窗口置顶(Tauri always-on-top)
   const [edit, setEdit] = useState(false) // 档案弹窗(备注名/分组)
   const [removing, setRemoving] = useState(false) // 移除确认
   const canEdit = usePerm('device:edit')
@@ -249,6 +253,21 @@ export function DeviceDetail() {
   }, [isMobile, openId])
   const sendKey = (k: number) => targets().forEach((id) => send({ type: 'cmd', deviceId: id, cmd: { cmd: 'key', key: k } }))
 
+  // 窗口置顶:客户端壳里让这台的操控窗常在最前(盯一台时省得被别的窗口盖住)。
+  const togglePin = () => {
+    const next = !pinned
+    setPinned(next)
+    try { void getCurrentWindow().setAlwaysOnTop(next) } catch { /* 不在 Tauri 里就算了 */ }
+  }
+  // 上一台 / 下一台:在设备列表里循环切,不用退出详情再点另一台。
+  const cycleDevice = (dir: number) => {
+    if (!openId || devices.length < 2) return
+    const i = devices.findIndex((x) => x.id === openId)
+    if (i < 0) return
+    const n = devices.length
+    openDetail(devices[(((i + dir) % n) + n) % n].id)
+  }
+
   // 这台设备当前的任务。放在详情里是因为:失败要看原因、要重跑,都在这儿做最顺手。
   // 注意「人一碰画面任务就暂停」是服务端做的(见 router 的人工接管判定),
   // 这里只负责展示和重跑。
@@ -400,32 +419,11 @@ export function DeviceDetail() {
             {/* 连接设置:画面卡的时候第一件想干的事就是降码率,所以放在画面标题栏上,
                 不藏进右侧操作面板 */}
             <Button size="xs" variant="default" onClick={() => setVidCfg(true)}>⚙ 连接设置</Button>
-            {/* ⋯ 菜单:档案 / 移除。
-                【为什么详情页也要有】这里是人盯着一台设备的地方 —— "这台不用了"
-                这个念头就是在这儿产生的。原来要退出详情、去侧栏把鼠标悬到那一行、
-                点出 ✏ 才找得到,等于没有。 */}
-            {(canEdit || canRemove) && d && (
-              <Menu shadow="md" width={170} position="bottom-end" withinPortal>
-                <Menu.Target>
-                  <Button size="xs" variant="default" title="更多操作">⋯</Button>
-                </Menu.Target>
-                <Menu.Dropdown>
-                  {canEdit && (
-                    <Menu.Item leftSection={<span>✏</span>} onClick={() => setEdit(true)}>
-                      重命名 / 分组
-                    </Menu.Item>
-                  )}
-                  {canRemove && (
-                    <Menu.Item color="red" leftSection={<span>🗑</span>} onClick={() => setRemoving(true)}>
-                      移除AI员工
-                    </Menu.Item>
-                  )}
-                </Menu.Dropdown>
-              </Menu>
-            )}
+            {/* 文件管理 / 档案 / 移除 都挪到右侧竖排图标条(rail)里了,标题栏只留最高频的连接设置 + 关闭。 */}
             <Button size="xs" variant="default" onClick={() => openDetail(null)}>关闭</Button>
           </div>
           {vidCfg && openId && <VideoSettings deviceId={openId} onClose={() => setVidCfg(false)} />}
+          {fileMgr && openId && <FileManager deviceId={openId} onClose={() => setFileMgr(false)} />}
           {edit && d && <DeviceEdit dev={d} onClose={() => setEdit(false)} />}
           {/* 移除成功就把详情一起关掉:这台设备已经不在列表里了,
               留着投屏窗口在那儿只会一直"连接中",看着像坏了。 */}
@@ -456,8 +454,25 @@ export function DeviceDetail() {
           </div>
         </div>
 
-        {/* 中栏:AI 会话 + 折叠起来的本机日志 */}
+        {/* 操控图标条【紧贴设备画面右侧】(仿艾琳);对话挪到最右。
+            原来那条又长又杂的宽面板收成 56px 图标 + 弹层。
+            设备级动作(置顶/文件/上下台/档案移除)按权限传回调进去,没权限就不显示对应图标。 */}
+        <OpsPanel
+          variant="rail"
+          screenRef={screenRef}
+          yoloOverlayRef={yoloOverlayRef}
+          pinned={pinned}
+          onPinToggle={inTauri() ? togglePin : undefined}
+          onOpenFiles={inTauri() ? () => setFileMgr(true) : undefined}
+          onPrev={devices.length > 1 ? () => cycleDevice(-1) : undefined}
+          onNext={devices.length > 1 ? () => cycleDevice(1) : undefined}
+          onEdit={canEdit ? () => setEdit(true) : undefined}
+          onRemove={canRemove ? () => setRemoving(true) : undefined}
+        />
+
+        {/* 右栏:任务卡 + AI 会话 + 折叠起来的本机日志(挪到最右,贴着窗口右边)。 */}
         <div className="midcol">
+          {taskCard}
           {openId && <ChatPanel deviceId={openId} />}
           <div className="devlog">
             <div className="dlbar" onClick={() => toggleDevLog(!showDevLog)} style={{ cursor: 'pointer' }}>
@@ -474,11 +489,6 @@ export function DeviceDetail() {
               </div>
             )}
           </div>
-        </div>
-
-        <div>
-          {taskCard}
-          <OpsPanel screenRef={screenRef} yoloOverlayRef={yoloOverlayRef} isMobile={isMobile} />
         </div>
       </div>
     </div>

@@ -255,6 +255,16 @@ var migrations = []string{
 		updated_at BIGINT NOT NULL,
 		KEY idx_llm_tenant (tenant_id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+
+	// ---- v11: 设备停机位(远程停止 / 远程唤醒) ----
+	//
+	// 【为什么这个状态必须在服务端,不能只在手机上】停止内核 = agent 自己退出,
+	// 那一刻它就下线了 —— 服务端从此没有任何通道够得着它,"再起来"这句话发不出去。
+	// 设备上唯一还活着的是装机时种下的守护 sh,所以只能反过来:由它定期回来问一句
+	// "我还要停着吗"(GET /api/agent/wake/<id>),而答案就存在这一列里。
+	//
+	// 默认 0:升级不会把任何正在跑的设备判成"已停"。
+	`ALTER TABLE devices ADD COLUMN paused TINYINT NOT NULL DEFAULT 0`,
 }
 
 // migrate 把库补齐到最新版本。

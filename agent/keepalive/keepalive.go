@@ -9,6 +9,7 @@ package keepalive
 import (
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,60 @@ var (
 	guardMu   sync.Mutex
 	guardStop chan struct{}
 )
+
+// Active 保活【此刻】开着吗。
+//
+// 【为什么需要它】Off() 不是幂等的无害操作 —— 它会把 screen_off_timeout 写回 60000、
+// 把 stayon 关掉。保活【本来就没开】的时候调它,等于擅自改了用户手机的息屏设置。
+// 所以收尾前要先问一句。用 guardStop 判断:它和 On/Off 是同生共死的。
+func Active() bool {
+	guardMu.Lock()
+	defer guardMu.Unlock()
+	return guardStop != nil
+}
+
+// stateFile 记"用户要不要保活"。和停机闸、心跳文件放同一个目录。
+//
+// 【为什么要落盘】保活的开关状态原来只活在【进程内存】和【启动参数】里,
+// 于是有两个丢法:
+//
+//  1. 停止内核 → 恢复。恢复是守护【按装机时定死的命令行】重新拉起 agent,
+//     它不知道你后来在控制台点过"开保活" —— 用户的体感是"我明明开着,
+//     停一下再开就没了"。
+//  2. agent 被 LMK 杀掉后守护重拉,同理丢失。
+//
+// 落到文件之后,"要不要保活"变成设备上的一个持久事实,谁把 agent 拉起来都认它。
+const stateFile = "/sdcard/Android/data/com.autoagent/files/agent.keepalive"
+
+// Wanted 用户要不要保活(持久状态,和"此刻开没开"是两回事)。
+func Wanted() bool {
+	_, err := os.Stat(stateFile)
+	return err == nil
+}
+
+// SetWanted 记下"要不要保活"。
+//
+// 【只有用户显式开关时才调】。落闸退出前的那次 Off() 【不能】调它 ——
+// 那是临时收尾(把屏幕还给用户),不是"用户不想要保活了"。
+// 调了的话取消勾选之后保活就再也回不来,而这正是用户明确要的行为。
+func SetWanted(on bool) {
+	if on {
+		if err := os.MkdirAll(filepath.Dir(stateFile), 0o755); err != nil {
+			log.Printf("[keepalive] 记录保活状态失败(目录建不了): %v", err)
+			return
+		}
+		f, err := os.Create(stateFile)
+		if err != nil {
+			log.Printf("[keepalive] 记录保活状态失败: %v", err)
+			return
+		}
+		_ = f.Close()
+		return
+	}
+	if err := os.Remove(stateFile); err != nil && !os.IsNotExist(err) {
+		log.Printf("[keepalive] 清除保活状态失败: %v", err)
+	}
+}
 
 // On 开启保活:拿唤醒锁 + 压制 doze + 屏幕常亮,并启动看守定期复查。
 func On() {

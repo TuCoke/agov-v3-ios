@@ -306,6 +306,15 @@ impl Adb {
         self.out(&["-s", serial, "shell", cmd])
     }
 
+    /// 从设备拉一个文件/目录到本地目录。remote 是设备上的绝对路径,local_dir 是本地目录 ——
+    /// adb pull 会把文件放进这个目录、保留原文件名。
+    pub fn pull(&self, serial: &str, remote: &str, local_dir: &std::path::Path) -> Result<(), String> {
+        let local = local_dir.to_string_lossy().to_string();
+        self.out(&["-s", serial, "pull", remote, &local])
+            .map(|_| ())
+            .map_err(|e| format!("拉取 {remote} 失败: {e}"))
+    }
+
     /// USB 端口转发。填 127.0.0.1 时手机得靠它才能连到这台电脑;拔线即失效。
     pub fn reverse(&self, serial: &str, port: u16) -> Result<(), String> {
         let spec = format!("tcp:{port}");

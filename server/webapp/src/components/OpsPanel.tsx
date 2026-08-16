@@ -1,16 +1,39 @@
 import { useEffect, useRef, useState } from 'react'
+import { Menu, Popover } from '@mantine/core'
 import { connMeta, onServerMsg, targets, useStore } from '../store'
-import type { Box, BrainState } from '../types'
+import type { Box } from '../types'
 
-// 右侧操控面板:导航/系统/文本/打开App/MCP执行/YOLO实时/找图。移植自 legacy 的 .ops。
+// 设备操控。两种形态,同一套逻辑/状态:
+//   variant='rail'(桌面)—— 竖排图标条(仿艾琳),多控件的收进弹层;
+//   variant='panel'(手机,默认)—— 底部抽屉里的宽面板,原样保留。
+// 【为什么不拆两个组件】YOLO/OCR 的实时叠框 + 找图上传这些逻辑一份就够,拆开必然两处维护、迟早不一致。
+//
+// rail 里那几个【设备级】动作(置顶/文件/上一台下一台/档案移除)不属于操控本身,
+// 由 DeviceDetail 传回调进来;没传就不显示对应图标。
 export function OpsPanel({
   screenRef,
   yoloOverlayRef,
   isMobile,
+  variant = 'panel',
+  pinned = false,
+  onPinToggle,
+  onOpenFiles,
+  onPrev,
+  onNext,
+  onEdit,
+  onRemove,
 }: {
   screenRef: React.RefObject<HTMLCanvasElement>
   yoloOverlayRef: React.RefObject<HTMLCanvasElement>
   isMobile?: boolean
+  variant?: 'panel' | 'rail'
+  pinned?: boolean
+  onPinToggle?: () => void
+  onOpenFiles?: () => void
+  onPrev?: () => void
+  onNext?: () => void
+  onEdit?: () => void
+  onRemove?: () => void
 }) {
   const send = useStore((s) => s.send)
   const openId = useStore((s) => s.openId)
@@ -24,9 +47,6 @@ export function OpsPanel({
   const [appBatch, setAppBatch] = useState(false)
   const [taskInput, setTaskInput] = useState('')
   const [taskResult, setTaskResult] = useState('')
-  // AI 执行的输入、周期开关、运行状态都搬到 ChatPanel 了(见下面 h4「AI 执行」处的注释)。
-  // 这里留的 aiResult 只服务两件事:旧版 agent 执行的回执(agent_result)、
-  // 以及「全部停止」点下去之后的一句反馈。
   const [aiResult, setAiResult] = useState('')
   const [keepAlive, setKeepAlive] = useState(false)
   const [yoloResult, setYoloResult] = useState('实时检测:你操作屏幕,框会跟着刷新')
@@ -44,6 +64,7 @@ export function OpsPanel({
   ocrLiveRef.current = ocrLive
 
   const sendCmd = (id: string, cmd: unknown) => send({ type: 'cmd', deviceId: id, cmd })
+  const allKey = (key: number) => targets().forEach((id) => sendCmd(id, { cmd: 'key', key }))
 
   function drawYolo(boxes: Box[]) {
     const scr = screenRef.current
@@ -71,7 +92,6 @@ export function OpsPanel({
   const sendYolo = () => { if (openId) send({ type: 'yolo', deviceId: openId }) }
   const sendOcr = () => { if (openId) send({ type: 'ocr', deviceId: openId }) }
 
-  // 订阅服务端结果消息
   useEffect(() => {
     const off = onServerMsg((m: any) => {
       const cur = useStore.getState().openId
@@ -82,9 +102,6 @@ export function OpsPanel({
         case 'agent_result':
           setAiResult((m.ok ? '✅ ' : '❌ ') + (m.msg || ''))
           break
-        // brain_result / brain_state / brain_running 现在由 ChatPanel 消费(它显示运行状态)。
-        // 【这里不能也订阅一份】—— 两个组件各存一份运行状态,迟早出现一边显示"执行中"、
-        // 另一边显示"空闲",而用户不知道该信哪个。
         case 'findtap_result':
           setFtResult((r) => (m.ok ? '✅' : '❌') + ' ' + (m.deviceId || '') + ' ' + (m.msg || '') + '\n' + r)
           break
@@ -98,7 +115,7 @@ export function OpsPanel({
         case 'ocr_result':
           setOcrResult((m.ok ? '✅ ' : '❌ ') + (m.msg || ''))
           if (!m.deviceId || m.deviceId === cur) {
-            drawYolo(m.boxes || []) // 复用同一叠框画布(label=文字,score=置信度)
+            drawYolo(m.boxes || [])
             if (ocrLiveRef.current && m.deviceId === cur) setTimeout(sendOcr, 200)
           }
           break
@@ -108,21 +125,16 @@ export function OpsPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // 切换设备时,复位实时检测与框
   useEffect(() => {
     setYoloLive(false)
     setOcrLive(false)
     clearYolo()
     setKeepAlive(false)
-    // AI 任务的运行状态由 ChatPanel 负责(它换设备时会问一次 brain_running)。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openId])
 
   const setLive = (on: boolean) => { setYoloLive(on); if (on) sendYolo() }
   const setLiveOcr = (on: boolean) => { setOcrLive(on); if (on) sendOcr() }
-
-  // 全局急停:不带 deviceId,服务端自己查谁在跑。刷新过 / 换标签页 / 不知道哪台在跑时靠它兜底。
-  // 【留在这里而不是搬进会话面板】它是跨设备的,不属于任何一台设备的对话。
   const stopAllBrain = () => { send({ type: 'brain_stop_all' }); setAiResult('⏹ 已请求停止全部任务…') }
 
   const launchApp = () => {
@@ -134,6 +146,17 @@ export function OpsPanel({
     else return
     send(msg)
   }
+  const toggleKeepAlive = () => {
+    const on = !keepAlive
+    setKeepAlive(on)
+    targets().forEach((id) => sendCmd(id, { cmd: 'keepalive', action: on ? 1 : 0 }))
+  }
+  const switchConn = (to: string) => targets().forEach((id) => sendCmd(id, { cmd: 'switch_conn', text: to }))
+  const switchPublic = () => {
+    if (!frpcUrl) { if (confirm('还没配置公网地址,现在去设置?')) setSettingsOpen(true); return }
+    switchConn(frpcUrl)
+  }
+  const sendText = () => { if (txt) targets().forEach((id) => sendCmd(id, { cmd: 'text', text: txt })) }
 
   const runFindtap = async () => {
     const f = ftFileRef.current?.files?.[0]
@@ -147,74 +170,31 @@ export function OpsPanel({
     else alert('先打开一台设备,或勾选批量')
   }
 
-  return (
-    <div className="ops" style={isMobile ? { width: '100%', maxHeight: 'none', overflow: 'visible' } : undefined}>
-      {/* 常用 */}
-      <h4>导航</h4>
-      <div className="row">
-        <button className="opbtn" onClick={() => targets().forEach((id) => sendCmd(id, { cmd: 'key', key: 4 }))}>◁ 返回</button>
-        <button className="opbtn" onClick={() => targets().forEach((id) => sendCmd(id, { cmd: 'key', key: 3 }))}>○ 主页</button>
-        <button className="opbtn" onClick={() => targets().forEach((id) => sendCmd(id, { cmd: 'key', key: 187 }))}>▢ 多任务</button>
-      </div>
-      <h4>系统</h4>
-      <div className="row">
-        <button className="opbtn" onClick={() => targets().forEach((id) => sendCmd(id, { cmd: 'key', key: 24 }))}>音量+</button>
-        <button className="opbtn" onClick={() => targets().forEach((id) => sendCmd(id, { cmd: 'key', key: 25 }))}>音量−</button>
-        <button className="opbtn" onClick={() => targets().forEach((id) => sendCmd(id, { cmd: 'key', key: 26 }))}>电源</button>
-      </div>
-      <div className="row">
-        <button className="opbtn" onClick={() => targets().forEach((id) => sendCmd(id, { cmd: 'wake' }))}>亮屏</button>
-        <button
-          className={'opbtn' + (keepAlive ? ' on' : '')}
-          title="息屏保活:CPU唤醒锁+关doze,息屏也在线可远程唤醒(费电)"
-          onClick={() => {
-            const on = !keepAlive
-            setKeepAlive(on)
-            targets().forEach((id) => sendCmd(id, { cmd: 'keepalive', action: on ? 1 : 0 }))
-          }}
-        >
-          {keepAlive ? '保活开' : '息屏保活'}
-        </button>
-      </div>
-      <h4>连接方式{dev?.conn ? <> · 当前 <span className={'cbadge ' + connMeta(dev.conn).cls}>{connMeta(dev.conn).label}</span></> : ''}</h4>
-      <div className="row">
-        <button className="opbtn" title="改用 adb 隧道(USB/本机转发 127.0.0.1);需 USB 插着"
-          onClick={() => targets().forEach((id) => sendCmd(id, { cmd: 'switch_conn', text: 'adb' }))}>切到 ADB</button>
-        <button className="opbtn" title="改用局域网直连(WiFi,连 PC 的 LAN IP);切过去后即可拔 USB。若 LAN 不通会自动退回 ADB"
-          onClick={() => targets().forEach((id) => sendCmd(id, { cmd: 'switch_conn', text: 'lan' }))}>切到 WiFi</button>
-        <button className="opbtn" title={frpcUrl ? '经公网(frp)连接:' + frpcUrl : '未配置公网地址——点右上角 ⚙ 设置里填 frpc 地址'}
-          onClick={() => {
-            if (!frpcUrl) { if (confirm('还没配置公网地址,现在去设置?')) setSettingsOpen(true); return }
-            targets().forEach((id) => sendCmd(id, { cmd: 'switch_conn', text: frpcUrl }))
-          }}>切到公网{frpcUrl ? '' : ' ⚙'}</button>
-      </div>
-      <h4>文本输入</h4>
-      <div className="txt">
-        <input value={txt} onChange={(e) => setTxt(e.target.value)} placeholder="输入文本…" />
-        <button className="opbtn" style={{ flex: '0 0 auto' }} onClick={() => { if (txt) targets().forEach((id) => sendCmd(id, { cmd: 'text', text: txt })) }}>发送</button>
-      </div>
-      <h4>🚀 打开 App(免视觉)</h4>
-      <div className="txt">
-        <input value={appInput} onChange={(e) => setAppInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && launchApp()} placeholder="如:微信 / 设置 / com.tencent.mm" />
-        <label className="hint" style={{ flex: '0 0 auto', display: 'flex', alignItems: 'center', gap: 4 }}>
-          <input type="checkbox" checked={appBatch} onChange={(e) => setAppBatch(e.target.checked)} />批量
-        </label>
-        <button className="opbtn" style={{ flex: '0 0 auto' }} onClick={launchApp}>打开</button>
-      </div>
-
-      {/* 【「AI 执行」已经搬到详情中间那栏的会话面板(ChatPanel)】。
-          这里【不留第二个入口】—— 同一件事两个地方能发,迟早出现"在这儿点了执行、
-          去那边看不到状态"的错位,而且两处的暂停/停止按钮会互相打脸。
-          留在这里的只有一个全局急停,理由见下。 */}
-      <h4>🤖 AI 执行</h4>
-      <div className="row">
-        <span className="hint" style={{ flex: 1 }}>{aiResult || '指令和每一步的思考在中间的会话里'}</span>
-        {/* 全局急停:不带 deviceId,由服务端查"现在有谁在跑"再一律掐掉。
-            刷新过、换了标签页、根本不知道哪台在跑时,靠这个兜底 ——
-            所以它【不能】只待在某台设备的会话面板里。 */}
-        <button className="opbtn" onClick={stopAllBrain} title="掐掉所有设备上正在跑的 MCP 任务">全部停止</button>
-      </div>
-
+  // 识别/文本/开App/连接方式 这几组控件两种形态都要用,抽出来复用。
+  const connBlock = (
+    <div className="row">
+      <button className="opbtn" title="改用 adb 隧道(USB/本机转发 127.0.0.1);需 USB 插着" onClick={() => switchConn('adb')}>切到 ADB</button>
+      <button className="opbtn" title="改用局域网直连(WiFi);切过去后可拔 USB。不通会自动退回 ADB" onClick={() => switchConn('lan')}>切到 WiFi</button>
+      <button className="opbtn" title={frpcUrl ? '经公网(frp)连接:' + frpcUrl : '未配置公网地址——点右上角 ⚙ 设置里填 frpc 地址'} onClick={switchPublic}>切到公网{frpcUrl ? '' : ' ⚙'}</button>
+    </div>
+  )
+  const textBlock = (
+    <div className="txt">
+      <input value={txt} onChange={(e) => setTxt(e.target.value)} placeholder="输入文本…" onKeyDown={(e) => e.key === 'Enter' && sendText()} />
+      <button className="opbtn" style={{ flex: '0 0 auto' }} onClick={sendText}>发送</button>
+    </div>
+  )
+  const appBlock = (
+    <div className="txt">
+      <input value={appInput} onChange={(e) => setAppInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && launchApp()} placeholder="如:微信 / 设置 / com.tencent.mm" />
+      <label className="hint" style={{ flex: '0 0 auto', display: 'flex', alignItems: 'center', gap: 4 }}>
+        <input type="checkbox" checked={appBatch} onChange={(e) => setAppBatch(e.target.checked)} />批量
+      </label>
+      <button className="opbtn" style={{ flex: '0 0 auto' }} onClick={launchApp}>打开</button>
+    </div>
+  )
+  const toolsBlock = (
+    <>
       <details className="acc">
         <summary>🔀 自动化(识别→点击)</summary>
         <div className="acc-body">
@@ -228,7 +208,6 @@ export function OpsPanel({
           <div className="hint">{taskResult}</div>
         </div>
       </details>
-
       <details className="acc">
         <summary>🎯 YOLO 目标检测(端上 ncnn)</summary>
         <div className="acc-body">
@@ -240,7 +219,6 @@ export function OpsPanel({
           <div className="hint">{yoloResult}</div>
         </div>
       </details>
-
       <details className="acc">
         <summary>🔤 OCR 文字识别(端上 PP-OCRv5)</summary>
         <div className="acc-body">
@@ -252,7 +230,6 @@ export function OpsPanel({
           <div className="hint">{ocrResult}</div>
         </div>
       </details>
-
       <details className="acc">
         <summary>🔍 找图点击(上传图·端上 OpenCV)</summary>
         <div className="acc-body">
@@ -267,9 +244,127 @@ export function OpsPanel({
           <div className="hint" style={{ whiteSpace: 'pre-wrap' }}>{ftResult}</div>
         </div>
       </details>
+    </>
+  )
 
+  // ============================ 桌面:竖排图标条 ============================
+  if (variant === 'rail') {
+    return (
+      <div className="ops-rail">
+        {onPinToggle && (
+          <button className={'rbtn' + (pinned ? ' on' : '')} title="窗口置顶(常在最前)" onClick={onPinToggle} aria-label="窗口置顶">
+            {ICO.pin}
+          </button>
+        )}
+        {onOpenFiles && (
+          <button className="rbtn file" title="文件管理(本地 ↔ 设备)" onClick={onOpenFiles} aria-label="文件管理">{ICO.folder}</button>
+        )}
+
+        <RailPop label="连接方式" icon={ICO.link}>
+          <h4>连接方式{dev?.conn ? <> · 当前 <span className={'cbadge ' + connMeta(dev.conn).cls}>{connMeta(dev.conn).label}</span></> : ''}</h4>
+          {connBlock}
+        </RailPop>
+
+        <RailPop label="电源 / 亮息屏" icon={ICO.power}>
+          <h4>电源</h4>
+          <div className="row">
+            <button className="opbtn" onClick={() => allKey(26)}>电源键</button>
+            <button className="opbtn" onClick={() => targets().forEach((id) => sendCmd(id, { cmd: 'wake' }))}>亮屏</button>
+            <button className={'opbtn' + (keepAlive ? ' on' : '')} title="息屏保活:CPU唤醒锁+关doze,息屏也在线可远程唤醒(费电)" onClick={toggleKeepAlive}>{keepAlive ? '保活开' : '息屏保活'}</button>
+          </div>
+        </RailPop>
+
+        <button className="rbtn" title="音量 +" onClick={() => allKey(24)} aria-label="音量+">{ICO.volUp}</button>
+        <button className="rbtn" title="音量 −" onClick={() => allKey(25)} aria-label="音量-">{ICO.volDown}</button>
+        <button className="rbtn" title="截屏刷新(刷新缩略图)" onClick={() => targets().forEach((id) => sendCmd(id, { cmd: 'snap' }))} aria-label="截屏">{ICO.camera}</button>
+
+        <RailPop label="文本输入" icon={ICO.text}>
+          <h4>文本输入</h4>
+          {textBlock}
+        </RailPop>
+        <RailPop label="打开 App(免视觉)" icon={ICO.rocket}>
+          <h4>🚀 打开 App</h4>
+          {appBlock}
+        </RailPop>
+        <RailPop label="识别 · 自动化 · 找图" icon={ICO.scan} width={320}>
+          {toolsBlock}
+          <div className="row" style={{ marginTop: 6 }}>
+            <span className="hint" style={{ flex: 1 }}>{aiResult || 'AI 指令与思考在中间会话里'}</span>
+            <button className="opbtn" onClick={stopAllBrain} title="掐掉所有设备上正在跑的 AI 任务">全部停止</button>
+          </div>
+        </RailPop>
+
+        {(onEdit || onRemove) && (
+          <Menu shadow="md" width={170} position="left-start" withinPortal>
+            <Menu.Target>
+              <button className="rbtn" title="更多(重命名 / 移除)" aria-label="更多">{ICO.dots}</button>
+            </Menu.Target>
+            <Menu.Dropdown>
+              {onEdit && <Menu.Item leftSection={<span>✏</span>} onClick={onEdit}>重命名 / 分组</Menu.Item>}
+              {onRemove && <Menu.Item color="red" leftSection={<span>🗑</span>} onClick={onRemove}>移除AI员工</Menu.Item>}
+            </Menu.Dropdown>
+          </Menu>
+        )}
+
+        {(onPrev || onNext) && <div className="rsep" />}
+        {onPrev && <button className="rbtn" title="上一台设备" onClick={onPrev} aria-label="上一台">{ICO.up}</button>}
+        {onNext && <button className="rbtn" title="下一台设备" onClick={onNext} aria-label="下一台">{ICO.down}</button>}
+
+        <div className="fill" />
+        <button className="rbtn nav" title="返回" onClick={() => allKey(4)} aria-label="返回">{ICO.back}</button>
+        <button className="rbtn nav" title="主页" onClick={() => allKey(3)} aria-label="主页">{ICO.home}</button>
+        <button className="rbtn nav" title="多任务" onClick={() => allKey(187)} aria-label="多任务">{ICO.recents}</button>
+      </div>
+    )
+  }
+
+  // ============================ 手机:宽面板(抽屉里)============================
+  return (
+    <div className="ops" style={isMobile ? { width: '100%', maxHeight: 'none', overflow: 'visible' } : undefined}>
+      <h4>导航</h4>
+      <div className="row">
+        <button className="opbtn" onClick={() => allKey(4)}>◁ 返回</button>
+        <button className="opbtn" onClick={() => allKey(3)}>○ 主页</button>
+        <button className="opbtn" onClick={() => allKey(187)}>▢ 多任务</button>
+      </div>
+      <h4>系统</h4>
+      <div className="row">
+        <button className="opbtn" onClick={() => allKey(24)}>音量+</button>
+        <button className="opbtn" onClick={() => allKey(25)}>音量−</button>
+        <button className="opbtn" onClick={() => allKey(26)}>电源</button>
+      </div>
+      <div className="row">
+        <button className="opbtn" onClick={() => targets().forEach((id) => sendCmd(id, { cmd: 'wake' }))}>亮屏</button>
+        <button className={'opbtn' + (keepAlive ? ' on' : '')} title="息屏保活:CPU唤醒锁+关doze,息屏也在线可远程唤醒(费电)" onClick={toggleKeepAlive}>{keepAlive ? '保活开' : '息屏保活'}</button>
+      </div>
+      <h4>连接方式{dev?.conn ? <> · 当前 <span className={'cbadge ' + connMeta(dev.conn).cls}>{connMeta(dev.conn).label}</span></> : ''}</h4>
+      {connBlock}
+      <h4>文本输入</h4>
+      {textBlock}
+      <h4>🚀 打开 App(免视觉)</h4>
+      {appBlock}
+      <h4>🤖 AI 执行</h4>
+      <div className="row">
+        <span className="hint" style={{ flex: 1 }}>{aiResult || '指令和每一步的思考在中间的会话里'}</span>
+        <button className="opbtn" onClick={stopAllBrain} title="掐掉所有设备上正在跑的 MCP 任务">全部停止</button>
+      </div>
+      {toolsBlock}
       <div className="tip">💡 画面里可直接点击/拖动操控手机。</div>
     </div>
+  )
+}
+
+// 弹层图标按钮:点开一个 Mantine Popover,里面塞多控件(复用 .opbtn/.row/.txt/.acc)。
+function RailPop({ label, icon, width = 260, children }: { label: string; icon: React.ReactNode; width?: number; children: React.ReactNode }) {
+  return (
+    <Popover position="left-start" withinPortal shadow="md" width={width} trapFocus>
+      <Popover.Target>
+        <button className="rbtn" title={label} aria-label={label}>{icon}</button>
+      </Popover.Target>
+      <Popover.Dropdown>
+        <div className="rail-pop">{children}</div>
+      </Popover.Dropdown>
+    </Popover>
   )
 }
 
@@ -287,4 +382,24 @@ function fileToPngB64(f: File): Promise<string> {
     img.onerror = rej
     img.src = URL.createObjectURL(f)
   })
+}
+
+// 竖排图标条用的图标(线性,和 styles.css 的 .rbtn svg 配套)。
+const ICO = {
+  pin: (<svg viewBox="0 0 24 24"><path d="M12 3v7" /><path d="M8 10h8l1.5 4h-11L8 10z" /><path d="M12 14v7" /></svg>),
+  folder: (<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>),
+  link: (<svg viewBox="0 0 24 24"><path d="M9 15l6-6" /><path d="M10.5 6.5l1-1a3.5 3.5 0 0 1 5 5l-1 1" /><path d="M13.5 17.5l-1 1a3.5 3.5 0 0 1-5-5l1-1" /></svg>),
+  power: (<svg viewBox="0 0 24 24"><path d="M12 3v9" /><path d="M6.6 6.6a8 8 0 1 0 10.8 0" /></svg>),
+  volUp: (<svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z" /><path d="M16 8a5 5 0 0 1 0 8" /><path d="M18.5 5.5a9 9 0 0 1 0 13" /></svg>),
+  volDown: (<svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z" /><path d="M16 8a5 5 0 0 1 0 8" /></svg>),
+  camera: (<svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2" /><path d="M16 4h2a2 2 0 0 1 2 2v2" /><path d="M20 16v2a2 2 0 0 1-2 2h-2" /><path d="M8 20H6a2 2 0 0 1-2-2v-2" /><circle cx="12" cy="12" r="3" /></svg>),
+  text: (<svg viewBox="0 0 24 24"><path d="M5 7h14" /><path d="M12 7v11" /><path d="M9 18h6" /></svg>),
+  rocket: (<svg viewBox="0 0 24 24"><path d="M5 15c-1.5 1.5-2 5-2 5s3.5-.5 5-2" /><path d="M9 12a12 12 0 0 1 8-8 12 12 0 0 1-8 8z" /><path d="M15 9a2 2 0 1 0 0-4" /></svg>),
+  scan: (<svg viewBox="0 0 24 24"><path d="M4 8V5h3" /><path d="M20 8V5h-3" /><path d="M4 16v3h3" /><path d="M20 16v3h-3" /><circle cx="12" cy="12" r="2.5" /></svg>),
+  dots: (<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4" /><circle cx="12" cy="12" r="1.4" /><circle cx="19" cy="12" r="1.4" /></svg>),
+  up: (<svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6" /></svg>),
+  down: (<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" /></svg>),
+  back: (<svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6" /></svg>),
+  home: (<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" /></svg>),
+  recents: (<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>),
 }

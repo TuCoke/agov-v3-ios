@@ -172,6 +172,19 @@ REM OCR: libppocr.so (x86 push fails silently if not built) + PP-OCRv5 models (d
 if exist "%ROOT%\agent\resources\utils.dex" "%ADB%" %SFLAG% push "%ROOT%\agent\resources\utils.dex" %TMP%/utils.dex >nul && echo     utils.dex
 "%ADB%" %SFLAG% push "%BIN%" %TMP%/agent.bin >nul && echo     agent.bin
 "%ADB%" %SFLAG% shell "chmod 755 %TMP%/agent.bin"
+REM ADBKeyBoard: automation IME for reliable Chinese input (triggers suggestions where setText fails).
+REM MUST pm install ON THE DEVICE, not `adb install` -- MIUI/HyperOS blocks adb-initiated installs
+REM (INSTALL_FAILED_USER_RESTRICTED). On-device `pm install -i com.android.shell` bypasses it. Verified A14.
+REM Install + ENABLE only, do NOT `ime set` it default -- it has no visible keyboard, so making it
+REM default would stop a human typing on this phone. The agent switches to it on demand and switches
+REM back (see motion/ime.go). Best-effort: absent/failed install just falls the agent back to the bridge.
+set "ADBKB=%ROOT%\third_party\adbkeyboard\ADBKeyboard.apk"
+if exist "%ADBKB%" (
+  "%ADB%" %SFLAG% push "%ADBKB%" %TMP%/ADBKeyboard.apk >nul 2>&1
+  "%ADB%" %SFLAG% shell "pm install -r -i com.android.shell %TMP%/ADBKeyboard.apk" >nul 2>&1
+  "%ADB%" %SFLAG% shell "ime enable com.android.adbkeyboard/.AdbIME" >nul 2>&1
+  echo     ADBKeyBoard installed + enabled (switched on demand, not default)
+)
 echo [4/5] launch (nohup, keepalive)...
 set "AARGS=-server %SERVER%"
 if not "%TOKEN%"=="" set "AARGS=%AARGS% -token %TOKEN%"
@@ -181,7 +194,46 @@ set "AARGS=%AARGS% -keepalive"
 REM Watchdog respawn: a tiny sh loop restarts agent 2s after the OS (LMK) kills it. sh is far smaller than
 REM agent, so much less likely to be killed. Heavy foreground app + OCR memory spikes can kill a non-root
 REM agent; the durable fix is the root APK foreground service.
-"%ADB%" %SFLAG% shell "nohup sh -c ': >%TMP%/agent.log; cd %TMP%; while true; do LD_LIBRARY_PATH=%TMP% ./agent.bin %AARGS% >>%TMP%/agent.log 2>&1; rc=$?; if [ $rc = 3 ]; then echo [watchdog] duplicate agent, stop watching >>%TMP%/agent.log; break; fi; echo [watchdog] agent exited ($rc), restart in 2s >>%TMP%/agent.log; sleep 2; done' </dev/null >/dev/null 2>&1 &"
+REM Watchdog checks the pause gate each round. The gate is the file written by the APK's
+REM "stop kernel" checkbox. Without this check the checkbox does nothing for adb-launched
+REM agents: this loop is setsid'd (PPID=1), has no relation to the APK, and cannot read the
+REM APK's private SharedPreferences -- so it happily restarts the agent 2s after the APK
+REM kills it. Verified on a real device.
+REM continue (not break): the checkbox can be unticked, so the watchdog must stay around
+REM ready to resume -- non-root agents get silently reaped by LMK and need someone watching.
+REM Same reason rc=3 (another agent already holds the singleton lock) no longer breaks out:
+REM this loop is ALSO the remote-wake poller, and break made wake impossible on any device
+REM where the APK had grabbed the lock first -- nobody was left to ask the server. Verified on
+REM a real device: "duplicate agent, stop watching" and from then on the phone could only be
+REM revived by hand. 5 min, not 2s, so two watchdogs can't spin each other up.
+set "PAUSEF=/sdcard/Android/data/com.autoagent/files/agent.paused"
+REM Remote wake. Once the gate is down the agent is GONE, so the server can no longer reach the
+REM device at all -- the only thing still alive is this sh loop. So it has to ask, every 60s.
+REM The URL is baked in right here, from the same source as -server/-token: it is install config.
+REM Four things below look odd and every one of them is forced:
+REM   - no & in the URL. The whole loop lives inside sh -c '...' and & is parsed as a background
+REM     operator AT PARSE TIME, cutting the command in half with no trace. Hence id in the path.
+REM   - no double quotes. The outer layer is cmd's "..."; adding quotes breaks the pairing.
+REM     Hence [ x$R = xrun ] -- $R is empty when curl fails and without the x that is a syntax error.
+REM   - wget fallback. curl exists on most ROMs (verified: /system/bin/curl 8.0.1 on A14) but is
+REM     not guaranteed.
+REM   - agent.paused.local means a human raised the gate on the phone itself (APK checkbox).
+REM     We still poll, but via .../wake/<id>/local -- the server answers "run" for that one ONLY
+REM     when somebody actually pressed wake, never just because it has no record of a stop.
+REM     (Earlier this branch skipped polling entirely. Then pressing wake did nothing while the
+REM     API happily reported success -- hit for real on 63dfa249.)
+REM     The marker goes in the PATH, not &local=1, for the same & reason as above.
+set "APIB=%SERVER:wss://=https://%"
+set "APIB=%APIB:ws://=http://%"
+set "APIB=%APIB:/agent=%"
+REM Same id the agent registers under: it reads this very prop when -id is empty.
+set "IDEXPR=$(getprop ro.serialno)"
+if not "%DEVID%"=="" set "IDEXPR=%DEVID%"
+REM Lift the gate before launching. Re-flashing a device that was stopped earlier would
+REM otherwise look like "installed fine but never comes online": the agent checks the gate
+REM at startup and exits immediately. Installing IS the intent to run.
+"%ADB%" %SFLAG% shell "rm -f %PAUSEF% %PAUSEF%.local" >nul 2>&1
+"%ADB%" %SFLAG% shell "nohup sh -c ': >%TMP%/agent.log; cd %TMP%; G(){ curl -s -m 8 $1 || wget -q -O - $1; }; WB=%APIB%/api/agent/wake/%IDEXPR%; TK=?token=%TOKEN%; while true; do if [ -f %PAUSEF% ]; then U=$WB$TK; if [ -f %PAUSEF%.local ]; then U=$WB/local$TK; fi; R=$(G $U); [ x$R = xrun ] && rm -f %PAUSEF% %PAUSEF%.local && continue; sleep 60; continue; fi; LD_LIBRARY_PATH=%TMP% ./agent.bin %AARGS% >>%TMP%/agent.log 2>&1; rc=$?; if [ $rc = 3 ]; then echo watchdog: another agent holds the lock, recheck in 5min >>%TMP%/agent.log; sleep 300; continue; fi; echo watchdog: agent exited rc=$rc, restart in 2s >>%TMP%/agent.log; sleep 2; done' </dev/null >/dev/null 2>&1 &"
 echo [5/5] wait then tail log...
 ping -n 6 127.0.0.1 >nul
 "%ADB%" %SFLAG% shell "tail -n 12 %TMP%/agent.log"

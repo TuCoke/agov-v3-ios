@@ -5,12 +5,28 @@ metadata:
   node_type: memory
   type: project
   originSessionId: fff5de95-a81e-46a1-a6fc-067347a06735
-  modified: 2026-08-10T11:36:00.852Z
+  modified: 2026-08-16T12:03:57.509Z
 ---
 
 **已实现(2026-07-24,中文输入这块)**:agent 有 `set_clipboard`/`get_clipboard`(走 utils.dex ClipboardManager,支持中文)+ `ui_paste`(ACTION_PASTE 到焦点框);MCP 工具 `set_clipboard`/`ui_paste` 已暴露;biz `输入中文()` = set_clipboard + ui_paste。**A14(2206122SC)真机验证:小红书发文,中文+emoji+#话题 全部正确落入焦点框**。⚠️ `input text`(motion.Text 的回退)和 utils 桥的 `ui.input` 都**打不了中文**(实测空),必须走剪贴板粘贴。用前先点一下目标输入框聚焦。(下面老 8.1 探测结论仍适用于低版本机型。)
 
-**仍待实现**:控制台/群控的远程剪贴板 UI(PC打字→设手机剪贴板/读回);ADBKeyboard 兜底(低版本或无桥时)。
+**仍待实现**:控制台/群控的远程剪贴板 UI(PC打字→设手机剪贴板/读回)。
+
+---
+
+## 2026-08-16 ADBKeyBoard 已集成(开源输入法,**plan B:用时切、用完切回**)
+
+**为什么上它**:桥的 `ui.input`(UiAutomation SET_TEXT)在【要联想的搜索框】上常"塞进去却不触发 TextWatcher/联想",小红书搜索框实测踩到。ADBKeyBoard 走 `InputConnection.commitText`,和人打字同一条路径,联想/校验全正常。真机(小红书搜索框)实测:setText 常挂,ADBKeyBoard「火锅推荐」中文 + 联想都对。**只用开源的**(senzhk/ADBKeyBoard,Apache-2.0),不自己写 IME 免 bug。
+
+**决策 = plan B(用户拍板 2026-08-16):不常驻默认,用时临时切、用完切回。** 它没可见键盘,设成默认后人在这台机上就打不了字了(养号机还要人做登录/验证码)。所以 `inputText` 每次:记住当前输入法 → `ime set` 到 ADBKeyBoard → 广播输入 → defer 切回。代价每次多约 1 秒。**真机验证(63dfa249 / HyperOS A14):切过去 ~100ms、切回讯飞成功(RESTORE OK)。**
+
+**⚠️ 更正**:AutoGo 其实【不切输入法】—— 读 `AutoGo-src/ime/ime.go`:中文走剪贴板 + 粘贴(keycode 279)+ 清剪贴板,和我们 `motion.Text`/`ClipPaste` 同法;它有 `SetCurrentIME`/`GetIMEList` 但输入路径没调。所以"切来切回"是 ADBKeyBoard 社区用法,不是 AutoGo 的,别再当"AutoGo 式"记。
+
+**代码**:`agent/motion/ime.go` = `IMEInstalled()`(`ime list -a` 含包名)/`IMECurrent()`/`IMEActive()`/`IMEInputText()`(切→广播→切回,失败退回桥)/`waitIMEReady()`(ime set 异步,轮询等它生效)/`IMEType()`(`am broadcast -a ADB_INPUT_B64 --es msg <base64>`)/`IMEClear()`。`motion_cmds.go` 的 `inputText()`:装了就先试 `IMEInputText`,回读控件树确认,没落框退回 `motion.Text()`(桥)。**编译通过**(arm64+x86)。
+
+**装机**:apk vendored 在 `third_party/adbkeyboard/ADBKeyboard.apk`(17KB,`.gitignore` 加 `!` 例外);**四个装机器都加了安装块** —— aa.bat / activate.bat / deploy-phone/一键安装.bat(GBK)/ src-tauri flash/mod.rs。装法:**设备上 `pm install -r -i com.android.shell`**(不能 `adb install`:MIUI/HyperOS 拦,INSTALL_FAILED_USER_RESTRICTED,A14 实测)+ `ime enable`(**只 enable,不 `ime set` 默认** —— 让它可被切到,默认仍是用户的输入法)。打包脚本都会带上它,缺了只 Warn 不 fail(退回桥)。
+
+**待办**:新 agent 还没端到端跑过(设备仍是旧生产 agent);切/广播/切回三个动作各自都验过,完整链路(agent 收 text 命令→IMEInputText)没真跑。相关:[[utils-bridge-lifecycle]] [[xianyu-autojs-pattern]] [[read-official-source-before-changes]]
 
 ---
 

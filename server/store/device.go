@@ -127,6 +127,63 @@ func (d *DB) BelongsTo(ctx context.Context, tenantID, deviceID string) bool {
 	return err == nil && n > 0
 }
 
+// SetDevicePaused 记下"这台的内核该不该跑"。paused=true 是用户按的停止。
+//
+// 【为什么这件事要落库】见 migrate 的 v11:agent 一停就下线,服务端从此够不着它,
+// 所以"还要不要跑"只能存在服务端,等设备上那个守护 sh 回来问。
+//
+// 【故意不看 RowsAffected】—— MySQL 驱动默认返回的是"真的改了几行"而不是
+// "匹配到几行":把 1 又设成 1 时它返回 0,据此报"设备不存在"就是错的,
+// 而这恰恰是"连点两次停止"的正常情形。存在性由调用方先用 BelongsTo 判。
+func (d *DB) SetDevicePaused(ctx context.Context, tenantID, deviceID string, paused bool) error {
+	v := 0
+	if paused {
+		v = 1
+	}
+	_, err := d.db.ExecContext(ctx,
+		`UPDATE devices SET paused = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`,
+		v, time.Now().Unix(), deviceID, tenantID)
+	return err
+}
+
+// 停机位的三个值。存在 paused 这一个 TINYINT 里,不另开列 ——
+// 它们本来就是同一件事("这台该不该跑")的三种取值,拆成两列必然出现互相矛盾的组合。
+const (
+	PauseNone    = 0 // 该跑
+	PauseStopped = 1 // 停着
+	// PauseWakeAsked 有人【显式按过唤醒】,设备还没回来认领。
+	//
+	// 【为什么"该跑"要分成两种】。手机上亲手勾的停止,服务端是不知道的(库里是 0)。
+	// 于是设备端问"我能起来吗"时,0 有两种完全相反的含义:
+	//   · 压根没人停过它 —— 那它多半是被人在手机上停的,别叫醒
+	//   · 有人刚在控制台按了唤醒 —— 那就是要它起来,手机上勾的也得让路
+	// 少了这个区分,"按了唤醒却没反应"和"手机上勾的停止 60 秒后自己复活"
+	// 这两个 bug 必然二选一。踩过前者。
+	PauseWakeAsked = 2
+)
+
+// RequestWake 记下"有人按了唤醒"。设备连上来时会把它清成 PauseNone(见 SetDevicePaused)。
+func (d *DB) RequestWake(ctx context.Context, tenantID, deviceID string) error {
+	_, err := d.db.ExecContext(ctx,
+		`UPDATE devices SET paused = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`,
+		PauseWakeAsked, time.Now().Unix(), deviceID, tenantID)
+	return err
+}
+
+// DevicePauseState 这台的停机位。设备不在这个租户名下 → ErrNotFound。
+//
+// 调用方(唤醒接口)必须把【任何错误】都当成"继续停着":这条路是给设备端问的,
+// 猜错的方向不对称 —— 误答"跑"会把用户手动停掉的机器叫醒,而误答"停"顶多晚一分钟。
+func (d *DB) DevicePauseState(ctx context.Context, tenantID, deviceID string) (int, error) {
+	var v int
+	err := d.db.QueryRowContext(ctx,
+		`SELECT paused FROM devices WHERE id = ? AND tenant_id = ?`, deviceID, tenantID).Scan(&v)
+	if err == sql.ErrNoRows {
+		return PauseStopped, ErrNotFound
+	}
+	return v, err
+}
+
 // OwnerOf 返回设备所属租户;设备不存在时返回空串。
 // 给 hub 广播过滤用 —— 它要按"这条消息属于哪个租户"分发给对应的客户端。
 func (d *DB) OwnerOf(ctx context.Context, deviceID string) string {

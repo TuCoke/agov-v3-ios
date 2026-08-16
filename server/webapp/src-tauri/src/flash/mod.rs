@@ -8,6 +8,7 @@
 // 分成两个程序只会让人问"我该开哪个"。
 
 pub mod adb;
+pub mod fs;
 pub mod net;
 pub mod payload;
 
@@ -182,6 +183,17 @@ fn adb_of(state: &Flash) -> Result<adb::Adb, String> {
     Ok(a)
 }
 
+/// 从随包 adb 建一个 Adb,【不依赖装机流程是否跑过】—— 直接按 exe/资源目录定位素材。
+/// 文件管理可能在没进过「装机」页时就打开,不能用 adb_of(它要求 payload 已被探测)。
+fn adb_from_app(app: &tauri::AppHandle) -> Result<adb::Adb, String> {
+    let p = payload_of(app).ok_or("找不到随包 adb(安装包不完整?只拷了 exe?)")?;
+    let a = adb::Adb::new(p.adb());
+    if !a.exists() {
+        return Err(format!("包里缺 adb:{}", a.path().display()));
+    }
+    Ok(a)
+}
+
 /// 一台设备现在装成什么样了(App 版本 / 内核版本 / 在不在跑)。
 ///
 /// 【单独一条命令,不塞进设备列表】:查它要跑 dumpsys,几百毫秒起步,
@@ -337,7 +349,7 @@ fn install_blocking(
     let token = token.trim().to_string();
     let ep = net::endpoints(&server)?;
     let a = adb_of(&state)?;
-    let (apk, bin, extras, kernel_ver) = {
+    let (apk, bin, extras, kernel_ver, adbkb) = {
         let g = state.payload.lock().unwrap();
         let p = g.as_ref().ok_or("还没检测安装包")?;
         // 按设备自报的 abilist 挑,不是按主 ABI ——
@@ -358,7 +370,7 @@ fn install_blocking(
             .into_iter()
             .map(|i| (i.local, i.remote.to_string()))
             .collect();
-        (p.apk(), bin, extras, p.kernel_version(&abi))
+        (p.apk(), bin, extras, p.kernel_version(&abi), p.adbkeyboard())
     };
 
     // 填了 127.0.0.1 的话手机根本没法连到这台电脑,除非借 adb 端口转发。
@@ -395,6 +407,26 @@ fn install_blocking(
         a.push(&serial, local, &format!("{TMP}/{remote}"))?;
     }
     emit(&app, &serial, 3, "ok", format!("已推送 {} 个文件", extras.len() + 1));
+
+    // ADBKeyBoard:自动化中文输入法(可选)。走 commitText,顽固搜索框 setText 塞不进时靠它触发联想。
+    // 必须【设备上 pm install】,不能 adb install —— MIUI/HyperOS 拦 adb 发起的安装
+    // (INSTALL_FAILED_USER_RESTRICTED);-i com.android.shell 绕过。A14 实测通。
+    // 只装 + enable,【不设默认】—— 它没可见键盘,设成默认人就打不了字了(养号机要人登录/验证码)。
+    // agent 用时临时切过去、用完切回(见 agent/motion/ime.go)。缺失或装失败自动退回桥,不拦装机。
+    if let Some(kb) = &adbkb {
+        let ok = a
+            .push(&serial, kb, &format!("{TMP}/ADBKeyboard.apk"))
+            .and_then(|_| {
+                a.shell(
+                    &serial,
+                    &format!("pm install -r -i com.android.shell {TMP}/ADBKeyboard.apk"),
+                )
+            });
+        if ok.is_ok() {
+            let _ = a.shell(&serial, "ime enable com.android.adbkeyboard/.AdbIME");
+            emit(&app, &serial, 3, "ok", "已装自动化输入法(ADBKeyBoard,用时切换)");
+        }
+    }
 
     emit(&app, &serial, 4, "info", "启动内核…");
     a.shell(&serial, &format!("chmod 755 {TMP}/agent.bin"))?;
@@ -438,12 +470,50 @@ fn install_blocking(
     // 绝对路径起之后,进程自己带着完整身份,任何一方怎么匹都对得上。
     //
     // cd 仍然要:模型文件(yolov8n.param / ocr_*.bin)是按 cwd 读的。
+    // 【看护循环每轮先看一眼闸文件】。
+    //
+    // 闸 = APK 里那个「停止内核」勾选框写的 agent.paused(和心跳文件同目录)。
+    // 不看的话就是"勾了停止却还在线":这个循环是 adb 起的、setsid 过、PPID=1,
+    // 和 APK 毫无关系,读不了 APK 私有的 SharedPreferences,压根不知道用户勾了停止。
+    // APK 那边 pkill 掉 agent,2 秒后它就给拉回来了(真机实测过)。
+    //
+    // 用 continue 不用 break:勾选框是可以取消的,守护得等在那儿随时能恢复 ——
+    // break 掉的话取消勾选之后就再没人看着它了,而非 root 机器上 agent 会被 LMK 静默回收。
+    let pause = format!("{}/agent.paused", hb.rsplit_once('/').map(|(d, _)| d).unwrap_or(TMP));
+    // 先抬闸。之前被停过的机器重装时,agent 启动查到闸会立刻退 ——
+    // 现象是"装完了却一直不上线",而日志里什么错都没有。装机本身就是"要它跑"的意思。
+    //
+    // 【连 .local 一起删】那个是"人在手机上亲手勾的停止"的标记(见下面的轮询)。
+    // 不删的话重装完这台永远不问服务端,唤醒对它就是失效的。
+    let _ = a.shell(&serial, &format!("rm -f {pause} {pause}.local"));
+    // 【远程唤醒:轮询只能由这个 sh 做】。落闸之后 agent 就退出了,服务端从此
+    // 够不着这台手机 —— 唯一还活着的就是这个循环,所以只能由它每 60 秒回来问一句。
+    //
+    // 地址烧在命令行里,和 -server/-token 同一个来源(都是装机配置)。三处别扭写法
+    // 都是被 sh 逼的:URL 里不能有 &(在【解析期】就被当成后台运算符,整条命令
+    // 当场断掉且毫无痕迹,所以设备 id 走路径段);判等写 x$R 是因为 curl 失败时
+    // $R 为空、不加 x 就是语法错;curl 不是每个 ROM 都有,所以拿 wget 兜底。
+    //
+    // 【闸分两种,问法也分两种】。agent.paused.local = 人在手机上亲手勾的停止
+    // (APK 勾选框)。这种时候问 .../wake/<id>/local,服务端只有在【真有人按过唤醒】
+    // 时才答 run —— 单纯的"库里没记录"要答 stop,否则手机上刚勾的停止 60 秒后自己复活。
+    // 同样因为不能有 &,标记走路径段而不是 &local=1。
+    let wake = format!("{}/api/agent/wake", ep.api);
     let launch = format!(
-        "nohup sh -c ': >{TMP}/agent.log; cd {TMP}; while true; do \
+        "nohup sh -c ': >{TMP}/agent.log; cd {TMP}; \
+         G(){{ curl -s -m 8 $1 || wget -q -O - $1; }}; \
+         WB={wake}/$(getprop ro.serialno); TK=?token={}; \
+         while true; do \
+         if [ -f {pause} ]; then \
+         U=$WB$TK; if [ -f {pause}.local ]; then U=$WB/local$TK; fi; \
+         R=$(G $U); [ x$R = xrun ] && rm -f {pause} {pause}.local && continue; \
+         sleep 60; continue; fi; \
          LD_LIBRARY_PATH={TMP} {TMP}/agent.bin -server {} -token {} -heartbeat {} >>{TMP}/agent.log 2>&1; \
-         echo [watchdog] agent exited, restart in 2s >>{TMP}/agent.log; sleep 2; done' \
+         rc=$?; \
+         if [ $rc = 3 ]; then echo watchdog: another agent holds the lock, recheck in 5min >>{TMP}/agent.log; sleep 300; continue; fi; \
+         echo watchdog: agent exited rc=$rc, restart in 2s >>{TMP}/agent.log; sleep 2; done' \
          </dev/null >/dev/null 2>&1 & exit",
-        ep.ws, token, hb
+        token, ep.ws, token, hb
     );
     let _ = a.shell(&serial, &launch);
     emit(&app, &serial, 4, "ok", "内核已启动");

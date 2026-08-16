@@ -27,6 +27,7 @@ import (
 	"autogov1/agent/images"
 	"autogov1/agent/keepalive"
 	"autogov1/agent/motion"
+	"autogov1/agent/pausegate"
 	"autogov1/agent/ppocr"
 	"autogov1/agent/selfupdate"
 	"autogov1/agent/transport"
@@ -136,6 +137,24 @@ func main() {
 		return
 	}
 
+	// 停机闸:用户勾了「停止内核」就自己退,不等外面来杀。
+	//
+	// 【放在单例锁之前】落闸时本进程压根不该活着,更不该去抢那把锁 ——
+	// 抢了再退,中间那一小段会把正常 agent 的重启挡在 EADDRINUSE 上。
+	// 也放在本地模式之后:那几个模式不联网、就地跑完就退,和"停机"无关。
+	//
+	// 【退出前必须还原保活】。保活改的是【系统设置】,不随进程消失:
+	// 屏幕永不熄、Doze 被压着。不还原的话"停止内核"之后手机屏幕还亮着,
+	// 内核是停了,电照掉 —— 用户会觉得停了个寂寞。
+	// 先问 Active():保活本来就没开时调 Off() 等于擅自改人家的息屏设置。
+	pausegate.OnExit = func() {
+		if keepalive.Active() {
+			log.Printf("[pause] 还原保活设置(屏幕自动熄屏 / 恢复 Doze)")
+			keepalive.Off()
+		}
+	}
+	pausegate.Watch()
+
 	// 单例:同机只允许一个联网 agent。只有"地址已占用"才算已有 agent 在跑 → 退出,
 	// 避免重复注册(控制台多出一台)。要换配置重启,请先杀掉旧 agent(launcher 会 pkill)。
 	// 其它绑定错误(某些 ROM 禁抽象 socket)不能当重复 —— fail-open 继续跑,否则会误判 brick。
@@ -175,7 +194,17 @@ func main() {
 		}
 	}
 
-	if *keepAlive {
+	// 保活:启动参数带了,【或者】用户之前在控制台开过(状态落在设备上的一个文件里)。
+	//
+	// 【为什么要看那个文件】守护重拉 agent 用的是【装机时定死的命令行】,它不知道你
+	// 后来在控制台点过什么。只看启动参数的话有两个丢法:
+	//   · 停止内核再恢复 —— 用户明确说了"取消勾选需要保活",这条必须成立
+	//   · agent 被 LMK 杀掉后守护重拉 —— 同样会悄悄丢掉
+	// 两种都表现为"我明明开着保活,它自己没了",而且完全看不出是谁关的。
+	if *keepAlive || keepalive.Wanted() {
+		// 启动参数带的也记一笔:这样它和"控制台开的"之后行为一致,
+		// 不会出现"aa.bat 装的机器停一次就永久没保活了"。
+		keepalive.SetWanted(true)
 		keepalive.On()
 	}
 

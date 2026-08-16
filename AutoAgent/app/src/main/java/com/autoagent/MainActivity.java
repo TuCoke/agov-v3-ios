@@ -42,7 +42,7 @@ public class MainActivity extends Activity {
     private static final String PUBLIC_SERVER = "wss://frpc.api-y.cn/agent";
 
     private EditText etServer, etToken, etDevice;
-    private CheckBox cbKeep, cbAuto;
+    private CheckBox cbKeep, cbAuto, cbPause;
     private TextView tvPill, dotAgent, tvAgent, tvMeta, tvConn;
     private LinearLayout permBox;
 
@@ -58,6 +58,7 @@ public class MainActivity extends Activity {
         etDevice = findViewById(R.id.etDevice);
         cbKeep = findViewById(R.id.cbKeep);
         cbAuto = findViewById(R.id.cbAuto);
+        cbPause = findViewById(R.id.cbPause);
         tvPill = findViewById(R.id.tvPill);
         dotAgent = findViewById(R.id.dotAgent);
         tvAgent = findViewById(R.id.tvAgent);
@@ -70,6 +71,7 @@ public class MainActivity extends Activity {
         etDevice.setText(Config.deviceId(this));
         cbKeep.setChecked(Config.keepAlive(this));
         cbAuto.setChecked(Config.autoStart(this));
+        cbPause.setChecked(Config.paused(this));
 
         // adb 带参配置走【Activity】而非后台 Service:MIUI 会剥离后台 Service 启动 intent 的 extras
         // (实测 am start-foreground-service --es server 不生效),但 Activity 的 extras 不被剥、还会唤起应用。
@@ -77,7 +79,20 @@ public class MainActivity extends Activity {
         maybeApplyIntentConfig(getIntent());
 
         ((Button) findViewById(R.id.btnStart)).setOnClickListener(v -> start());
-        ((Button) findViewById(R.id.btnStop)).setOnClickListener(v -> stop());
+
+        // 「停止」从按钮改成勾选:用户要的是"保持停着",而按钮只能表达一次动作。
+        // 勾上立刻停,取消立刻起 —— 不用再去点旁边的「启动」,否则这个勾选就成了
+        // "只能停不能恢复"的半个开关。
+        //
+        // 【连点会卡死,这里有两道防线】真机上反复勾选会把界面卡住,两个原因叠在一起:
+        //   1. 停止里的 pkill 要走 su 或 adb-tcp 连接,都是【阻塞】调用 ——
+        //      原来直接在主线程上跑,一次就可能 ANR,连点必卡
+        //   2. 连点会同时起好几轮启停,它们互相打架(这个在杀 agent、那个在拉 agent)
+        // 所以:阻塞活儿全挪到子线程(见 toggleAsync),期间把勾选框禁掉,做完再放开。
+        cbPause.setOnCheckedChangeListener((btn, on) -> {
+            if (!btn.isPressed()) return; // 只响应人点的,setChecked 回填不算
+            toggleAsync(on);
+        });
         // 悬浮窗按钮是开关:原来只 start 不 stop,开了就再也关不掉
         //(唯一能关它的是「停止」,但那会把 agent 一起停掉)。
         ((Button) findViewById(R.id.btnOverlay)).setOnClickListener(v -> {
@@ -216,37 +231,95 @@ public class MainActivity extends Activity {
 
     private void start() {
         if (etServer.getText().toString().trim().isEmpty()) { toast("先填服务端地址"); return; }
-        saveCfg();
+        saveCfg(); // 读 EditText,必须在主线程
         toast("启动中…");
-        // ensureOverlay 可能走 su(阻塞),不能留在主线程,否则有 ANR 风险
         new Thread(() -> {
-            ensureOverlay();
-            // 必须显式重新激活,不能只 startSelf。
-            //
-            // 服务若已在跑,onStartCommand 里 worker != null → run() 不会再执行 →
-            // tryAuto 不会被调用 → agent 继续用【旧参数】跑着,而界面已经弹了"已启动"。
-            // 改服务器地址后切不过去就是这么来的:配置存下了,agent 却从没重启过。
-            // tryAuto 内部的脚本会先 pkill 旧 agent,再用当前 Config 起新的。
-            String route = com.autoagent.activator.Activator.tryAuto(this, null);
-            ui.post(() -> {
-                AgentService.startSelf(this);
-                startService(new Intent(this, OverlayService.class));
-                if (route != null) {
-                    toast("已启动(" + route + ")");
-                } else {
-                    // 没有可用通道就如实说 —— 以前这里无条件报成功,用户无从知道配置压根没生效
-                    toast("启动失败:没有 root,也没有可用的 adb 通道。请先点「激活」");
-                }
-                ui.postDelayed(this::refresh, 2500);
-            });
-        }).start();
+            startBlocking();
+            ui.postDelayed(this::refresh, 2500);
+        }, "autoagent-start").start();
     }
 
-    private void stop() {
-        AgentService.stopAll(this);
-        stopService(new Intent(this, OverlayService.class));
-        toast("已停止");
-        ui.postDelayed(this::refresh, 1500);
+    /**
+     * 启动的阻塞部分。【必须在子线程调用】—— ensureOverlay 可能走 su,
+     * tryAuto 要跑 adb,两个都是阻塞的,留在主线程就是 ANR。
+     */
+    private void startBlocking() {
+        // 【启动就等于取消那个闸】。不清的话闸还落着:服务一 onStartCommand 就自己
+        // stopSelf,用户看到的是"点了启动没反应",而且完全猜不到是因为上面那个勾还勾着。
+        // 启动这个动作本身已经表明了意图,不该再要求他多点一下。
+        if (Config.paused(this)) {
+            Config.setPaused(this, false);
+            ui.post(() -> cbPause.setChecked(false));
+        }
+        ensureOverlay();
+        // 必须显式重新激活,不能只 startSelf。
+        //
+        // 服务若已在跑,onStartCommand 里 worker != null → run() 不会再执行 →
+        // tryAuto 不会被调用 → agent 继续用【旧参数】跑着,而界面已经弹了"已启动"。
+        // 改服务器地址后切不过去就是这么来的:配置存下了,agent 却从没重启过。
+        // tryAuto 内部的脚本会先 pkill 旧 agent,再用当前 Config 起新的。
+        String route = com.autoagent.activator.Activator.tryAuto(this, null);
+        ui.post(() -> {
+            AgentService.startSelf(this);
+            startService(new Intent(this, OverlayService.class));
+            if (route != null) {
+                toast("已启动(" + route + ")");
+            } else {
+                // 没有可用通道就如实说 —— 以前这里无条件报成功,用户无从知道配置压根没生效
+                toast("启动失败:没有 root,也没有可用的 adb 通道。请先点「激活」");
+            }
+        });
+    }
+
+    /**
+     * 勾选框的开关动作。【全部阻塞活儿都在子线程,期间勾选框禁用】。
+     *
+     * 原来这里是同步的 stop():pkill 走 su / adb-tcp,都是阻塞调用,直接跑在主线程上。
+     * 单点一次就有 ANR 风险,连点几下必卡死 —— 而且并发的启停还会互相打架
+     * (一个正在杀 agent,另一个正在拉 agent)。
+     *
+     * 禁用勾选框比加一个 busy 标志更好:标志只是把后续点击丢掉,用户看不出为什么没反应;
+     * 禁用是【看得见】的,他知道要等一下。
+     */
+    private void toggleAsync(boolean pause) {
+        // 取消勾选 = 要启动,得先有服务端地址。没地址就把勾退回去 ——
+        // 不退的话界面显示"没停止"、实际什么也没起来,两边对不上。
+        if (!pause && etServer.getText().toString().trim().isEmpty()) {
+            toast("先填服务端地址");
+            cbPause.setChecked(true);
+            return;
+        }
+        if (!pause) saveCfg(); // 读 EditText,只能在主线程
+        cbPause.setEnabled(false);
+        toast(pause ? "正在停止…" : "正在启动…");
+        new Thread(() -> {
+            try {
+                // 顺序要紧:先把闸落下,再去停。
+                //
+                // 反过来的话有个几秒的窗口 —— stopService 还没走完 onDestroy,看护
+                // 恰好醒来读到 paused=false,于是又把 agent 拉起来一次,然后服务才真停。
+                // 结果是"停了,但屏幕上多闪一次启动"。
+                Config.setPaused(this, pause);
+                if (pause) {
+                    // 停止已经在上一行【落定】了 —— 闸写好之后 agent 自己 1 秒内会退。
+                    // 这里剩下的都是瞬时操作:停服务、关悬浮窗。
+                    AgentService.stopAll(this);
+                    ui.post(() -> {
+                        stopService(new Intent(this, OverlayService.class));
+                        toast("已停止(1 秒内生效),不会再自动拉起");
+                    });
+                } else {
+                    startBlocking();
+                }
+            } finally {
+                // 【必须放 finally】中间任何一步抛异常,勾选框都不能一直灰着 ——
+                // 那样用户就再也点不动它了,只能杀进程重开。
+                ui.post(() -> {
+                    cbPause.setEnabled(true);
+                    refresh();
+                });
+            }
+        }, "autoagent-toggle").start();
     }
 
     /** 免电脑激活:先试 root / adb-tcp(非交互);不行且安卓11+ 则跳无线调试配对页。 */
@@ -464,15 +537,26 @@ public class MainActivity extends Activity {
             String meta = "root " + (root ? "✓" : "✗") + "   ·   abi " + abi
                     + (bat >= 0 ? "   ·   电池 " + bat + "%" : "")
                     + "\n" + versionLine(st, latest);
+            // 【"手动停的"和"没跑起来"必须分开写】。两者都是不在跑,但要做的事正好相反:
+            // 前者是用户自己勾的,该显示成一个正常状态;后者是出问题了,要去查。
+            // 都写成"未运行"的话,用户勾完停止再打开 App 会以为坏了,然后去反复点启动。
+            boolean paused = Config.paused(this);
+            String state = running ? "运行中" : (paused ? "已停止" : "未运行");
+
             String conn;
-            if (!running) conn = "连接:未运行";
+            if (paused && !running) conn = "已手动停止 —— 取消上面的勾选即可恢复";
+            else if (!running) conn = "连接:未运行";
             else if (!up || ep.isEmpty()) conn = "连接:连接中…";
             else { String[] ci = connInfo(ep); conn = "连到 " + ci[0] + "  (" + ci[1] + ")"; }
 
             runOnUiThread(() -> {
-                tvPill.setText(running ? "运行中" : "未运行");
+                // 勾选框跟着实际状态回填:用户可能在别处(adb 带参、另一个入口)改过,
+                // 也可能是上次勾完直接退出了 App。不回填的话打开看到的是个空勾,
+                // 而内核确实停着 —— 界面和事实对不上。
+                cbPause.setChecked(paused);
+                tvPill.setText(state);
                 dotAgent.setTextColor(running ? OK : OFF);
-                tvAgent.setText(running ? "运行中" : "未运行");
+                tvAgent.setText(state);
                 tvAgent.setTextColor(running ? OK : OFF);
                 tvMeta.setText(meta);
                 tvMeta.setTextColor(MUTED);
