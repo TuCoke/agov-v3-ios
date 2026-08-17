@@ -35,6 +35,11 @@ var toolGroups = map[string][]string{
 		"launch_app", "tap_element", "long_press_element", "input_text", "press_key", "swipe",
 		"find_text", "open_url",
 		"tap", "long_press",
+		// 会话式 IME:编排器在任务首尾自动调 ime_on/ime_off(不是模型选的)。
+		// 【必须在 brain 的工具集(agent=sense+act)里】—— 否则 brain 的 MCP 桥调它时
+		// "tool not found",ime_on 失败 → 退回粘贴、评论框走不了 commitText(踩过:
+		// 直接 curl 默认 /mcp=full 有它、能用,brain 走 ?tools=agent 却没有,现象="就是不走 IME")。
+		"ime_on", "ime_off",
 	},
 	// 核心:定位 + 操作。任何任务都用得上,常驻。
 	// observe/tap_element 排第一 —— 它们是「不让模型自己算坐标」的关键路径。

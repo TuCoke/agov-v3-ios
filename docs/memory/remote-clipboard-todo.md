@@ -22,11 +22,30 @@ metadata:
 
 **⚠️ 更正**:AutoGo 其实【不切输入法】—— 读 `AutoGo-src/ime/ime.go`:中文走剪贴板 + 粘贴(keycode 279)+ 清剪贴板,和我们 `motion.Text`/`ClipPaste` 同法;它有 `SetCurrentIME`/`GetIMEList` 但输入路径没调。所以"切来切回"是 ADBKeyBoard 社区用法,不是 AutoGo 的,别再当"AutoGo 式"记。
 
-**代码**:`agent/motion/ime.go` = `IMEInstalled()`(`ime list -a` 含包名)/`IMECurrent()`/`IMEActive()`/`IMEInputText()`(切→广播→切回,失败退回桥)/`waitIMEReady()`(ime set 异步,轮询等它生效)/`IMEType()`(`am broadcast -a ADB_INPUT_B64 --es msg <base64>`)/`IMEClear()`。`motion_cmds.go` 的 `inputText()`:装了就先试 `IMEInputText`,回读控件树确认,没落框退回 `motion.Text()`(桥)。**编译通过**(arm64+x86)。
+**代码**:`agent/motion/ime.go` = `IMEInstalled()`(`ime list -a` 含包名)/`IMECurrent()`/`IMEActive()`/`IMEInputText()`(切→**清空**→广播→切回,失败退回)/`waitIMEReady()`(ime set 异步,轮询等它生效)/`IMEType()`(`am broadcast -a ADB_INPUT_B64 --es msg <base64>`)/`IMEClear()`。`motion_cmds.go` 的 `inputText()` **三梯队**,每层回读控件树确认:① `IMEInputText`(装了才试,commitText)② **剪贴板+粘贴**(原路,必须保留 —— 有些框只认粘贴不认 SET_TEXT)③ `motion.Text()`(桥 SET_TEXT→shell)。MCP `input_text` 中文也改发 `Cmd:"text"` 交给它(**原来中文在 MCP 层直接 set_clipboard+ui_paste、绕过了 agent 的 IME**,等于 IME 对 brain 形同虚设)。**编译通过**(arm64+x86)。
 
 **装机**:apk vendored 在 `third_party/adbkeyboard/ADBKeyboard.apk`(17KB,`.gitignore` 加 `!` 例外);**四个装机器都加了安装块** —— aa.bat / activate.bat / deploy-phone/一键安装.bat(GBK)/ src-tauri flash/mod.rs。装法:**设备上 `pm install -r -i com.android.shell`**(不能 `adb install`:MIUI/HyperOS 拦,INSTALL_FAILED_USER_RESTRICTED,A14 实测)+ `ime enable`(**只 enable,不 `ime set` 默认** —— 让它可被切到,默认仍是用户的输入法)。打包脚本都会带上它,缺了只 Warn 不 fail(退回桥)。
 
-**待办**:新 agent 还没端到端跑过(设备仍是旧生产 agent);切/广播/切回三个动作各自都验过,完整链路(agent 收 text 命令→IMEInputText)没真跑。相关:[[utils-bridge-lifecycle]] [[xianyu-autojs-pattern]] [[read-official-source-before-changes]]
+**2026-08-17 端到端验证通过(MCP 真实链路)**:curl `https://frpc.api-y.cn/mcp` 调 `input_text`(device_id+text)→ 新 server(`Cmd:"text"`)→ 新 agent → **ADBKeyBoard commitText** → 小红书搜索框中文进框 + 联想触发,返回「已输入(ADBKeyBoard)」(截图坐实)。
+
+⚠️ **之前 brain 一直"输入没生效"的真因 = 烧到设备的是旧 agent,不是代码 bug**:`一键打包`(`client-portable\build-portable.ps1`)只**原样拷 `deploy-phone\agent`**,而它没被 `deploy-phone\build-installer.ps1` 从 `agent\agent.bin` 刷新过 → 打了旧内核,还全程无报错。排查法:比对三处 `agent.bin` 的字节数/mtime(`agent\` = 源头 / `deploy-phone\agent\` = 打包源 / 设备 `/data/local/tmp/agent.bin`),及设备日志的 `[build] 本体 N 字节 mtime`。**已给 build-portable 加**:内核新鲜度守卫(拷进 payload 前从 `agent\` 校/刷 + 打印本次打包的内核版本 + x86 落后黄字提醒)+ 自动重编(NDK arm64+x86,`-NoX86`/`-NoAgentBuild` 开关)。
+
+**焦点仍是硬前提**:commitText 也要活的 InputConnection —— **没先聚焦输入框(点一下+等键盘),三梯队全失败**(不是 bug)。brain 里"没点框就 input_text 打转"是编排层顺序问题,要"点框→略等→再输入"。
+
+## 2026-08-17 深挖(会话式 IME + 自动安装 + 一串连环坑)
+
+**评论框和搜索框不一样,踩透了**:
+- 搜索框(整页 EditText):`ime set` 切过去、commitText、联想都对,扛得住中途切换。
+- **评论框(小红书底部弹层输入条):在它【已打开后】才 `ime set` 切输入法,那一下键盘重建会把弹层收起、文字丢光**(真机实证)。所以**不能"用时临时切"**。粘贴(ACTION_PASTE,不切输入法)则评论框进得去、弹层不收。
+- **正解 = 会话式 IME**:任务【开头】切 ADBKeyBoard、【结尾】切回,期间所有框都在它已激活下打开,commitText 通吃、不砸弹层、代价从"每次+1s"降到"整段+2次"。落地:agent `ime.go` 加 `IMEBegin/IMEEnd/IMERestoreIfInterrupted`(记原输入法落 `/data/local/tmp/autogov-ime-prev`,崩溃兜底)+ `IMETypeInSession`;命令 `ime_on`/`ime_off`;MCP 同名工具;brain 编排器 `RunControlled` 首尾自动 `ime_on`/`ime_off`(defer,独立 ctx 保证停止/异常也切回)。`inputText` 梯队改成:**会话中(ADBKeyBoard 已激活)→ commitText;否则 → 粘贴 → 桥SET_TEXT →(非会话最后手段)临时切 IME**。
+
+**ADBKeyBoard 自动安装(agent 内嵌 APK + 自动点确认框)——真机验证成功**:
+- agent `//go:embed resources/ADBKeyboard.apk`(17KB,`.gitignore` 加例外入库),启动 `go ensureADBKeyBoard()`:没装就 `pm install -r -i com.android.shell`。
+- **MIUI/HyperOS 的坑**:pm install(和 adb install)都会弹"USB安装提示"确认框(按钮「继续安装」,倒计时自动"拒绝")。自动化没人点 → `INSTALL_FAILED_USER_RESTRICTED`。**解法:装的同时起协程反复 `ui.click text 继续安装` 把它点掉**(agent 本来就有 UiAutomation 点系统弹框)。2026-08-17 HyperOS(63dfa249)实测装成。→ 不用预先开"USB安装"、不用人点、被卸了 agent 重启自己装回。root 机则 pm install 直接过、无弹框。
+
+**连环坑(都修了)**:①加 `ime_on`/`ime_off` MCP 工具忘登记 `perm.Tool` → `log.Fatalf` 崩溃循环(见 [[mcp-server-integration]])②brain 任务收尾 `brain_result` 原来只 `c.Send` 发起连接 → 浏览器刷新/重连收不到 → 卡"执行中"停不掉 → 改 `h.Broadcast`(clientcmds.go)③brain goroutine 无 recover → 单任务 panic 拖垮全服务 → 加 recover(manager.go)。
+
+相关:[[utils-bridge-lifecycle]] [[xianyu-autojs-pattern]] [[mcp-server-integration]] [[ldlibrarypath-appprocess-trap]] [[injection-no-root-needed]]
 
 ---
 

@@ -24,7 +24,7 @@ type ImageRef struct {
 // ExpandSpec 描述一次派发要展开什么。
 type ExpandSpec struct {
 	Images   []ImageRef // 要下发的素材图,顺序即发布顺序
-	Dir      string     // 设备上的落地目录,默认 /sdcard/Pictures/autogo
+	Dir      string     // 设备上的落地目录,默认 /sdcard/Pictures/flowImage
 	PickBy   string     // 选图定位方式:"文件名"(文件选择器)| "顺序"(App 相册网格)
 	PickText string     // PickBy=顺序 时,网格项的选择器值(如 desc 前缀),留空则不生成选图步
 }
@@ -39,7 +39,7 @@ func ExpandImages(spec ExpandSpec) []Step {
 	}
 	dir := strings.TrimSuffix(spec.Dir, "/")
 	if dir == "" {
-		dir = "/sdcard/Pictures/autogo"
+		dir = "/sdcard/Pictures/flowImage"
 	}
 
 	var out []Step

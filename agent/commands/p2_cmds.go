@@ -7,6 +7,7 @@ import (
 	"autogov1/agent/core"
 	"autogov1/agent/device"
 	"autogov1/agent/media"
+	"autogov1/agent/motion"
 	"autogov1/agent/system"
 )
 
@@ -15,6 +16,8 @@ func init() {
 	core.Register("scan_media", func(ctx *core.Ctx, c core.Cmd) { go scanMedia(ctx, c) })       // Path
 	core.Register("get_ime_list", func(ctx *core.Ctx, c core.Cmd) { go getIMEList(ctx, c) })    //
 	core.Register("set_ime", func(ctx *core.Ctx, c core.Cmd) { go setIME(ctx, c) })             // Val=ime id
+	core.Register("ime_on", func(ctx *core.Ctx, c core.Cmd) { go imeOn(ctx, c) })               // 开 IME 会话(切 ADBKeyBoard)
+	core.Register("ime_off", func(ctx *core.Ctx, c core.Cmd) { go imeOff(ctx, c) })             // 结束 IME 会话(切回原输入法)
 	core.Register("cancel_vibration", func(ctx *core.Ctx, c core.Cmd) { go cancelVib(ctx, c) }) //
 	core.Register("cpu_usage", func(ctx *core.Ctx, c core.Cmd) { go cpuUsage(ctx, c) })         // Value=pid
 	core.Register("restart_agent", func(ctx *core.Ctx, c core.Cmd) { go restartAgent(ctx, c) }) //
@@ -42,6 +45,23 @@ func setIME(ctx *core.Ctx, c core.Cmd) {
 		return
 	}
 	opResult(ctx, c.ID, true, "已切换输入法: "+c.Val, nil)
+}
+
+// imeOn 开启 IME 输入会话:记住当前输入法 → 切到 ADBKeyBoard。整段自动化开头调一次。
+// 之后 input_text 走 commitText(评论框/搜索框通吃、不砸底部弹层),任务结束调 ime_off 切回。
+func imeOn(ctx *core.Ctx, c core.Cmd) {
+	if err := motion.IMEBegin(); err != nil {
+		opResult(ctx, c.ID, false, "开 IME 会话失败: "+err.Error(), nil)
+		return
+	}
+	opResult(ctx, c.ID, true, "IME 会话已开启(ADBKeyBoard)", nil)
+}
+
+// imeOff 结束 IME 输入会话:切回会话开始前记住的原输入法。任务结束/异常都要调,
+// 不然人对着无键盘的 ADBKeyBoard 打不了字。
+func imeOff(ctx *core.Ctx, c core.Cmd) {
+	motion.IMEEnd()
+	opResult(ctx, c.ID, true, "IME 会话已结束(切回原输入法)", nil)
 }
 
 // cancelVib 取消震动(对标 AutoGo device.CancelVibration)。

@@ -3,9 +3,12 @@ package brain
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"sort"
 	"sync"
 	"sync/atomic"
+
+	"autogov1/server/flows"
 )
 
 // RunOptions 单次任务的运行选项。
@@ -58,6 +61,21 @@ func (m *Manager) Start(deviceID, goal, token string, cfg Config, opts RunOption
 	m.mu.Unlock()
 
 	go func() {
+		// 【绝不能让一个任务的 panic 拖垮整个服务进程】——它会带走所有设备/别的用户,
+		// systemd 再拉起,表现成"服务每隔几分钟 502 一次"的崩溃循环(踩过)。
+		// 兜住 panic:打印栈(定位真因)、清理占位、当作失败收场,服务照常活着。
+		defer func() {
+			if r := recover(); r != nil {
+				buf := make([]byte, 8192)
+				buf = buf[:runtime.Stack(buf, false)]
+				log("err", fmt.Sprintf("⚠️ 任务内部崩溃(已兜住,服务不受影响): %v\n%s", r, buf))
+				m.mu.Lock()
+				delete(m.tasks, deviceID)
+				m.mu.Unlock()
+				onDone(false, fmt.Sprintf("任务内部错误: %v", r))
+			}
+		}()
+
 		var runErr error
 		bridge, err := NewMCPBridge(ctx, cfg.MCPURL, token)
 		if err != nil {
@@ -140,6 +158,39 @@ func (m *Manager) Pause(deviceID string, paused bool) bool {
 		return true
 	}
 	return false
+}
+
+// RunOnce 同步跑一次任务,返回【成功执行过的动作轨迹】(供 B 编译成可复用 flow)。
+//
+// 和 Manager.Start 的区别:Start 是给交互式对话用的(异步、可停/可暂停、状态进 Manager);
+// RunOnce 是给"学习"用的(同步、跑完就拿轨迹去编译入库)。共用同一套 brain 循环。
+// 自带 panic 兜底 —— 一次学习崩了不该拖垮发起它的那条派发/请求。
+func RunOnce(ctx context.Context, cfg Config, token, deviceID, goal string, opts RunOptions,
+	log func(kind, msg string)) (trace []flows.TraceStep, err error) {
+	if log == nil {
+		log = func(string, string) {}
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			buf := make([]byte, 8192)
+			buf = buf[:runtime.Stack(buf, false)]
+			log("err", fmt.Sprintf("⚠️ 学习任务内部崩溃(已兜住): %v\n%s", r, buf))
+			err = fmt.Errorf("学习任务内部错误: %v", r)
+		}
+	}()
+	if cfg.MCPURL == "" {
+		cfg.MCPURL = ConfigFromEnv().MCPURL
+	}
+	bridge, e := NewMCPBridge(ctx, cfg.MCPURL, token)
+	if e != nil {
+		return nil, e
+	}
+	defer bridge.Close()
+	model := NewOpenAIClient(cfg.BaseURL, cfg.APIKey, cfg.Model)
+	b := New(cfg, model, bridge, log)
+	b.MaxSteps = pickSteps(opts, cfg)
+	rerr := b.RunControlled(ctx, Task{Goal: goal, DeviceID: deviceID}, opts, nil)
+	return b.lastTrace, rerr
 }
 
 func pickSteps(opts RunOptions, cfg Config) int {

@@ -3,11 +3,16 @@ package motion
 import (
 	"encoding/base64"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
 	"autogov1/agent/shell"
 )
+
+// imePrevFile 记住"会话开始前的原输入法",落盘是为了【崩溃兜底】——
+// 会话中 agent 挂了,重启时能据它把输入法切回去,不然人对着无键盘的 ADBKeyBoard 打不了字。
+const imePrevFile = "/data/local/tmp/autogov-ime-prev"
 
 // ADBKeyBoard —— 自动化输入法(第三方开源,com.android.adbkeyboard),【用时临时切、用完切回】。
 //
@@ -83,6 +88,10 @@ func IMEInputText(s string) error {
 		}
 	}
 
+	// 先清空焦点框:commitText 是往【光标处追加】的(和人打字一样),不清会和框里
+	// 原有内容拼成"旧+新"。它替代的粘贴路径本就先清([tools.go input_text] 那段说明)。
+	// 此刻 AdbIME 已是当前输入法并绑定到焦点框,ADB_CLEAR_TEXT 才有人接;清不掉不拦(空框也没啥可清)。
+	_ = IMEClear()
 	if err := IMEType(s); err != nil {
 		return err
 	}
@@ -124,4 +133,67 @@ func IMEType(s string) error {
 func IMEClear() error {
 	_, err := shell.Out("am broadcast -a ADB_CLEAR_TEXT")
 	return err
+}
+
+// ---- 会话式 IME(整段自动化期间常驻 ADBKeyBoard,开头切、结尾切回)----
+//
+// 【为什么要会话,而不是每次输入临时切】小红书评论框这类【底部弹层输入条】,
+// 在它【已经打开】之后再 `ime set` 切输入法,那一下键盘重建会让弹层失焦、直接收起,
+// 文字全丢(真机实测)。但如果【开框之前】ADBKeyBoard 就已是当前输入法,框会正常打开、
+// commitText 照进(评论/搜索/正文通吃)。所以正解:任务开始切一次、结束切回一次,
+// 期间所有框都在 ADBKeyBoard 下打开,不再中途切换。代价从"每次 +1 秒"降到"整段 +2 次"。
+
+// IMEBegin 开启 IME 会话:记住当前输入法(落盘,崩溃可恢复)→ 切到 ADBKeyBoard。
+// 幂等:已经是 ADBKeyBoard 就直接返回,不覆盖已记的原输入法。
+func IMEBegin() error {
+	if !IMEInstalled() {
+		return fmt.Errorf("ADBKeyBoard 未安装")
+	}
+	cur, err := IMECurrent()
+	if err != nil || cur == "" {
+		return fmt.Errorf("读不到当前输入法,不切: %v", err)
+	}
+	if strings.Contains(cur, adbIMEPkg) {
+		return nil // 已经是它了(会话已开),幂等返回
+	}
+	// 先把原输入法记到文件,再切 —— 顺序反了的话切完崩溃就找不回原值
+	if err := os.WriteFile(imePrevFile, []byte(cur), 0o644); err != nil {
+		return fmt.Errorf("记录原输入法失败: %v", err)
+	}
+	_, _ = shell.Out("ime enable " + adbIMEID) // 幂等,确保能切过去
+	if out, err := shell.Out("ime set " + adbIMEID); err != nil {
+		return fmt.Errorf("切到 ADBKeyBoard 失败: %v %s", err, strings.TrimSpace(out))
+	}
+	if !waitIMEReady(1500 * time.Millisecond) {
+		return fmt.Errorf("ADBKeyBoard 切换后未就绪")
+	}
+	return nil
+}
+
+// IMEEnd 结束 IME 会话:切回记住的原输入法,清掉标记文件。
+// 没有标记(没开过会话 / 开始时本就是 ADBKeyBoard)则什么都不做。
+func IMEEnd() {
+	b, err := os.ReadFile(imePrevFile)
+	if err != nil {
+		return
+	}
+	prev := strings.TrimSpace(string(b))
+	if prev != "" && !strings.Contains(prev, adbIMEPkg) {
+		_, _ = shell.Out("ime set " + prev)
+	}
+	_ = os.Remove(imePrevFile)
+}
+
+// IMERestoreIfInterrupted agent 启动时调:若上次会话没正常结束(标记文件还在),
+// 把输入法切回原值。防"会话中崩溃 → 重启后人对着 ADBKeyBoard 打不了字"。
+func IMERestoreIfInterrupted() {
+	IMEEnd()
+}
+
+// IMETypeInSession 会话中输入:ADBKeyBoard 已是当前输入法,直接【清空 + commitText】,
+// 不切输入法(所以不会收起底部弹层)。前提由 IMEBegin 保证;调用方(inputText)先用
+// IMEActive() 判断在不在会话里。
+func IMETypeInSession(s string) error {
+	_ = IMEClear() // 清残留(评论草稿等),免得和新内容拼一起
+	return IMEType(s)
 }

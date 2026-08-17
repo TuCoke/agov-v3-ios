@@ -202,7 +202,8 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub, want map[string]bool) {
 	}))
 
 	add(mcp.NewTool("input_text",
-		mcp.WithDescription("向当前聚焦的输入框输入文本(支持中文:非 ASCII 自动走剪贴板粘贴)。"),
+		mcp.WithDescription("向当前聚焦的输入框输入文本(支持中文)。设备端按 ADBKeyBoard 输入法 → utils 桥 → shell 依次兜底:"+
+			"装了 ADBKeyBoard 就走 commitText(和人打字同一条路径,联想/校验会触发,顽固搜索框也输得进),没装退回桥。"),
 		deviceID,
 		mcp.WithString("text", mcp.Required(), mcp.Description("要输入的文本")),
 	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -210,41 +211,15 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub, want map[string]bool) {
 		if bad != nil {
 			return bad, nil
 		}
-		// 中文必须走剪贴板 —— shell 那条 input text 通道只认 ASCII,中文会丢字符。
+		// 输入通道的选择【全交给设备端 inputText()】—— 它按 IME → 桥 → shell 依次兜底,
+		// 每条路都回读控件树确认文字真落进了框(没焦点/被 ROM 拦都会如实报失败)。
 		//
-		// 这个判断放在【工具里】而不是让调用方选,是因为调用方根本不知道该选哪条:
-		// 模型按官方协议输出的就是 do(action="Type", text="美女"),它没有、也不该有
-		// "中文要换一条通道"这种设备层知识;flow 那边靠人工区分「输入」和「输入中文」
-		// 两个动作,人也一样会写错。工具自己认得出来,就没人会踩。
-		//
-		// 不要照搬官方(它靠 ADBKeyboard:装 APK + ime set + ADB_INPUT_B64 广播 + 恢复原输入法)——
-		// 我们的设备层是 utils 桥(UiAutomation),和它不是一套东西,官方那条路在我们这儿不成立。
-		if isASCII(text) {
-			// 等真实回执:没有输入焦点 / 输入法被 ROM 拦,都会真失败。
-			// 原来发完就报"已输入",模型以为填好了继续往下走,错到后面才发现。
-			//
-			// 这条路走 ACTION_SET_TEXT,本身就是【替换】整个输入框,不用先清。
-			return query(h, id, &proto.Cmd{Cmd: "text", Text: text})
-		}
-		// 粘贴前先清空 —— ACTION_PASTE 是往【光标处插入】,不清的话输入框里
-		// 原有内容会和新内容拼成"旧文字+新文字"。搜索框里残留上一个关键词、
-		// 正文框里残留草稿,都会这么悄悄拼上去,发出去才看得见。
-		//
-		// 清空手段是给 ui.input 传空串(ACTION_SET_TEXT 设成""),桥的命令行
-		// split(" ", -1) 保留尾部空串,所以 "ui.input " 能正确解析出空文本。
-		//
-		// 失败了不拦:清空和粘贴对"有输入焦点"的要求完全一样,清不掉的话
-		// 粘贴同样会失败,让后面那步去报错 —— 它的错误信息更贴近真正的原因
-		// (「先点一下输入框」),比这里报"清空失败"有用。
-		_, _ = h.Query(id, &proto.Cmd{Cmd: "text", Text: ""}, 8*time.Second)
-		// 再写剪贴板;写不进去就别粘了 —— 否则会把【上一次】剩在剪贴板里的内容
-		// 粘进输入框,还报成功,这种错到发布出去才看得见。
-		if rep, err := h.Query(id, &proto.Cmd{Cmd: "set_clipboard", Text: text}, 8*time.Second); err != nil {
-			return mcp.NewToolResultErrorFromErr("写剪贴板失败", err), nil
-		} else if !rep.OK {
-			return mcp.NewToolResultError("写剪贴板失败: " + rep.Msg), nil
-		}
-		return query(h, id, &proto.Cmd{Cmd: "ui_paste"})
+		// 【为什么不在这儿按 ASCII/中文分流】以前中文在工具层直接 set_clipboard+ui_paste,
+		// 绕过了设备端的 IME 优先逻辑 —— 于是我们装的 ADBKeyBoard 对 brain 这条路形同虚设,
+		// 而 ACTION_SET_TEXT/PASTE 对"要联想的顽固搜索框"塞不进去(实测小红书搜索框)。
+		// 统一发 text、让设备端决定,brain 和 flow 才用得上 commitText 那条。
+		// 替换语义也由设备端保证:桥走 SET_TEXT 是整框替换,IME 那条会先 ADB_CLEAR_TEXT 清空。
+		return query(h, id, &proto.Cmd{Cmd: "text", Text: text})
 	}))
 
 	add(mcp.NewTool("press_key",
@@ -1001,6 +976,20 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub, want map[string]bool) {
 	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return query(h, id, &proto.Cmd{Cmd: "set_ime", Val: r.GetString("ime_id", "")})
 	}))
+
+	add(mcp.NewTool("ime_on", mcp.WithDescription(
+		"开启 IME 输入会话:切到 ADBKeyBoard 并记住原输入法。整段自动化【开头调一次】——"+
+			"之后 input_text 走 commitText,评论框/搜索框/正文框都能输,不会收起底部弹层(小红书评论框那种),联想也触发。"+
+			"【结束务必调 ime_off 切回】,否则真人对着无可见键盘的 ADBKeyBoard 打不了字。"), deviceID),
+		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return query(h, id, &proto.Cmd{Cmd: "ime_on"})
+		}))
+
+	add(mcp.NewTool("ime_off", mcp.WithDescription(
+		"结束 IME 输入会话:切回会话开始前记住的原输入法。任务结束/中止/异常都要调。"), deviceID),
+		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return query(h, id, &proto.Cmd{Cmd: "ime_off"})
+		}))
 
 	add(mcp.NewTool("cancel_vibration", mcp.WithDescription("取消正在进行的震动。"), deviceID),
 		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {

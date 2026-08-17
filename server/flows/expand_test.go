@@ -36,7 +36,7 @@ func TestExpandImages(t *testing.T) {
 		if !s.Scan {
 			t.Errorf("第 %d 步下载没带入库,相册将看不到该图", i)
 		}
-		if !strings.HasPrefix(s.Path, "/sdcard/Pictures/autogo/") {
+		if !strings.HasPrefix(s.Path, "/sdcard/Pictures/flowImage/") {
 			t.Errorf("落地路径不对: %q", s.Path)
 		}
 		if s.Tries <= 1 {

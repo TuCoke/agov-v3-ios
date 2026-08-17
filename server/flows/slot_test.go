@@ -13,10 +13,10 @@ func threeImageFlow() *Flow {
 		Name: "测试-三图",
 		Steps: []Step{
 			{Do: "插槽", Slot: "图片下载", Each: []Step{
-				{Do: "下载文件", URL: "{{url}}", Path: "/sdcard/Pictures/autogo/p{{序号}}.jpg", Scan: true, Tries: 4},
+				{Do: "下载文件", URL: "{{url}}", Path: "/sdcard/Pictures/flowImage/p{{序号}}.jpg", Scan: true, Tries: 4},
 			}},
 			{Do: "打开App", Val: "小红书"},
-			{Do: "控件点坐标", By: "text", Val: "autogo"},
+			{Do: "控件点坐标", By: "text", Val: "flowImage"},
 			{Do: "插槽", Slot: "图片勾选", Each: []Step{
 				{Do: "点网格图", Val: "{{序号}}"},
 				{Do: "等", Sec: 1},
@@ -54,7 +54,7 @@ func TestExpandSlotsThreeImages(t *testing.T) {
 		if s.URL != imgs[i]["url"] {
 			t.Errorf("第 %d 张 URL 错: %q", i+1, s.URL)
 		}
-		want := "/sdcard/Pictures/autogo/p" + string(rune('1'+i)) + ".jpg"
+		want := "/sdcard/Pictures/flowImage/p" + string(rune('1'+i)) + ".jpg"
 		if s.Path != want {
 			t.Errorf("第 %d 张落地路径应为 %q,实际 %q", i+1, want, s.Path)
 		}
@@ -64,7 +64,7 @@ func TestExpandSlotsThreeImages(t *testing.T) {
 		}
 	}
 	// 中间的固定步骤不能被插槽挤掉或改动
-	if steps[3].Do != "打开App" || steps[4].Val != "autogo" {
+	if steps[3].Do != "打开App" || steps[4].Val != "flowImage" {
 		t.Errorf("固定步骤被破坏: %+v %+v", steps[3], steps[4])
 	}
 	// 勾选段:序号必须是 1,2,3 —— 全点第 1 张的话真机上就是反复勾选/取消
@@ -95,7 +95,7 @@ func TestExpandSlotsSingleImage(t *testing.T) {
 	if len(steps) != 1+1+1+2+1 {
 		t.Fatalf("单图应展开成 6 步,实际 %d", len(steps))
 	}
-	if steps[0].Path != "/sdcard/Pictures/autogo/p1.jpg" {
+	if steps[0].Path != "/sdcard/Pictures/flowImage/p1.jpg" {
 		t.Errorf("单图路径错: %q", steps[0].Path)
 	}
 }

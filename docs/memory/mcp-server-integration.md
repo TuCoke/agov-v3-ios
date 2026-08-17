@@ -26,3 +26,13 @@ metadata:
 **二期待做**:`find_and_tap`(OpenCV模板找图)/`detect_objects`(YOLO)要同步结果,需给 `hub/forward.go` 的 ForwardFindtap/ForwardYolo 加 waiter(仿 shot/uiWaiter,consume-if-waiting 否则广播)——会动结果回流,本期未做。tap_by_vision 走视觉不需要这个,已优先做了。
 
 **已验证**:`go build ./...` OK、`go vet ./mcp/... ./hub/... .` OK、启动后 `/mcp` 的 initialize + tools/list 冒烟通过(返回全部 10 工具)。注:`go vet` 对既有 `agentv2/agent.go` 有两条 non-constant format string 警告,与本次无关。
+
+⚠️ **加新 MCP 工具必须同时在 `perm/actions.go` 的 `perm.Tool` 登记权限点(view/control/edit/admin),否则整服务崩溃循环**。`mcp/tools.go` 的 `add` 里有自检:未登记的工具 `log.Fatalf`(=os.Exit,整进程退出)。而它是在【按会话构建工具集时】跑的(autoglm-phone 那种自定义工具集是运行时构建),不是只在启动时——所以漏登记不会"部署时起不来",而是**运行时一调那个工具就把进程干掉、systemd 重启、每几分钟 502 一次的崩溃循环**(2026-08-17 血泪:加了 ime_on/ime_off 没登记,brain 一跑就崩,查了很久)。`recover` 救不了(Fatalf 不是 panic)。排查提示:`journalctl -u autogo-server`(服务名没 v!二进制才叫 autogov-server)看到 "没有在 perm.Tool 里登记" 即是。改进待办:让启动自检覆盖全部工具,漏了在部署那刻就失败,而非运行时。
+
+⚠️ **第二坑(同类,另一处):brain/编排器要调的新工具,必须加进 brain 用的工具集**(`mcp/toolsets.go` 的 `act` 组;brain 走 `/mcp?tools=agent` = sense+act 两组,见 main.go 设的 `MCP_URL`)。漏了的话 brain 的 MCP 桥调它时 **tool not found**,而 orchestrator 把这个错吞成"按粘贴继续"之类的降级——**现象极具迷惑性:直接 curl 默认 `/mcp`(=full,全量)有这工具、能用,brain 走 `?tools=agent` 却"就是不走"**。未登记进任何组的工具默认落 `device` 组(allowTool 兜底),而 `agent` 预设不含 device,所以它对 brain 隐形。2026-08-17 血泪:`ime_on`/`ime_off` 登记了 perm.Tool、崩溃也修了,但没进 `act` 组,brain 调不到 → 评论框一直退回粘贴、走不了 commitText,查了很久才发现是工具集过滤。验证法:`curl /mcp?tools=agent` 发 `tools/list`,看新工具在不在里面。
+
+## 加新 MCP 工具的 checklist(三处都踩过,缺一就"静默失效或崩")
+
+1. **`perm/actions.go` 的 `perm.Tool` 登记档位**(view/control/edit/admin)—— 漏=`log.Fatalf` 崩溃循环。
+2. **若 brain/编排器要调它:加进 `mcp/toolsets.go` 对应组,并确保落在 `agent` 预设(sense/act)里**—— 漏=brain `tool not found`、被吞成降级,"curl 能用、brain 不走"。
+3. **设备端 agent 有对应命令处理器(`core.Register`)+ 真机验证**—— 漏=命令发到 agent 没人接、query 超时。

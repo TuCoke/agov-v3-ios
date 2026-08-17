@@ -265,6 +265,32 @@ var migrations = []string{
 	//
 	// 默认 0:升级不会把任何正在跑的设备判成"已停"。
 	`ALTER TABLE devices ADD COLUMN paused TINYINT NOT NULL DEFAULT 0`,
+
+	// ---- v12: 流程库进库(原来是每台服务端各自磁盘上的 data/flows/*.json)----
+	//
+	// 【为什么搬进库】流程要能"学一次、处处可用":AI 在连着设备的那台服务端学出一条
+	// flow,别的服务端、重部署之后都得立刻有它,不能再靠人往每台机器拷 JSON。库是
+	// 现成的共享+持久层,放这儿最省事。body 存整条 flow 的 JSON,platform+intent 是
+	// "学过这条没"的查询键,status=draft|verified(回放验证通过才算 verified),
+	// source=human|ai|template(区分手搭的、AI 学的、出厂预置的)。
+	// name 在租户内唯一 —— 和磁盘时代按文件名存是一个约定,Save 按 (tenant,name) upsert。
+	`CREATE TABLE IF NOT EXISTS flows (
+		id          VARCHAR(64) PRIMARY KEY,
+		tenant_id   VARCHAR(64) NOT NULL DEFAULT '',     -- '' = 全局(现阶段流程都全局,多租户预留)
+		name        VARCHAR(128) NOT NULL,               -- 流程名(人看的,也是键)
+		platform    VARCHAR(32) NOT NULL DEFAULT '',     -- xhs/douyin…(意图键的一半)
+		intent      VARCHAR(64) NOT NULL DEFAULT '',     -- publish-image-text…(意图键的另一半)
+		body        MEDIUMTEXT NOT NULL,                 -- 整条 flow 的 JSON
+		status      VARCHAR(16) NOT NULL DEFAULT 'verified', -- draft|verified
+		source      VARCHAR(16) NOT NULL DEFAULT 'human',    -- human|ai|template
+		app_ver     VARCHAR(64) NOT NULL DEFAULT '',
+		device      VARCHAR(64) NOT NULL DEFAULT '',      -- 学习时用的设备
+		success_cnt INT NOT NULL DEFAULT 0,
+		created_at  BIGINT NOT NULL,
+		updated_at  BIGINT NOT NULL,
+		UNIQUE KEY uniq_flow_name (tenant_id, name),
+		KEY idx_flow_intent (tenant_id, platform, intent, status)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 }
 
 // migrate 把库补齐到最新版本。

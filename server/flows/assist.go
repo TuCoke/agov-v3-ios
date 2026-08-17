@@ -1,0 +1,40 @@
+package flows
+
+import "strings"
+
+// AIAssist 是注入的【AI 兜底层】—— 确定性控件步卡住时,用视觉模型看屏幕、
+// 推进一步(关掉挡路的意外弹窗,或按语义找到目标点它)。
+//
+// 【为什么用注入而不是让 flows 直接依赖 LLM】和 Gate、hub.TenantResolver、
+// mcp.Authorize 一个路子:flows 是"确定性回放引擎",不该反向依赖模型/持久层。
+// main 把它接到 vision 逻辑(见 mcp.NewFlowAssist);没接(nil)时,行为退回
+// 原来的"控件找不到就报错",一行老逻辑都不变。
+//
+// 这层解决的是固定回放最脆的地方:App 改版控件挪位/改名、随机插屏弹窗
+// (版本更新、活动、权限框)、以及 performAction 的 false-success —— 这些
+// 是真机上把整条流程搞崩的主因,而它们恰恰是 AI 擅长、写死步骤搞不定的。
+var Assist AIAssist
+
+// AIAssist 只有一个方法。返回 action 告诉调用方接下来怎么办:
+//
+//	"dismiss" —— 发现并关掉了一个与任务无关的弹窗/插屏。目标可能就在弹窗底下,
+//	             调用方应【重试老办法】(可能还有下一个弹窗,所以会循环几次)。
+//	"tap"     —— 按语义找到 goal 并点了。调用方【继续下一步】,由下一步自然验证到没到位。
+//	""        —— 没辙(屏幕上既没无关弹窗,也没找到目标)。调用方保留原始失败。
+type AIAssist interface {
+	Recover(deviceID, goal string) (action string, err error)
+}
+
+// aiGoal 把一步组织成给视觉模型的目标描述:值 + 备注。
+// 备注常带消歧/定位线索(哪个"全部"、按钮此刻叫什么),对模型点对很关键。
+func aiGoal(s Step) string {
+	g := strings.TrimSpace(s.Val)
+	if n := strings.TrimSpace(s.Note); n != "" {
+		if g != "" {
+			g += "。" + n
+		} else {
+			g = n
+		}
+	}
+	return g
+}

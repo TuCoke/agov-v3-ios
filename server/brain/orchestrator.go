@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"autogov1/server/flows"
 )
 
 // Brain 编排"感知 → 决策 → 执行"循环。
@@ -18,6 +20,11 @@ type Brain struct {
 	Decider  *Decider
 	MaxSteps int
 	Log      func(kind, msg string) // 打点:CLI 打印;服务端接到 hub.Logf → 控制台本机日志
+
+	// lastTrace 是上一次 RunControlled 攒到的成功轨迹(供 B 学习后编译成 flow)。
+	// 放这儿而不是改 RunControlled 的返回值 —— 后者要改所有调用方和每个 return 点,
+	// 而每次学习都新建一个 Brain(见 RunOnce),这个字段天然是每次运行独立的。
+	lastTrace []flows.TraceStep
 }
 
 // New 组装 Brain。
@@ -49,6 +56,26 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 	// 不再取 Bridge.ActionTools():动作空间写在决策者的系统提示词里,不作为 function 定义下发。
 	// MCP 工具本身一个没少,只是模型不再直接看见它们 —— 它给动作名,由 actproto 映射过去。
 	st := &State{Task: task}
+	// 无论从哪个 return 出去,都把这一趟攒到的轨迹留在 Brain 上(RunOnce 取它去编译)。
+	defer func() { b.lastTrace = st.Trace }()
+
+	// IME 会话:整段任务先切到 ADBKeyBoard —— 之后所有输入走 commitText,评论框(底部弹层)
+	// 不会被"中途切输入法"收起,搜索框联想也触发;结束/停止/异常都切回原输入法。
+	// 设备没装 ADBKeyBoard 时 ime_on 会失败,忽略即可(input_text 自动退回粘贴,见 agent inputText)。
+	if _, err := b.Bridge.CallAction(ctx, task.DeviceID, "ime_on", nil); err != nil {
+		b.Log("info", "IME 会话未开(可能没装 ADBKeyBoard),按粘贴模式继续")
+	} else {
+		b.Log("info", "IME 会话已开启(ADBKeyBoard),输入走 commitText")
+		defer func() {
+			// 独立 ctx:任务被停止时 ctx 已取消,但输入法【必须】切回去,否则人对着无键盘的
+			// ADBKeyBoard 打不了字。
+			offCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			_, _ = b.Bridge.CallAction(offCtx, task.DeviceID, "ime_off", nil)
+			b.Log("info", "IME 会话已结束(切回原输入法)")
+		}()
+	}
+
 	noProgress := 0
 	var recent []string // 最近若干步的动作指纹,用来发现原地打转
 
@@ -194,6 +221,11 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 		st.History = append(st.History, fmt.Sprintf("第%d步 %s", st.Step, note))
 		if len(st.History) > historyWindow {
 			st.History = st.History[len(st.History)-historyWindow:]
+		}
+		// 记轨迹:成功执行的设备动作(Note 是本地记账、无设备副作用,不进)。obs 是这一步
+		// 动作【之前】的屏幕(模型据它决策),坐标点靠它反查控件。供跑通后 flows.Compile 编译成 flow。
+		if e == nil && act.Tool != noteTool {
+			st.Trace = append(st.Trace, flows.TraceStep{Tool: act.Tool, Args: act.Args, UITree: obs.UITree})
 		}
 		recent = append(recent, act.Tool+argsBrief(act.Args))
 		if len(recent) > loopWindow {

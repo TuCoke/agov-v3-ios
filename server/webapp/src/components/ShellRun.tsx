@@ -57,7 +57,7 @@ export function ShellRun({ onClose }: { onClose: () => void }) {
             className="shell-editor"
             rows={8}
             spellCheck={false}
-            placeholder={'如:\nls -la /sdcard/Pictures/autogo\ngetprop service.adb.tcp.port\nps -A | grep agent'}
+            placeholder={'如:\nls -la /sdcard/Pictures/flowImage\ngetprop service.adb.tcp.port\nps -A | grep agent'}
             value={script}
             onChange={(e) => setScript(e.target.value)}
           />

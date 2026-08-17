@@ -1,5 +1,7 @@
 package brain
 
+import "autogov1/server/flows"
+
 // Task 一次任务:目标 + 目标设备。
 type Task struct {
 	Goal     string
@@ -62,4 +64,9 @@ type State struct {
 	// 和 History 的分工:History 是"我做过哪些动作"(含滑动、返回、失败),是过程;
 	// Notes 是"我完成了哪些条目",是结果。混在一起模型还得自己筛一遍。
 	Notes []string
+
+	// Trace 是这一趟【成功执行】过的动作实录(Note 除外),供任务跑通后编译成语义 flow
+	// (B:AI 学一遍→自动写成可复用流程,见 flows.Compile)。每步带动作前的控件树,用来
+	// 把坐标点反查成控件。只在成功那一步追加;失败步不进(学出来的不该带走不通的路)。
+	Trace []flows.TraceStep
 }

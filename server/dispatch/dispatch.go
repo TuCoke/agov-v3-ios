@@ -35,6 +35,16 @@ type Request struct {
 	DeviceIDs   []string `json:"deviceIds"`
 	Pair        string   `json:"pair"`    // one=一对一(素材依次配设备) | all=每台都发全部
 	Preview     bool     `json:"preview"` // true=只展开不下发,给界面看最终步骤
+
+	// Intent 非空 = 走【AI 学/回放】模式(B):不按固定 Flow 派发,而是按 平台+意图 查库,
+	// 命中已学流程就回放(+自愈),没学过就让 AI 现场做一遍、把过程编译成 flow 入库。
+	// 由 main.handleDispatch 分流到 handleAIPublish;dispatch 包本身不认识 brain。
+	Intent   string `json:"intent,omitempty"`
+	Platform string `json:"platform,omitempty"` // 空则取素材自带的第一个平台
+
+	// Finish 末尾怎么收:"发布"=真点发笔记(公开)| "草稿"=点存草稿(存草稿箱,可删,不公开)
+	// | 空/其它="停"(停在发布页,最安全,默认)。流程里「发笔记」默认禁用,这里按需改。
+	Finish string `json:"finish,omitempty"`
 }
 
 // Job 一台设备要跑的一份活。
@@ -87,6 +97,7 @@ func BuildPlan(req Request, baseURL string) (*Plan, error) {
 			// 把素材名带上:界面上一堆素材,只说"插槽没数据"没法定位是哪条
 			return nil, fmt.Errorf("素材「%s」展开失败: %w", m.Title, err)
 		}
+		steps = applyFinish(steps, req.Finish) // 按请求把末尾收成 发布 / 草稿 / 停(见下)
 		plan.Jobs = append(plan.Jobs, Job{
 			DeviceID:   p.device,
 			MaterialID: m.ID,
@@ -207,6 +218,42 @@ func paramsOf(m *materials.Material) map[string]string {
 //
 // 小红书拿第一张当封面,所以"哪张是主图"必须能由用户指定 ——
 // 而不是只能靠调整上传顺序来间接控制。Cover 越界或没设时按原顺序。
+// applyFinish 按请求改流程末尾的「发笔记」这一步(种子里它默认禁用=停在发布页)。
+//
+//	"发布" → 真点发笔记(笔记公开到账号,不可逆)
+//	"草稿" → 改成点「存草稿」(存进草稿箱,可删,不公开)
+//	其它   → 保持禁用(停在发布页,最安全)
+//
+// 「发笔记/存草稿」是小红书的按钮名 —— 现阶段流程都是小红书,keyed 在这两个值上;
+// 以后多平台再抽象成"提交步"的标记。找不到该步就什么都不做(纯文字流程可能没有它)。
+func applyFinish(steps []flows.Step, finish string) []flows.Step {
+	for i := range steps {
+		if steps[i].Val != "发笔记" {
+			continue
+		}
+		switch finish {
+		case "发布":
+			steps[i].Off = false // 真点发笔记(小红书发笔记是直接发,无二次确认)
+			return steps
+		case "草稿":
+			// 点「存草稿」会弹「确认保存笔记至草稿箱吗?」→ 必须再点【确定】才真存(真机实测)。
+			// 所以把这一步换成两步:存草稿 → 确定。确定标可选,个别版本不弹时不至于卡死。
+			draft := []flows.Step{
+				{Do: "控件点", Val: "存草稿", By: "text"},
+				{Do: "等", Sec: 1},
+				{Do: "控件点", Val: "确定", By: "text", Opt: true},
+			}
+			out := append([]flows.Step{}, steps[:i]...)
+			out = append(out, draft...)
+			return append(out, steps[i+1:]...)
+		default:
+			steps[i].Off = true // 停在发布页(默认,最安全)
+			return steps
+		}
+	}
+	return steps
+}
+
 func coverFirst(m *materials.Material) []string {
 	out := make([]string, len(m.Images))
 	copy(out, m.Images)

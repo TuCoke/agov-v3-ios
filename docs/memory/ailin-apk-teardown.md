@@ -75,4 +75,16 @@ com.ailin(壳)
 
 `ailin.dex`(真正的业务)**没下载、没分析**,URL 是公开的但没动 —— 要不要拉下来看,等拍板。
 
+## 2026-08-16 实测更正:Binder 常驻非 root 到底行不行(探针实证)
+
+真机 63dfa249(A14 / `ro.build.type=user` 生产严策略 / shell uid 2000)跑了个 dex 探针(app_process 起),结论**推翻此前"Binder 常驻=死路"的说法**:
+- `ServiceManager.addService(全局)` → **SELinux denied**(shell 域没权限)。这一下确实要 root。
+- `ServiceManager.getService(input/package/activity)` → **全 OK**。**shell 本来就握得到系统服务 binder、能代理调隐藏 API**(injectInputEvent/pm…),特权是有的。
+
+**所以整套 Binder 模型非 root 可行 —— 关键不在"注册到全局 SM"(不需要),而在【把 shell 进程的 binder 旁路递给 APK】**(Ailin 落盘 /sdcard、Shizuku 绑定回传,都不经全局 SM)。之前"死路"只该指 addService,说窄了。
+- 未做:PoC(AIDL + shell 助手 dex 暴露 binder + 旁路递交给 APK + APK 接收调用)。核心可行性已证,剩"我们这套具体递通"。
+- 取舍:我们 socket 桥(`@autogov-bridge`)已非 root 给 **Go agent** 特权、够用;Binder 常驻的增量价值=**让 APK(Java)本身握特权 + 激活一次长期可复得**,只有想把能力放进 APK 才划算。探针源码在 scratchpad/binderprobe。
+
+**决定(2026-08-16,用户拍板):不上 Binder,保持 socket。** 理由:Binder 唯一比 socket 强的是 `app→shell`(SELinux 拦 app 连 shell 的 socket、放行 binder_call),但这优势**只在"APK 当干活主力"时才用得上**;而我们是 [[apkless-mode]] **无 APK 主力**(dex 给能力/内核给逻辑/APK 只给存活、甚至不装)。把特权 actor 放进 APK 直接违背这条红线。我们的 actor 是 Go agent,走 shell↔shell 的 socket 不踩坑,且 Go 当不了 Binder 端。Ailin/Shizuku 用 Binder 是因为它们天生 App-centric,我们不是,不抄。
+
 相关 [[autogo-reference]] [[apk-shell-plan]] [[apkless-mode]] [[injection-no-root-needed]]

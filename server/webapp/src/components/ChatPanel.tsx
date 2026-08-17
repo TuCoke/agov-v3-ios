@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../store'
 import { ChatComposer } from './ChatComposer'
+import { MaterialPicker, type PickMaterial, type PubType, type PubFinish } from './MaterialPicker'
+
+// 发布类型 → 走哪条流程。用户在挑素材时选定类型,这里查表得到对应的【已知走对】的流程,
+// AI 不用在岔路口猜(图文≠写想法)。视频流程暂未就绪。
+const TYPE_FLOW: Record<PubType, string> = { 图文: '小红书图文', 文字: '小红书发文字', 视频: '小红书视频' }
 import type { BrainState } from '../types'
 
 // 设备详情右侧的 AI 会话面板 —— 原来的「🤖 AI 执行(MCP·多步)」textarea 变成对话。
@@ -22,6 +27,7 @@ export function ChatPanel({ deviceId }: { deviceId: string }) {
   const runBrain = useStore((s) => s.runBrain)
   const chats = useStore((s) => s.chats[deviceId])
   const clearChat = useStore((s) => s.clearChat)
+  const noteChat = useStore((s) => s.noteChat)
   // 有没有可用模型看列表,不看 me.model —— me.model 只是"默认那条的模型名",
   // 而用户可能在下拉里选了另一条。列表空才是真的发不出去。
   const hasModel = useStore((s) => s.models.length > 0)
@@ -32,6 +38,12 @@ export function ChatPanel({ deviceId }: { deviceId: string }) {
   const state = useStore((s): BrainState => s.brainState[deviceId] || 'idle')
   const [input, setInput] = useState('')
   const [periodic, setPeriodic] = useState(false)
+  // 挂载的素材 + 发布类型(图文/文字/视频)+ 末尾动作(草稿/发布),都在挑素材时选定。
+  const [attached, setAttached] = useState<PickMaterial[]>([])
+  const [pubType, setPubType] = useState<PubType>('图文')
+  const [pubFinish, setPubFinish] = useState<PubFinish>('草稿')
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [dispatching, setDispatching] = useState(false)
   const bodyRef = useRef<HTMLDivElement>(null)
   const msgs = chats || []
 
@@ -73,9 +85,45 @@ export function ChatPanel({ deviceId }: { deviceId: string }) {
 
   const run = () => {
     if (state !== 'idle') return
+    // 挂了素材 → 走确定性派发(而不是 brain)。发布这种 39 步含相册六个坑的活,
+    // LLM 现场做整条通率极低(见 material-dispatch-chat-design),派发是刚验证过的稳路。
+    if (attached.length) {
+      doDispatch()
+      return
+    }
     // 【不做本地回显】用户气泡由服务端那条 "🧠 MCP 执行开始: xxx" 日志生成。
     // 这样另一个人在别的浏览器发起的任务,这边也看得见;本地回显反而只有自己能看到。
     if (runBrain([deviceId], input, periodic) > 0) setInput('')
+  }
+
+  // 发布:素材 + 类型 → 对应的【已知走对】流程 → /api/dispatch(确定性回放 + 卡住自愈)。
+  // 类型在挑素材时已选定(图文/文字/视频),所以入口路径是定死的,AI 不在岔路口猜。
+  // 跑到发布页停住(流程里「发笔记」默认禁用),不真发。
+  const doDispatch = async () => {
+    if (!attached.length || dispatching) return
+    const flow = TYPE_FLOW[pubType]
+    const n = attached.length
+    // 发布是公开、不可逆的,确认语要重一些;存草稿只是存草稿箱(可删)。
+    const warn =
+      pubFinish === '发布'
+        ? `确认【直接发布】${n} 条素材(${pubType})到账号?笔记会公开,只能手动删。`
+        : `把 ${n} 条素材(${pubType})存成草稿?(存草稿箱,可删,不公开)`
+    if (!confirm(warn)) return
+    setDispatching(true)
+    try {
+      const r = await fetch('/api/dispatch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({ materialIds: attached.map((m) => m.id), deviceIds: [deviceId], flow, finish: pubFinish, pair: 'each' }),
+      })
+      if (!r.ok) throw new Error((await r.text()).trim() || 'HTTP ' + r.status)
+      noteChat(deviceId, `▶ 已派发 ${n} 条素材(${pubType}·${pubFinish})→ 进度看下方「本机日志」`, 'done')
+      setAttached([])
+    } catch (e: any) {
+      noteChat(deviceId, `派发失败:${String(e.message || e)}`, 'err')
+    } finally {
+      setDispatching(false)
+    }
   }
   const pauseResume = () => {
     if (state === 'running') send({ type: 'brain_pause', deviceId })
@@ -147,11 +195,31 @@ export function ChatPanel({ deviceId }: { deviceId: string }) {
         value={input}
         onChange={setInput}
         onSend={run}
-        disabled={state !== 'idle'}
-        placeholder={state === 'idle' ? '说一句话,它自己在这台手机上做…(Enter 发送,Shift+Enter 换行)' : '任务进行中,先停止再发新指令'}
+        disabled={state !== 'idle' || dispatching}
+        placeholder={
+          state !== 'idle'
+            ? '任务进行中,先停止再发新指令'
+            : attached.length
+              ? `已挂 ${attached.length} 条素材(${pubType}·${pubFinish})—— 点 ➤ 执行`
+              : '说一句话,它自己在这台手机上做…(Enter 发送,Shift+Enter 换行)'
+        }
         periodic={periodic}
         onPeriodic={setPeriodic}
         targetHint="发给这台"
+        attached={attached}
+        onOpenPicker={() => setPickerOpen(true)}
+        onRemoveAttached={(id) => setAttached((a) => a.filter((m) => m.id !== id))}
+      />
+
+      <MaterialPicker
+        opened={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        onConfirm={(mats, type, finish) => {
+          setAttached(mats)
+          setPubType(type)
+          setPubFinish(finish)
+          setPickerOpen(false)
+        }}
       />
     </div>
   )

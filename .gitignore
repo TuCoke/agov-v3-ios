@@ -36,6 +36,9 @@ node_modules/
 *.apk
 # 例外:vendored 的 ADBKeyBoard(17KB 第三方输入法,固定不变,提交进来打包才不用每次联网下载)
 !/third_party/adbkeyboard/ADBKeyboard.apk
+# 例外:agent 内嵌用的那份(//go:embed resources/ADBKeyboard.apk)。必须入库,否则别的机器
+# 构建 agent 时 embed 找不到文件、编译直接失败(和 utils.dex 不同,那个是 build.bat 现编的)。
+!/agent/resources/ADBKeyboard.apk
 # 打包时从 third_party 复制进 deploy-phone 的那份是产物,照旧忽略
 /deploy-phone/ADBKeyboard.apk
 # Tauri 客户端 Rust 产物 / 生成的平台工程(另见 src-tauri/.gitignore)

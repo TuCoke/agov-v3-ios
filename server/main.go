@@ -298,6 +298,35 @@ func withAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// flowStoreAdapter 把 store.DB 适配成 flows.Store —— flows 的接口不带 ctx/租户
+// (现阶段流程全局),这里补上 context.Background() + tenant_id=''(全局),并把
+// store 的 not-found 翻成 flows 侧的 ErrFlowNotFound(免得 flows 依赖 database/sql)。
+type flowStoreAdapter struct{ db *store.DB }
+
+func (a flowStoreAdapter) SaveFlow(name, platform, intent, body, status, source string) error {
+	return a.db.SaveFlow(context.Background(), "", name, platform, intent, body, status, source, "", "")
+}
+func (a flowStoreAdapter) GetFlow(name string) (string, error) {
+	b, err := a.db.GetFlow(context.Background(), "", name)
+	if err == store.ErrFlowNotFound {
+		return "", flows.ErrFlowNotFound
+	}
+	return b, err
+}
+func (a flowStoreAdapter) ListFlowBodies() ([]string, error) {
+	return a.db.ListFlowBodies(context.Background(), "")
+}
+func (a flowStoreAdapter) DeleteFlow(name string) error {
+	return a.db.DeleteFlow(context.Background(), "", name)
+}
+func (a flowStoreAdapter) FindFlowByIntent(platform, intent string) (string, error) {
+	b, err := a.db.FindFlowByIntent(context.Background(), "", platform, intent)
+	if err == store.ErrFlowNotFound {
+		return "", flows.ErrFlowNotFound
+	}
+	return b, err
+}
+
 // withAuthH 同上,用于 /mcp 这类 http.Handler。
 func withAuthH(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -485,6 +514,10 @@ func main() {
 	// "数据怎么全没了",而真相是它连到了另一个库。
 	log.Printf("  存储: %s", db.Driver())
 
+	// 流程库进库:注入后 flows 的 Get/Save/List/Delete/FindByIntent 走 DB(见 flows.UseStore)。
+	// 原来每台服务端各自磁盘一份,现在共享+持久——AI 学出的 flow 处处可见、重部署不丢。
+	flows.UseStore(flowStoreAdapter{db})
+
 	// 模型配置:库优先,llm.env 兜底。
 	//
 	// 【为什么要有导入这一步】:升级到多模型之前,所有部署都靠 llm.env。
@@ -521,6 +554,11 @@ func main() {
 		}
 		return cred.BaseURL, cred.APIKey, cred.Model, true
 	}
+
+	// 回放引擎的【AI 兜底层】:确定性控件步卡住时,让视觉模型看屏幕关掉挡路弹窗、
+	// 或按语义找到目标点它(见 flows/assist.go、mcp/flowassist.go)。没这行则 flows
+	// 退回"控件找不到就报错"的老行为。复用上面同一套视觉模型配置。
+	flows.Assist = mcp.NewFlowAssist(h)
 
 	// 把代码里的权限矩阵(perm.Matrix)同步进库。每次启动都跑,幂等。
 	//
@@ -1640,6 +1678,13 @@ func handleDispatch(w http.ResponseWriter, r *http.Request) {
 		req.Preview = true
 	}
 
+	// AI 学/回放模式(B):挂了意图就不走固定 Flow 派发 —— 按 平台+意图 查库,
+	// 命中已学流程就回放(+自愈),没学过就让 AI 现场做一遍、编译成 flow 入库。
+	if strings.TrimSpace(req.Intent) != "" {
+		handleAIPublish(w, r, req)
+		return
+	}
+
 	// 图片 URL 要补成设备够得着的绝对地址。手机上的 agent 连的是本机的
 	// 局域网地址,不是 127.0.0.1 —— 用请求里的 Host 拼(用户从哪个地址打开
 	// 控制台,设备多半也能从那个地址下载)。
@@ -1669,6 +1714,135 @@ func handleDispatch(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"ok": true, "jobCount": len(plan.Jobs), "batchId": batch.ID,
 	})
+}
+
+// handleAIPublish 是 B 的总控:素材 + 意图 → AI 学/回放发布。
+//
+// 每个 设备×素材 起一个后台任务(不阻塞请求),进度经 h.Logf 打 🧠 前缀日志 —— 这样
+// 设备详情的「对话」面板(解析 🧠 行)也看得见 AI 在做什么,和普通 brain 任务一致。
+func handleAIPublish(w http.ResponseWriter, r *http.Request, req dispatch.Request) {
+	tenant := identityOf(r.Context()).TenantID
+	token := tokenOf(r)
+	base := "http://" + r.Host
+	if r.Header.Get("X-Forwarded-Proto") == "https" {
+		base = "https://" + r.Host
+	}
+	cfg, err := brain.PickConfig(tenant, "")
+	if err != nil {
+		http.Error(w, "取模型失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if len(req.MaterialIDs) == 0 || len(req.DeviceIDs) == 0 {
+		http.Error(w, "需要素材和设备", http.StatusBadRequest)
+		return
+	}
+	n := 0
+	for _, dev := range req.DeviceIDs {
+		for _, mid := range req.MaterialIDs {
+			go aiPublishOne(dev, mid, req.Platform, req.Intent, base, token, cfg)
+			n++
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "mode": "ai", "jobCount": n})
+}
+
+// aiPublishOne 跑一台设备一条素材:下载图 → 查库命中就回放、没学过就现学并入库。
+func aiPublishOne(deviceID, materialID, platform, intent, baseURL, token string, cfg brain.Config) {
+	logf := func(kind, msg string) {
+		lvl := "info"
+		switch kind {
+		case "err", "takeover":
+			lvl = "warn"
+		case "done", "ok":
+			lvl = "ok"
+		}
+		h.Logf(deviceID, lvl, "🧠[%s] %s", kind, msg) // 🧠 前缀 → 对话面板也解析得到
+	}
+	m, err := materials.Get(materialID)
+	if err != nil {
+		h.Logf(deviceID, "err", "🧠 AI 发布:素材读取失败 %v", err)
+		return
+	}
+	if platform == "" && len(m.Platforms) > 0 {
+		platform = m.Platforms[0]
+	}
+	if intent == "" {
+		intent = "publish"
+	}
+	// 图先下到相册(确定性,不劳驾 AI)—— AI 只管 GUI 导航。
+	if err := aiDownloadImages(deviceID, m.Images, baseURL); err != nil {
+		h.Logf(deviceID, "err", "🧠 AI 发布:图片下载失败 %v", err)
+		return
+	}
+	params := map[string]string{"标题": m.Title, "正文": m.Body}
+
+	// 学过这条没?
+	if f, e := flows.FindByIntent(platform, intent); e == nil {
+		h.Logf(deviceID, "info", "🧠 命中已学流程「%s」,直接回放(卡住会自愈)", f.Name)
+		if err := flows.Run(h, f, deviceID, params, nil); err != nil {
+			h.Logf(deviceID, "warn", "🧠 回放失败:%v(可能界面大改,建议删掉重学)", err)
+		} else {
+			h.Logf(deviceID, "ok", "🧠 回放完成(停在发布页)")
+		}
+		return
+	}
+
+	// 没学过 → AI 现学一遍,把走通的路编译成 flow 入库。
+	h.Logf(deviceID, "info", "🧠 这条意图还没学过,AI 现学一遍…")
+	goal := fmt.Sprintf("把这条素材发布成小红书图文笔记。图片已下载到相册的【flowImage】相簿(共 %d 张)。"+
+		"标题:「%s」;正文:「%s」。请打开小红书,进入发布图文,从相册的 flowImage 相簿按顺序选中这 %d 张图,"+
+		"填入标题和正文,一直操作到发布页为止。【不要真的点发布/发笔记】,停在发布页就算完成。",
+		len(m.Images), m.Title, m.Body, len(m.Images))
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	trace, rerr := brain.RunOnce(ctx, cfg, token, deviceID, goal, brain.RunOptions{MaxSteps: 45}, logf)
+	if rerr != nil {
+		h.Logf(deviceID, "warn", "🧠 这次没学成(%v);轨迹 %d 步,先不入库", rerr, len(trace))
+		return
+	}
+	steps := flows.Compile(trace, flows.CompileOpts{Title: m.Title, Body: m.Body})
+	if len(steps) == 0 {
+		h.Logf(deviceID, "warn", "🧠 编译出的步骤为空,不入库")
+		return
+	}
+	learned := &flows.Flow{
+		Name:     platform + "·" + intent,
+		Owner:    "default",
+		Vars:     []string{"标题", "正文"},
+		Steps:    steps,
+		Platform: platform,
+		Intent:   intent,
+		Status:   "verified",
+		Source:   "ai",
+	}
+	if err := flows.Save(learned); err != nil {
+		h.Logf(deviceID, "err", "🧠 学会了但入库失败:%v", err)
+		return
+	}
+	h.Logf(deviceID, "ok", "🧠 已学会并入库「%s」(%d 步),下次直接回放", learned.Name, len(steps))
+}
+
+// aiDownloadImages 清空 flowImage 相簿并把素材图下载进去(入库,相册可见)。
+func aiDownloadImages(deviceID string, imgs []string, baseURL string) error {
+	_, _ = h.Query(deviceID, &proto.Cmd{Cmd: "clear_dir", Path: "/sdcard/Pictures/flowImage"}, 20*time.Second)
+	for i, src := range imgs {
+		url := src
+		if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
+			url = strings.TrimSuffix(baseURL, "/") + "/" + strings.TrimPrefix(src, "/")
+		}
+		rep, err := h.Query(deviceID, &proto.Cmd{
+			Cmd: "download", Val: url, Path: fmt.Sprintf("/sdcard/Pictures/flowImage/p%d.jpg", i+1),
+			On: true, Value: 50,
+		}, 65*time.Second)
+		if err != nil {
+			return err
+		}
+		if !rep.OK {
+			return fmt.Errorf("%s", rep.Msg)
+		}
+	}
+	return nil
 }
 
 // handleKernels 内核包分发。

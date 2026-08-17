@@ -10,6 +10,14 @@ metadata:
 
 2026-08-15 探讨,**只有设计没实现**,一行代码没写。需求:**素材库勾选素材 → 在最外层对话里说一句 → 发布到对应平台(xhs/douyin/kuaishou)**。草图 https://claude.ai/code/artifact/20e784c2-c228-4b42-a2fd-4f197ce36d4a
 
+## 【更新 2026-08-17】设备详情「对话」里挂素材→派发,前端已实现(第一版)
+
+先实测了整条发布链路(见 [[xhs-image-publish-verified]]):`download_file`(MCP)+ `POST /api/dispatch` 真机端到端跑通、停发布页。**据此把"挂素材→发布"接进了设备详情的对话面板**(单设备,不是群发)。用户拍板两点:UI=**附件chip+缩略图托盘**(照 ChatGPT/Claude 挂附件那套,不用 @提及);发送路由=**挂了素材走确定性派发,不走 brain**(brain 发布整条通率 17%,派发是稳路)。
+
+改动全在前端(后端零改,复用已验证的 `/api/dispatch`):`MaterialPicker.tsx`(新,缩略图网格多选+流程下拉默认选带「发布」的)、`ChatComposer.tsx`(加可选 props:托盘+🖼素材 chip;群发面板不传→不出现,避开份数爆炸)、`ChatPanel.tsx`(挂素材→confirm→dispatch,回执走 `noteChat`)、`store.ts`(加 `noteChat`,派发非🧠行进不了会话解析)、`styles.css`。`tsc`+`vite build` 通过、本地控制台已服务;**未浏览器点验、未部署生产**。流程默认自动推(名字含「发布」),平台→流程映射表仍没做(下面决策点3)。
+
+下面这些**仍未做**:群发面板挂素材(份数爆炸)、平台→流程映射表、cron/计划层、抖音快手流程、AI 探路固化 flow。
+
 ## 核心结论:"让 AI 生成 JSON"其实是三种 JSON
 
 用户问"能否通过 AI 生成 json 流程"。分层后难度天差地别:

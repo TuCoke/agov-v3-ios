@@ -108,7 +108,10 @@ func (r *Router) registerAll() {
 				lvl = "warn"
 			}
 			h.Logf(deviceID, lvl, "🧠 %s", msg)
-			_ = c.Send(proto.ServerMsg{Type: "brain_result", DeviceID: deviceID, OK: ok, Msg: msg})
+			// 【必须广播,不能只 c.Send】任务收尾要清所有标签页/重连后的"执行中"状态。
+			// 只发给发起那条连接的话,浏览器一刷新/重连,完成信号就发进死连接,
+			// 当前页面永远收不到 → 卡在"执行中"、停不掉(踩过)。带 DeviceID,hub 按租户过滤。
+			h.Broadcast(proto.ServerMsg{Type: "brain_result", DeviceID: deviceID, OK: ok, Msg: msg})
 		}
 		// 选模型:m.Model 是「模型管理」里的 id,空 = 该租户的默认模型。
 		// 解析失败就【当场停在这里】,不试着凑合跑 —— 用错模型的表现是
@@ -132,7 +135,8 @@ func (r *Router) registerAll() {
 		}
 		// 把模型名写进日志:同一句话用不同模型效果差很远,事后回看必须知道当时用的哪个。
 		h.Logf(deviceID, "info", "🧠 MCP 执行开始%s〔%s〕: %q", note, cfg.Label, instruction)
-		_ = c.Send(proto.ServerMsg{Type: "brain_state", DeviceID: deviceID, Msg: "running"})
+		// 广播:同租户其它标签页也要显示这台"执行中"(带 DeviceID,按租户过滤)。
+		h.Broadcast(proto.ServerMsg{Type: "brain_state", DeviceID: deviceID, Msg: "running"})
 	}
 	r.routes["brain_stop"] = func(c *hub.Client, m *proto.ClientMsg) {
 		if r.bm.Stop(m.DeviceID) {
@@ -156,12 +160,12 @@ func (r *Router) registerAll() {
 	}
 	r.routes["brain_pause"] = func(c *hub.Client, m *proto.ClientMsg) {
 		if r.bm.Pause(m.DeviceID, true) {
-			_ = c.Send(proto.ServerMsg{Type: "brain_state", DeviceID: m.DeviceID, Msg: "paused"})
+			h.Broadcast(proto.ServerMsg{Type: "brain_state", DeviceID: m.DeviceID, Msg: "paused"})
 		}
 	}
 	r.routes["brain_resume"] = func(c *hub.Client, m *proto.ClientMsg) {
 		if r.bm.Pause(m.DeviceID, false) {
-			_ = c.Send(proto.ServerMsg{Type: "brain_state", DeviceID: m.DeviceID, Msg: "running"})
+			h.Broadcast(proto.ServerMsg{Type: "brain_state", DeviceID: m.DeviceID, Msg: "running"})
 		}
 	}
 

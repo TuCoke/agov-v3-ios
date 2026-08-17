@@ -68,6 +68,10 @@ var Tool = map[string]Point{
 	"press_key":          DeviceControl,
 	"input_text":         DeviceControl,
 	"set_clipboard":      DeviceControl,
+	// IME 输入会话(用时切 ADBKeyBoard、用完切回):输入管线的一部分,瞬态,和 input_text 同档。
+	// 【必须登记】—— 漏了会让 registerTools 的自检 log.Fatalf 掉整个进程(踩过:brain 一调 ime_on 服务就崩循环)。
+	"ime_on":             DeviceControl,
+	"ime_off":            DeviceControl,
 	"ui_tap":             DeviceControl,
 	"ui_long_click":      DeviceControl,
 	"ui_scroll":          DeviceControl,

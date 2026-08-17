@@ -56,6 +56,9 @@
 - [控件点假成功六坑](ui-click-false-success.md) — 多图必测(单图会掩盖):点缩略图中心=进预览非勾选须点右上角勾选圈;选中后底部预览条比缩略图大会顶掉"面积最大"判定(加gridMaxY+改取个数最多档);按钮变"下一步(3)"须textContains;ui_click爬祖先致报ok不生效(修法=新动作控件点坐标);控件树走uitree通道非op_result(h.Query发ui_dump必超时);硬编码网格坐标必错(改按形状认PickGridItem);相册页有两个"全部";改server按端口找owner杀再起
 - [流程=模板+插槽](flow-template-slots.md) — 固定部分做成json模板留插槽,素材/内容在UI编辑后生成动作片段插入对应位置;别再用Go代码(expand.go)拼装步骤把编排焊死在代码里
 - [别每步都问直接做](act-dont-ask.md) — 编译→安装→验证这类连续步骤一口气做完再报结论,失败自己修;只有方案分叉(选错代价大)和不可逆对外动作才问
+- [B方案AI写flow](flow-ai-authoring-B.md) — 定案+真机验证:**挑素材先选类型(图文/文字/视频)→类型定死走哪条已验证种子流程→确定性回放+自愈,AI不在岔路口猜**(之前它把图文点成写想法);流程库进MySQL、图文种子已入库、实测雪山图文走对路到发布页✅。纯AI从零跑不通30步(引导难题)故AI现学退为兜底。顺带:素材入口挪输入框上方、全部停止挪回常驻栏
+- [回放AI自愈层](flow-ai-selfheal.md) — 固定回放太脆(改版/弹窗/false-success),改flow为主+AI兜底:控件步失败→AI关挡路弹窗/按语义找目标点;P0已建真机验证(🛟日志),可选步不兜底、顺时不调模型;P1验真/P2人工+写回未做
+- [小红书图文发布已实测](xhs-image-publish-verified.md) — 下载MCP+/api/dispatch派发,真机端到端跑通(停发布页);诀窍=测试用公网图直链绕过/materials/img的401、force-stop+pkill+LD_LIBRARY_PATH=slot_a把设备临时切本地
 - [小红书视频发布链路](xhs-video-publish.md) — 已真机探明未实现;差异仅5处(点「视频」标签/Movies-autogo另一bucket/下一步点2次过视频编辑页/正文框叫「添加作品描述」/多选封面);PickGridItem和selectedCount原样可复用
 - [种草链路探明进度](xhs-seeding-probe.md) — 搜索入口须用desc=搜索(按位置会点进笔记详情);GlobalSearchActivity的EditText+搜索按钮已确认;待探:卡片有无点赞数(热度筛选依赖它)、笔记详情的赞/评控件;架构已定=不新建包纯用flow JSON
 - [测试脚本别进仓库](test-scripts-isolation.md) — 探测/验证脚本一律写 scratchpad 不放项目里(会被打包、分不清产品代码);值得留的验证写成 _test.go

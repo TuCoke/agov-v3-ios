@@ -112,7 +112,7 @@ func Remove(path string) error { return os.RemoveAll(path) }
 // ClearDir 清空目录里的【文件】,保留目录本身、不递归、不碰子目录,返回删除数量。
 //
 // 为什么不是 RemoveAll 再 MkdirAll:目录被删掉重建后,媒体库里那个相册
-// (bucket)会跟着消失,相册下拉里就没有这一项了 —— 后面「切到 autogo」
+// (bucket)会跟着消失,相册下拉里就没有这一项了 —— 后面「切到 flowImage」
 // 直接失败。保留目录、只清文件,相册项就还在。
 //
 // 为什么必须有这个能力:图片是按【位置】勾选的,目录里混着上次剩下的图,

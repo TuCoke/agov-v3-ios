@@ -31,7 +31,9 @@ const defaultTries = 3
 // 确定性、不调 LLM;经 hub 下发。找字点(OCR)走 Query 等结果;其余即发。
 // 每步进度经 h.Logf 打到「本机日志」(控制台可见)。
 func Run(h *hub.Hub, f *Flow, deviceID string, params map[string]string, gate Gate) error {
-	h.Logf(deviceID, "info", "▶ 回放「%s」(%d 步)", f.Name, len(f.Steps))
+	// 🧠 前缀 → 对话面板也解析得到(它只认 🧠 行)。关键节点(开始/完成/失败/自愈)进对话,
+	// 39 条逐步细节仍留在「本机日志」,不刷屏。
+	h.Logf(deviceID, "info", "🧠 ▶ 回放「%s」开始(%d 步)", f.Name, len(f.Steps))
 	for i, s := range f.Steps {
 		// 禁用的步骤整步跳过,连试都不试。发布这类不可逆动作靠它兜底 ——
 		// 「可选」只是"失败不中断",拦不住任何事。
@@ -94,11 +96,11 @@ func Run(h *hub.Hub, f *Flow, deviceID string, params map[string]string, gate Ga
 				h.Logf(deviceID, "warn", "  [%d/%d] %s 可选失败,跳过", i+1, len(f.Steps), s.Do)
 				continue
 			}
-			h.Logf(deviceID, "err", "  [%d/%d] %s 失败(重试 %d 次): %v", i+1, len(f.Steps), s.Do, tries, err)
+			h.Logf(deviceID, "err", "🧠 ❌ 回放「%s」第 %d 步「%s」失败:%v", f.Name, i+1, s.Do, err)
 			return err
 		}
 	}
-	h.Logf(deviceID, "ok", "▶ 回放「%s」完成", f.Name)
+	h.Logf(deviceID, "ok", "🧠 ✅ 回放「%s」完成", f.Name)
 	return nil
 }
 
@@ -108,6 +110,47 @@ func value(s Step, params map[string]string) string {
 		return params[s.Var]
 	}
 	return s.Val
+}
+
+// withAIFallback 先跑确定性老办法(do);失败且注入了 AI 兜底(见 assist.go)时,
+// 让 AI 看屏幕把这一步往前推:
+//   - 关掉挡路的无关弹窗 → 重试老办法(更新弹窗背后可能还叠着活动弹窗/权限框,循环几次)
+//   - 否则按语义找到目标并点(交给下一步自然验证到没到位)
+//
+// AI 也无能为力时,保留老办法的原始错误,交给外层的按步重试/中止。
+// 【顺的时候一次模型都不调】—— 只有卡住了才花 AI 的钱和时间,这是"确定性为主、AI 兜底"的落点。
+func withAIFallback(h *hub.Hub, id string, s Step, do func() error) error {
+	err := do()
+	// s.Opt(可选步骤)不兜底:它【本来就可能不存在】(草稿提示、权限框不是每次都出),
+	// 缺席是正常情况。给它兜底等于每次它合法缺席都白跑一次截图+模型 —— 又慢又费钱。
+	// 可选步骤维持老行为:找不到就快速跳过。
+	if err == nil || Assist == nil || s.Opt {
+		return err
+	}
+	goal := aiGoal(s)
+	// 最多兜底 3 轮:一个弹窗关掉后可能还叠着下一个
+	for k := 0; k < 3; k++ {
+		act, aerr := Assist.Recover(id, goal)
+		if aerr != nil {
+			// 兜底本身出错(没配模型/网络)—— 别掩盖真正的失败原因
+			h.Logf(id, "warn", "  🛟 AI 兜底不可用: %v", aerr)
+			return err
+		}
+		switch act {
+		case "dismiss":
+			h.Logf(id, "info", "🧠 🛟 兜底:关掉挡路的弹窗,重试「%s」", s.Val)
+			time.Sleep(800 * time.Millisecond) // 等关闭动画,别在弹窗淡出途中就重试
+			if err = do(); err == nil {
+				return nil
+			}
+		case "tap":
+			h.Logf(id, "info", "🧠 🛟 兜底:按语义找到并点了「%s」", s.Val)
+			return nil
+		default: // "" —— 屏幕上既没无关弹窗,也没找到目标
+			return err
+		}
+	}
+	return err
 }
 
 func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
@@ -189,16 +232,20 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		}
 		// 轮询等控件出现,而不是查一次就判失败。低配机上页面慢半拍是常态,
 		// 查一次的做法等于拿运气赌"这会儿刚好加载完了"。
-		if err := waitFor(stepTimeout(s), func() error {
-			rep, err := h.Query(id, &proto.Cmd{Cmd: "ui_click", By: by, Val: value(s, params)}, 15*time.Second)
-			if err != nil {
-				return err
-			}
-			if !rep.OK {
-				return fmt.Errorf("%s", rep.Msg)
-			}
-			return nil
-		}); err != nil {
+		// 找不到(改版挪位/被弹窗挡)才叫 AI 兜底,见 withAIFallback。
+		click := func() error {
+			return waitFor(stepTimeout(s), func() error {
+				rep, err := h.Query(id, &proto.Cmd{Cmd: "ui_click", By: by, Val: value(s, params)}, 15*time.Second)
+				if err != nil {
+					return err
+				}
+				if !rep.OK {
+					return fmt.Errorf("%s", rep.Msg)
+				}
+				return nil
+			})
+		}
+		if err := withAIFallback(h, id, s, click); err != nil {
 			return err
 		}
 		sleep(0.5)
@@ -219,16 +266,24 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 			by = "text"
 		}
 		val := value(s, params)
-		var x, y float64
-		// 同样轮询等待:控件树里还没有这个控件,多半是页面没渲染完而不是它不存在
-		if err := waitFor(stepTimeout(s), func() error {
-			var e error
-			x, y, e = nodeCenter(h, id, by, val, s.Class)
-			return e
-		}); err != nil {
+		// 老办法整个作为一个闭包(找到坐标 + 点),这样 AI 兜底成功与否都以
+		// "点没点成"为准,不会出现"AI 已经点过了、这里又拿旧坐标点一次"。
+		// 同样轮询等待:控件树里还没有这个控件,多半是页面没渲染完而不是它不存在。
+		click := func() error {
+			var x, y float64
+			if err := waitFor(stepTimeout(s), func() error {
+				var e error
+				x, y, e = nodeCenter(h, id, by, val, s.Class)
+				return e
+			}); err != nil {
+				return err
+			}
+			h.SendCmd(id, &proto.Cmd{Cmd: "tap", X: x, Y: y})
+			return nil
+		}
+		if err := withAIFallback(h, id, s, click); err != nil {
 			return err
 		}
-		h.SendCmd(id, &proto.Cmd{Cmd: "tap", X: x, Y: y})
 		sleep(0.5)
 
 	case "点网格图":
@@ -316,9 +371,18 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		if url == "" {
 			url = value(s, params) // 也允许用变量槽传 URL
 		}
+		// 下载超时【必须显式传给 agent】—— 不传它按 15s 默认(见 agent/https.client),
+		// 慢源(尤其国外 CDN,如 picsum→fastly)连响应头都等不到就超时,
+		// 现象是「HTTP 0 / awaiting headers」而不是 404,极易误判成"手机没网"。
+		// 素材图/视频几 MB 很常见,给足;可被步骤的「等待」覆盖。
+		// Query 的等待要比 agent 的下载超时更长,免得服务端先于 agent 放弃。
+		to := int(s.Wait)
+		if to <= 0 {
+			to = 50
+		}
 		rep, err := h.Query(id, &proto.Cmd{
-			Cmd: "download", Val: url, Path: s.Path, On: s.Scan,
-		}, 60*time.Second) // 下载比点击慢得多,给足
+			Cmd: "download", Val: url, Path: s.Path, On: s.Scan, Value: to,
+		}, time.Duration(to+15)*time.Second)
 		if err != nil {
 			return err
 		}
@@ -337,6 +401,92 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		return fmt.Errorf("未知动作 %q(引擎不认识;检查动作名或服务端版本)", s.Do)
 	}
 	return nil
+}
+
+// ---- 轨迹 → 语义 flow 编译(B:AI 学一遍 → 自动写成 flow)----
+
+// TraceStep 是 brain 跑一趟里的一步实录:做了什么动作(Tool+Args)+ 该步动作【之前】的
+// 控件树(模型看着它决策的那一屏)。编译器拿它把坐标动作反查成语义控件步。
+// brain 负责填(见 orchestrator 记账处)。
+type TraceStep struct {
+	Tool   string
+	Args   map[string]any
+	UITree string
+}
+
+// CompileOpts 参数化线索:把这一趟打过的这些文本换成变量槽,让学出的 flow 能换素材复用。
+type CompileOpts struct {
+	Title string // 素材标题 —— 命中就写成 变量=标题
+	Body  string // 素材正文 —— 命中就写成 变量=正文
+}
+
+// Compile 把 brain 的一趟轨迹编译成语义化 flow 步骤(B 的"AI 写 flow"那一步)。
+//
+// 规则(对标 Playwright codegen 的定位优先级:语义优先、坐标兜底):
+//   - 坐标点 → NodeAt 反查控件 → 控件点坐标 by=desc/text(认不出才回退「点坐标」,跨机型会偏)
+//   - 输入命中标题/正文 → 变量槽;否则字面
+//   - 其余动作一一对应(见 material-dispatch-chat-design 记的映射表)
+//
+// ⚠️ 第一版【不做图片选取的插槽化】:选图那几步会编成字面的控件点/坐标点,换素材数量就不对。
+// 要真正可复用,需识别"下载+勾选"模式抠成插槽 —— 那是下一步。
+func Compile(trace []TraceStep, opts CompileOpts) []Step {
+	var out []Step
+	for _, t := range trace {
+		switch t.Tool {
+		case "launch_app":
+			out = append(out, Step{Do: "打开App", Val: argStr(t.Args, "name")})
+		case "tap", "long_press", "tap_element", "long_press_element":
+			x, y := argF(t.Args, "x"), argF(t.Args, "y")
+			if n, ok := NodeAt(t.UITree, x, y); ok && n.Desc != "" {
+				out = append(out, Step{Do: "控件点坐标", By: "desc", Val: n.Desc, Class: n.Class})
+			} else if ok && n.Text != "" {
+				out = append(out, Step{Do: "控件点坐标", By: "text", Val: n.Text, Class: n.Class})
+			} else {
+				out = append(out, Step{Do: "点坐标", X: x, Y: y})
+			}
+		case "input_text":
+			text := argStr(t.Args, "text")
+			switch {
+			case opts.Title != "" && text == opts.Title:
+				out = append(out, Step{Do: "输入中文", Var: "标题"})
+			case opts.Body != "" && text == opts.Body:
+				out = append(out, Step{Do: "输入中文", Var: "正文"})
+			default:
+				out = append(out, Step{Do: "输入中文", Val: text})
+			}
+		case "swipe":
+			out = append(out, Step{Do: "滑动坐标",
+				X: argF(t.Args, "x"), Y: argF(t.Args, "y"), X2: argF(t.Args, "x2"), Y2: argF(t.Args, "y2")})
+		case "press_key":
+			if argF(t.Args, "key") == 3 {
+				out = append(out, Step{Do: "按键", Val: "home"})
+			} else {
+				out = append(out, Step{Do: "按键"})
+			}
+		case "__wait":
+			out = append(out, Step{Do: "等", Sec: 2})
+		default:
+			// __note(进度记账,无设备副作用)及未知动作:跳过,不产步骤
+		}
+	}
+	return out
+}
+
+func argStr(m map[string]any, k string) string {
+	if v, ok := m[k].(string); ok {
+		return v
+	}
+	return ""
+}
+
+func argF(m map[string]any, k string) float64 {
+	switch v := m[k].(type) {
+	case float64:
+		return v
+	case int:
+		return float64(v)
+	}
+	return 0
 }
 
 // nodeCenter 找到首个匹配控件,返回其中心的归一化坐标。

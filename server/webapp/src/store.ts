@@ -418,6 +418,10 @@ interface Store {
   selectAll: (on: boolean) => void
   clearLogs: () => void
   clearChat: (deviceId: string) => void
+  /// 往某台设备的会话里追加一条【本地系统消息】(不经服务端)。
+  /// 素材派发走的是 ▶ 回放 日志(非 🧠 行,进不了会话解析),所以派发下发/失败
+  /// 要在这里就地补一条,给对话面板一个即时回执 —— 详细进度仍看「本机日志」。
+  noteChat: (deviceId: string, text: string, kind?: string) => void
   /// 下发一条 AI 指令到若干台设备。返回真正发出去的台数。
   /// 【发完立刻本地标成 running】—— 不等服务端那条 brain_state 回来:
   /// 群发 10 台时回执是一条条来的,界面会闪成"有的在跑有的没跑",看着像漏发了。
@@ -595,6 +599,16 @@ export const useStore = create<Store>((set, get) => ({
   clearChat: (deviceId) => {
     saveChat(deviceId, [])
     set((st: Store) => ({ chats: { ...st.chats, [deviceId]: [] } }))
+  },
+
+  noteChat: (deviceId, text, kind) => {
+    set((st: Store) => {
+      const at = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+      const list = [...(st.chats[deviceId] || []), { role: 'sys' as ChatRole, text, kind, at }]
+      const capped = list.length > CHAT_MAX ? list.slice(list.length - CHAT_MAX) : list
+      saveChat(deviceId, capped)
+      return { chats: { ...st.chats, [deviceId]: capped } }
+    })
   },
 
   runBrain: (deviceIds, instruction, periodic) => {

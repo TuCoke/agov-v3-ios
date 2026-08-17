@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
-import { useStore } from '../store'
+import { useStore, assetURL } from '../store'
+import type { PickMaterial } from './MaterialPicker'
 
 // 聊天输入框。外层群发面板和设备详情的会话【共用这一个】——
 // 两处各写一遍的话,快捷键、自动长高、禁用文案迟早不一致,而这是每天都要按几十次的东西。
@@ -20,6 +21,10 @@ export function ChatComposer({
   periodic,
   onPeriodic,
   targetHint,
+  attached,
+  flowName,
+  onOpenPicker,
+  onRemoveAttached,
 }: {
   value: string
   onChange: (v: string) => void
@@ -29,7 +34,14 @@ export function ChatComposer({
   periodic: boolean
   onPeriodic: (v: boolean) => void
   targetHint?: string
+  // ---- 素材挂载(可选;只有单设备会话传,群发面板不传 → 这套 UI 不出现)----
+  // 挂了素材,发送就走【确定性派发 /api/dispatch】而不是 brain —— 见 ChatPanel.run。
+  attached?: PickMaterial[]
+  flowName?: string
+  onOpenPicker?: () => void
+  onRemoveAttached?: (id: string) => void
 }) {
+  const hasAttached = !!attached?.length
   const ta = useRef<HTMLTextAreaElement>(null)
   const models = useStore((s) => s.models)
   const modelId = useStore((s) => s.modelId)
@@ -50,6 +62,29 @@ export function ChatComposer({
 
   return (
     <div className={'composer' + (disabled ? ' off' : '')}>
+      {/* 素材行 —— 放在【输入框上方】,不占底部发送键那一行(不然发送键被挤得难找,用户反馈过)。
+          左边一个"🖼素材"入口常驻,后面跟挂上的缩略图小卡(照 ChatGPT/Claude 挂附件那套)。
+          只在单设备会话出现(onOpenPicker 由它传;群发面板不传)。 */}
+      {onOpenPicker && (
+        <div className="ctray">
+          <button
+            className={'ctray-add' + (hasAttached ? ' on' : '')}
+            title="从素材库挑内容;挂上后点发送 = 交给 AI 学/回放发布"
+            onClick={onOpenPicker}
+          >
+            🖼 素材{hasAttached ? ` (${attached!.length})` : ''}
+          </button>
+          {attached?.map((m) => (
+            <span className="ctray-chip" key={m.id} title={m.title}>
+              {m.images?.[0] ? <img src={assetURL(m.images[0])} alt="" /> : <span className="ctray-noimg">▦</span>}
+              <span className="ctray-name">{m.title}</span>
+              <button className="ctray-x" title="移除" onClick={() => onRemoveAttached?.(m.id)}>
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       <textarea
         ref={ta}
         rows={1}
@@ -99,9 +134,15 @@ export function ChatComposer({
         >
           🔁 周期
         </button>
+        {/* 素材入口已移到输入框上方那一行(见上面的 .ctray),不再占这条发送键行 */}
         <span className="spacer" />
-        {targetHint && <span className="ctarget">{targetHint}</span>}
-        <button className="chat-send" disabled={disabled || !value.trim()} onClick={onSend} title="发送(Enter)">
+        {targetHint && <span className="ctarget">{hasAttached ? '发布这台' : targetHint}</span>}
+        <button
+          className="chat-send"
+          disabled={disabled || (!value.trim() && !hasAttached)}
+          onClick={onSend}
+          title={hasAttached ? '派发发布(Enter)' : '发送(Enter)'}
+        >
           ➤
         </button>
       </div>

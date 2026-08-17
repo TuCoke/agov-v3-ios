@@ -24,9 +24,9 @@ import (
 // 而不是各租户自己配的那个。要按租户分,得把身份从 MCP 会话一路传进工具实现。
 var ResolveVision func() (base, key, model string, ok bool)
 
-// visionLocate 用 OpenAI 兼容多模态模型(如 qwen3-vl)在截图里定位 target,
-// 返回归一化坐标(0..1)。found=false 表示模型认为屏幕上没有该目标。
-func visionLocate(ctx context.Context, jpeg []byte, target string) (found bool, x, y float64, err error) {
+// visionAsk 发一次「截图 + 系统提示 + 用户文本」给 OpenAI 兼容多模态模型(如 qwen3-vl),
+// 返回原始 content。定位 / 弹窗判断都复用它,HTTP 组装只写一遍。
+func visionAsk(ctx context.Context, jpeg []byte, sys, user string) (string, error) {
 	var base, key, model string
 	if ResolveVision != nil {
 		if b, k, m, ok := ResolveVision(); ok {
@@ -37,39 +37,35 @@ func visionLocate(ctx context.Context, jpeg []byte, target string) (found bool, 
 		base, key, model = os.Getenv("LLM_BASE_URL"), os.Getenv("LLM_API_KEY"), os.Getenv("LLM_MODEL")
 	}
 	if base == "" || key == "" || model == "" {
-		return false, 0, 0, fmt.Errorf("还没有配置可用的模型 —— 到控制台「模型」页里加一个")
+		return "", fmt.Errorf("还没有配置可用的模型 —— 到控制台「模型」页里加一个")
 	}
 	base = strings.TrimRight(base, "/")
-	const sys = `你是精准的手机界面定位助手。给你一张手机截图和一个目标描述,请找到目标在截图中的中心位置。
-只输出一行 JSON:{"found":true,"x":0.xx,"y":0.xx},坐标为归一化 0..1(x=距左边比例,y=距顶端比例)。
-若截图里确实没有该目标,输出 {"found":false}。不要输出任何多余内容。`
-
 	dataURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpeg)
 	reqBody, _ := json.Marshal(map[string]any{
 		"model": model,
 		"messages": []any{
 			map[string]any{"role": "system", "content": sys},
 			map[string]any{"role": "user", "content": []any{
-				map[string]any{"type": "text", "text": "目标:" + target},
+				map[string]any{"type": "text", "text": user},
 				map[string]any{"type": "image_url", "image_url": map[string]any{"url": dataURL}},
 			}},
 		},
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/chat/completions", bytes.NewReader(reqBody))
 	if err != nil {
-		return false, 0, 0, err
+		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
 
 	resp, err := (&http.Client{Timeout: 40 * time.Second}).Do(req)
 	if err != nil {
-		return false, 0, 0, err
+		return "", err
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return false, 0, 0, fmt.Errorf("视觉模型返回 %d: %s", resp.StatusCode, string(data))
+		return "", fmt.Errorf("视觉模型返回 %d: %s", resp.StatusCode, string(data))
 	}
 	var out struct {
 		Choices []struct {
@@ -79,9 +75,46 @@ func visionLocate(ctx context.Context, jpeg []byte, target string) (found bool, 
 		} `json:"choices"`
 	}
 	if e := json.Unmarshal(data, &out); e != nil || len(out.Choices) == 0 {
-		return false, 0, 0, fmt.Errorf("解析视觉响应失败")
+		return "", fmt.Errorf("解析视觉响应失败")
 	}
-	return parseLocate(out.Choices[0].Message.Content)
+	return out.Choices[0].Message.Content, nil
+}
+
+// visionLocate 在截图里定位 target,返回归一化坐标(0..1)。
+// found=false 表示模型认为屏幕上没有该目标。
+func visionLocate(ctx context.Context, jpeg []byte, target string) (found bool, x, y float64, err error) {
+	const sys = `你是精准的手机界面定位助手。给你一张手机截图和一个目标描述,请找到目标在截图中的中心位置。
+只输出一行 JSON:{"found":true,"x":0.xx,"y":0.xx},坐标为归一化 0..1(x=距左边比例,y=距顶端比例)。
+若截图里确实没有该目标,输出 {"found":false}。不要输出任何多余内容。`
+	content, err := visionAsk(ctx, jpeg, sys, "目标:"+target)
+	if err != nil {
+		return false, 0, 0, err
+	}
+	return parseLocate(content)
+}
+
+// visionBlocker 判断截图上有没有【与当前任务无关的】弹窗/插屏挡住了操作;
+// 有就返回它的关闭按钮归一化坐标(found=true)。这是 AI 兜底的第一道:先清障。
+//
+// 【只认"关闭/稍后"类按钮,不碰任务本身的对话框】—— 任务相关的框(如"从相册选择"
+// 底部弹层、给相册授权)有的是"确定/允许"这类前进按钮,不该被当弹窗关掉;
+// 提示词只让它找「稍后再说/以后再说/取消/关闭/我知道了/跳过/×」这类【放弃】按钮,
+// 天然避开了任务对话框。
+func visionBlocker(ctx context.Context, jpeg []byte, goal string) (found bool, x, y float64, err error) {
+	const sys = `你是手机自动化的"弹窗守卫"。看这张截图,判断有没有【与当前任务无关的】东西挡住了操作 ——
+比如:版本更新提示、广告/活动插屏、评分引导、"开启通知"引导、与任务无关的推广浮层等。
+判定只认这一类【可以直接放弃掉】的干扰,它们通常带这样的按钮:
+「稍后再说」「以后再说」「取消」「关闭」「跳过」「我知道了」「×」。
+- 有:输出该关闭按钮的中心坐标 {"found":true,"x":0.xx,"y":0.xx}
+- 没有(屏幕就是任务本身该有的界面,即使我要找的目标控件此刻不在,也算"没有无关弹窗"):
+  输出 {"found":false}
+注意:任务本身的对话框(如相册选择、给应用授权照片访问)【不算】无关弹窗,不要去关它。
+坐标归一化 0..1。只输出一行 JSON,不要多余内容。`
+	content, err := visionAsk(ctx, jpeg, sys, "当前任务:"+goal)
+	if err != nil {
+		return false, 0, 0, err
+	}
+	return parseLocate(content)
 }
 
 var jsonObjRe = regexp.MustCompile(`\{[^{}]*\}`)

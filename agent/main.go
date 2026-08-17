@@ -66,8 +66,15 @@ func main() {
 	// 这里清掉只影响子进程。
 	os.Unsetenv("LD_LIBRARY_PATH")
 
+	// 崩溃兜底:若上次 IME 会话没正常结束(切到 ADBKeyBoard 后 agent 挂了/被杀),
+	// 重启时把输入法切回原值 —— 否则人对着无可见键盘的 ADBKeyBoard 打不了字。
+	motion.IMERestoreIfInterrupted()
+
 	// 释放内嵌的 utils.dex(框架桥)到固定路径,保证 dex 与本二进制配套(对标 AutoGo 内嵌 ags.dex)。
 	ensureUtilsDex()
+
+	// 没装 ADBKeyBoard 就自动装(会话式 IME 靠它;放后台,别挡启动/连服务端)。
+	go ensureADBKeyBoard()
 
 	// 找图找色取帧优先走 utils 桥的进程内截屏(pull,避开 screencap 起进程 ~150ms);
 	// 桥不可用/截屏失败时 capture.Grab 自动回退 screencap(见 capture/frame.go)。

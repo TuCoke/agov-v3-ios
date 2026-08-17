@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"autogov1/agent/core"
+	"autogov1/agent/device"
 	"autogov1/agent/motion"
 	"autogov1/agent/uiacc"
 )
@@ -46,28 +47,66 @@ func inputText(ctx *core.Ctx, c core.Cmd) {
 	// 【为什么不常驻】它没可见键盘,设成默认人就打不了字了(养号机要人登录/验证码),
 	// 所以 IMEInputText 内部是"记住当前输入法→切过去→广播→切回",每次多约 1 秒。
 	// 只在装了它时试;失败(没焦点/切换超时/读不到当前输入法)自动退回桥,不把话说死。
-	if motion.IMEInstalled() {
-		if err := motion.IMEInputText(c.Text); err == nil {
+	// ① 会话模式:ADBKeyBoard 已由 ime_on 切成当前输入法。直接【清空 + commitText】,
+	// 【不切输入法】—— 评论框这类底部弹层就靠"不中途切"才不被收起(真机实测),联想也触发。
+	if motion.IMEActive() {
+		if err := motion.IMETypeInSession(c.Text); err == nil {
 			time.Sleep(300 * time.Millisecond)
 			if ok, _ := verifyInput(c.Text); ok {
-				opResult(ctx, c.ID, true, "已输入(ADBKeyBoard)", nil)
+				opResult(ctx, c.ID, true, "已输入(ADBKeyBoard 会话)", nil)
 				return
 			}
-			// 广播发了但没落进框:可能没焦点,也可能这个框不认。退回桥再试一次。
+		}
+		// 会话里 commitText 没落进框 → 退到粘贴(仍不切输入法)
+	}
+
+	// ② 剪贴板 + 粘贴(ACTION_PASTE),非破坏性。空文本跳过(清空交给下面 SET_TEXT 传空串)。
+	if strings.TrimSpace(c.Text) != "" && pasteInput(c.Text) {
+		time.Sleep(250 * time.Millisecond)
+		if ok, _ := verifyInput(c.Text); ok {
+			opResult(ctx, c.ID, true, "已输入(剪贴板粘贴)", nil)
+			return
 		}
 	}
 
-	via, err := motion.Text(c.Text)
-	if err != nil {
-		opResult(ctx, c.ID, false, "输入失败: "+err.Error(), nil)
-		return
+	// ③ 桥 ui.input(ACTION_SET_TEXT)→ shell input text(见 motion.Text)。也非破坏性。
+	if via, err := motion.Text(c.Text); err == nil {
+		time.Sleep(250 * time.Millisecond) // 等控件树反映出新文本
+		if ok, _ := verifyInput(c.Text); ok {
+			opResult(ctx, c.ID, true, "已输入("+via+")", nil)
+			return
+		}
 	}
-	time.Sleep(250 * time.Millisecond) // 等控件树反映出新文本
-	if ok, detail := verifyInput(c.Text); !ok {
-		opResult(ctx, c.ID, false, "输入未生效("+via+"):"+detail, nil)
-		return
+
+	// ④ 最后手段:临时切 IME(仅【非会话】时;整页顽固框才用得上,会砸底部弹层所以放最后)。
+	if !motion.IMEActive() && motion.IMEInstalled() {
+		if err := motion.IMEInputText(c.Text); err == nil {
+			time.Sleep(300 * time.Millisecond)
+			if ok, _ := verifyInput(c.Text); ok {
+				opResult(ctx, c.ID, true, "已输入(ADBKeyBoard 临时)", nil)
+				return
+			}
+		}
 	}
-	opResult(ctx, c.ID, true, "已输入("+via+")", nil)
+
+	_, detail := verifyInput(c.Text)
+	opResult(ctx, c.ID, false, "输入未生效(会话/粘贴/桥都没成):"+detail, nil)
+}
+
+// pasteInput 走"清空焦点框 → 写系统剪贴板 → ACTION_PASTE"这条老路(全程 utils 桥)。
+//
+// 【为什么单独保留这条】它是 MCP/flow 历史上输入中文的路径,和 SET_TEXT 不是一回事:
+// 有的输入框(尤其 WebView / 自绘框)只认粘贴、不认 setText,反过来也有。作为兜底两条都在,
+// 覆盖面才够。返回"动作是否发出去了",到底落没落进框由调用方回读控件树确认。
+func pasteInput(text string) bool {
+	// 先清空:ACTION_PASTE 是往光标处插入,不清会和框里旧内容拼成"旧+新"。
+	// 空 b64 → 命令行是 "ui.input "(尾部空串),桥解析出空文本 = 清空焦点框。
+	_, _ = motion.UtilsExec("ui.input ")
+	if !device.SetClip(text) {
+		return false // 剪贴板都没写进去就别粘 —— 否则会把上次剩在剪贴板里的内容粘出去,还报成功
+	}
+	_, ok := motion.UtilsExec("ui.paste")
+	return ok
 }
 
 // verifyInput 回读控件树,确认文字真的落进了输入框。

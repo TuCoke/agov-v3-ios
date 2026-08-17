@@ -8,6 +8,7 @@ package flows
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -48,6 +49,12 @@ type Step struct {
 	//
 	// 之前这一处是用硬编码坐标绕过去的,换分辨率/字号就偏 —— 有跨机型硬性要求,不能留。
 	Class string `json:"class,omitempty"`
+
+	// Note 是步骤备注(流程 JSON 里的「备注」)。原来只是给人看的注释,
+	// 现在还当【AI 兜底的目标描述】用:控件步卡住时把"值 + 备注"喂给视觉模型,
+	// 备注里常带消歧信息(如"页面有两个『全部』,这个是顶部文件夹下拉 class=TextView"),
+	// 正好帮模型点对。见 replay.go 的 withAIFallback / assist.go。
+	Note string `json:"备注,omitempty"`
 
 	// ---- 下载文件(素材图下发到设备相册)----
 	URL  string `json:"url,omitempty"`
@@ -104,14 +111,42 @@ type Flow struct {
 	Owner string   `json:"owner,omitempty"` // 多租户预留;现恒 "default"
 	Vars  []string `json:"变量,omitempty"`    // 变量槽名(供 UI 生成填写表单)
 	Steps []Step   `json:"步骤"`
+
+	// ---- 意图键 + 来源(进库后用;见 store/flow.go 与 B 方案)----
+	// Platform+Intent 是"这条意图学过没"的查询键;Source=human|ai|template;
+	// Status=draft|verified(AI 学出来先 draft,回放验证通过才 verified)。
+	Platform string `json:"平台,omitempty"`
+	Intent   string `json:"意图,omitempty"`
+	Status   string `json:"状态,omitempty"`
+	Source   string `json:"来源,omitempty"`
 }
 
 var (
-	mu      sync.RWMutex
-	dataDir = "./data/flows" // 相对服务端工作目录
+	mu        sync.RWMutex
+	dataDir   = "./data/flows" // 相对服务端工作目录(未注入 Store 时的磁盘回退)
+	flowStore Store            // 注入后走库;nil = 走磁盘(测试/无库)
 )
 
-// SetDir 覆盖存储目录(测试/部署用)。
+// ErrFlowNotFound 库/磁盘里没这条流程(Store 实现用它表示 not-found,替代 sql.ErrNoRows)。
+var ErrFlowNotFound = errors.New("流程不存在")
+
+// Store 是注入的流程持久化后端(main 接到 DB)。
+//
+// 【无 ctx/租户参数】—— 现阶段流程都全局,DB 侧用 tenant_id='' + context.Background()。
+// 这样 Get/Save/List/Delete 的老签名一行不用改,现有调用方(dispatch/replay/handleFlows)零改动。
+// body 是整条 flow 的 JSON。GetFlow/FindFlowByIntent 找不到时返回 ErrFlowNotFound。
+type Store interface {
+	SaveFlow(name, platform, intent, body, status, source string) error
+	GetFlow(name string) (body string, err error)
+	ListFlowBodies() (bodies []string, err error)
+	DeleteFlow(name string) error
+	FindFlowByIntent(platform, intent string) (body string, err error)
+}
+
+// UseStore 注入持久化后端(main 起库后调)。传 nil 保持磁盘模式。
+func UseStore(s Store) { mu.Lock(); flowStore = s; mu.Unlock() }
+
+// SetDir 覆盖磁盘存储目录(测试/部署用;仅磁盘模式下生效)。
 func SetDir(d string) { mu.Lock(); dataDir = d; mu.Unlock() }
 
 func path(name string) string {
@@ -122,8 +157,23 @@ func path(name string) string {
 // List 列出全部流程(按名称排序)。owner 过滤预留(现全返回)。
 func List() ([]*Flow, error) {
 	mu.RLock()
-	dir := dataDir
+	s, dir := flowStore, dataDir
 	mu.RUnlock()
+	if s != nil {
+		bodies, err := s.ListFlowBodies()
+		if err != nil {
+			return nil, err
+		}
+		out := make([]*Flow, 0, len(bodies))
+		for _, b := range bodies {
+			var f Flow
+			if json.Unmarshal([]byte(b), &f) == nil {
+				out = append(out, &f)
+			}
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+		return out, nil
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -152,14 +202,44 @@ func List() ([]*Flow, error) {
 // Get 读一个流程。
 func Get(name string) (*Flow, error) {
 	mu.RLock()
+	s := flowStore
 	p := path(name)
 	mu.RUnlock()
-	b, err := os.ReadFile(p)
+	var b []byte
+	if s != nil {
+		body, err := s.GetFlow(name)
+		if err != nil {
+			return nil, err
+		}
+		b = []byte(body)
+	} else {
+		var err error
+		if b, err = os.ReadFile(p); err != nil {
+			return nil, err
+		}
+	}
+	var f Flow
+	if err := json.Unmarshal(b, &f); err != nil {
+		return nil, err
+	}
+	return &f, nil
+}
+
+// FindByIntent 按 平台+意图 找一条【已验证】流程(B:"这条意图学过没")。
+// 磁盘模式没有意图索引,直接返回 ErrFlowNotFound(视作没学过,走现学)。
+func FindByIntent(platform, intent string) (*Flow, error) {
+	mu.RLock()
+	s := flowStore
+	mu.RUnlock()
+	if s == nil {
+		return nil, ErrFlowNotFound
+	}
+	body, err := s.FindFlowByIntent(platform, intent)
 	if err != nil {
 		return nil, err
 	}
 	var f Flow
-	if err := json.Unmarshal(b, &f); err != nil {
+	if err := json.Unmarshal([]byte(body), &f); err != nil {
 		return nil, err
 	}
 	return &f, nil
@@ -173,17 +253,29 @@ func Save(f *Flow) error {
 	if f.Owner == "" {
 		f.Owner = "default"
 	}
+	b, _ := json.MarshalIndent(f, "", "  ")
+	mu.Lock()
+	s := flowStore
+	mu.Unlock()
+	if s != nil {
+		return s.SaveFlow(f.Name, f.Platform, f.Intent, string(b), f.Status, f.Source)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if err := os.MkdirAll(dataDir, 0755); err != nil {
 		return err
 	}
-	b, _ := json.MarshalIndent(f, "", "  ")
 	return os.WriteFile(path(f.Name), b, 0644)
 }
 
 // Delete 删一个流程。
 func Delete(name string) error {
+	mu.Lock()
+	s := flowStore
+	mu.Unlock()
+	if s != nil {
+		return s.DeleteFlow(name)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	return os.Remove(path(name))

@@ -1,6 +1,56 @@
 package flows
 
-import "strings"
+import (
+	"encoding/json"
+	"strings"
+)
+
+// NodeAt 在 ui_dump 里找【归一化点 (x,y) 命中】的控件,优先返回"带文字/描述、面积最小
+// (最具体)"的那个 —— 把"点了哪个坐标"反查成"点了哪个控件",供轨迹→语义 flow 编译用
+// (见 Compile)。命中不到返回 ok=false,由调用方回退成坐标点。
+//
+// bounds 用 cx/cy + w/h 现算(Node 只留了中心,这里单独解一份带宽高的)。
+func NodeAt(uitree string, x, y float64) (Node, bool) {
+	var raw []struct {
+		Text  string  `json:"text"`
+		Desc  string  `json:"desc"`
+		ID    string  `json:"id"`
+		Class string  `json:"class"`
+		CX    float64 `json:"cx"`
+		CY    float64 `json:"cy"`
+		W     float64 `json:"w"`
+		H     float64 `json:"h"`
+	}
+	if json.Unmarshal([]byte(uitree), &raw) != nil {
+		return Node{}, false
+	}
+	bestSem, bestSemArea := -1, 1e18
+	bestAny, bestAnyArea := -1, 1e18
+	for i, n := range raw {
+		if n.W <= 0 || n.H <= 0 {
+			continue
+		}
+		if x < n.CX-n.W/2 || x > n.CX+n.W/2 || y < n.CY-n.H/2 || y > n.CY+n.H/2 {
+			continue
+		}
+		area := n.W * n.H
+		if area < bestAnyArea {
+			bestAnyArea, bestAny = area, i
+		}
+		if (n.Text != "" || n.Desc != "") && area < bestSemArea {
+			bestSemArea, bestSem = area, i
+		}
+	}
+	pick := bestSem
+	if pick < 0 {
+		pick = bestAny
+	}
+	if pick < 0 {
+		return Node{}, false
+	}
+	n := raw[pick]
+	return Node{Text: n.Text, Desc: n.Desc, ID: n.ID, Class: n.Class, CX: n.CX, CY: n.CY}, true
+}
 
 // Node 是选择器匹配需要的控件字段(ui_dump 的子集)。
 type Node struct {
