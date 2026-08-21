@@ -131,7 +131,7 @@ func TestNotesVisibleInNextTurn(t *testing.T) {
 		`<think>这条是广告</think><answer>do(action="Note", message="某某｜跳过:是广告")</answer>`,
 		`<think>继续找</think><answer>do(action="Swipe", direction="up")</answer>`,
 	}}
-	d := &Decider{model: fm, phone: true, sys: buildPromptFor("autoglm-phone")}
+	d := &Decider{model: fm, dialect: phoneDialect{}, sys: buildPromptFor("autoglm-phone")}
 	st := &State{Task: Task{Goal: "查看十个视频"}}
 	obs := Observation{JPEG: []byte("\xff\xd8fakejpeg"), FgApp: "com.xingin.xhs"}
 

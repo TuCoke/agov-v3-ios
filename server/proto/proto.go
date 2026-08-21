@@ -194,6 +194,10 @@ type ServerMsg struct {
 	OK       bool            `json:"ok,omitempty"`
 	Data     json.RawMessage `json:"data,omitempty"`
 
+	// brain_result:结构化结局(为什么停:finished/stuck/max_steps/takeover/canceled/…)。
+	// 有了它,任务完成通知/成功率统计/前端分类才不必只靠一个 ok 布尔去猜。
+	Outcome string `json:"outcome,omitempty"`
+
 	// task_result / findtap_result: 识别结果
 	Msg   string  `json:"msg,omitempty"`
 	X     float64 `json:"x,omitempty"`

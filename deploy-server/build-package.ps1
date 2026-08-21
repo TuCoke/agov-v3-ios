@@ -23,6 +23,9 @@ $ErrorActionPreference = 'Stop'
 $Root    = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Definition)
 $WebApp  = Join-Path $Root 'server\webapp'
 $WebDir  = Join-Path $Root 'server\web'
+# 官网首页(手写静态,不是 vite 产物)。和 server\web 分开放是刻意的 ——
+# 见下面组装那一步的注释:放进 web\ 会被 vite 的 emptyOutDir 清掉,也会被打进 exe。
+$SiteDir = Join-Path $Root 'server\site'
 $OutDir  = Join-Path $Root 'server\pKRDbh'
 $Deploy  = Join-Path $Root 'deploy-server'
 $OutLin  = Join-Path $OutDir 'linux'
@@ -143,12 +146,46 @@ Step 3 '组装部署包'
 # 用"除 index.html 外全排除"而不是列黑名单:以后再多一个测试页会自动挡掉,
 # 不用指望有人记得回来改这里。
 foreach ($d in @($OutLin, $OutWin)) {
-    Copy-Item $WebDir (Join-Path $d 'web') -Recurse
-    Get-ChildItem (Join-Path $d 'web') -Filter *.html -File |
+    $w = Join-Path $d 'web'
+    Copy-Item $WebDir $w -Recurse
+    Get-ChildItem $w -Filter *.html -File |
         Where-Object { $_.Name -ne 'index.html' } |
         ForEach-Object { Remove-Item $_.FullName -Force }
+
+    # ---- 官网首页占根,控制台挪到 /console/ ----
+    #
+    # 【这一步是纯目录搬运,服务端一行路由代码都没有】。摆成:
+    #     web/index.html          官网首页(来自 server\site)
+    #     web/downloads.json      下载列表
+    #     web/console/index.html  控制台入口(就是 vite 产的那份,整份挪进去)
+    #     web/assets/…            控制台资源,【留在根不动】
+    # http.FileServer 天然把 /console/ 解析成 console/index.html;而那份 index.html
+    # 引用的是绝对路径 /assets/xxx.js,正好命中根下的 assets —— 所以 vite 的 base
+    # 不用改。base 一改 Tauri 客户端就废(它加载 exe 内 bundle 根的 index.html,
+    # 会去找不存在的 /console/assets/…),一份产物同时供服务端和客户端就靠这个。
+    #
+    # 官网【不放在 server\web 里】也是同一个原因:Tauri 的 frontendDist 指着整个
+    # server\web,放进去会被一起打进 exe —— 客户端根本不需要官网。
+    if (Test-Path $SiteDir) {
+        New-Item -ItemType Directory -Path (Join-Path $w 'console') -Force | Out-Null
+        Move-Item (Join-Path $w 'index.html') (Join-Path $w 'console\index.html') -Force
+        # 【dl\ 不进部署包】那是几百 MB 的下载产物(便携包 zip / apk),两个平台各拷一份
+        # 就是 1.5GB 的部署包,而它们和服务端二进制的发版节奏根本不同。
+        # 做法:部署包不带,单独 scp 到线上的 <install>/web/dl/;install-server.sh 会在
+        # 覆盖 web/ 时把它保下来(见那边的注释)。
+        Copy-Item (Join-Path $SiteDir '*') $w -Recurse -Force -Exclude 'dl'
+        if (Test-Path (Join-Path $w 'dl')) { Remove-Item (Join-Path $w 'dl') -Recurse -Force }
+        if (-not (Test-Path (Join-Path $w 'index.html'))) {
+            Fail "server\site 里没有 index.html —— 根路径会变成目录列表(而且控制台已挪进 console\,原来那份不在根了)"
+            exit 1
+        }
+    } else {
+        # 没有官网目录时保持老样子:控制台仍在根。宁可这样,也不要把根变成 404。
+        Warn "没找到 $SiteDir,本次不带官网首页;控制台仍在根路径 /"
+    }
 }
-Ok 'web(两边各一份,已排除非构建产物 html)'
+if (Test-Path $SiteDir) { Ok 'web(官网首页占根 + 控制台在 /console/,两边各一份)' }
+else { Ok 'web(两边各一份,已排除非构建产物 html)' }
 
 # Linux:安装脚本 + nginx 配置
 Copy-Item (Join-Path $Deploy 'install-server.sh')   $OutLin
@@ -241,11 +278,28 @@ foreach ($pair in @(@{d = $OutLin; f = 'autogov-server' }, @{d = $OutWin; f = 'a
     }
 }
 
-# 前端产物要跟 index.html 引用的文件名对得上(改了文件名却没同步会 404 白屏)
-$idx = Get-Content (Join-Path $OutLin 'web\index.html') -Raw
+# 前端产物要跟 index.html 引用的文件名对得上(改了文件名却没同步会 404 白屏)。
+# 【要核的是控制台那份 index.html,不是根上的官网首页】—— 带官网时控制台已挪进
+# console\,而根上换成了官网(它当然不引用 /assets)。拿错文件核会把一个好包判成坏包。
+$consoleIdx = Join-Path $OutLin 'web\console\index.html'
+if (-not (Test-Path $consoleIdx)) { $consoleIdx = Join-Path $OutLin 'web\index.html' }
+$idx = Get-Content $consoleIdx -Raw
 foreach ($a in (Get-ChildItem (Join-Path $OutLin 'web\assets') -File)) {
-    if ($idx.Contains($a.Name)) { Ok "index.html 引用了 $($a.Name)" }
-    else { Warn "web\assets\$($a.Name) 没被 index.html 引用(可能是残留)" }
+    if ($idx.Contains($a.Name)) { Ok "控制台 index.html 引用了 $($a.Name)" }
+    else { Warn "web\assets\$($a.Name) 没被控制台 index.html 引用(可能是残留)" }
+}
+
+# 官网首页必须在根,且必须能读到下载列表 —— 少任何一个,访客打开 / 看到的是
+# 目录列表或者一个空表格,而这两种都不会报错。
+if (Test-Path $SiteDir) {
+    foreach ($f in @('web\index.html', 'web\downloads.json', 'web\console\index.html')) {
+        if (Test-Path (Join-Path $OutLin $f)) { Ok $f } else { Fail "包里缺 $f"; $bad++ }
+    }
+    # downloads.json 是运行时 fetch 的,格式坏了页面上只会显示"读取失败" —— 这儿先验一遍
+    try {
+        $dl = Get-Content (Join-Path $OutLin 'web\downloads.json') -Raw | ConvertFrom-Json
+        Ok ("downloads.json 合法,共 {0} 个下载项" -f $dl.items.Count)
+    } catch { Fail "downloads.json 不是合法 JSON: $_"; $bad++ }
 }
 
 if ($bad -gt 0) { Write-Host ''; Fail "$bad 项校验未通过,先修掉再上线"; exit 1 }

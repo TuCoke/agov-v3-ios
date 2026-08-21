@@ -12,6 +12,45 @@ pub struct Payload {
     pub root: PathBuf,
 }
 
+/// 【全项目唯一的 ABI 表】—— 手机架构 ↔ 内核文件名。
+///
+/// 加一个架构就在这儿加一行,别在别处再写一份对照表:原来 `abis()` 和 `agent_bin()`
+/// 各自硬编码了一份两项的列表,补 x86_64 时漏改一处的表现是"设备显示支持、
+/// 装到推内核那步才说找不到文件"。
+///
+/// 顺序不影响给设备选架构 —— `Adb::pick_abi` 是拿【设备自报的 abilist】
+/// 逐个去这份表里找,设备的偏好顺序说话(x86_64 的机器自然先要 x86_64)。
+/// 这里按"64 位优先"排只是为了打印出来好看。
+///
+/// armeabi-v7a 在表里但通常没料(ncnn / OpenCV 缺 v7a 预编库),
+/// `abis()` 会因为文件不在而自动不报它 —— 表里留着是为了料一到位就能用。
+pub const ABI_TABLE: &[(&str, &str)] = &[
+    ("arm64-v8a", "agent.bin"),        // 真机主力
+    ("x86_64", "agent-amd64.bin"),     // 64 位模拟器 / 平板
+    ("armeabi-v7a", "agent-arm.bin"),  // 32 位老机型
+    ("x86", "agent-386.bin"),          // 32 位模拟器(雷电)
+];
+
+/// 随包 adb 在 payload 里的相对路径 —— 【按打包时的宿主平台分开放】。
+///
+/// 便携包是"在哪个系统上打的就给那个系统用",所以一个包里只会有一份 adb。
+/// Windows 那条保持老路径不变(`tools/adb/adb.exe`),否则已经发出去的包
+/// 和 deploy-phone 里的装机脚本全得跟着改。
+pub const fn adb_rel() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "tools/adb/adb.exe"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "tools/adb/mac/adb"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        "tools/adb/linux/adb"
+    }
+}
+
 /// 每种架构要推哪些文件。remote 是设备上的落点(agent 按这些固定名字找)。
 pub struct Item {
     pub local: PathBuf,
@@ -33,6 +72,11 @@ impl Payload {
         if let Some(d) = exe_dir {
             cands.push(d.join("payload"));
             for up in d.ancestors() {
+                // 【往上找 payload,不只是 exe 同级】—— macOS 的 .app 是个目录,
+                // current_exe() 在 Foo.app/Contents/MacOS/ 里,而便携包的 payload
+                // 是放在 .app 【旁边】的(和 Windows 的布局一模一样,免得两个平台
+                // 两套说明书)。只看同级的话 mac 上永远是"包不完整"。
+                cands.push(up.join("payload"));
                 cands.push(up.join("deploy-phone"));
             }
         }
@@ -48,7 +92,7 @@ impl Payload {
     }
 
     pub fn adb(&self) -> PathBuf {
-        self.root.join("tools/adb/adb.exe")
+        self.root.join(adb_rel())
     }
 
     /// ADBKeyBoard 输入法 apk(自动化中文输入用,可选)。装机脚本把它放在包根,
@@ -59,8 +103,12 @@ impl Payload {
     }
 
     /// 这个包带了哪些架构的内核。列表是给设备列表标"支持/不支持"用的。
+    ///
+    /// 【内核和 so 都齐了才算带】—— 半套(有 bin 没 so)会一路装到最后一步
+    /// 才炸在设备上("找不到 libyolo.so"),那时候人已经在等结果了。
+    /// 所以打包时少了哪个架构的料,这里就当没这个架构,前端直接标"不支持"。
     pub fn abis(&self) -> Vec<String> {
-        [("arm64-v8a", "agent.bin"), ("x86", "agent-386.bin")]
+        ABI_TABLE
             .iter()
             .filter(|(abi, bin)| {
                 self.root.join("agent").join(bin).is_file()
@@ -97,11 +145,7 @@ impl Payload {
     }
 
     pub fn agent_bin(&self, abi: &str) -> Option<PathBuf> {
-        let name = match abi {
-            "arm64-v8a" => "agent.bin",
-            "x86" => "agent-386.bin",
-            _ => return None,
-        };
+        let (_, name) = ABI_TABLE.iter().find(|(a, _)| *a == abi)?;
         let p = self.root.join("agent").join(name);
         p.is_file().then_some(p)
     }
@@ -150,13 +194,14 @@ impl Payload {
     /// 缺什么。装之前一次性说清楚,而不是推到一半才发现。
     pub fn missing(&self) -> Vec<String> {
         let mut miss = vec![];
-        for (p, what) in [
-            (self.apk(), "app.apk(手机 App)"),
-            (self.adb(), "tools/adb/adb.exe"),
-        ] {
-            if !p.is_file() {
-                miss.push(what.to_string());
-            }
+        // adb 的相对路径按平台不同(win 是 tools/adb/adb.exe,mac/linux 是 tools/adb/<os>/adb),
+        // 所以缺件提示直接报实际要找的那条路径,别写死 adb.exe —— 在 mac 上照着提示去找
+        // 一个 .exe 只会更糊涂。
+        if !self.apk().is_file() {
+            miss.push("app.apk(手机 App)".to_string());
+        }
+        if !self.adb().is_file() {
+            miss.push(adb_rel().to_string());
         }
         if self.abis().is_empty() {
             miss.push("agent 内核(agent/agent.bin 及配套 so)".into());
@@ -168,6 +213,26 @@ impl Payload {
 pub fn dir_of(p: &Path) -> Option<PathBuf> {
     p.parent().map(|d| d.to_path_buf())
 }
+
+/// 给随包的 adb 补上可执行位(只有 mac/linux 需要)。
+///
+/// 便携包是压成 zip 发出去的,而 zip 在 Windows 上打、或者被某些解压工具展开时
+/// 【不保留 unix 权限位】—— 对方解压出来的 adb 是 0644,一跑就是
+/// "Permission denied",而这跟"包不完整"完全是两种毛病、提示还一样。
+/// 每次建 Adb 时顺手补一下,零成本,省掉一整类"在 mac 上装不了机"的报障。
+#[cfg(unix)]
+pub fn ensure_exec(p: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(m) = p.metadata() {
+        let mode = m.permissions().mode();
+        if mode & 0o111 == 0 {
+            let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode | 0o755));
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub fn ensure_exec(_p: &Path) {}
 
 /// Unix 秒 -> "20260811-1329"(本地时区无所谓,这只是个可比较的标识)。
 ///
@@ -260,6 +325,34 @@ mod tests {
         assert!(p.apk().is_file(), "定位到了 {} 但里面没有 app.apk", p.root.display());
         assert!(p.adb().is_file(), "定位到了 {} 但里面没有 adb", p.root.display());
         assert!(!p.abis().is_empty(), "一个架构的内核都没有");
+    }
+
+    /// ABI 表本身不能有重复项。
+    ///
+    /// 【重复的 bin 名是会静默串架构的】:比如手滑把 x86_64 也写成 agent-386.bin,
+    /// 那么 x86_64 的设备会拿到 32 位内核 —— 它照样跑得起来,于是【一切正常】,
+    /// 只有性能和 64 位相关的行为悄悄不对。这种错没有任何报错能提示。
+    #[test]
+    fn abi_table_has_no_duplicates() {
+        let abis: Vec<_> = ABI_TABLE.iter().map(|(a, _)| *a).collect();
+        let bins: Vec<_> = ABI_TABLE.iter().map(|(_, b)| *b).collect();
+        for (i, a) in abis.iter().enumerate() {
+            assert!(
+                !abis[i + 1..].contains(a),
+                "ABI_TABLE 里 {a} 出现了两次"
+            );
+        }
+        for (i, b) in bins.iter().enumerate() {
+            assert!(
+                !bins[i + 1..].contains(b),
+                "ABI_TABLE 里内核文件名 {b} 被两个架构共用 —— 会静默给设备发错架构的内核"
+            );
+        }
+        // 四个安卓架构一个都不能少:少了哪个,那类设备在装机页就是"不支持",
+        // 而这事只有等别人插上那种手机才会发现。
+        for want in ["arm64-v8a", "armeabi-v7a", "x86_64", "x86"] {
+            assert!(abis.contains(&want), "ABI_TABLE 里缺 {want}");
+        }
     }
 
     /// 只有内核和 so 都齐了才算支持这个架构。

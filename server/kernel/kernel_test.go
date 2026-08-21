@@ -31,13 +31,13 @@ func TestParseName(t *testing.T) {
 		in, ver, arch string
 		ok            bool
 	}{
-		{"kernel-1.2.3-arm64.tar.gz", "1.2.3", "arm64", true},
-		{"kernel-20260811-x86.tar.gz", "20260811", "x86", true},
-		{"kernel-1.0-beta.2-arm64.tar.gz", "1.0-beta.2", "arm64", true}, // 版本里带 - 也要认对(取最后一段作架构)
+		{"kernel-1.2.3-arm64.bin", "1.2.3", "arm64", true},
+		{"kernel-20260811-x86.bin", "20260811", "x86", true},
+		{"kernel-1.0-beta.2-arm64.bin", "1.0-beta.2", "arm64", true}, // 版本里带 - 也要认对(取最后一段作架构)
 		{"agent.bin", "", "", false},
-		{"kernel-arm64.tar.gz", "", "", false}, // 缺版本
+		{"kernel-arm64.bin", "", "", false}, // 缺版本
 		{"kernel-1.2.3-arm64.zip", "", "", false},
-		{"kernel--arm64.tar.gz", "", "", false}, // 空版本
+		{"kernel--arm64.bin", "", "", false}, // 空版本
 	}
 	for _, c := range cases {
 		v, a, ok := parseName(c.in)
@@ -49,9 +49,9 @@ func TestParseName(t *testing.T) {
 
 func TestListAndLatest(t *testing.T) {
 	d := tmpDir(t)
-	write(t, d, "kernel-1.0.0-arm64.tar.gz", "OLD")
-	write(t, d, "kernel-1.2.0-arm64.tar.gz", "NEW")
-	write(t, d, "kernel-1.1.0-x86.tar.gz", "X86")
+	write(t, d, "kernel-1.0.0-arm64.bin", "OLD")
+	write(t, d, "kernel-1.2.0-arm64.bin", "NEW")
+	write(t, d, "kernel-1.1.0-x86.bin", "X86")
 	write(t, d, "readme.txt", "ignore me")
 
 	all, err := List()
@@ -83,7 +83,7 @@ func TestListAndLatest(t *testing.T) {
 func TestSHA256IsReal(t *testing.T) {
 	d := tmpDir(t)
 	body := "KERNEL-CONTENT-123"
-	write(t, d, "kernel-9.9.9-arm64.tar.gz", body)
+	write(t, d, "kernel-9.9.9-arm64.bin", body)
 	k, ok := Latest("arm64")
 	if !ok {
 		t.Fatal("没列出来")
@@ -101,7 +101,7 @@ func TestSHA256IsReal(t *testing.T) {
 // 否则更新了包、设备却拿着旧校验和,一路"校验失败"却不知道为什么。
 func TestSumCacheInvalidatesOnChange(t *testing.T) {
 	d := tmpDir(t)
-	name := "kernel-1.0.0-arm64.tar.gz"
+	name := "kernel-1.0.0-arm64.bin"
 	write(t, d, name, "V1")
 	k1, _ := Latest("arm64")
 
@@ -126,8 +126,8 @@ func TestEmptyDirIsNotError(t *testing.T) {
 
 func TestGetByVersion(t *testing.T) {
 	d := tmpDir(t)
-	write(t, d, "kernel-1.0.0-arm64.tar.gz", "A")
-	write(t, d, "kernel-2.0.0-arm64.tar.gz", "B")
+	write(t, d, "kernel-1.0.0-arm64.bin", "A")
+	write(t, d, "kernel-2.0.0-arm64.bin", "B")
 	k, ok := Get("1.0.0", "arm64")
 	if !ok || k.Version != "1.0.0" {
 		t.Errorf("按版本取包失败: %+v %v", k, ok)
@@ -168,9 +168,9 @@ func TestValidVersion(t *testing.T) {
 // 让 Latest() 返回一个旧包 —— 设备会"更新"到一个更老的内核。
 func TestLatestPicksNewestTimestamp(t *testing.T) {
 	d := tmpDir(t)
-	write(t, d, "kernel-202608111200-arm64.tar.gz", "A")
-	write(t, d, "kernel-202608111300-arm64.tar.gz", "B")
-	write(t, d, "kernel-202608101800-arm64.tar.gz", "C")
+	write(t, d, "kernel-202608111200-arm64.bin", "A")
+	write(t, d, "kernel-202608111300-arm64.bin", "B")
+	write(t, d, "kernel-202608101800-arm64.bin", "C")
 	k, ok := Latest("arm64")
 	if !ok || k.Version != "202608111300" {
 		t.Errorf("应取最新时间戳 202608111300,实际 %+v", k)

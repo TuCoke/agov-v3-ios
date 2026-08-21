@@ -19,6 +19,25 @@ import (
 
 const lockName = "autogov"
 
+// pkgName 我们 App 的包名 —— Doze 按包名精准豁免(加白名单),比全局 disable 省电、稳、
+// 不易被厂商省电模块盯上。和 stateFile 路径里的 com.autoagent 一致。
+const pkgName = "com.autoagent"
+
+// BridgeExec 由 main 注入(= motion.UtilsExec):经 utils.dex 桥执行 framework 命令
+// (pwr.wakelock / pwr.wifilock)。桥拿的是 PowerManager/WifiManager 的正规锁,底层落到内核
+// wakeup_source,全机型通用 —— 比只写 /sys/power/wake_lock(老 CONFIG_PM_WAKELOCKS 接口,
+// 新内核/厂商内核可能没有、写"成功"也未必真挡住 suspend)可靠。nil 或返回 false 时自动回退。
+// 用注入而不是 import motion:keepalive 不必依赖 motion(cgo) 那一大坨。
+var BridgeExec func(cmd string) (string, bool)
+
+func bridge(cmd string) bool {
+	if BridgeExec == nil {
+		return false
+	}
+	_, ok := BridgeExec(cmd)
+	return ok
+}
+
 // guardInterval 复查间隔。
 //
 // 必须明显小于系统进入 Doze 的时间:真机(小米14/A14)实测【锁屏约 8 分钟】掉线,
@@ -85,22 +104,36 @@ func SetWanted(on bool) {
 	}
 }
 
-// On 开启保活:拿唤醒锁 + 压制 doze + 屏幕常亮,并启动看守定期复查。
+// On 开启保活:拿唤醒锁 + 压制 doze + WiFi 锁 + 屏幕常亮,并启动看守定期复查。
 func On() {
-	// /sys/power/wake_lock 是内核节点,只有 root 写得进去。无 root 时这条走不通,
-	// 但 CPU 保活由 APK 壳的前台服务持 PARTIAL_WAKE_LOCK 顶上,
-	// 所以这里失败不是故障,别再打成刺眼的"失败"——否则每次启动都像出了错。
-	if err := os.WriteFile("/sys/power/wake_lock", []byte(lockName), 0644); err != nil {
-		log.Printf("[keepalive] 内核唤醒锁不可用(非 root),CPU 保活由 APK 前台服务接管")
-	} else {
-		log.Printf("[keepalive] 唤醒锁已获取(息屏 CPU 不睡)")
+	// CPU 唤醒锁 —— 挡住 SoC suspend 是一切保活的根(灭屏 suspend → CPU 停 → TCP/WiFi 全停)。
+	// 优先 framework PARTIAL_WAKE_LOCK(经桥,全机型通用);桥不可用再退到 /sys/power/wake_lock
+	// (老内核接口,新机型/厂商内核可能没有)。都不行(无桥且非 root)只能如实说,别假装成功。
+	switch {
+	case bridge("pwr.wakelock 1"):
+		log.Printf("[keepalive] framework 唤醒锁已获取(PARTIAL_WAKE_LOCK,经桥)")
+	case os.WriteFile("/sys/power/wake_lock", []byte(lockName), 0644) == nil:
+		log.Printf("[keepalive] 内核唤醒锁已获取(/sys/power/wake_lock)")
+	default:
+		log.Printf("[keepalive] 唤醒锁两条路都不可用(无桥且非 root);息屏 CPU 保活可能失效")
 	}
+	verifyAwake()
 
 	suppressDoze("启动")
 
+	// WiFi 保活 —— CPU 醒着后还要防 WiFi 进省电轮询 / 厂商灭屏关 WiFi。
+	// 优先 WifiLock(WIFI_MODE_FULL_HIGH_PERF,经桥,全机型);桥不可用退到老的 wifi_sleep_policy
+	// (Android 10+ 很多机型已废弃,但零成本先兜)。
+	if bridge("pwr.wifilock 1") {
+		log.Printf("[keepalive] WiFi 锁已获取(WIFI_MODE_FULL_HIGH_PERF,经桥)")
+	} else {
+		_ = shell.Run("settings put global wifi_sleep_policy 2")
+		log.Printf("[keepalive] WifiLock 不可用,退到 wifi_sleep_policy=2(老机型有效)")
+	}
+
 	// 屏幕常亮:唤醒锁只保 CPU,屏幕照样会到点熄灭;熄屏后注入的点击落在"睡屏"上不生效
 	//(现象:控制台能连、画面不动、点了没反应,去设备上真点一下才恢复)。
-	// 注意它挡不住用户【手动按电源键】锁屏 —— 那之后就全靠上面的 Doze 压制了。
+	// 注意它挡不住用户【手动按电源键】锁屏 —— 那之后就全靠上面的 CPU 锁 + Doze 压制。
 	_ = shell.Run("settings put system screen_off_timeout 2147483647")
 	_ = shell.Run("svc power stayon true")
 	_ = shell.Run("input keyevent 224") // WAKEUP
@@ -109,14 +142,22 @@ func On() {
 	startGuard()
 }
 
-// Off 关闭保活:停看守 + 释放唤醒锁 + 恢复 doze。
+// Off 关闭保活:停看守 + 释放唤醒锁/WiFi 锁 + 撤白名单 + 恢复 doze + 屏幕恢复。
 func Off() {
 	stopGuard()
-	if err := os.WriteFile("/sys/power/wake_unlock", []byte(lockName), 0644); err != nil {
-		log.Printf("[keepalive] 内核唤醒锁本就未持有(非 root),跳过释放")
-	} else {
-		log.Printf("[keepalive] 唤醒锁已释放")
+	// 释放 CPU 锁(桥的 framework 锁优先;桥没持则试释放内核 sysfs 锁)。
+	if !bridge("pwr.wakelock 0") {
+		if err := os.WriteFile("/sys/power/wake_unlock", []byte(lockName), 0644); err != nil {
+			log.Printf("[keepalive] 唤醒锁本就未持有,跳过释放")
+		} else {
+			log.Printf("[keepalive] 内核唤醒锁已释放")
+		}
 	}
+	// 释放 WiFi 锁。wifi_sleep_policy【不回改】:设成"从不休眠"对用户无害、还更稳,
+	// 且原值因机型而异、我们没存,回写反而可能改坏。
+	_ = bridge("pwr.wifilock 0")
+	// 撤 Doze 白名单 + 恢复 Doze。
+	_, _ = shell.Out("dumpsys deviceidle whitelist -" + pkgName + " 2>&1")
 	_ = shell.Run("dumpsys deviceidle enable")
 	log.Printf("[keepalive] 已恢复 doze")
 	_ = shell.Run("svc power stayon false")
@@ -167,18 +208,32 @@ func stopGuard() {
 // 于是日志里那行漂亮话在真机上根本不能作为证据(实测锁屏 8 分钟照样掉线)。
 // 现在把命令输出和事后状态都记下来,压不住时能一眼看出是哪一步没成。
 func suppressDoze(reason string) {
+	// 精准豁免自己:把包名加进 Doze 白名单(= 设置里"不优化电池"),省电、稳、不易被 ROM 反制。
+	wl, _ := shell.Out("dumpsys deviceidle whitelist +" + pkgName + " 2>&1")
+	// 再全局 disable 一次兜底:有些 ROM 白名单不认第三方包 / 生效有延迟,disable 立竿见影
+	//(代价是整机不休眠、更费电,所以只作兜底,不单独依赖)。
 	out, err := shell.Out("dumpsys deviceidle disable 2>&1")
 	out = strings.TrimSpace(out)
 	if err != nil {
-		log.Printf("[keepalive] 关 doze 失败(%s): %v %s", reason, err, out)
+		log.Printf("[keepalive] 压 doze 失败(%s):whitelist=%q disable=%v %s",
+			reason, strings.TrimSpace(wl), err, out)
 		return
 	}
-	st := dozeState()
-	if st == "" {
-		log.Printf("[keepalive] 已关 doze(%s):%s(状态读不到)", reason, out)
+	log.Printf("[keepalive] 已压 doze(%s):whitelist=%q disable=%q;当前状态 %s",
+		reason, strings.TrimSpace(wl), out, dozeState())
+}
+
+// verifyAwake 核对唤醒锁是不是真被系统记着 —— 只看 write/桥返回成没成不够(某些内核的
+// /sys/power/wake_lock 是空实现,写返回 0 却没挡住 suspend)。读 dumpsys power 的持锁/唤醒态,
+// 如实打日志,压不住时一眼看得出是哪一层没成(而不是被那句漂亮日志骗了)。
+func verifyAwake() {
+	out, err := shell.Out("dumpsys power 2>/dev/null | grep -iE 'PARTIAL_WAKE_LOCK|mWakefulness|Display Power' | head -3")
+	if err != nil {
 		return
 	}
-	log.Printf("[keepalive] 已关 doze(%s):%s;当前状态 %s", reason, out, st)
+	if out = strings.TrimSpace(out); out != "" {
+		log.Printf("[keepalive] 唤醒态核对:%s", strings.ReplaceAll(out, "\n", " | "))
+	}
 }
 
 // dozeState 读 deviceidle 的深度休眠状态。ACTIVE = 没在 Doze;读不到返回空串。

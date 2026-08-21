@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -605,6 +606,22 @@ func main() {
 	hub.TenantResolver = func(deviceID string) string {
 		return db.OwnerOf(context.Background(), deviceID)
 	}
+	// 设备花名册解析器:控制台的设备列表据此把【掉线】的设备也列出来标灰(见 hub.deviceListFor)——
+	// 掉线设备从 h.devices 移除后不再从界面消失,而是变灰留着,重连再变回在线。
+	hub.RosterResolver = func(tenantID string) []proto.DeviceInfo {
+		devs, err := db.ListDevices(context.Background(), tenantID)
+		if err != nil {
+			return nil
+		}
+		out := make([]proto.DeviceInfo, 0, len(devs))
+		for _, d := range devs {
+			out = append(out, proto.DeviceInfo{
+				ID: d.ID, Name: d.Name, Model: d.Model,
+				Group: d.Group, Note: d.Note, Online: false,
+			})
+		}
+		return out
+	}
 	// MCP 侧的两个注入点。mcp 包不该知道 context key 长什么样、也不该依赖 store,
 	// 所以把"取租户"和"能不能操作这台设备"都用回调解开。
 	//
@@ -713,6 +730,9 @@ func main() {
 	route("/api/audit", perm.AuditView, handleAudit)
 	// 内核包下载是【设备】来取的,不是人 —— 它带的是卡,给最低要求的读权限。
 	route("/api/kernels/file/", perm.DeviceView, handleKernelFile)
+	// 版本更新日志(只读)。页面不加按钮,后续要展示直接调它;作者流程=改代码时在
+	// server/CHANGELOG.md 追加一段(见该文件)。给最低读权限即可。
+	route("/api/changelog", perm.DeviceView, handleChangelog)
 	// 素材图片静态服务。单独挂而不是塞进 webDir:素材是运行时数据,
 	// 和前端构建产物混在一起会被下次发版覆盖掉。
 	//
@@ -735,13 +755,33 @@ func main() {
 	//   index.html 每次发版都变(引用新 hash),而旧 hash 文件已被删除 ——
 	//              一旦被缓存,浏览器就拿旧 HTML 去请求不存在的 JS,404 → 整页空白,
 	//              而且连报错都看不到。实测踩过,必须 no-cache。
+	// 静态根:/ 是官网首页,/console/ 是控制台后台。
+	//
+	// 【这里不需要任何路由代码】—— 目录摆对就够了,由打包脚本组装成:
+	//     <root>/index.html        官网首页
+	//     <root>/downloads.json    下载列表
+	//     <root>/console/index.html 控制台入口
+	//     <root>/assets/…          控制台资源(vite 产物,留在根)
+	// http.FileServer 天然把 /console/ 解析成 console/index.html,
+	// 而那份 index.html 引用的是绝对路径 /assets/xxx.js —— 正好命中根下的 assets。
+	//
+	// 【为什么不改 vite 的 base】base 改成 '/console/' 的话 Tauri 客户端当场废掉:
+	// 它加载 exe 内 bundle 根目录的 index.html,会去找 /console/assets/…,
+	// 而 exe 里没有这层目录。保持 base='/' 就能一份产物同时供服务端和客户端用。
+	//
+	// 【不能动 /agent】那是设备端 WebSocket(见上面 handleAgent)。已部署的每台手机都连它,
+	// 改它等于所有设备同时离线,而且没有远程修复通道 —— 它们就是靠这条连回来的。
 	http.Handle("/", staticCache(http.FileServer(http.Dir(*webDir))))
 
 	log.Printf("AutoGo 云控服务端启动: %s", *addr)
 	log.Printf("  Agent  连接: ws://<ip>%s/agent", *addr)
 	log.Printf("  Client 连接: ws://<ip>%s/client", *addr)
 	log.Printf("  MCP    端点: http://<ip>%s/mcp (StreamableHTTP)", *addr)
-	log.Printf("  控制台: http://<ip>%s/", *addr)
+	// 【这两行是运维唯一的入口提示,地址必须和实际部署一致】。
+	// 控制台已从 / 挪到 /console/(根让给官网首页,见上面静态根那段注释)。
+	// 打的还是老地址的话,人照着去开 / 会看到官网,以为控制台挂了。
+	log.Printf("  官网首页: http://<ip>%s/", *addr)
+	log.Printf("  控制台:   http://<ip>%s/console/", *addr)
 	if allowAnonymous {
 		log.Printf("  鉴权: token 可留空(本地开发,落到首个租户);公网部署请设 AUTOGO_STRICT=1")
 	} else {
@@ -933,6 +973,9 @@ func handleAgent(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
+		// 收到任何一帧都算"设备还活着":存活判定不依赖那一种业务心跳(它可能被 shell 卡),
+		// 视频/缩略图/结果回执都续命。见 hub.Touch / reaper。
+		h.Touch(dev.ID)
 		switch mt {
 		case websocket.BinaryMessage:
 			if len(data) < 1 {
@@ -1693,7 +1736,9 @@ func handleDispatch(w http.ResponseWriter, r *http.Request) {
 		base = "https://" + r.Host
 	}
 
-	plan, err := dispatch.BuildPlan(req, base)
+	// credOf 而非 tokenOf:浏览器 cookie 登录的人 tokenOf 是空的,拼不出设备下载图要带的
+	// ?token=,真素材图会 401(见 absURL)。credOf 会退到会话 id,cookie 用户也给得出。
+	plan, err := dispatch.BuildPlan(req, base, credOf(r))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -1722,7 +1767,9 @@ func handleDispatch(w http.ResponseWriter, r *http.Request) {
 // 设备详情的「对话」面板(解析 🧠 行)也看得见 AI 在做什么,和普通 brain 任务一致。
 func handleAIPublish(w http.ResponseWriter, r *http.Request, req dispatch.Request) {
 	tenant := identityOf(r.Context()).TenantID
-	token := tokenOf(r)
+	// credOf 而非 tokenOf:凭证既要给设备下载素材图用(?token=,否则 /materials/img 401),
+	// 也是 brain 回连 /mcp 的身份 —— cookie 登录的人 tokenOf 为空,两处都会 401。
+	token := credOf(r)
 	base := "http://" + r.Host
 	if r.Header.Get("X-Forwarded-Proto") == "https" {
 		base = "https://" + r.Host
@@ -1771,7 +1818,7 @@ func aiPublishOne(deviceID, materialID, platform, intent, baseURL, token string,
 		intent = "publish"
 	}
 	// 图先下到相册(确定性,不劳驾 AI)—— AI 只管 GUI 导航。
-	if err := aiDownloadImages(deviceID, m.Images, baseURL); err != nil {
+	if err := aiDownloadImages(deviceID, m.Images, baseURL, token); err != nil {
 		h.Logf(deviceID, "err", "🧠 AI 发布:图片下载失败 %v", err)
 		return
 	}
@@ -1824,15 +1871,25 @@ func aiPublishOne(deviceID, materialID, platform, intent, baseURL, token string,
 }
 
 // aiDownloadImages 清空 flowImage 相簿并把素材图下载进去(入库,相册可见)。
-func aiDownloadImages(deviceID string, imgs []string, baseURL string) error {
+//
+// token 同 dispatch.absURL 的道理:我们自己服务器的图要带 ?token= 才下得动(/materials/img
+// 鉴权、设备裸 GET 带不了 Authorization 头);公网直链不是我们的服务器,原样放行。
+func aiDownloadImages(deviceID string, imgs []string, baseURL, token string) error {
 	_, _ = h.Query(deviceID, &proto.Cmd{Cmd: "clear_dir", Path: "/sdcard/Pictures/flowImage"}, 20*time.Second)
 	for i, src := range imgs {
-		url := src
-		if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
-			url = strings.TrimSuffix(baseURL, "/") + "/" + strings.TrimPrefix(src, "/")
+		u := src
+		if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+			u = strings.TrimSuffix(baseURL, "/") + "/" + strings.TrimPrefix(src, "/")
+			if token != "" {
+				sep := "?"
+				if strings.Contains(u, "?") {
+					sep = "&"
+				}
+				u += sep + "token=" + url.QueryEscape(token)
+			}
 		}
 		rep, err := h.Query(deviceID, &proto.Cmd{
-			Cmd: "download", Val: url, Path: fmt.Sprintf("/sdcard/Pictures/flowImage/p%d.jpg", i+1),
+			Cmd: "download", Val: u, Path: fmt.Sprintf("/sdcard/Pictures/flowImage/p%d.jpg", i+1),
 			On: true, Value: 50,
 		}, 65*time.Second)
 		if err != nil {
@@ -1843,6 +1900,59 @@ func aiDownloadImages(deviceID string, imgs []string, baseURL string) error {
 		}
 	}
 	return nil
+}
+
+//go:embed CHANGELOG.md
+var changelogMD string
+
+// changelogEntry 一段版本记录。正文是 Markdown 原文,由前端渲染(标题/加粗/有序无序/代码块…)。
+type changelogEntry struct {
+	Version string `json:"version"`
+	Date    string `json:"date"`
+	Body    string `json:"body"` // 该版本的 Markdown 正文(## 与下一个 ## 之间的全部内容)
+}
+
+// parseChangelog 把 CHANGELOG.md 拆成一段段版本记录。
+// 格式约定:`## <版本> (<日期>)` 起一段,其下到下一个 `## ` 之前的全部内容是该版本的
+// Markdown 正文(原样保留,前端渲染)。文件顶部 `## ` 之前的说明文字忽略。
+func parseChangelog(md string) []changelogEntry {
+	var out []changelogEntry
+	var body []string
+	flush := func() {
+		if len(out) > 0 {
+			out[len(out)-1].Body = strings.TrimSpace(strings.Join(body, "\n"))
+		}
+		body = body[:0]
+	}
+	for _, raw := range strings.Split(md, "\n") {
+		line := strings.TrimRight(raw, "\r")
+		if strings.HasPrefix(line, "## ") {
+			flush()
+			head := strings.TrimSpace(line[3:])
+			ver, date := head, ""
+			if i := strings.Index(head, "("); i >= 0 {
+				ver = strings.TrimSpace(head[:i])
+				date = strings.Trim(head[i:], "() ")
+			}
+			out = append(out, changelogEntry{Version: ver, Date: date})
+			continue
+		}
+		if len(out) > 0 { // 只收 ## 之后的内容;顶部说明文字丢弃
+			body = append(body, line)
+		}
+	}
+	flush()
+	return out
+}
+
+// handleChangelog 只读返回版本更新日志(结构化 entries + 原始 markdown)。
+// 页面无需按钮;要展示直接调它。作者流程见 server/CHANGELOG.md。
+func handleChangelog(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"entries":  parseChangelog(changelogMD),
+		"markdown": changelogMD,
+	})
 }
 
 // handleKernels 内核包分发。
@@ -2892,11 +3002,17 @@ func handleTrial(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"used": used, "total": total, "remaining": total - used, "hours": 1,
+			"used": used, "total": total, "remaining": total - used, "hours": store.TrialHours,
 		})
 
 	case http.MethodPost:
-		tok, exp, err := db.CreateTrial(r.Context())
+		// 用户名只作试用标识(可空):前端填的用户名,服务端拿来给试用租户/ token 命名,
+		// 不建可登录账号(见 store.CreateTrial)。解析失败也不拦,当没填处理。
+		var body struct {
+			Username string `json:"username"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		tok, exp, err := db.CreateTrial(r.Context(), body.Username)
 		if err == store.ErrForbidden {
 			// 429 而不是 403:名额用尽是"稍后再来",不是"你没权限"。
 			// 前端据此显示"今日名额已发完,明天再来",而不是"被拒绝"。
@@ -2908,7 +3024,7 @@ func handleTrial(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		used, total, _ := db.TrialQuota(r.Context())
-		log.Printf("[trial] 发放试用账号,今日 %d/%d", used, total)
+		log.Printf("[trial] 发放试用账号「%s」,今日 %d/%d", body.Username, used, total)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"token": tok, "expiresAt": exp, "remaining": total - used,
 		})

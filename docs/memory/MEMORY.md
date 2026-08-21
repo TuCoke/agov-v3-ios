@@ -81,3 +81,16 @@
 - [harness设计方案(未实现)](agent-harness-design.md) — 市面共识分层ETCLOVG;我们T/G领先、V评测=0、O只有300条全局环形日志(一次长任务冲光且会话tab靠它)、brain零落库、usage根本没解析、Publication是覆盖式JSON无租户;四方案=Run/Step统一+token记账+程序化reward(写flow.json不写Go)+checkpoint(恢复≠重放);六个决策点待拍板
 - [拆com.ailin的APK](ailin-apk-teardown.md) — 16.6MB=钥匙+下载器(业务ailin.dex云端下载,零opencv/ncnn/模型/内核,自己只有12个类,dex大半是BouncyCastle);Shizuku式Binder常驻(ServiceManager.addService+AIDL,激活后不依赖adb)+三源热更新+USB代理借电脑网+绕VPN;两个洞=下载dex零校验+疑似信任所有证书
 - [规模带宽+端上LLM可行性](scale-bandwidth-ondevice-llm.md) — 流量大头=brain逐步截图(服务器进出各一次);缩略图+按需视频已省(但缩略图无条件3s推、可门控);Ailin省=端上确定性决策非云LLM→我们正解=flow固化;端上跑LLM旗舰POC~75%但机群不值(准度/延迟/便宜机);省服务器流量三路(手机直连云须短token/端上模型/少brain多flow)
+- [iOS被控端小白实现指南](ios-agent-guide.md) — 原理(TrollStore撬沙盒)+技术点(ldid/ct_bypass装、cgo→IOKit四原语、复用WS上层)+前置(缺iOS真机/需Mac)+分阶段步骤(PoC点屏截图→接agent→打壳)+风险;配方抄自拆Ailin
+- [iOS被控端计划(搁置)](ios-agent-plan.md) — 可行度高(Ailin实证Go+cgo+AutoGo路线,配方已知,上层全复用,数周PoC);**现状搁置=手上没iOS设备做不了PoC**,有真机再起
+- [拆Ailin的iOS被控端](ailin-ios-teardown.md) — 免越狱=TrollStore式(ldid盖353god权限+ct_bypass绕CoreTrust);**真身ios-release=Go+cgo+AutoGo(和我们同源!)+gorilla/ws**,cgo→IOKit(IOHIDEvent点击/CARenderServer+IOSurface截图/springboard拉App);**"cgo打iOS"已被实证可行,我们做iOS=加4个cgo原语+TrollStore壳,上层全复用,数周PoC**
+- [面向用户叫token不叫卡密](say-token-not-kami.md) — 落地页/UI/文档/注释一律token,用户强调多次;内部标识符不强制;产品侧栏仍显示卡密未统一
+- [回复一律用中文](reply-in-chinese.md) — 所有面向用户的回复用简体中文,别夹日文/英文整句;用户多次纠正
+- [宣传强调多平台通用](promote-multiplatform-not-xhs.md) — 产品是通用GUI自动化,看得见的App都能操作(抖音/TikTok/Temu…),别说窄成"只发小红书";海报禁网址(站外引流)、禁贬低职业
+- [第三方扩展MCP不开源](mcp-partner-extension.md) — 四层扩展模型:A并置MCP(他跑自己server,零改动)/B Webhook注册工具(塞进我们门面、逻辑在他URL)/C flow配置/D SDK空壳;边界=工具schema公开、实现黑盒;建议A+B;待拍板"别人是谁"+"哪种扩展"
+- [全平台打包定档](all-platform-packaging.md) — 手机端ABI表在四处(payload.rs/build-portable.ps1/sync-assets.bat/aa.bat+一键安装.bat)必须同步;x86_64已补齐、armeabi-v7a卡在缺ncnn+OpenCV预编库;选架构按abilist挑第一个有完整料的;APK只带真机架构(否则200MB);mac/linux必须在本机跑build-portable.sh(webview编不出来,.sh未在真机验过)
+- [.bat调.cmd必须加call](bat-call-cmd-wrapper.md) — NDK clang是.cmd包装器,不加call会摧毁call :label帧+errorlevel检查静默失效(编译根本没跑却不报错);裸gradlew.bat/build.bat在沙箱下找不到,一律绝对路径
+- [官网首页+路由](landing-site-routing.md) — /=官网 /console/=后台,**服务端零路由代码**(打包时摆目录:官网占根、控制台Move进console/、assets留根,靠vite base='/'的绝对路径命中);官网源码必须在server/site不能进server/web(否则被打进exe+被emptyOutDir清);/agent是设备WS绝不能占;挪后台不用给MCP/api加前缀;下载列表走downloads.json改了即时生效
+- [gelab-zero参照](gelab-zero-reference.md) — 阶跃星辰开源手机GUI Agent(同赛道);MIT代码+开源4B模型(AndroidWorld 75.86%,可本地/云API);纯PC+ADB无常驻agent(没我们护城河);值得抄=COMPLETE带status/stop_reason枚举/INFO双向问答/summary滚动历史/yadb免装IME中文输入
+- [MAI-UI参照](mai-ui-reference.md) — 阿里通义开源GUI Agent模型(Qwen3-VL底座,Apache2.0开2B/8B,OpenAI兼容可自托管进模型管理当换脑候选);借鉴=端云协同(我们flow固化的产品化版)+批量动作(砍每步截图往返);动作schema未公开,接前先读技术报告arXiv2607.28227别猜。手机端=薄harness(全文本轨迹自洽+图开窗history_n)长任务靠模型不靠架子;坐标0-999除999归一化(同我们千分制);接入=第三套方言(传输零改仅补extra_body)
+- [MobileWorld参照](mobileworld-reference.md) — 通义开源评测环境(Apache2.0,MAI-UI团队):201跨app任务/Docker rooted AVD/snapshot复位/程序化验证is_successful/模拟用户答ask_user;可当我们缺的V评测层(把brain包成BaseAgent丢registry);9agent注册表坐实"per-model驱动+注册表=标准答案";COMMON_APP_MAPPER~200真实中文app包名表可抄进apps.go;本地克隆scratchpad/mwfull

@@ -43,7 +43,22 @@ install -m 0755 "$SRC/autogov-server" "$INSTALL_DIR/autogov-server"
 # 日志一轮转就彻底没辙(本机生成的 token 在这台机器上无效)。
 [ -f "$SRC/token" ] && install -m 0755 "$SRC/token" "$INSTALL_DIR/token"
 [ -f "$SRC/import-legacy" ] && install -m 0755 "$SRC/import-legacy" "$INSTALL_DIR/import-legacy"
+# 【web/dl 要保下来】那是官网下载中心的产物(便携包 zip、apk,几百 MB),
+# 因为体积和发版节奏都和服务端不同,部署包【故意不带】它(见 build-package.ps1),
+# 是单独 scp 上来的。而这里是 rm -rf 整个 web/ 再覆盖 —— 不先挪走的话,
+# 每次部署都会把下载文件删掉,官网上所有下载链接当场变 404,而部署本身一切正常。
+DL_KEEP=""
+if [ -d "$INSTALL_DIR/web/dl" ]; then
+  DL_KEEP="$(mktemp -d)"
+  mv "$INSTALL_DIR/web/dl" "$DL_KEEP/dl"
+  echo "[web] 已暂存 web/dl(下载产物),覆盖后放回"
+fi
 rm -rf "$INSTALL_DIR/web"; cp -r "$SRC/web" "$INSTALL_DIR/web"
+if [ -n "$DL_KEEP" ] && [ -d "$DL_KEEP/dl" ]; then
+  mv "$DL_KEEP/dl" "$INSTALL_DIR/web/dl"
+  rmdir "$DL_KEEP" 2>/dev/null || true
+  echo "[web] web/dl 已放回($(du -sh "$INSTALL_DIR/web/dl" | cut -f1))"
+fi
 # 可选:llm.env(MCP 视觉 / brain 用),存在才拷
 [ -f "$SRC/llm.env" ] && cp "$SRC/llm.env" "$INSTALL_DIR/llm.env" && echo "[env] 已带上 llm.env" || echo "[env] 无 llm.env(brain/MCP视觉不可用,不影响投屏/操控;以后可补)"
 

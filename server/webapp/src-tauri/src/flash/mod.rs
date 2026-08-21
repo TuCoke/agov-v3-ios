@@ -194,6 +194,14 @@ fn adb_from_app(app: &tauri::AppHandle) -> Result<adb::Adb, String> {
     Ok(a)
 }
 
+/// app 退出时关掉随包 adb 的 server —— adb 是后台守护,不关会常驻,锁着 payload 里的 adb.exe
+///(下次打包报"无法清理 payload")、还占端口。只关随包那个 adb,不碰系统里别处的 adb。
+pub fn shutdown_adb(app: &tauri::AppHandle) {
+    if let Ok(a) = adb_from_app(app) {
+        a.kill_server();
+    }
+}
+
 /// 一台设备现在装成什么样了(App 版本 / 内核版本 / 在不在跑)。
 ///
 /// 【单独一条命令,不塞进设备列表】:查它要跑 dumpsys,几百毫秒起步,

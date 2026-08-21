@@ -24,6 +24,18 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
+# release 体积优化:客户端 exe 要发给用户装,越小越好。
+#   strip         去符号表(减小最明显,零风险)
+#   lto           链接期优化(更小更快)
+#   opt-level="s" 按体积优化(不用 "z",免影响启动/运行速度)
+#   codegen-units 1 让 LTO 更彻底(代价是编译慢些)
+# 不加 panic="abort":Tauri/部分依赖依赖栈展开,改了可能出问题。
+[profile.release]
+strip = true
+lto = true
+opt-level = "s"
+codegen-units = 1
+
 [build-dependencies]
 tauri-build = { version = "2.6.3", features = [] }
 

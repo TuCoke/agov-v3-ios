@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -234,7 +233,7 @@ func clearDir(ctx *core.Ctx, c core.Cmd) {
 	opResult(ctx, c.ID, true, msg, map[string]any{"removed": n, "path": c.Path})
 }
 
-// selfUpdate 自更新:下载内核包到备槽 → 校验 sha256 → 切 active 指针 → 立即重启到新内核。
+// selfUpdate 自更新:下载新 agent.bin → 校验 sha256 → 备份旧 bin → 原子替换 → 立即重启。
 //
 // 复用 Cmd 现成字段:val=包地址, text=sha256, path=版本号。
 // 不新增 proto 字段是有意的 —— 服务端那边也就少一处要同步改的地方。
@@ -247,7 +246,7 @@ func selfUpdate(ctx *core.Ctx, c core.Cmd) {
 		opResult(ctx, c.ID, false, "self_update 需要 val(包地址)", nil)
 		return
 	}
-	slot, err := selfupdate.Apply(selfupdate.Pkg{URL: c.Val, SHA256: c.Text, Version: c.Path})
+	ver, err := selfupdate.Apply(selfupdate.Pkg{URL: c.Val, SHA256: c.Text, Version: c.Path})
 	if err != nil {
 		opResult(ctx, c.ID, false, "更新失败: "+err.Error(), nil)
 		return
@@ -255,14 +254,13 @@ func selfUpdate(ctx *core.Ctx, c core.Cmd) {
 	// 先把结果发出去再重启 —— Exec 之后本进程的一切(包括还没发出的 WS 帧)都没了,
 	// 服务端那边就只剩一个没有回音的命令,分不清是装失败了还是装完重启了。
 	opResult(ctx, c.ID, true,
-		fmt.Sprintf("已装入槽 %s(版本 %s),正在重启到新内核;若连不上服务端会自动回滚", slot, c.Path),
-		map[string]any{"slot": slot, "version": c.Path, "restarting": true})
+		fmt.Sprintf("已装入新内核(版本 %s),正在重启;若连不上服务端会自动回滚", ver),
+		map[string]any{"version": ver, "restarting": true})
 	time.Sleep(600 * time.Millisecond) // 给 WS 一点时间把上面那条真正写出去
 
 	if err := selfupdate.Restart(); err != nil {
-		// 走到这里说明 Exec 失败了(槽里没有 bin、权限不对…)。
-		// 此时 active 已经指向新槽,继续跑旧内核会造成"指针和实际运行的不一致",
-		// 所以直接退出,把重新拉起交给看护 —— 它读的也是同一个指针。
+		// 走到这里说明 Exec 失败了(bin 权限不对、路径没了…)。
+		// agent.bin 已被替换成新版,直接退出,把重新拉起交给看护(它拉的就是这个路径 = 新版)。
 		log.Printf("[update] 自重启失败,改为退出让看护拉起: %v", err)
 		os.Exit(0)
 	}
@@ -270,18 +268,14 @@ func selfUpdate(ctx *core.Ctx, c core.Cmd) {
 
 // kernelInfo 上报当前内核状态,供控制台展示"哪台在什么版本"。
 func kernelInfo(ctx *core.Ctx, c core.Cmd) {
-	dir := selfupdate.ActiveDir()
-	ver, _ := os.ReadFile(filepath.Join(dir, "version"))
+	bin := selfupdate.BinPath()
 	var size int64
-	if exe, e := os.Executable(); e == nil {
-		if fi, e := os.Stat(exe); e == nil {
-			size = fi.Size()
-		}
+	if fi, e := os.Stat(bin); e == nil {
+		size = fi.Size()
 	}
 	opResult(ctx, c.ID, true, "内核信息", map[string]any{
-		"slot":    selfupdate.Active(),
-		"dir":     dir,
-		"version": strings.TrimSpace(string(ver)),
+		"bin":     bin,
+		"version": selfupdate.CurrentVersion(),
 		"size":    size,
 	})
 }

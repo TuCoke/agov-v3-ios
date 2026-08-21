@@ -47,12 +47,12 @@ type Cmd struct {
 	//
 	// 【为什么下发而不是只用启动参数】启动参数是每台机器一个固定值,改一次要改设备上的
 	// 启动脚本再重启 agent;而"网络卡了当场降码率"必须能在控制台上随时下发。
-	Bitrate int `json:"bitrate"` // H.264 码率(bps)
-	VWidth  int `json:"vwidth"`  // 编码宽度上限,按设备比例等比缩
-	VFps    int `json:"vfps"`   // 编码帧率(0 = agent 自己的默认值 20)
-	Sim     float64 `json:"sim"` // find_color: 相似度 0.1..1(默认 0.9)
-	Dir    int     `json:"dir"`    // find_color: 查找方向 0-3
-	Intent *Intent `json:"intent"` // start_activity: Intent 规格
+	Bitrate int     `json:"bitrate"` // H.264 码率(bps)
+	VWidth  int     `json:"vwidth"`  // 编码宽度上限,按设备比例等比缩
+	VFps    int     `json:"vfps"`    // 编码帧率(0 = agent 自己的默认值 20)
+	Sim     float64 `json:"sim"`     // find_color: 相似度 0.1..1(默认 0.9)
+	Dir     int     `json:"dir"`     // find_color: 查找方向 0-3
+	Intent  *Intent `json:"intent"`  // start_activity: Intent 规格
 }
 
 // Intent 是 start_activity 的 Intent 规格(与 app.IntentOptions 对应)。
@@ -96,8 +96,10 @@ func Register(name string, h Handler) {
 // 【为什么是"一个具体地址",不是"一种偏好"】
 // 老实现传的是 adb|lan|wan 这种偏好,由重连循环去【重排整张端点表】。那张表是长期变量,
 // 每次切换都把它永久改一次,而且会累积:
-//   切 WiFi → LAN 排最前;再切公网 → 公网插最前、LAN 还留在第二
-//   → 公网一掉线立刻跑回 LAN(而不是重试公网)
+//
+//	切 WiFi → LAN 排最前;再切公网 → 公网插最前、LAN 还留在第二
+//	→ 公网一掉线立刻跑回 LAN(而不是重试公网)
+//
 // 也就是"切换的结果取决于你之前切过什么" —— 用户实测到的就是这个。
 // 现在:kind→地址在命令层解析好,这里只传地址;重连循环【只连它】,
 // 连不上就如实报错并退回原表(表本身一个字节都不改)。
@@ -292,6 +294,10 @@ func (s *Session) Run() error {
 
 	stop := make(chan struct{})
 	defer close(stop)
+	// WS 应用层 ping/pong:保活链路(挡 NAT/frp 空闲回收)+ 让半开连接能被读超时发现并重连。
+	// 和下面 heartbeat(送 battery/fgApp 业务数据)并存:ping 管连接活性,heartbeat 管数据。
+	stopPing := conn.StartHeartbeat()
+	defer stopPing()
 	go s.heartbeat(conn, stop)
 	go s.thumbnail(conn, stop)
 

@@ -1,90 +1,71 @@
-// Package selfupdate —— agent 自更新:A/B 双槽 + 指针切换。
+// Package selfupdate —— agent 自更新:只换 agent.bin 一个文件(.so/模型不动)。
 //
-// 为什么是双槽而不是就地换文件:内核是【一组】文件(agent.bin + 三个 so + 模型),
-// ABI 必须配套。单个文件 rename 是原子的,但四个文件挨个换整体不是 ——
-// 中途断网或进程被杀,设备就停在"新 bin 配旧 so"上,启动直接段错误。
-// 而崩了就连不上服务端,连推回滚指令的通道都没有。
+// 【为什么是"换单文件"而不是双槽】双槽是为"一次原子换一整组文件(bin+so)"设计的;
+// 但我们的 .so/模型是稳定的、永不随热更走,每次热更只换 agent.bin 一个文件。
+// 换单文件本身 rename 就是原子的,双槽反而多余。
 //
-// 双槽把"换一组文件"降级成"改一个指针":新内容全写进备槽,校验通过才改 active,
-// 这一步只写一个字节、天然原子。失败就是 active 没动,旧槽原封不动继续跑。
+// 【为什么能免改看护/开机脚本还活过重启】我们替换的就是【正在被运行/被看护拉起的那个
+// 路径】(os.Executable(),部署里是 /data/local/tmp/agent.bin)。Linux 允许 rename 覆盖
+// 正在运行的可执行文件(旧进程续用旧 inode,文件名指向新 bin)。所以:
+//   - 当前进程重启即用新 bin;
+//   - 看护/开机下次拉起的还是那个路径 = 自动就是新 bin;
+//   - .so 在同目录原地不动,LD_LIBRARY_PATH 仍指这里,新 bin 照样加载。
 package selfupdate
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
-// Root 是内核槽的根目录(可在测试里改)。
+// Root 兜底目录;实际路径以【正在运行的 bin】为准(见 BinPath)。
 var Root = "/data/local/tmp"
 
-const (
-	slotA      = "a"
-	slotB      = "b"
-	activeFile = "active"
-)
+// binOverride 仅测试用:覆盖 BinPath 的返回,让测试能对着临时文件跑
+//(os.Executable() 是测试二进制,不能被 rename 覆盖)。生产恒为空。
+var binOverride string
 
-// Active 返回当前生效的槽名。
+// BinPath 返回要更新/重启的 agent 二进制路径 = 本进程正在运行的可执行文件。
 //
-// 读不到或内容不认识时一律回退到 a,而不是报错:这个函数在启动路径上,
-// 返回错误只会让调用方无所适从,而"回到 a"至少是个能跑起来的确定状态
-// (壳的启动脚本用的也是同一条兜底规则,两边必须一致)。
-func Active() string {
-	b, err := os.ReadFile(filepath.Join(Root, activeFile))
-	if err != nil {
-		return slotA
+// 用 os.Executable() 而不是写死:agent 可能被部署在不同位置(/data/local/tmp、
+// APK 的 files 目录…),"要热更的目标"永远是"我自己现在这个文件",跟着它最稳。
+// 进程运行中被替换过的文件,内核给的路径会带 " (deleted)" 后缀,去掉它。
+func BinPath() string {
+	if binOverride != "" {
+		return binOverride
 	}
-	s := strings.TrimSpace(string(b))
-	if s == slotA || s == slotB {
-		return s
+	if exe, err := os.Executable(); err == nil {
+		return strings.TrimSuffix(exe, " (deleted)")
 	}
-	return slotA
+	return filepath.Join(Root, "agent.bin")
 }
 
-// Standby 返回备槽(要写入新版本的那个)。
-func Standby() string {
-	if Active() == slotA {
-		return slotB
-	}
-	return slotA
-}
+// BinDir 返回 bin 所在目录 —— .so/模型也在这里,重启时 LD_LIBRARY_PATH 指它。
+func BinDir() string { return filepath.Dir(BinPath()) }
 
-// Dir 返回某个槽的绝对路径。
-func Dir(slot string) string { return filepath.Join(Root, "slot_"+slot) }
+// 各辅助文件都放在 bin 旁边(同目录),跟着 bin 走。
+func stagePath() string   { return BinPath() + ".new" }     // 下载中的临时文件
+func bakPath() string     { return BinPath() + ".bak" }     // 上一个"确认好用"的版本,回滚用
+func pendingPath() string { return BinPath() + ".pending" } // 更新在途标记(替换后、确认前)
+func versionPath() string { return BinPath() + ".ver" }     // 当前版本号
 
-// ActiveDir / StandbyDir 便捷方法。
-func ActiveDir() string  { return Dir(Active()) }
-func StandbyDir() string { return Dir(Standby()) }
-
-// Switch 把 active 指针切到指定槽。
+// CurrentVersion 返回当前 bin 的版本号(没有则空串)。
 //
-// 先写临时文件再 rename:直接覆盖写 active 的话,写到一半断电会留下一个
-// 内容残缺的指针文件 —— 那正是这套设计要避免的"半新半旧"状态。
-// rename 是原子的,要么指向新槽要么还指着旧槽,没有中间态。
-func Switch(slot string) error {
-	if slot != slotA && slot != slotB {
-		return fmt.Errorf("非法槽名 %q(只能是 a/b)", slot)
-	}
-	tmp := filepath.Join(Root, activeFile+".tmp")
-	if err := os.WriteFile(tmp, []byte(slot), 0644); err != nil {
-		return fmt.Errorf("写 active 临时文件失败: %w", err)
-	}
-	if err := os.Rename(tmp, filepath.Join(Root, activeFile)); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("切换 active 失败: %w", err)
-	}
-	return nil
-}
-
-// CurrentVersion 返回当前生效槽里记的版本号(没有则空串)。
-//
-// 这个值要经心跳文件带给 APK 壳:非 root 的 app 读不了 /data/local/tmp
-// (shell 私有目录),没法自己去槽里翻 version 文件 —— 只能由 agent 主动报。
+// 非 root 的 APK 壳读不了 /data/local/tmp(shell 私有),没法自己去翻版本;
+// 只能由 agent 主动经心跳/kernel_info 报出去。
 func CurrentVersion() string {
-	b, err := os.ReadFile(filepath.Join(ActiveDir(), "version"))
+	b, err := os.ReadFile(versionPath())
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// copyFile 复制文件(带可执行权限)。备份当前 bin 到 .bak 用。
+func copyFile(src, dst string) error {
+	in, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dst, in, 0755)
 }

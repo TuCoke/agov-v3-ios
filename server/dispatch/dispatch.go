@@ -12,6 +12,7 @@ package dispatch
 
 import (
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -66,7 +67,10 @@ type Plan struct {
 //
 // 全部校验在这里做完再返回,不做"边发边报错" —— 一半设备跑起来另一半失败,
 // 事后要人工分辨谁发了谁没发,比整批拒绝麻烦得多。
-func BuildPlan(req Request, baseURL string) (*Plan, error) {
+//
+// token 是设备下载素材图要带的凭证:/materials/img 走了鉴权,而设备端 download_file
+// 发的是裸 GET(带不了 Authorization 头),不带凭证必被 401。见 absURL。
+func BuildPlan(req Request, baseURL, token string) (*Plan, error) {
 	if req.Flow == "" {
 		return nil, fmt.Errorf("没选流程")
 	}
@@ -92,7 +96,7 @@ func BuildPlan(req Request, baseURL string) (*Plan, error) {
 		if err != nil {
 			return nil, fmt.Errorf("素材 %s 读取失败: %w", p.material, err)
 		}
-		steps, err := flows.ExpandSlots(f, slotDataOf(m, baseURL))
+		steps, err := flows.ExpandSlots(f, slotDataOf(m, baseURL, token))
 		if err != nil {
 			// 把素材名带上:界面上一堆素材,只说"插槽没数据"没法定位是哪条
 			return nil, fmt.Errorf("素材「%s」展开失败: %w", m.Title, err)
@@ -148,7 +152,7 @@ func pairUp(mats, devs []string, mode string) ([]pair, error) {
 // 图片 URL 必须补成【设备能访问的绝对地址】:agent 在手机上跑,
 // "/materials/img/x.jpg" 这种相对路径它请求不到 —— 表现为下载失败,
 // 而错误信息只会说"下载失败",看不出是地址没补全。
-func slotDataOf(m *materials.Material, baseURL string) flows.SlotData {
+func slotDataOf(m *materials.Material, baseURL, token string) flows.SlotData {
 	// 下载顺序要【倒着来】。
 	//
 	// 相册按 date_modified 倒序显示(最新的排第一格),而下载是一张张落地的,
@@ -167,7 +171,7 @@ func slotDataOf(m *materials.Material, baseURL string) flows.SlotData {
 	imgs := make([]flows.SlotItem, 0, n)
 	for i := n - 1; i >= 0; i-- {
 		imgs = append(imgs, flows.SlotItem{
-			"url": absURL(order[i], baseURL),
+			"url": absURL(order[i], baseURL, token),
 			// 文件名带【素材里的序号】而不是下载序号:倒着下的话两者正好相反,
 			// 文件名跟着下载序号走会变成 p1.jpg 是最后一张,排查时极易看错。
 			"序": strconv.Itoa(i + 1),
@@ -186,11 +190,24 @@ func slotDataOf(m *materials.Material, baseURL string) flows.SlotData {
 	}
 }
 
-func absURL(src, base string) string {
+// absURL 把素材图的相对地址补成设备够得着的绝对地址,并给【我们自己服务器】的图追加下载凭证。
+//
+// 为什么要 token:/materials/img 走了鉴权,而设备端 download_file 发的是裸 GET
+// (带不了 Authorization 头),不带凭证必被 401。凭证只以 ?token= 追加到我们自己的地址上;
+// http(s):// 的公网直链原样放行 —— 那不是我们的服务器,既不需要、也不该带上我们的 token。
+func absURL(src, base, token string) string {
 	if src == "" || strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
 		return src
 	}
-	return strings.TrimSuffix(base, "/") + "/" + strings.TrimPrefix(src, "/")
+	u := strings.TrimSuffix(base, "/") + "/" + strings.TrimPrefix(src, "/")
+	if token != "" {
+		sep := "?"
+		if strings.Contains(u, "?") {
+			sep = "&"
+		}
+		u += sep + "token=" + url.QueryEscape(token)
+	}
+	return u
 }
 
 // paramsOf 素材内容 → 变量槽的值。

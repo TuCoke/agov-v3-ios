@@ -227,18 +227,25 @@ set "MODEL="
 for /f "usebackq delims=" %%a in (`"%ADB%" -s %SERIAL% shell getprop ro.product.model 2^>nul`) do set "MODEL=%%a"
 echo    已连接: %MODEL%  ^(%SERIAL%, %ABI%^)
 
-set "BIN=" & set "LIBS="
-if "%ABI%"=="arm64-v8a" ( set "BIN=%ROOT%\agent\agent.bin"     & set "LIBS=%ROOT%\agent\resources\libs\arm64-v8a" )
-if "%ABI%"=="x86"       ( set "BIN=%ROOT%\agent\agent-386.bin" & set "LIBS=%ROOT%\agent\resources\libs\x86" )
+REM 挑内核架构。【按设备的 abilist 找,别只看主 ABI】——
+REM 主 ABI 是设备"最想用"的那个,而它列表里往往还有别的能跑的:x86_64 的模拟器
+REM 列表里有 x86,arm64 手机列表里有 armeabi-v7a。只认主 ABI 的话,包里没带主 ABI
+REM 的机器会被判成"不支持",而它其实完全跑得起来(32 位程序在 64 位上照跑,实测过)。
+REM 顺序由设备给,我们只挑第一个包里有的 —— 和控制台那边(payload.rs)同一条规矩。
+set "ABILIST="
+for /f "usebackq delims=" %%a in (`"%ADB%" -s %SERIAL% shell getprop ro.product.cpu.abilist 2^>nul`) do set "ABILIST=%%a"
+set "ABILIST=%ABILIST: =%"
+if not defined ABILIST set "ABILIST=%ABI%"
+set "BIN=" & set "LIBS=" & set "KABI="
+for %%a in (%ABILIST%) do call :pickabi %%a
 if not defined BIN (
-  echo    [失败] 暂不支持这款手机的处理器架构: %ABI%
+  echo    [失败] 这个安装包没有能在这台机器上跑的内核。
+  echo           它支持: %ABILIST%
+  echo           包里带的架构见 agent\ 目录;请找发给你的人要完整版。
   goto :fail
 )
-if not exist "%BIN%" (
-  echo    [失败] 安装包里缺 %BIN%
-  echo           这个包没有带 %ABI% 的内核,请找发给你的人要完整版。
-  goto :fail
-)
+echo    使用内核架构: %KABI%
+
 
 REM 填了 127.0.0.1 的话手机根本没法连到电脑,除非借 adb 端口转发。
 REM 自动建上,省得人对着"装完了却不在线"发懵。注意:拔线即失效。
@@ -392,3 +399,22 @@ echo ================================================================
 echo.
 pause
 exit /b 1
+
+REM :pickabi <abi> —— 设备支持的架构里,第一个【包里真有】的就用它。
+REM 先到先得(BIN 一旦定下就不再改),所以调用顺序就是设备自己给的偏好顺序。
+REM 内核和 so 【必须成套】才算有:半套(有 bin 没 so)会一路装到 push so 那步
+REM 才在设备上炸,而人已经插着线在等结果了。
+:pickabi
+if defined BIN exit /b 0
+set "_B="
+if "%~1"=="arm64-v8a"   set "_B=agent.bin"
+if "%~1"=="armeabi-v7a" set "_B=agent-arm.bin"
+if "%~1"=="x86_64"      set "_B=agent-amd64.bin"
+if "%~1"=="x86"         set "_B=agent-386.bin"
+if not defined _B exit /b 0
+if not exist "%ROOT%\agent\%_B%" exit /b 0
+if not exist "%ROOT%\agent\resources\libs\%~1\libppocr.so" exit /b 0
+set "BIN=%ROOT%\agent\%_B%"
+set "LIBS=%ROOT%\agent\resources\libs\%~1"
+set "KABI=%~1"
+exit /b 0

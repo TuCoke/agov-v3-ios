@@ -19,20 +19,28 @@ public class AgentDeployer {
     static final String[] MODELS = {"yolov8n.bin", "yolov8n.param",
             "ocr_det.bin", "ocr_det.param", "ocr_rec.bin", "ocr_rec.param"};
 
-    /** 设备主 abi。 */
+    /** 设备主 abi(给日志和上报用,不参与挑资产)。 */
     public static String deviceAbi() {
-        for (String a : Build.SUPPORTED_ABIS) {
-            if (a.equals("arm64-v8a") || a.equals("x86") || a.equals("x86_64")) return a;
-        }
-        return Build.SUPPORTED_ABIS[0];
+        return Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "";
     }
 
-    /** 实际用哪套资产:优先设备 abi;x86_64 没打包就回退 x86(32 位 agent,和 deploy.bat 一致)。 */
-    static String assetAbi(Context c) {
-        String dev = deviceAbi();
-        if (hasAsset(c, dev + "/agent.bin")) return dev;
-        if (dev.equals("x86_64") && hasAsset(c, "x86/agent.bin")) return "x86";
-        return dev;
+    /**
+     * 实际用哪套资产:【按设备自报的 SUPPORTED_ABIS 顺序,挑第一个 assets 里真有的】。
+     *
+     * 不写架构白名单 —— 原来是 `arm64-v8a / x86 / x86_64` 三个硬编码的名字加一条
+     * "x86_64 没打包就回退 x86"的特例。每加一个架构就要在这儿补一条特例,漏了就是
+     * 【设备明明能跑却说不支持】。而 SUPPORTED_ABIS 本身就是按"这台机器最想用哪个"
+     * 排好的、并且天然包含所有兼容降级(x86_64 的机器列表里有 x86,arm64 的有 v7a),
+     * 所以顺着它找就够了,回退逻辑是白送的。
+     *
+     * 一个都找不到(比如 arm64-only 的发布包装到了模拟器上)就返回主 abi,
+     * 让调用方打出"assets 里没有 <abi>/agent.bin",而不是在拷文件时抛 IOException。
+     */
+    public static String assetAbi(Context c) {
+        for (String a : Build.SUPPORTED_ABIS) {
+            if (hasAsset(c, a + "/agent.bin")) return a;
+        }
+        return deviceAbi();
     }
 
     static boolean hasAsset(Context c, String path) {
@@ -52,7 +60,9 @@ public class AgentDeployer {
         File dir = c.getFilesDir();
         try {
             copyAsset(c, abi + "/agent.bin", new File(dir, "agent.bin"));
-            for (String l : LIBS) copyAsset(c, abi + "/" + l, new File(dir, l));
+            // 源 asset 名多带 .bin:AGP 对 .so 后缀强制不压缩,存成 libX.so.bin 才压得掉;
+            // 落地文件名仍是真 libX.so,加载不变。和 Assets.prepare 同款(见那里的注释)。
+            for (String l : LIBS) copyAsset(c, abi + "/" + l + ".bin", new File(dir, l));
             for (String m : MODELS) copyAsset(c, "models/" + m, new File(dir, m));
             if (hasDex) copyAsset(c, "utils.dex", new File(dir, "utils.dex"));
         } catch (IOException e) {

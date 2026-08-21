@@ -18,6 +18,15 @@ public class Config {
     public static boolean keepAlive(Context c){ return p(c).getBoolean("keepAlive", true); }
 
     /**
+     * 上次生成启动脚本时用的服务端地址。用来判断"用户是不是换了服务端"——
+     * 换了就把上一个服务端学到的 LAN 端点缓存(agent_endpoints.txt)作废,
+     * 免得从本地切公网后 agent 还往旧服务端的内网地址上回落(见 Assets.prepare)。
+     * 只在【真的变了】时清:同地址的每次看护重拉不该误删,否则破坏"重启直连 LAN"。
+     */
+    public static String lastServer(Context c) { return p(c).getString("lastServer", ""); }
+    public static void setLastServer(Context c, String s) { p(c).edit().putString("lastServer", s.trim()).apply(); }
+
+    /**
      * 用户按下的"闸":勾上之后【谁都不许再把内核拉起来】,直到用户自己取消。
      *
      * 【为什么需要一个持久标志,而不是一个"停止"按钮】

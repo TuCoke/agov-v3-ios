@@ -25,6 +25,10 @@ type Brain struct {
 	// 放这儿而不是改 RunControlled 的返回值 —— 后者要改所有调用方和每个 return 点,
 	// 而每次学习都新建一个 Brain(见 RunOnce),这个字段天然是每次运行独立的。
 	lastTrace []flows.TraceStep
+
+	// lastResult 是上一次 RunControlled 的结构化结局(为什么停)。和 lastTrace 同理:
+	// 挂结构体上让 manager 事后来取,避免改 RunControlled 的返回签名牵连所有调用方。
+	lastResult RunResult
 }
 
 // New 组装 Brain。
@@ -52,12 +56,19 @@ func (b *Brain) Run(ctx context.Context, task Task) error {
 
 // RunControlled 带控制的执行:支持 ctx 取消、暂停(paused 非空时每步检查)、周期模式。
 // 卡死判定改为「连续无进展」——反思判 correct 清零,ineffective/erroneous 累加;周期模式不因此中止。
-func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, paused func() bool) error {
+func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, paused func() bool) (err error) {
 	// 不再取 Bridge.ActionTools():动作空间写在决策者的系统提示词里,不作为 function 定义下发。
 	// MCP 工具本身一个没少,只是模型不再直接看见它们 —— 它给动作名,由 actproto 映射过去。
 	st := &State{Task: task}
-	// 无论从哪个 return 出去,都把这一趟攒到的轨迹留在 Brain 上(RunOnce 取它去编译)。
-	defer func() { b.lastTrace = st.Trace }()
+	// 结局标签:每个 return 出口用 tag(...) 贴一个 outcome。默认 stuck —— 万一哪个出口
+	// 漏贴,也绝不谎报成 finished(宁可误报"卡住",不能把放弃说成成功)。
+	outcome := OutcomeStuck
+	tag := func(o Outcome) { outcome = o }
+	// 无论从哪个 return 出去,都把这一趟的轨迹 + 结局留在 Brain 上(manager/RunOnce 取)。
+	defer func() {
+		b.lastTrace = st.Trace
+		b.lastResult = RunResult{Outcome: outcome, Err: err, Steps: st.Step, SuccessBy: "none"}
+	}()
 
 	// IME 会话:整段任务先切到 ADBKeyBoard —— 之后所有输入走 commitText,评论框(底部弹层)
 	// 不会被"中途切输入法"收起,搜索框联想也触发;结束/停止/异常都切回原输入法。
@@ -81,15 +92,18 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 
 	obs, err := b.Bridge.Perceive(ctx, task.DeviceID)
 	if err != nil {
+		tag(OutcomePerceiveFailed)
 		return fmt.Errorf("感知失败: %w", err)
 	}
 	prev := obs // 上一步动作【之前】的屏幕,用来确定性地判断动作有没有生效
 
 	for st.Step = 1; st.Step <= b.MaxSteps; st.Step++ {
 		if err := waitIfPaused(ctx, paused, b.Log); err != nil {
+			tag(OutcomeCanceled)
 			return err
 		}
 		if err := ctx.Err(); err != nil {
+			tag(OutcomeCanceled)
 			return err // 被停止
 		}
 		b.Log("step", fmt.Sprintf("第 %d 步", st.Step))
@@ -124,15 +138,24 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 		// 每步只调这一次模型 —— 规划和反思都内化进 <think> 了,对齐 Open-AutoGLM。
 		act, err := b.Decider.Decide(ctx, st, obs)
 		if err != nil {
+			// 用户点了停止 → ctx 被取消,进行中的模型请求随之返回 "context canceled"。
+			// 这是正常操作,不是"决策失败":别当失败去重试、更别把 context canceled 这种
+			// 底层错误甩给用户。直接干净收场(manager 会显示"已停止")。
+			if ctx.Err() != nil {
+				tag(OutcomeCanceled)
+				return ctx.Err()
+			}
 			// 模型调用失败(网络抖动 / 限流 / 超时)同样不该让整个任务陪葬。
 			// 退避后重试,连续多次才收场 —— 云端 API 偶发失败是常态,不是终局。
 			noProgress++
 			b.Log("err", fmt.Sprintf("决策调用失败(累计 %d 次),重试: %v", noProgress, err))
 			if !opts.Periodic && noProgress >= 3 {
+				tag(OutcomeModelFailed)
 				return fmt.Errorf("连续 %d 次决策调用失败: %w", noProgress, err)
 			}
 			select {
 			case <-ctx.Done():
+				tag(OutcomeCanceled)
 				return ctx.Err()
 			case <-time.After(2 * time.Second): // 退避,别把限流打得更死
 			}
@@ -140,12 +163,14 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 		}
 		if act.Done {
 			b.Log("done", "任务判定完成: "+act.Reason)
+			tag(OutcomeFinished)
 			return nil
 		}
 		if act.Takeover {
 			// 登录/验证码/支付这类只能由人来做。硬闯的结果是在同一个页面空转到步数耗尽,
 			// 不如当场交还 —— 对标 Open-AutoGLM 的 Take_over。
 			b.Log("takeover", "需要人工接管: "+act.Reason)
+			tag(OutcomeTakeover)
 			return fmt.Errorf("需要人工接管: %s", act.Reason)
 		}
 		if act.Tool == "" {
@@ -157,6 +182,7 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 				st.Step, noProgress, truncate(act.Reason, 200)))
 			st.LastEffect = "上一步没解析出可执行动作。必须严格按 <think>…</think><answer>do(action=\"…\", …)</answer> 的格式输出,<answer> 里只写一个动作。"
 			if !opts.Periodic && noProgress >= 3 {
+				tag(OutcomeNoAction)
 				return fmt.Errorf("连续 %d 步未产出可执行动作,停止", noProgress)
 			}
 			continue
@@ -246,6 +272,7 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 			noProgress = 0
 		}
 		if !opts.Periodic && noProgress >= 3 {
+			tag(OutcomeStuck)
 			return fmt.Errorf("连续 %d 步无进展,停止(若为周期性任务请勾选周期模式)", noProgress)
 		}
 
@@ -253,6 +280,7 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 	}
 	// 把"怎么办"写进错误里 —— 光说"超过最大步数"会让人以为是模型不听话,
 	// 而真实情况往往是任务本身就需要更多步(看 10 个视频 × 每个 3~4 步 = 30~40 步)。
+	tag(OutcomeMaxSteps)
 	return fmt.Errorf("超过最大步数(%d)未完成 —— 任务需要的步数可能本来就更多,"+
 		"可设环境变量 BRAIN_MAX_STEPS 调大", b.MaxSteps)
 }

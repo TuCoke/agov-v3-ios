@@ -13,8 +13,13 @@ set "NCNNROOT=%HERE%\..\..\yolo\native\ncnn"
 
 if not exist "%BIN%\aarch64-linux-android21-clang++.cmd" ( echo [X] NDK not found at %NDK% & pause & exit /b 1 )
 
-call :build arm64-v8a aarch64-linux-android21-clang++.cmd
-call :build x86       i686-linux-android21-clang++.cmd
+REM All Android ABIs. Each :build self-skips when its ncnn / OpenCV material is absent,
+REM so armeabi-v7a stays a no-op until ncnn + OpenCV v7a are dropped in.
+REM Keep this list in sync with the ABI table in client-portable\build-portable.ps1.
+call :build arm64-v8a   aarch64-linux-android21-clang++.cmd
+call :build armeabi-v7a armv7a-linux-androideabi21-clang++.cmd
+call :build x86_64      x86_64-linux-android21-clang++.cmd
+call :build x86         i686-linux-android21-clang++.cmd
 echo done.
 exit /b 0
 
@@ -25,6 +30,6 @@ set "NCNN=%NCNNROOT%\%ABI%"
 if not exist "%NCNN%\lib\libncnn.a" ( echo    [skip] %ABI%: no ncnn\%ABI%\lib\libncnn.a & exit /b 0 )
 if not exist "%OCV%\libs\%ABI%\libopencv_java4.so" ( echo    [skip] %ABI%: no opencv_java4.so & exit /b 0 )
 echo    building libppocr.so for %ABI% ...
-"%CXX%" -shared -fPIC -O2 -std=c++11 -fopenmp -static-openmp "%HERE%\ppocrv5.cpp" "%HERE%\ppocr_c.cpp" -I"%NCNN%\include\ncnn" -I"%NCNN%\include" -I"%OCV%\jni\include" -L"%OCV%\libs\%ABI%" -lopencv_java4 -Wl,--whole-archive "%NCNN%\lib\libncnn.a" -Wl,--no-whole-archive -llog -lm -landroid -o "%OUT%\%ABI%\libppocr.so"
+call "%CXX%" -shared -fPIC -O2 -std=c++11 -fopenmp -static-openmp "%HERE%\ppocrv5.cpp" "%HERE%\ppocr_c.cpp" -I"%NCNN%\include\ncnn" -I"%NCNN%\include" -I"%OCV%\jni\include" -L"%OCV%\libs\%ABI%" -lopencv_java4 -Wl,--whole-archive "%NCNN%\lib\libncnn.a" -Wl,--no-whole-archive -llog -lm -landroid -o "%OUT%\%ABI%\libppocr.so"
 if errorlevel 1 ( echo    [X] %ABI% build failed ) else ( echo    [OK] %ABI% -^> resources\libs\%ABI%\libppocr.so )
 exit /b

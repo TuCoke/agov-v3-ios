@@ -92,7 +92,7 @@ REM 注意:agent 里 yolo 包用 cgo 调 libyolo.so(yolo_load/detect/close),链�
 REM 否则 ld.lld 报 undefined symbol。libyolo.so 由 agent\yolo\native\build.bat 预编到 resources\libs\<abi>\。
 set "YOLOSL=%ROOT:\=/%/agent/resources/libs/arm64-v8a"
 set "CGO_LDFLAGS=-L%OCVSL%/libs/arm64-v8a -lopencv_java4 -L%YOLOSL% -lyolo -llog"
-pushd "%ROOT%\agent" & "%GO%" build -o agent.bin . & popd
+pushd "%ROOT%\agent" & "%GO%" build -trimpath -ldflags "-s -w" -o agent.bin . & popd
 set "CC=" & set "CXX=" & set "CGO_ENABLED=" & set "GOOS=" & set "GOARCH="
 :check_agent
 if not exist "%ROOT%\agent\agent.bin" ( echo    [X] no prebuilt agent.bin and cannot build & pause & exit /b 1 )

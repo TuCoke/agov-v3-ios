@@ -1,12 +1,12 @@
-// Package kernel —— 内核包(agent.bin + so + 模型)的分发。
+// Package kernel —— 内核包(裸 agent.bin)的分发。
 //
-// 一个内核包是一个 tar.gz,里面平铺放着一套配套的文件。设备侧按 A/B 双槽装它:
-// 整包下到备槽、校验、切指针,失败就回滚(见 agent/selfupdate)。
+// 热更新只换 agent.bin 一个文件(.so/模型稳定、不随热更走),所以"内核包"就是一个
+// 裸 agent.bin(strip 后 ~7MB)。设备侧下载它、校验 sha256、原子替换 + .bak 回滚
+//(见 agent/selfupdate)。
 //
-// 服务端这边只负责三件事:列出有哪些版本、算校验和、把包发出去。
-// 不做增量(bsdiff):补丁能把 10MB 压到几百 KB,但打补丁时内存峰值是文件大小的
-// 好几倍,而我们的 agent 已经被 LMK 杀过一次 —— 省流量换 OOM 不划算。
-// 等设备多到流量真成问题再说。
+// 服务端这边只负责三件事:列出有哪些版本、算校验和、把 bin 发出去。
+// 不做增量(bsdiff):补丁能把体积再压小,但打补丁时内存峰值是文件大小的好几倍,
+// 而我们的 agent 已经被 LMK 杀过一次 —— 省流量换 OOM 不划算。等真成问题再说。
 package kernel
 
 import (
@@ -44,11 +44,11 @@ func SetDir(d string) { mu.Lock(); dir = d; mu.Unlock() }
 // Dir 返回当前目录。
 func Dir() string { mu.RLock(); defer mu.RUnlock(); return dir }
 
-// 包文件名约定:kernel-<版本>-<架构>.tar.gz
+// 包文件名约定:kernel-<版本>-<架构>.bin(裸 agent.bin)
 // 版本和架构直接从文件名解析 —— 不额外维护一份索引文件,
 // 那种设计总会出现"文件在索引里但磁盘上没有"或者反过来的情况。
 const prefix = "kernel-"
-const suffix = ".tar.gz"
+const suffix = ".bin"
 
 // List 列出所有可用内核包,按版本倒序(新的在前)。
 func List() ([]Info, error) {

@@ -59,6 +59,7 @@ export interface ServerMsg {
   deviceId?: string
   ok?: boolean
   msg?: string
+  outcome?: string // brain_result:为什么停(finished/stuck/max_steps/takeover/canceled/…)
   x?: number
   y?: number
   label?: string

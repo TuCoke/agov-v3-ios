@@ -47,45 +47,26 @@ set "OCV=%OCVW:\=/%"
 set "YROOT=%ROOT:\=/%/agent/resources/libs"
 if not exist "%TC%\aarch64-linux-android21-clang.cmd" ( echo [X] NDK not found & exit /b 1 )
 
-echo === [1/4] build arm64 agent (agent.bin) ===
-set "CC=%TC%\aarch64-linux-android21-clang.cmd"
-set "CXX=%TC%\aarch64-linux-android21-clang++.cmd"
-set "CGO_ENABLED=1"
-set "GOOS=android"
-set "GOARCH=arm64"
-set "CGO_CPPFLAGS=-I%OCV%/jni/include"
-set "CGO_CXXFLAGS=-I%OCV%/jni/include -std=c++11"
-REM -lppocr: agent ppocr package always cgo-links libppocr.so (OCR); without it ld errors undefined ppocr_*.
-set "CGO_LDFLAGS=-L%OCV%/libs/arm64-v8a -lopencv_java4 -L%YROOT%/arm64-v8a -lyolo -lppocr -llog"
-pushd "%ROOT%\agent"
-"%GO%" build -o agent.bin .
-if errorlevel 1 ( popd & echo [X] arm64 build failed & exit /b 1 )
-popd
-
-echo === [2/4] build x86 agent (agent-386.bin) ===
-REM x86 OCR TODO: skip x86 when x86 libppocr.so is not built (emulator only; real phones are arm64). Do not fail the whole build here.
-if not exist "%ROOT%\agent\resources\libs\x86\libppocr.so" (
-  echo     [!] skip x86: agent\resources\libs\x86\libppocr.so missing ^(build via agent\ppocr\native\build.bat^)
-  goto :after_x86
-)
-set "CC=%TC%\i686-linux-android21-clang.cmd"
-set "CXX=%TC%\i686-linux-android21-clang++.cmd"
-set "GOARCH=386"
-set "CGO_LDFLAGS=-L%OCV%/libs/x86 -lopencv_java4 -L%YROOT%/x86 -lyolo -lppocr -llog"
-pushd "%ROOT%\agent"
-"%GO%" build -o agent-386.bin .
-if errorlevel 1 ( popd & echo [X] x86 build failed & exit /b 1 )
-popd
-:after_x86
-set "CC=" & set "CXX=" & set "CGO_ENABLED=" & set "GOOS=" & set "GOARCH="
+echo === [1/3] build agents (all ABIs) ===
+REM One line per architecture. An ABI whose material is missing (NDK clang / OpenCV /
+REM libyolo / libppocr) is SKIPPED, not fatal -- armeabi-v7a has no ncnn/OpenCV prebuilt
+REM yet, and we still want the other three. Only arm64 is required (real phones).
+REM Keep this list in sync with: payload.rs ABI_TABLE, client-portable\build-portable.ps1
+REM $AbiTable, AutoAgent\sync-assets.bat.
+call :goagent arm64-v8a   arm64 aarch64-linux-android21   agent.bin       1
+if errorlevel 1 exit /b 1
+call :goagent armeabi-v7a arm   armv7a-linux-androideabi21 agent-arm.bin   0
+call :goagent x86_64      amd64 x86_64-linux-android21    agent-amd64.bin 0
+call :goagent x86         386   i686-linux-android21       agent-386.bin   0
+set "CC=" & set "CXX=" & set "CGO_ENABLED=" & set "GOOS=" & set "GOARCH=" & set "GOARM="
 set "CGO_CPPFLAGS=" & set "CGO_CXXFLAGS=" & set "CGO_LDFLAGS="
 
-echo === [3/4] sync assets into APK ===
+echo === [2/3] sync assets into APK ===
 call "%ROOT%\AutoAgent\sync-assets.bat"
 
 if /i "%~1"=="noapk" ( echo (skip APK) & echo === DONE (agents only) === & goto :eof )
 
-echo === [4/4] repackage APK (gradle assembleDebug) ===
+echo === [3/3] repackage APK (gradle assembleDebug) ===
 set "JAVA_HOME=C:\Users\Public\jdk17"
 set "ANDROID_HOME=C:\Users\Public\android-sdk"
 pushd "%ROOT%\AutoAgent"
@@ -144,16 +125,24 @@ goto :eof
 
 :act_noroot
 echo [1/5] detect abi...
-set "ABI="
-for /f "delims=" %%x in ('""%ADB%" %SFLAG% shell getprop ro.product.cpu.abi"') do set "ABI=%%x"
-set "ABI=%ABI: =%"
-set "BIN="
-set "LIBDIR="
-echo %ABI% | find "arm64" >nul && ( set "BIN=%ROOT%\agent\agent.bin" & set "LIBDIR=arm64-v8a" )
-if not defined BIN echo %ABI% | find "x86" >nul && ( set "BIN=%ROOT%\agent\agent-386.bin" & set "LIBDIR=x86" )
-if not defined BIN ( echo [X] unsupported abi: %ABI% & goto :eof )
-if not exist "%BIN%" ( echo [X] binary not built: %BIN% (run: aa build) & goto :eof )
-echo     abi=%ABI%  bin=%BIN%
+REM Pick from ro.product.cpu.abilist, first one we actually built -- NOT a substring match
+REM on the primary abi. Two reasons the old `find "x86"` was wrong: it matched x86_64 and
+REM handed the device a 32-bit kernel even when agent-amd64.bin existed, and it could not
+REM express "this device also runs armeabi-v7a". The device's own list is already ordered
+REM by preference and already contains every compatible fallback, so walking it is enough.
+REM Same rule as payload.rs / deploy-phone\...bat.
+set "ABILIST="
+for /f "delims=" %%x in ('""%ADB%" %SFLAG% shell getprop ro.product.cpu.abilist"') do set "ABILIST=%%x"
+set "ABILIST=%ABILIST: =%"
+if not defined ABILIST for /f "delims=" %%x in ('""%ADB%" %SFLAG% shell getprop ro.product.cpu.abi"') do set "ABILIST=%%x"
+set "BIN=" & set "LIBDIR="
+for %%a in (%ABILIST%) do call :pickabi %%a
+if not defined BIN (
+  echo [X] no kernel we built runs on this device. it supports: %ABILIST%
+  echo     build one with: aa build   ^(or drop in the missing ncnn/OpenCV prebuilts^)
+  goto :eof
+)
+echo     abilist=%ABILIST%  using=%LIBDIR%  bin=%BIN%
 echo [2/5] adb reverse (only when server is 127.0.0.1)...
 echo %SERVER% | find "127.0.0.1" >nul && ( "%ADB%" %SFLAG% reverse tcp:9091 tcp:9091 & echo     reverse tcp:9091 set )
 REM Enable adb-tcp so the APK's built-in adb can self-activate later (survives until reboot, no PC needed).
@@ -240,3 +229,68 @@ ping -n 6 127.0.0.1 >nul
 echo.
 echo === launched (server=%SERVER%). Console: device should come online. ===
 goto :eof
+
+REM ---------------------------------------------------------- helpers
+REM :goagent <abi> <goarch> <clang-prefix> <out.bin> <required 1|0>
+REM Cross-compiles one architecture's kernel. Skips (exit 0) when any of its material is
+REM absent; only a REQUIRED abi turns that into a failure. Never leave a half-built abi
+REM around: the four so and the bin must match, or the device segfaults at load.
+:goagent
+set "_ABI=%~1"
+set "_GOARCH=%~2"
+set "_CP=%~3"
+set "_OUT=%~4"
+set "_MUST=%~5"
+set "_LIB=%ROOT%\agent\resources\libs\%_ABI%"
+if not exist "%TC%\%_CP%-clang.cmd"        ( echo     [skip] %_ABI%: no NDK clang %_CP% & goto :goagent_absent )
+if not exist "%OCVW%\libs\%_ABI%\libopencv_java4.so" ( echo     [skip] %_ABI%: no OpenCV libs\%_ABI% & goto :goagent_absent )
+if not exist "%_LIB%\libyolo.so"           ( echo     [skip] %_ABI%: no libyolo.so ^(agent\yolo\native\build.bat^) & goto :goagent_absent )
+REM -lppocr: the agent's ppocr package always cgo-links libppocr.so (OCR); without it ld
+REM errors with undefined ppocr_*. So a missing libppocr.so means this abi cannot be built.
+if not exist "%_LIB%\libppocr.so"          ( echo     [skip] %_ABI%: no libppocr.so ^(agent\ppocr\native\build.bat^) & goto :goagent_absent )
+echo     building %_ABI% -^> %_OUT% ...
+set "CC=%TC%\%_CP%-clang.cmd"
+set "CXX=%TC%\%_CP%-clang++.cmd"
+set "CGO_ENABLED=1"
+set "GOOS=android"
+set "GOARCH=%_GOARCH%"
+REM 32-bit ARM must pin GOARM=7: the armeabi-v7a NDK clang only emits v7 code, while Go's
+REM default varies by version. A mismatch compiles fine and SIGILLs on the device.
+set "GOARM="
+if "%_GOARCH%"=="arm" set "GOARM=7"
+set "CGO_CPPFLAGS=-I%OCV%/jni/include"
+set "CGO_CXXFLAGS=-I%OCV%/jni/include -std=c++11"
+set "CGO_LDFLAGS=-L%OCV%/libs/%_ABI% -lopencv_java4 -L%YROOT%/%_ABI% -lyolo -lppocr -llog"
+pushd "%ROOT%\agent"
+REM -trimpath -ldflags "-s -w": strip symbols/DWARF/paths, ~30% smaller (the hot-update
+REM package ships only this bin, so size matters).
+"%GO%" build -trimpath -ldflags "-s -w" -o %_OUT% .
+set "_RC=%ERRORLEVEL%"
+popd
+if not "%_RC%"=="0" (
+  echo     [X] %_ABI% build failed
+  if "%_MUST%"=="1" exit /b 1
+  exit /b 0
+)
+echo     [OK] %_ABI% -^> agent\%_OUT%
+exit /b 0
+:goagent_absent
+if "%_MUST%"=="1" ( echo [X] %_ABI% is required ^(real phones run it^) & exit /b 1 )
+exit /b 0
+
+REM :pickabi <abi> -- first device abi we have a COMPLETE kernel for wins (first call wins,
+REM so the device's own preference order decides). Complete = bin + the so set; half a set
+REM would push fine and then fail to load on the device.
+:pickabi
+if defined BIN exit /b 0
+set "_B="
+if "%~1"=="arm64-v8a"   set "_B=agent.bin"
+if "%~1"=="armeabi-v7a" set "_B=agent-arm.bin"
+if "%~1"=="x86_64"      set "_B=agent-amd64.bin"
+if "%~1"=="x86"         set "_B=agent-386.bin"
+if not defined _B exit /b 0
+if not exist "%ROOT%\agent\%_B%" exit /b 0
+if not exist "%ROOT%\agent\resources\libs\%~1\libppocr.so" exit /b 0
+set "BIN=%ROOT%\agent\%_B%"
+set "LIBDIR=%~1"
+exit /b 0

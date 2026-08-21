@@ -199,10 +199,15 @@ export function TokenGate({ children }: { children: React.ReactNode }) {
   }
 
   const takeTrial = async () => {
+    if (!username.trim()) { setErr('先填个用户名,体验时用它标识你自己'); return }
     setBusy(true)
     setErr('')
     try {
-      const r = await fetch('/api/trial', { method: 'POST' })
+      const r = await fetch('/api/trial', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: username.trim() }),
+      })
       if (!r.ok) {
         setErr(r.status === 429 ? '今日试用名额已发完,明天再来' : `领取失败(${r.status})`)
         return
@@ -258,17 +263,30 @@ export function TokenGate({ children }: { children: React.ReactNode }) {
                 <button className="btn primary" disabled={busy || !input.trim()} onClick={() => void submitToken()}>
                   {busy ? '请稍候…' : '进入'}
                 </button>
-                {quota && (
-                  <>
-                    <button className="btn" disabled={busy || quota.remaining <= 0} onClick={() => void takeTrial()}>
-                      免费试用 {quota.hours} 小时
+              </div>
+              {quota && (
+                <div className="gate-trial">
+                  <p className="hint">没有 Token?填个用户名,直接免费体验 {quota.hours} 小时:</p>
+                  <input
+                    className="search" value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') void takeTrial() }}
+                    placeholder="用户名(体验用,标识你自己)"
+                  />
+                  <div className="gate-actions">
+                    <button
+                      className="btn"
+                      disabled={busy || quota.remaining <= 0 || !username.trim()}
+                      onClick={() => void takeTrial()}
+                    >
+                      {busy ? '请稍候…' : `免费试用 ${quota.hours} 小时`}
                     </button>
                     <span className="gate-quota">
                       {quota.remaining > 0 ? `今日还剩 ${quota.remaining}/${quota.total} 个名额` : '今日名额已发完'}
                     </span>
-                  </>
-                )}
-              </div>
+                  </div>
+                </div>
+              )}
             </>
           ) : (
             <>

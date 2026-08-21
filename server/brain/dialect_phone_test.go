@@ -46,7 +46,7 @@ func TestPhoneContextCarriesAssistantHistory(t *testing.T) {
 		`<think>点搜索</think><answer>do(action="Tap", element=[935,58])</answer>`,
 		`<think>输入</think><answer>do(action="Type", text="美女")</answer>`,
 	}}
-	d := &Decider{model: fm, phone: true, sys: buildPromptFor("autoglm-phone")}
+	d := &Decider{model: fm, dialect: phoneDialect{}, sys: buildPromptFor("autoglm-phone")}
 	st := &State{Task: Task{Goal: "打开小红书搜索美女"}}
 	obs := Observation{JPEG: []byte("\xff\xd8fakejpeg"), FgApp: "com.xingin.xhs"}
 
@@ -84,7 +84,7 @@ func TestPhoneContextCarriesAssistantHistory(t *testing.T) {
 // 全程只有最后一条消息可以带图:官方发完就删,20K 上下文全靠这个撑住。
 func TestPhoneContextKeepsOnlyLatestImage(t *testing.T) {
 	fm := &fakeModel{}
-	d := &Decider{model: fm, phone: true, sys: buildPromptFor("autoglm-phone")}
+	d := &Decider{model: fm, dialect: phoneDialect{}, sys: buildPromptFor("autoglm-phone")}
 	st := &State{Task: Task{Goal: "测试"}}
 	obs := Observation{JPEG: []byte("\xff\xd8fakejpeg"), FgApp: "com.a.b"}
 
@@ -110,7 +110,7 @@ func TestPhoneContextKeepsOnlyLatestImage(t *testing.T) {
 // 首步带总目标,之后只报屏幕状态 —— 每轮都重申目标像是在下新指令。
 func TestPhoneFirstTurnHasGoalLaterDoesNot(t *testing.T) {
 	fm := &fakeModel{}
-	d := &Decider{model: fm, phone: true, sys: buildPromptFor("autoglm-phone")}
+	d := &Decider{model: fm, dialect: phoneDialect{}, sys: buildPromptFor("autoglm-phone")}
 	st := &State{Task: Task{Goal: "打开小红书搜索美女"}}
 	obs := Observation{JPEG: []byte("\xff\xd8x"), FgApp: "com.xingin.xhs"}
 
@@ -161,7 +161,7 @@ func (f *fakeModelOpts) Chat(_ context.Context, _ []Msg, _ []ToolDef, o ...ChatO
 // 表现为忽而滑忽而点、来回打转。
 func TestPhoneSamplingMatchesOfficial(t *testing.T) {
 	fm := &fakeModelOpts{}
-	d := &Decider{model: fm, phone: true, sys: buildPromptFor("autoglm-phone")}
+	d := &Decider{model: fm, dialect: phoneDialect{}, sys: buildPromptFor("autoglm-phone")}
 	st := &State{Task: Task{Goal: "测试"}}
 	if _, err := d.Decide(context.Background(), st, Observation{FgApp: "com.a"}); err != nil {
 		t.Fatal(err)
@@ -184,7 +184,7 @@ func TestPhoneSamplingMatchesOfficial(t *testing.T) {
 // 这个有意义的取值。调用点不显式写 noTemp,行为就被悄悄改了。
 func TestGenericModelKeepsServerDefaultTemperature(t *testing.T) {
 	fm := &fakeModelOpts{}
-	d := &Decider{model: fm, phone: false}
+	d := &Decider{model: fm, dialect: genericDialect{}}
 	st := &State{Task: Task{Goal: "测试"}}
 	if _, err := d.Decide(context.Background(), st, Observation{Elems: `[{"i":1}]`}); err != nil {
 		t.Fatal(err)

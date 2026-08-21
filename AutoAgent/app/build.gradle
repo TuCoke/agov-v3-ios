@@ -31,17 +31,27 @@ android {
 
     buildTypes {
         release {
+            // minify 不开:150MB 全是 native assets,R8 只压 Java(这里 dex 才几 MB),
+            // 省不了多少,却要给 libadb/bouncycastle/libsu 这些反射重的库写一堆 keep 规则,
+            // 漏一条就运行时崩。体积靠"去 x86 + 开 assets 压缩"来减,不靠 minify。
             minifyEnabled false
+            // 侧载分发(adb install),不上应用商店 → 沿用 debug 签名:同一把 key,
+            // 老设备能直接覆盖升级、无需卸载。换新 key 反而要所有已装用户先卸载。
+            signingConfig signingConfigs.debug
         }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
-    // agent.bin/libs/models 放在 src/main/assets,原样打进 APK(不要压缩,免得取出来还要解压)
-    androidResources {
-        noCompress 'bin', 'so', 'param'
-    }
+    // 【assets 交给 APK 压缩】—— 这里原来是 noCompress 'bin','so','param',把 agent.bin/so/模型
+    // 原样存进 APK。那句注释的理由"免得取出来还要解压"是【误解】:getAssets().open() 读时
+    // 安卓会自动解压,Assets.copy 照读不误(全项目无 openFd 直读的地方)。关掉压缩白白让 APK
+    // 大一倍 —— 实测 arm64+模型 62MB 能压到 33MB(so 压到 ~40%,nn 模型较难压 ~80%)。
+    // 唯一代价是首次部署多几百毫秒解压 CPU,一次性,忽略不计。故不再设 noCompress,走默认压缩。
+    //
+    // x86 内核只给自测(模拟器)用,放在 src/debug/assets/x86(debug 默认源集会合并它),
+    // 于是 release 包天然只含 arm64,体积直接砍掉一半多。见 sync-assets.bat。
 }
 
 dependencies {

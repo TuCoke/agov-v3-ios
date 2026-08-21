@@ -14,6 +14,7 @@ import android.graphics.Rect;
 import android.media.AudioManager;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.HandlerThread;
@@ -208,6 +209,8 @@ public final class Utils {
             case "dev.vibcancel": return b(devVibCancel());           // 取消震动
             case "dev.screen": return devScreen();                    // -> ok true/false
             case "dev.locked": return devLocked();                    // -> ok true/false(锁屏是否显示)
+            case "pwr.wakelock": return b(pwrWakeLock(i(p[1]) != 0)); // 1=持有 0=释放 PARTIAL_WAKE_LOCK(息屏 CPU 不 suspend)
+            case "pwr.wifilock": return b(pwrWifiLock(i(p[1]) != 0)); // 1=持有 0=释放 WifiLock(息屏 WiFi 不省电)
             // dev.diag:一条命令看清桥的两个基础能力。ua 那半截尤其重要 ——
             // UiAutomation 是全系统独占的槽位,被 scrcpy/uiautomator 占着时这里会写明原因。
             case "dev.diag":   return "ok ctx=" + (ctx() != null) + " err=[" + ctxErr + "]"
@@ -756,6 +759,46 @@ public final class Utils {
         KeyguardManager km = (KeyguardManager) c.getSystemService(Context.KEYGUARD_SERVICE);
         if (km == null) return "err";
         try { return "ok " + km.isKeyguardLocked(); } catch (Throwable e) { return "err"; }
+    }
+
+    // ---- 保活:framework 唤醒锁 / WiFi 锁 ----
+    // 走 PowerManager/WifiManager 的正规锁,底层落到内核 wakeup_source,全机型通用 ——
+    // 比只写 /sys/power/wake_lock(老内核接口,新机型可能没有)可靠。持静态引用防被 GC。
+    private static PowerManager.WakeLock sWake;
+    private static WifiManager.WifiLock sWifi;
+
+    /** 持有/释放 PARTIAL_WAKE_LOCK:息屏 CPU 不 suspend(保活的根)。非引用计数,幂等。 */
+    private static boolean pwrWakeLock(boolean on) {
+        try {
+            Context c = ctx();
+            if (c == null) return false;
+            PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
+            if (pm == null) return false;
+            if (sWake == null) {
+                sWake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "autogov:keepalive");
+                sWake.setReferenceCounted(false);
+            }
+            if (on) { if (!sWake.isHeld()) sWake.acquire(); }
+            else    { if (sWake.isHeld()) sWake.release(); }
+            return true;
+        } catch (Throwable e) { return false; }
+    }
+
+    /** 持有/释放 WifiLock(WIFI_MODE_FULL_HIGH_PERF):息屏 WiFi 不进省电轮询。非引用计数,幂等。 */
+    private static boolean pwrWifiLock(boolean on) {
+        try {
+            Context c = ctx();
+            if (c == null) return false;
+            WifiManager wm = (WifiManager) c.getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return false;
+            if (sWifi == null) {
+                sWifi = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "autogov:keepalive");
+                sWifi.setReferenceCounted(false);
+            }
+            if (on) { if (!sWifi.isHeld()) sWifi.acquire(); }
+            else    { if (sWifi.isHeld()) sWifi.release(); }
+            return true;
+        } catch (Throwable e) { return false; }
     }
 
     /** 在当前焦点输入框上执行 action(复制/剪切/粘贴)。粘贴用系统剪贴板,复制/剪切作用于已选中文本。

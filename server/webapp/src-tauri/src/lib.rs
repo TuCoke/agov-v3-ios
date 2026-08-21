@@ -58,6 +58,15 @@ pub fn run() {
         ]);
 
     builder
-        .run(tauri::generate_context!())
-        .expect("客户端启动失败");
+        .build(tauri::generate_context!())
+        .expect("客户端启动失败")
+        .run(|_app, _event| {
+            // 退出时关掉随包 adb 的后台 server —— 否则 adb.exe 作为守护常驻,关了窗口它也不退,
+            // 锁着 payload 里的 adb.exe(下次打包报"无法清理 payload")、还白占端口/资源。
+            // 只在桌面端有 adb / flash 模块;手机端此分支被 cfg 掉,闭包体为空。
+            #[cfg(desktop)]
+            if let tauri::RunEvent::Exit = _event {
+                flash::shutdown_adb(_app);
+            }
+        });
 }

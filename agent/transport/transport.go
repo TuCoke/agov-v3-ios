@@ -60,12 +60,57 @@ var dialer = &websocket.Dialer{
 	}).Dial,
 }
 
+// WS 应用层探活参数(gorilla 官方 example 同款)。
+//
+// 每 pingPeriod 发一个 control ping;server(gorilla)收 ping 会自动回 pong,
+// 收到 pong 就把读超时顺延 pongWait。pongWait 内既没命令也没 pong → ReadMessage 超时报错
+// → 上层重连。两个作用:
+//
+//	① 灭屏 / 公网静止时仍有周期流量,挡运营商 NAT、frp 的空闲连接回收(通常 3~5 分钟);
+//	② 半开连接(对端死了、TCP 没断)不再无限阻塞在 ReadMessage 上,pongWait 后就能发现并重连。
+//
+// pingPeriod 必须明显小于 pongWait,给一次 ping 的往返留余量。
+const (
+	pongWait   = 60 * time.Second
+	pingPeriod = 54 * time.Second
+)
+
 func Dial(url string) (*Conn, error) {
 	c, _, err := dialer.Dial(withToken(url), nil)
 	if err != nil {
 		return nil, err
 	}
+	// 读超时 + 收到 pong 顺延。ReadMessage 内部会处理 control 帧(pong 交给这个 handler)。
+	_ = c.SetReadDeadline(time.Now().Add(pongWait))
+	c.SetPongHandler(func(string) error {
+		return c.SetReadDeadline(time.Now().Add(pongWait))
+	})
 	return &Conn{c: c}, nil
+}
+
+// StartHeartbeat 起一个 goroutine 每 pingPeriod 发 control ping;返回的 stop 由上层读循环
+// 退出时调用,goroutine 随之结束。ping 的写走 wmu(与业务写互斥)。写不出去说明连接已死,
+// 直接结束 goroutine —— 读那边会因读超时 / TCP 断报错,触发重连。
+func (t *Conn) StartHeartbeat() (stop func()) {
+	done := make(chan struct{})
+	go func() {
+		tk := time.NewTicker(pingPeriod)
+		defer tk.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tk.C:
+				t.wmu.Lock()
+				err := t.c.WriteControl(websocket.PingMessage, nil, time.Now().Add(10*time.Second))
+				t.wmu.Unlock()
+				if err != nil {
+					return
+				}
+			}
+		}
+	}()
+	return func() { close(done) }
 }
 
 func (t *Conn) WriteJSON(v any) error {

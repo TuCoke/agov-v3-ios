@@ -1,6 +1,6 @@
 ---
 name: conn-switch-endpoints
-description: "切换本地/公网切不动、一直转连接中:五个叠在一起的 bug(lan≡wan、切不过去先断连、装机只给一个端点、APK versionCode 写死导致内核不更新、死端点 32 秒超时)"
+description: "切换本地/公网切不动、一直转连接中:叠在一起的 bug。①-⑤(2026-08-15):lan≡wan、切不过去先断连、装机只给一个端点、APK versionCode 写死、死端点 32 秒超时。⑥⑦(2026-08-18,APK 切公网切不过去):start-agent.sh pkill 没等旧进程死透就起新的→撞单例锁自退、换服务端后旧 LAN 端点残留把 agent 拽回本地"
 metadata:
   node_type: memory
   type: project
@@ -44,6 +44,25 @@ case "lan", "wan", "ip", "wifi": return !loop   // 只要不是 127.0.0.1 就算
 修两处:
 - 服务端 `endpointsFor(remoteAddr, eps)`:对端是公网 IP 就只发显式配置的公网入口(`AUTOGO_PUBLIC_URL`),不发私网地址;
 - agent `transport.dialer`:`websocket.DefaultDialer` 的 HandshakeTimeout 是 0(不限)→ 改成握手 8s / TCP 6s。**逐个试端点的架构里,拨号超时就是离线时长的上限。**
+
+## ⑥ 启动脚本 pkill 旧 agent 后没等它死透就起新的 ★2026-08-18 补
+
+前五个是 2026-08-15 修的。这条是后来又撞上的:从 **APK 点「切公网」一直切不过去**。
+真正被调用的启动路径是 `Assets.prepare()` 生成的 `start-agent.sh`,它只有 `pkill -x agent.bin`
+【发完信号就立刻 `setsid agent.bin` 起新的】,不等旧进程退出。旧 agent 还占着单例锁
+(抽象 socket `@autogov1-agent`)→ 新 agent(带公网地址)一起来撞 `EADDRINUSE`、以退出码 3 自退
+→ 旧的照旧连着旧服务端。竞态,所以"时好时坏"。
+讽刺点:`AgentLauncher.start()` 早有"等死透"的轮询循环,但那条路平时不走 —— 修在了没跑的地方。
+修:`start-agent.sh` 里 pkill 后加 `while pgrep -x agent.bin; do sleep 0.1; done`(最多 3s)+ 满了 `pkill -9 -x`。
+**教训:kill→start 之间必须【等旧进程真死透】,单例锁架构下尤其。别只 pkill 就起。**
+
+## ⑦ 换服务端后旧服务端的 LAN 端点还留在 agent_endpoints.txt ★2026-08-18 补
+
+和 ⑤ 同源但更隐蔽:agent 连上服务端会把服务端上报的 LAN 地址持久化到 `agent_endpoints.txt`
+(B 方案,重启没插 USB 也能连 LAN)。可这份缓存【属于当时那个服务端】——
+从本地切公网后,那些 `192.168.x/10.x` 就成了把 agent 往回拽的死地址:公网稍一抖动就回落连回本地。
+修:`Assets.prepare()` 里比对 `Config.lastServer`,**地址真的变了才删 agent_endpoints.txt**
+(让新 agent 只从新服务端重新学;只在变时删,不破坏"重启直连 LAN")。
 
 ## 顺带修的:僵尸看护每 2 秒重启一次
 

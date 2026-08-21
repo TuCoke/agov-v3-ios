@@ -44,6 +44,16 @@ export function ChatPanel({ deviceId }: { deviceId: string }) {
   const [pubFinish, setPubFinish] = useState<PubFinish>('草稿')
   const [pickerOpen, setPickerOpen] = useState(false)
   const [dispatching, setDispatching] = useState(false)
+  // 哪些 AI 气泡的"思考"被展开了。默认只显示头两行(见 .think.clip),点一下看全文 ——
+  // 模型每步吐一整段"我看到…我需要…让我点击…",全铺出来一屏塞不下几步,而真正要扫的是
+  // 动作行(点了哪、成没成)。按消息下标记,够用:展开态是纯前端临时状态,不落库。
+  const [openThink, setOpenThink] = useState<Set<number>>(new Set())
+  const toggleThink = (i: number) =>
+    setOpenThink((s) => {
+      const n = new Set(s)
+      n.has(i) ? n.delete(i) : n.add(i)
+      return n
+    })
   const bodyRef = useRef<HTMLDivElement>(null)
   const msgs = chats || []
 
@@ -165,15 +175,31 @@ export function ChatPanel({ deviceId }: { deviceId: string }) {
             )
           }
           if (m.role === 'ai') {
+            const open = openThink.has(i)
             return (
               <div key={i} className="bub ai">
                 {m.step ? <b className="stepno">第 {m.step} 步</b> : null}
-                {m.text && <div className="think">{m.text}</div>}
-                {(m.acts || []).map((a, k) => (
-                  <div key={k} className={'act' + (a.startsWith('→') ? ' ret' : '')}>
-                    {a.startsWith('→') ? a : '▸ ' + a}
+                {m.text && (
+                  <div
+                    className={'think' + (open ? ' open' : ' clip')}
+                    title={open ? '点击收起' : '点击展开完整思考'}
+                    onClick={() => toggleThink(i)}
+                  >
+                    {m.text}
                   </div>
-                ))}
+                )}
+                {(m.acts || []).map((a, k) => {
+                  const ret = a.startsWith('→')
+                  // 隐藏那串丑坐标 json(如 tap {"x":0.9329329...,"y":0.056...}):工具调用行只要
+                  // 带 {…} 参数就不显示 —— 紧跟的 → 结果行已带工具名和【可读】坐标 (0.933, 0.056)。
+                  // 非 json 的调用(input_text "美食" 这种)保留,那是有用信息、也不丑。
+                  if (!ret && /\{[\s\S]*\}/.test(a)) return null
+                  return (
+                    <div key={k} className={'act' + (ret ? ' ret' : '')}>
+                      {ret ? a : '▸ ' + a}
+                    </div>
+                  )
+                })}
               </div>
             )
           }

@@ -30,7 +30,7 @@ type Manager struct {
 
 func NewManager() *Manager { return &Manager{tasks: map[string]*runningTask{}} }
 
-// Start 启动一个任务。log 每步打点;onDone 结束回调(ok, 收尾说明)。
+// Start 启动一个任务。log 每步打点;onDone 结束回调(带结构化结局 RunResult)。
 // 一台设备已有任务在跑时返回错误(不自动顶替,更安全)。
 //
 // token 是发起者的凭证,原样带给 MCP —— 任务跑在自己的 goroutine 里,
@@ -41,7 +41,7 @@ func NewManager() *Manager { return &Manager{tasks: map[string]*runningTask{}} }
 // 原来这里是 ConfigFromEnv() —— 那意味着整个进程只能有一个模型,
 // 两个任务想用不同模型时后一个会悄悄用上前一个的配置。
 func (m *Manager) Start(deviceID, goal, token string, cfg Config, opts RunOptions,
-	log func(kind, msg string), onDone func(ok bool, msg string)) error {
+	log func(kind, msg string), onDone func(res RunResult)) error {
 
 	if cfg.APIKey == "" || cfg.BaseURL == "" || cfg.Model == "" {
 		return fmt.Errorf("模型配置不完整(接口地址/模型名/API Key 缺一不可)")
@@ -72,20 +72,27 @@ func (m *Manager) Start(deviceID, goal, token string, cfg Config, opts RunOption
 				m.mu.Lock()
 				delete(m.tasks, deviceID)
 				m.mu.Unlock()
-				onDone(false, fmt.Sprintf("任务内部错误: %v", r))
+				onDone(RunResult{Outcome: OutcomeCrashed,
+					Err: fmt.Errorf("任务内部错误: %v", r), SuccessBy: "none"})
 			}
 		}()
 
-		var runErr error
+		// res 是这趟的结构化结局。RunControlled 内部把它攒在 Brain.lastResult 上
+		// (和 lastTrace 同一套路,见 orchestrator),这里事后取出来 —— 从而不必改
+		// RunControlled 的返回签名。连 MCP 都没连上时循环根本没跑,单独造一个结局。
+		var res RunResult
 		bridge, err := NewMCPBridge(ctx, cfg.MCPURL, token)
 		if err != nil {
-			runErr = err
+			res = RunResult{Outcome: OutcomeSetupFailed, Err: err, SuccessBy: "none"}
 		} else {
 			model := NewOpenAIClient(cfg.BaseURL, cfg.APIKey, cfg.Model)
 			b := New(cfg, model, bridge, log)
 			b.MaxSteps = pickSteps(opts, cfg)
-			runErr = b.RunControlled(ctx, Task{Goal: goal, DeviceID: deviceID}, opts,
+			// 返回的 error 已被 lastResult.Err 收下,这里只认 lastResult:
+			// 它连"被停止/超步数/打转"都分得清,而 error 分不清。
+			_ = b.RunControlled(ctx, Task{Goal: goal, DeviceID: deviceID}, opts,
 				func() bool { return t.paused.Load() })
+			res = b.lastResult
 			bridge.Close()
 		}
 
@@ -93,14 +100,7 @@ func (m *Manager) Start(deviceID, goal, token string, cfg Config, opts RunOption
 		delete(m.tasks, deviceID)
 		m.mu.Unlock()
 
-		switch {
-		case ctx.Err() != nil:
-			onDone(false, "已停止")
-		case runErr != nil:
-			onDone(false, runErr.Error())
-		default:
-			onDone(true, "执行完成")
-		}
+		onDone(res)
 	}()
 	return nil
 }

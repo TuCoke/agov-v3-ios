@@ -183,16 +183,10 @@ func main() {
 	// OpenCV 初始化都可能因为版本不配套直接崩),那样这段代码根本执行不到,
 	// 设备就永远停在起不来的新内核上了。抢完单例锁就检查,是能保证跑到的最早时机。
 	//
-	// 注意:回滚只改指针,本进程仍在跑刚更新的那个内核 —— 真正切回去要等下次启动。
-	// 这没问题:能跑到这儿说明进程起来了,让它继续服务,下次重启自然回到旧槽。
-	// 先对齐指针再判回滚:指针和实际运行的槽不一致时(切槽后没能重启就会这样),
-	// 一切基于 active 的判断都是错的 —— 包括"哪个是备槽",而那个算错会在下次
-	// 更新时把正在运行的内核整个删掉。真机上踩过。
-	if fixed, run := selfupdate.Reconcile(); fixed {
-		log.Printf("[update] active 指针与实际运行不一致,已按实际情况校正为槽 %s", run)
-	}
+	// 注意:回滚只把 .bak 换回 agent.bin,本进程仍在跑刚更新的那个内核 ——
+	// 真正切回旧版要等下次被拉起。这没问题:能跑到这儿说明进程起来了,让它继续服务。
 	if rolled, back := selfupdate.RollbackIfPending(); rolled {
-		log.Printf("[update] 新内核连续 %d 次未能确认成功,已回滚到槽 %s(下次启动生效)", 2, back)
+		log.Printf("[update] 新内核连续 %d 次未能确认成功,已回滚到旧版 %s(下次启动生效)", 2, back)
 	}
 	// 连上服务端并注册成功 = 这次更新真的活下来了,清掉回滚标记让它落定。
 	core.OnUpdateConfirmed = func() {
@@ -208,10 +202,21 @@ func main() {
 	//   · 停止内核再恢复 —— 用户明确说了"取消勾选需要保活",这条必须成立
 	//   · agent 被 LMK 杀掉后守护重拉 —— 同样会悄悄丢掉
 	// 两种都表现为"我明明开着保活,它自己没了",而且完全看不出是谁关的。
-	if *keepAlive || keepalive.Wanted() {
-		// 启动参数带的也记一笔:这样它和"控制台开的"之后行为一致,
-		// 不会出现"aa.bat 装的机器停一次就永久没保活了"。
+	// 保活的 CPU/WiFi 锁优先走 utils.dex 桥的 framework 锁(PARTIAL_WAKE_LOCK / WifiLock,
+	// 全机型通用,比只写 /sys/power/wake_lock 可靠),桥不可用时 keepalive 自动回退 sysfs/settings。
+	keepalive.BridgeExec = motion.UtilsExec
+
+	// root 机【默认】开保活:它不像非 root 那样怕被 LMK 杀,wakelock/Doze 白名单也压得住,
+	// 没理由让用户去控制台点一下才在线。euid==0 覆盖所有 root 自启方式(Magisk service.sh /
+	// KernelSU / su / aa.bat root 分支),不用每个脚本各加一遍 -keepalive。
+	//
+	// SetWanted【只由显式开关写】(启动参数 / 控制台),不被 euid 污染 —— 这样用户在控制台
+	// "关保活"的意图仍然记得住(euid 只影响本次是否 On,不改持久状态)。
+	wantKA := *keepAlive || keepalive.Wanted()
+	if wantKA {
 		keepalive.SetWanted(true)
+	}
+	if wantKA || os.Geteuid() == 0 {
 		keepalive.On()
 	}
 
@@ -225,10 +230,10 @@ func main() {
 			for {
 				up, ep := core.Connected()
 				// 带上内核版本:APK 壳要显示"当前版本 / 是否最新",而它读不了
-				// /data/local/tmp(shell 私有目录),没法自己去槽里翻 version 文件。
+				// /data/local/tmp(shell 私有目录),没法自己去翻版本文件。
 				// 心跳本来就是壳唯一能读到的 agent 状态出口,顺路捎上。
-				_ = os.WriteFile(p, []byte(fmt.Sprintf(`{"ts":%d,"up":%t,"server":%q,"kernel":%q,"slot":%q}`,
-					time.Now().Unix(), up, ep, selfupdate.CurrentVersion(), selfupdate.Active())), 0644)
+				_ = os.WriteFile(p, []byte(fmt.Sprintf(`{"ts":%d,"up":%t,"server":%q,"kernel":%q}`,
+					time.Now().Unix(), up, ep, selfupdate.CurrentVersion())), 0644)
 				time.Sleep(5 * time.Second)
 			}
 		}(*heartbeat)

@@ -1,6 +1,6 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "AutoGov云控台",
+  "productName": "AutoAgent云控台",
   "version": "0.1.0",
   "identifier": "com.autogov.console",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "AutoGov 云控台",
+        "title": "AutoAgent 云控台",
         "width": 1280,
         "height": 820,
         "minWidth": 380,

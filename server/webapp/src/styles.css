@@ -400,7 +400,10 @@ footer .traffic b { color: var(--warn); }
 .bub.user { align-self: flex-end; background: var(--accent-dim); border: 1px solid var(--accent); color: var(--fg); }
 .bub.ai { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); }
 .bub.ai .stepno { display: block; font-size: 11px; color: var(--accent); margin-bottom: 2px; }
-.bub.ai .think { color: var(--fg); }
+.bub.ai .think { color: var(--fg); font-size: 12px; }
+/* 收起态:只露头两行 + 变暗,让"思考"退到次要,动作行才是要一眼扫的。点一下展开全文 */
+.bub.ai .think.clip { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--dim); cursor: pointer; }
+.bub.ai .think.open { cursor: pointer; }
 /* 动作行用等宽:tap {"x":0.5,...} 这种一眼要能对齐着看 */
 .bub.ai .act { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; color: var(--dim); margin-top: 3px; }
 .bub.ai .act.ret { color: #7fd88f; padding-left: 12px; }

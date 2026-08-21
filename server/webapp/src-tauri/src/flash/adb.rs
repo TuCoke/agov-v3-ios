@@ -42,9 +42,11 @@ pub struct Device {
     pub abi: String,
     /// 实际要用哪个架构的内核。
     ///
-    /// 【不等于主 ABI】。x86_64 的设备(雷电就是)跑 32 位 x86 程序完全没问题,
-    /// 而我们只出 x86 版 —— 按主 ABI 精确匹配的话会把它判成"不支持",
-    /// 白白挡掉一大票模拟器。所以按设备自报的 abilist 挑第一个我们有的。
+    /// 【不等于主 ABI】。设备自报的主 ABI 我们不一定出对应内核,而它的 abilist 里
+    /// 往往还有别的能跑的 —— 按主 ABI 精确匹配会把一大票机器误判成"不支持"。
+    /// 所以拿设备自报的 abilist 逐个去 `Payload::abis()` 里找第一个我们有的:
+    /// 设备的偏好顺序说话(x86_64 的机器优先拿 x86_64 内核,包里没有就退到 x86,
+    /// 32 位程序在 x86_64 上照跑 —— 补 x86_64 之前雷电走的就是这条退路)。
     pub kernel_abi: String,
     /// 设备【自己】报的序列号(ro.serialno)。
     ///
@@ -65,6 +67,8 @@ pub struct Adb {
 
 impl Adb {
     pub fn new(exe: PathBuf) -> Self {
+        // mac/linux 上补可执行位:zip 传过来的 adb 常常丢了 x 位(见 payload::ensure_exec)。
+        super::payload::ensure_exec(&exe);
         Self { exe }
     }
 
@@ -104,6 +108,12 @@ impl Adb {
         let _ = self.run(&["start-server"]);
     }
 
+    /// 关掉 adb server(app 退出清理用)。adb server 是后台守护进程,不显式关会一直常驻 ——
+    /// 关了窗口 adb.exe 还锁着 payload 里的 adb.exe(下次打包报"无法清理 payload"),也白占端口。
+    pub fn kill_server(&self) {
+        let _ = self.run(&["kill-server"]);
+    }
+
     /// 把 adb 彻底重来一遍,然后去敲模拟器的端口。
     ///
     /// 【"检测不到设备"绝大多数是这两种】:
@@ -135,8 +145,8 @@ impl Adb {
 
     /// 这台设备能跑哪些架构,按【设备自己给的优先级】排。
     ///
-    /// 例:雷电报 "x86_64,x86,arm64-v8a,armeabi-v7a,armeabi",
-    /// 我们只有 x86 的内核,那就用 x86 —— 实测能跑(32 位程序在 x86_64 上没问题)。
+    /// 例:雷电报 "x86_64,x86,arm64-v8a,armeabi-v7a,armeabi" —— 包里有 x86_64 内核就用它,
+    /// 没有(比如打包时勾了 -NoX86)才退到 x86,32 位程序在 x86_64 上照跑,实测过。
     /// 老设备可能没有 abilist,退回主 ABI。
     pub fn abis(&self, serial: &str) -> Vec<String> {
         let list = self.prop(serial, "ro.product.cpu.abilist");

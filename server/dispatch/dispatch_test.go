@@ -10,20 +10,24 @@ import (
 // 漏补全的表现是"下载失败",错误信息里看不出根因在地址 —— 这条钉死它。
 func TestAbsURL(t *testing.T) {
 	base := "http://192.168.1.5:9091"
-	cases := []struct{ in, want string }{
-		{"/materials/img/a.jpg", "http://192.168.1.5:9091/materials/img/a.jpg"},
-		{"materials/img/a.jpg", "http://192.168.1.5:9091/materials/img/a.jpg"},
-		{"http://other/a.jpg", "http://other/a.jpg"},   // 已是绝对地址,别动
-		{"https://other/a.jpg", "https://other/a.jpg"}, // https 同理
-		{"", ""},
+	cases := []struct{ in, tok, want string }{
+		{"/materials/img/a.jpg", "", "http://192.168.1.5:9091/materials/img/a.jpg"},
+		{"materials/img/a.jpg", "", "http://192.168.1.5:9091/materials/img/a.jpg"},
+		{"http://other/a.jpg", "", "http://other/a.jpg"},   // 已是绝对地址,别动
+		{"https://other/a.jpg", "", "https://other/a.jpg"}, // https 同理
+		{"", "", ""},
+		// 带凭证:自家服务器的图要追加 ?token=,设备裸 GET 才过得了 /materials/img 鉴权
+		{"/materials/img/a.jpg", "sess123", "http://192.168.1.5:9091/materials/img/a.jpg?token=sess123"},
+		// 公网直链不是我们的服务器,即使给了 token 也不能带上(泄露凭证,且对方根本不认)
+		{"http://other/a.jpg", "sess123", "http://other/a.jpg"},
 	}
 	for _, c := range cases {
-		if got := absURL(c.in, base); got != c.want {
-			t.Errorf("absURL(%q) = %q, 期望 %q", c.in, got, c.want)
+		if got := absURL(c.in, base, c.tok); got != c.want {
+			t.Errorf("absURL(%q, tok=%q) = %q, 期望 %q", c.in, c.tok, got, c.want)
 		}
 	}
 	// base 末尾有斜杠也不能拼出双斜杠
-	if got := absURL("/m/a.jpg", "http://h:9091/"); got != "http://h:9091/m/a.jpg" {
+	if got := absURL("/m/a.jpg", "http://h:9091/", ""); got != "http://h:9091/m/a.jpg" {
 		t.Errorf("base 带尾斜杠时拼错: %q", got)
 	}
 }
@@ -78,7 +82,7 @@ func TestBuildPlanRejectsEmpty(t *testing.T) {
 		{Flow: "f", MaterialIDs: nil, DeviceIDs: []string{"d"}},
 		{Flow: "f", MaterialIDs: []string{"m"}, DeviceIDs: nil},
 	} {
-		if _, err := BuildPlan(r, "http://h"); err == nil {
+		if _, err := BuildPlan(r, "http://h", ""); err == nil {
 			t.Errorf("空字段应被拒绝: %+v", r)
 		}
 	}
@@ -132,7 +136,7 @@ func TestDownloadOrderIsReversed(t *testing.T) {
 		Title:  "三图",
 		Images: []string{"/img/a.jpg", "/img/b.jpg", "/img/c.jpg"},
 	}
-	d := slotDataOf(m, "http://h")
+	d := slotDataOf(m, "http://h", "")
 	dl := d[SlotImageDownload]
 	if len(dl) != 3 {
 		t.Fatalf("应有 3 条下载,实际 %d", len(dl))
@@ -193,7 +197,7 @@ func TestCoverIsDownloadedLast(t *testing.T) {
 		Images: []string{"/img/a.jpg", "/img/b.jpg", "/img/c.jpg"},
 		Cover:  1, // b 是封面
 	}
-	dl := slotDataOf(m, "http://h")[SlotImageDownload]
+	dl := slotDataOf(m, "http://h", "")[SlotImageDownload]
 	if dl[len(dl)-1]["url"] != "http://h/img/b.jpg" {
 		t.Errorf("封面应最后下载(才能占住相册第一格),实际最后下的是 %s", dl[len(dl)-1]["url"])
 	}

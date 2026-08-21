@@ -11,9 +11,12 @@ set "OUT=%HERE%\..\..\resources\libs"
 
 if not exist "%BIN%\aarch64-linux-android21-clang++.cmd" ( echo [X] NDK not found at %NDK% & pause & exit /b 1 )
 
-call :build arm64-v8a aarch64-linux-android21-clang++.cmd
-call :build x86       i686-linux-android21-clang++.cmd
-call :build x86_64    x86_64-linux-android21-clang++.cmd
+REM All Android ABIs. :build self-skips an ABI whose ncnn prebuilt is absent,
+REM so armeabi-v7a is a no-op until ncnn v7a is dropped in.
+call :build arm64-v8a   aarch64-linux-android21-clang++.cmd
+call :build armeabi-v7a armv7a-linux-androideabi21-clang++.cmd
+call :build x86_64      x86_64-linux-android21-clang++.cmd
+call :build x86         i686-linux-android21-clang++.cmd
 echo done.
 exit /b 0
 
@@ -23,6 +26,6 @@ set "CXX=%BIN%\%~2"
 set "NCNN=%HERE%\ncnn\%ABI%"
 if not exist "%NCNN%\lib\libncnn.a" ( echo    [skip] %ABI%: no ncnn\%ABI%\lib\libncnn.a & exit /b 0 )
 echo    building libyolo.so for %ABI% ...
-"%CXX%" -shared -fPIC -O2 -std=c++11 -fopenmp -static-openmp "%HERE%\yolo.cpp" -I"%NCNN%\include\ncnn" -I"%NCNN%\include" -Wl,--whole-archive "%NCNN%\lib\libncnn.a" -Wl,--no-whole-archive -llog -lm -landroid -ljnigraphics -o "%OUT%\%ABI%\libyolo.so"
+call "%CXX%" -shared -fPIC -O2 -std=c++11 -fopenmp -static-openmp "%HERE%\yolo.cpp" -I"%NCNN%\include\ncnn" -I"%NCNN%\include" -Wl,--whole-archive "%NCNN%\lib\libncnn.a" -Wl,--no-whole-archive -llog -lm -landroid -ljnigraphics -o "%OUT%\%ABI%\libyolo.so"
 if errorlevel 1 ( echo    [X] %ABI% build failed ) else ( echo    [OK] %ABI% -^> resources\libs\%ABI%\libyolo.so )
 exit /b

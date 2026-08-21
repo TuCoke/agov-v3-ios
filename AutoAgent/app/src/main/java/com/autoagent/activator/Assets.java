@@ -34,21 +34,32 @@ public final class Assets {
         }
     }
 
-    private static String abi() {
-        for (String a : Build.SUPPORTED_ABIS) {
-            if (a.equals("arm64-v8a") || a.equals("x86")) return a;
-            if (a.equals("x86_64")) return "x86";
-        }
-        return Build.SUPPORTED_ABIS[0];
+    /** 用哪套资产。和 root 部署那条路共用同一个判断(AgentDeployer.assetAbi):
+     *  按设备自报的 SUPPORTED_ABIS 顺序挑第一个 assets 里真有的,不写架构白名单。
+     *  原来这儿是另写一份"arm64/x86,x86_64 折成 x86"的表 —— 两份表迟早对不上,
+     *  而对不上的表现是免 root 那条路和 root 那条路铺出不同架构的内核。 */
+    private static String abi(Context c) {
+        return com.autoagent.AgentDeployer.assetAbi(c);
     }
 
     /** 铺资源 + 生成 start-agent.sh,返回 shell 可见的脚本路径。 */
     public static String prepare(Context c) throws Exception {
         File ext = c.getExternalFilesDir(null);
         if (ext == null) throw new IllegalStateException("外部私有目录不可用");
-        String abi = abi();
+        String abi = abi(c);
+        // 【先说清楚缺什么】。assets 里没有这台机器能用的架构(典型:arm64-only 的发布包
+        // 被装到了 x86 模拟器上),原来是在下面 copy 时抛一个光秃秃的 FileNotFoundException,
+        // 日志里看不出是"包里没这个架构"还是"文件坏了"。
+        if (!has(c, abi + "/agent.bin")) {
+            throw new IllegalStateException("这个 APK 里没有 " + abi + " 的内核(设备支持 "
+                    + java.util.Arrays.toString(Build.SUPPORTED_ABIS)
+                    + ")—— 发布包只带真机架构,模拟器请用 debug 包或电脑装机");
+        }
         copy(c, abi + "/agent.bin", new File(ext, "agent.bin"));
-        for (String l : LIBS) copy(c, abi + "/" + l, new File(ext, l));
+        // 源 asset 名多带一个 .bin:AGP 对 .so 后缀强制不压缩(实测 22MB 的 libopencv 原样打进包),
+        // 存成 libX.so.bin 躲开这个特判就能压掉(~40%)。落地文件名仍是真 libX.so,设备加载不变。
+        // 见 sync-assets.bat / build.gradle 注释,以及 AgentDeployer 同款处理。
+        for (String l : LIBS) copy(c, abi + "/" + l + ".bin", new File(ext, l));
         for (String m : MODELS) copy(c, "models/" + m, new File(ext, m));
         if (has(c, "utils.dex")) copy(c, "utils.dex", new File(ext, "utils.dex"));
 
@@ -61,6 +72,19 @@ public final class Assets {
         String extPath = ext.getAbsolutePath();          // 如 /storage/emulated/0/Android/data/<pkg>/files
         args += " -heartbeat '" + extPath + "/agent.alive'"; // agent 定时写它,APK 壳读 mtime 判活(免 adb)
         String vis = "/sdcard/Android/data/" + c.getPackageName() + "/files"; // shell 侧惯用路径
+
+        // 【换了服务端 → 作废上一个服务端学到的 LAN 端点缓存】。
+        // agent 连上后会把服务端上报的局域网地址持久化进 agent_endpoints.txt(和 agent.alive
+        // 同目录),重启没插 USB 也能直连 LAN(B 方案)。但这份缓存【属于当时那个服务端】:
+        // 从本地切到公网后,那些 192.168.x/10.x 就成了把 agent 往回拽的死地址 ——
+        // 公网稍一抖动就回落到它们、连回本地,表现为"从 APK 切公网一直切不过去"。
+        // 用户显式换地址时清掉,让新 agent 只从新服务端重新学。只在地址【真的变了】时清:
+        // 否则每次看护重拉都误删,反而破坏"重启直连 LAN"。
+        if (!server.equals(Config.lastServer(c))) {
+            new File(ext, "agent_endpoints.txt").delete();
+            Config.setLastServer(c, server);
+        }
+
         StringBuilder sh = new StringBuilder();
         sh.append("#!/system/bin/sh\n");
         sh.append("D=/data/local/tmp\n");
@@ -106,6 +130,15 @@ public final class Assets {
         // -x 按进程名精确匹配。全项目统一这一种写法(见 Activator.PGREP_AGENT):
         // -f 匹 cmdline 会把看护它的 sh、乃至这条脚本自己都算进去。
         sh.append("pkill -x agent.bin 2>/dev/null\n");
+        // 【必须等旧 agent 真正退出,再起新的】。pkill 只发信号就返回,旧进程没死透时
+        // 它仍占着单例锁(抽象 socket @autogov1-agent);新 agent 一起来就撞 EADDRINUSE、
+        // 立刻以退出码 3 自退 —— 结果是"点了切换,新地址的 agent 起不来,旧的照常连着旧服务端"。
+        // 这正是"从 APK 切公网一直切不过去"的主因(竞态,故时好时坏)。轮询最多 ~3s
+        // (sleep 0.1 * 30;toybox 支持小数秒),和 AgentLauncher.start() 用的是同一套。
+        sh.append("i=0; while pgrep -x agent.bin >/dev/null 2>&1 && [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done\n");
+        // 等满还活着(卡死/不响应 SIGTERM)就强杀 —— 保证起来的一定是新的,不被单例锁挡在门外。
+        // 仍用 -x(按进程名精确匹配):脚本自身是 sh 不是 agent.bin,不会误杀自己(-f 才会)。
+        sh.append("pkill -9 -x agent.bin 2>/dev/null\n");
         // 顺手清掉可能残留的 utils 桥(app_process):正常情况桥随 agent 退出(stdin EOF 后 System.exit),
         // 但硬崩/异常可能留孤儿占着 UiAutomation 连接,导致新桥连不上、控件树/滚动失效——这里兜底清一次。
         sh.append("pkill -f com.autogov.utils.Utils 2>/dev/null\n");

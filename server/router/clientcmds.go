@@ -102,16 +102,18 @@ func (r *Router) registerAll() {
 			}
 			h.Logf(deviceID, level, "🧠[%s] %s", kind, msg)
 		}
-		onDone := func(ok bool, msg string) {
+		onDone := func(res brain.RunResult) {
 			lvl := "ok"
-			if !ok {
+			if !res.OK() {
 				lvl = "warn"
 			}
-			h.Logf(deviceID, lvl, "🧠 %s", msg)
+			h.Logf(deviceID, lvl, "🧠 %s", res.Human())
 			// 【必须广播,不能只 c.Send】任务收尾要清所有标签页/重连后的"执行中"状态。
 			// 只发给发起那条连接的话,浏览器一刷新/重连,完成信号就发进死连接,
 			// 当前页面永远收不到 → 卡在"执行中"、停不掉(踩过)。带 DeviceID,hub 按租户过滤。
-			h.Broadcast(proto.ServerMsg{Type: "brain_result", DeviceID: deviceID, OK: ok, Msg: msg})
+			// Outcome 带上"为什么停"(finished/stuck/max_steps/takeover/…),供通知/统计/前端分类。
+			h.Broadcast(proto.ServerMsg{Type: "brain_result", DeviceID: deviceID,
+				OK: res.OK(), Msg: res.Human(), Outcome: string(res.Outcome)})
 		}
 		// 选模型:m.Model 是「模型管理」里的 id,空 = 该租户的默认模型。
 		// 解析失败就【当场停在这里】,不试着凑合跑 —— 用错模型的表现是
@@ -119,14 +121,16 @@ func (r *Router) registerAll() {
 		cfg, err := brain.PickConfig(c.Tenant(), m.Model)
 		if err != nil {
 			h.Logf(deviceID, "err", "🧠 %s", err.Error())
-			_ = c.Send(proto.ServerMsg{Type: "brain_result", DeviceID: deviceID, OK: false, Msg: err.Error()})
+			_ = c.Send(proto.ServerMsg{Type: "brain_result", DeviceID: deviceID, OK: false,
+				Msg: err.Error(), Outcome: string(brain.OutcomeSetupFailed)})
 			return
 		}
 		// c.Token():以【发起这次任务的用户】的身份去调 MCP。
 		// 不传的话 brain 那条连接是无名的,严格模式下每一步都会被挡在 401。
 		if err := r.bm.Start(deviceID, instruction, c.Token(), cfg, brain.RunOptions{Periodic: periodic}, logStep, onDone); err != nil {
 			h.Logf(deviceID, "err", "🧠 %s", err.Error())
-			_ = c.Send(proto.ServerMsg{Type: "brain_result", DeviceID: deviceID, OK: false, Msg: err.Error()})
+			_ = c.Send(proto.ServerMsg{Type: "brain_result", DeviceID: deviceID, OK: false,
+				Msg: err.Error(), Outcome: string(brain.OutcomeSetupFailed)})
 			return
 		}
 		note := ""

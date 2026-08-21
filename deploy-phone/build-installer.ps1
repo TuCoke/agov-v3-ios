@@ -59,13 +59,35 @@ $adbkb = Join-Path $Root 'third_party\adbkeyboard\ADBKeyboard.apk'
 if (Test-Path $adbkb) { Ok ("ADBKeyBoard: {0} KB" -f [math]::Round((Get-Item $adbkb).Length / 1KB, 1)) }
 else { Warn 'third_party\adbkeyboard\ADBKeyboard.apk 缺失,包里不带自动化输入法' }
 
-# agent 内核:arm64 必须有;x86 只在不加 -NoX86 时要
-$abis = @(@{abi = 'arm64-v8a'; bin = 'agent\agent.bin' })
-if (-not $NoX86) { $abis += @{abi = 'x86'; bin = 'agent\agent-386.bin' } }
-foreach ($a in $abis) {
-    $b = Join-Path $Root $a.bin
-    if (-not (Test-Path $b)) { Fail "缺 $($a.bin)"; $bad++ }
-    else { Ok ("内核 {0}: {1} MB" -f $a.abi, [math]::Round((Get-Item $b).Length / 1MB, 1)) }
+# agent 内核。【架构表要和这三处一致】:payload.rs 的 ABI_TABLE(运行时按 bin 名找文件)、
+# client-portable\build-portable.ps1 的 $AbiTable、AutoAgent\sync-assets.bat。
+# 名字对不上的表现是"设备显示支持、推内核那步才说找不到文件"。
+#
+# arm64 是【必须有】的(真机全靠它);别的架构缺料就只 Warn 跳过 ——
+# armeabi-v7a 现在就没有 ncnn/OpenCV 的预编库,料到位了自动就带上。
+$abiAll = @(
+    @{abi = 'arm64-v8a';   bin = 'agent\agent.bin';       emu = $false; must = $true  }
+    @{abi = 'armeabi-v7a'; bin = 'agent\agent-arm.bin';   emu = $false; must = $false }
+    @{abi = 'x86_64';      bin = 'agent\agent-amd64.bin'; emu = $true;  must = $false }
+    @{abi = 'x86';         bin = 'agent\agent-386.bin';   emu = $true;  must = $false }
+)
+# -NoX86 去掉【模拟器架构整批】(x86 + x86_64),不只是 32 位那个 ——
+# 否则勾了它包里还留着 85MB 的 x86_64 so,"体积砍一半"就没了。
+$abis = @()
+foreach ($a in $abiAll) {
+    if ($NoX86 -and $a.emu) { Info "跳过 $($a.abi)(-NoX86)"; continue }
+    $b   = Join-Path $Root $a.bin
+    $so  = Join-Path $Root "agent\resources\libs\$($a.abi)\libppocr.so"
+    # 【内核和 so 必须成套】。半套(有 bin 没 so)装到最后一步才在设备上炸,
+    # 那时候人已经插着线在等结果了 —— 不如现在就当没这个架构。
+    if ((Test-Path $b) -and (Test-Path $so)) {
+        $abis += $a
+        Ok ("内核 {0}: {1} MB" -f $a.abi, [math]::Round((Get-Item $b).Length / 1MB, 1))
+    } elseif ($a.must) {
+        Fail "缺 $($a.bin) 或其 so —— 真机全靠 arm64,不能少"; $bad++
+    } else {
+        Warn "没有 $($a.abi) 的料,包里不带这个架构(那类机器会显示不支持)"
+    }
 }
 if ($bad -gt 0) { Write-Host ''; Fail "$bad 项材料缺失,补齐再打包"; exit 1 }
 
@@ -186,6 +208,8 @@ Write-Host @"
       2. 插上手机、打开 USB 调试
       3. 等它自己装完
 
-  注意:$(if($NoX86){'本次未打包 x86,雷电/夜神等模拟器装不了'}else{'带了 x86,模拟器也能装(体积因此大一倍)'})
+  注意:这个包带了 $(($abis | ForEach-Object { $_.abi }) -join '、')
+        $(if ($abis | Where-Object { $_.emu }) { '(含模拟器架构,雷电/夜神也能装;体积因此大不少)' } else { '(只给真机,雷电/夜神等模拟器装不了)' })
+        没带的架构插上去会显示"不支持"。
 "@ -ForegroundColor Gray
 Write-Host ''

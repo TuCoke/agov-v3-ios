@@ -315,7 +315,11 @@ func New() *Hub {
 		clients:  make(map[*Client]bool),
 		videoCfg: make(map[string]videoCfg),
 	}
-	h.StartReaper(15*time.Second, 5*time.Second)
+	// 巡检兜底:超 120s 没有【任何入站帧】才判离线并移除(见 Touch)。给足余量是刻意的 ——
+	// reaper 只是最后兜底,真死有三条快路径先触发:TCP 断开(读循环立刻报错)、下发命令写超时
+	// (WriteJSONTimeout 关连接)、agent 端 get-state 自检。设成 15s 时,一台还活着的设备只要
+	// 业务心跳被 shell 卡几拍就被误杀。
+	h.StartReaper(120*time.Second, 5*time.Second)
 	return h
 }
 
@@ -497,6 +501,11 @@ func (h *Hub) Kick(deviceID, reason string) bool {
 // 用注入而非直接 import,保持 hub 只依赖 proto。返回 ok=false 表示该设备无档案。
 var ProfileResolver func(id string) (name, group, note string, ok bool)
 
+// RosterResolver 由 main 注入(指向 store.ListDevices):返回某租户【花名册】里的全部设备
+// (默认 Online:false)。只给控制台的设备列表用(deviceListFor),让掉线设备留在列表里标灰,
+// 而不是一掉线就从界面消失。返回 nil = 未注入/查询失败,退化成"只显示在线",不误伤。
+var RosterResolver func(tenantID string) []proto.DeviceInfo
+
 // Snapshot 导出设备快照(router/tasks 拿设备备注名用)。
 // Snapshot 返回某租户可见的在线设备。
 func (h *Hub) Snapshot(tenantID string) []proto.DeviceInfo { return h.snapshotFor(tenantID) }
@@ -517,6 +526,30 @@ func (h *Hub) snapshotFor(tenantID string) []proto.DeviceInfo {
 		}
 	}
 	return out
+}
+
+// deviceListFor 是【给控制台看的】设备列表:本租户在线设备 + DB 花名册里【不在线】的设备(标灰)。
+//
+// 和 snapshotFor(只在线,给任务/agent 枚举用)分开:一掉线就从 h.devices 移除是对的
+// (那条连接确实断了),但设备不该从【界面】消失 —— 否则重连一次就"下线又上线"闪一下,
+// 读起来像系统在抽风。让它变灰留着,重连再变回在线。
+func (h *Hub) deviceListFor(tenantID string) []proto.DeviceInfo {
+	live := h.snapshotFor(tenantID)
+	if tenantID == "" || RosterResolver == nil {
+		return live
+	}
+	seen := make(map[string]bool, len(live))
+	for _, d := range live {
+		seen[d.ID] = true
+	}
+	for _, d := range RosterResolver(tenantID) {
+		if seen[d.ID] {
+			continue // 在线的实时字段(电量/前台/尺寸)优先,不被花名册的静态档案覆盖
+		}
+		d.Online = false
+		live = append(live, d)
+	}
+	return live
 }
 
 func (h *Hub) snapshot() []proto.DeviceInfo {
@@ -561,7 +594,7 @@ func (h *Hub) SendTo(c *Client, msg proto.ServerMsg) { _ = c.Send(msg) }
 // 但现在设备数是个位数,先要正确性。
 func (h *Hub) BroadcastDeviceList() {
 	for _, c := range h.clientList() {
-		msg := proto.ServerMsg{Type: "devices", Devices: h.snapshotFor(c.tenantID)}
+		msg := proto.ServerMsg{Type: "devices", Devices: h.deviceListFor(c.tenantID)}
 		if err := c.conn.WriteJSONTimeout(msg, broadcastWriteTimeout); err != nil {
 			c.conn.Close()
 		}
@@ -569,7 +602,7 @@ func (h *Hub) BroadcastDeviceList() {
 }
 func (h *Hub) sendDeviceListTo(c *Client) {
 	// 新客户端补发快照:慢客户端不该拖住注册流程
-	if err := c.conn.WriteJSONTimeout(proto.ServerMsg{Type: "devices", Devices: h.snapshotFor(c.tenantID)}, broadcastWriteTimeout); err != nil {
+	if err := c.conn.WriteJSONTimeout(proto.ServerMsg{Type: "devices", Devices: h.deviceListFor(c.tenantID)}, broadcastWriteTimeout); err != nil {
 		c.conn.Close()
 	}
 }

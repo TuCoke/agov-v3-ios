@@ -33,6 +33,16 @@ import (
 // 30 条 ≈ 15 步,和 MaxSteps 默认值同量级。
 const maxPhoneTurns = 30
 
+// phoneDialect autoglm-phone:官方多轮对话上下文,模型自己看图定千分制坐标。
+// 共享的协议(提示词/解析/动作映射)在 dialect_openautoglm.go。
+type phoneDialect struct{}
+
+func (phoneDialect) Name() string { return "autoglm-phone" }
+
+func (phoneDialect) Decide(ctx context.Context, d *Decider, st *State, obs Observation) (Action, error) {
+	return d.decidePhone(ctx, st, obs)
+}
+
 // decidePhone 走官方多轮上下文,拿到下一个动作。
 func (d *Decider) decidePhone(ctx context.Context, st *State, obs Observation) (Action, error) {
 	first := len(d.turns) == 0

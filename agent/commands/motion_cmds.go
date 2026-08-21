@@ -40,57 +40,118 @@ func init() {
 // 输入法被 ROM 拦、中文走 shell 丢字符,都会真的失败。以前一律当成功,
 // 模型据此以为已经填好了,后面全错。
 func inputText(ctx *core.Ctx, c core.Cmd) {
-	// 第一梯队:ADBKeyBoard 输入法(用时临时切过去,用完切回,人工打字不受影响)。
-	//
-	// 【为什么排在桥前面】它走 commitText,和人打字同一条路径,联想/TextWatcher 都会触发;
-	// 而桥的 ui.input(setText)在"要联想的搜索框"上经常塞进去却不触发后续。
-	// 【为什么不常驻】它没可见键盘,设成默认人就打不了字了(养号机要人登录/验证码),
-	// 所以 IMEInputText 内部是"记住当前输入法→切过去→广播→切回",每次多约 1 秒。
-	// 只在装了它时试;失败(没焦点/切换超时/读不到当前输入法)自动退回桥,不把话说死。
+	// 先按四条输入路径试一次(每条都回读校验、防假成功,见 tryInputOnce)。
+	if via, ok := tryInputOnce(c.Text); ok {
+		opResult(ctx, c.ID, true, "已输入("+via+")", nil)
+		return
+	}
+
+	// 没成时,最常见的原因是【屏幕上根本没有获得焦点的输入框】—— 上一步"点输入框"漏了、
+	// 点偏了、或点了假成功(ui_click 爬祖先报 ok 却没真聚焦)。这一层自动补一次点击:
+	// 找到最可能的输入框、点中让它聚焦,再把四路重试一遍。
+	// 【点错也不会假成功】:重试后仍由 verifyInput 校验聚焦框内容,不含目标文本照样报失败。
+	if !hasFocusedEditable() && focusLikelyInput(ctx) {
+		time.Sleep(300 * time.Millisecond) // 等焦点稳定
+		if via, ok := tryInputOnce(c.Text); ok {
+			opResult(ctx, c.ID, true, "已输入(自动聚焦+"+via+")", nil)
+			return
+		}
+	}
+
+	_, detail := verifyInput(c.Text)
+	opResult(ctx, c.ID, false, "输入未生效(会话/粘贴/桥都没成):"+detail, nil)
+}
+
+// tryInputOnce 依次试四条输入路径,任一路径回读校验通过就返回 (路径名, true)。
+// 各路径的取舍(为什么 IME 会话排桥前、为什么保留粘贴老路、临时切 IME 为何放最后)见分支注释。
+func tryInputOnce(text string) (string, bool) {
 	// ① 会话模式:ADBKeyBoard 已由 ime_on 切成当前输入法。直接【清空 + commitText】,
-	// 【不切输入法】—— 评论框这类底部弹层就靠"不中途切"才不被收起(真机实测),联想也触发。
+	// 【不切输入法】—— 评论框这类底部弹层靠"不中途切"才不被收起(真机实测),联想也触发。
+	// 走 commitText 和人打字同一条路径(TextWatcher/联想都触发),比桥的 setText 更像真人。
 	if motion.IMEActive() {
-		if err := motion.IMETypeInSession(c.Text); err == nil {
+		if err := motion.IMETypeInSession(text); err == nil {
 			time.Sleep(300 * time.Millisecond)
-			if ok, _ := verifyInput(c.Text); ok {
-				opResult(ctx, c.ID, true, "已输入(ADBKeyBoard 会话)", nil)
-				return
+			if ok, _ := verifyInput(text); ok {
+				return "ADBKeyBoard 会话", true
 			}
 		}
 		// 会话里 commitText 没落进框 → 退到粘贴(仍不切输入法)
 	}
 
 	// ② 剪贴板 + 粘贴(ACTION_PASTE),非破坏性。空文本跳过(清空交给下面 SET_TEXT 传空串)。
-	if strings.TrimSpace(c.Text) != "" && pasteInput(c.Text) {
+	if strings.TrimSpace(text) != "" && pasteInput(text) {
 		time.Sleep(250 * time.Millisecond)
-		if ok, _ := verifyInput(c.Text); ok {
-			opResult(ctx, c.ID, true, "已输入(剪贴板粘贴)", nil)
-			return
+		if ok, _ := verifyInput(text); ok {
+			return "剪贴板粘贴", true
 		}
 	}
 
 	// ③ 桥 ui.input(ACTION_SET_TEXT)→ shell input text(见 motion.Text)。也非破坏性。
-	if via, err := motion.Text(c.Text); err == nil {
+	if via, err := motion.Text(text); err == nil {
 		time.Sleep(250 * time.Millisecond) // 等控件树反映出新文本
-		if ok, _ := verifyInput(c.Text); ok {
-			opResult(ctx, c.ID, true, "已输入("+via+")", nil)
-			return
+		if ok, _ := verifyInput(text); ok {
+			return via, true
 		}
 	}
 
 	// ④ 最后手段:临时切 IME(仅【非会话】时;整页顽固框才用得上,会砸底部弹层所以放最后)。
+	// 它没可见键盘、设成默认人就打不了字,所以 IMEInputText 内部是"记住→切过去→广播→切回"。
 	if !motion.IMEActive() && motion.IMEInstalled() {
-		if err := motion.IMEInputText(c.Text); err == nil {
+		if err := motion.IMEInputText(text); err == nil {
 			time.Sleep(300 * time.Millisecond)
-			if ok, _ := verifyInput(c.Text); ok {
-				opResult(ctx, c.ID, true, "已输入(ADBKeyBoard 临时)", nil)
-				return
+			if ok, _ := verifyInput(text); ok {
+				return "ADBKeyBoard 临时", true
 			}
 		}
 	}
+	return "", false
+}
 
-	_, detail := verifyInput(c.Text)
-	opResult(ctx, c.ID, false, "输入未生效(会话/粘贴/桥都没成):"+detail, nil)
+// hasFocusedEditable 控件树里是否已经有获得焦点的可编辑框。
+// 读不到控件树时返回 true(=别乱点:和 verifyInput 一样,宁可不动也不误伤)。
+func hasFocusedEditable() bool {
+	nodes, err := uiacc.Dump()
+	if err != nil {
+		return true
+	}
+	for _, n := range nodes {
+		if n.Focused && n.Editable {
+			return true
+		}
+	}
+	return false
+}
+
+// focusLikelyInput 屏幕上没聚焦框时,自动点中"最可能是目标输入框"的可编辑控件让它聚焦。
+//
+// 选框:唯一的 Editable 直接点(发布/搜索页几乎都是这种);多个时选【面积最大】的 ——
+// 主输入框通常比账号/验证码那种小框大。找不到可编辑框(WebView 摊平成一片)返回 false,
+// 由上层保留原报错(那种得靠上游给坐标)。归一化坐标同"点控件":像素 / ctx.W(H)。
+func focusLikelyInput(ctx *core.Ctx) bool {
+	nodes, err := uiacc.Dump()
+	if err != nil {
+		return false
+	}
+	var best *uiacc.Node
+	bestArea := 0
+	for i := range nodes {
+		n := &nodes[i]
+		if !n.Editable {
+			continue
+		}
+		area := (n.X2 - n.X1) * (n.Y2 - n.Y1)
+		if area <= 0 {
+			continue
+		}
+		if best == nil || area > bestArea {
+			best, bestArea = n, area
+		}
+	}
+	if best == nil {
+		return false
+	}
+	motion.Tap(float64(best.CenterX())/float64(ctx.W), float64(best.CenterY())/float64(ctx.H))
+	return true
 }
 
 // pasteInput 走"清空焦点框 → 写系统剪贴板 → ACTION_PASTE"这条老路(全程 utils 桥)。

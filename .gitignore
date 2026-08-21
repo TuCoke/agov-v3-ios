@@ -12,6 +12,8 @@ node_modules/
 /server/server
 /agent/agent.bin
 /agent/agent-386.bin
+/agent/agent-amd64.bin
+/agent/agent-arm.bin
 /magisk-module/agent
 /root-agent/rootagent
 # 例外:内置 adb 是随仓库的依赖(别的电脑没装也要能用),不能忽略
@@ -134,3 +136,9 @@ token.key
 
 # 上次部署到哪台机器(deploy-to-server.ps1 记的),每个人不一样,不入库
 /deploy-server/.last-target
+
+# 官网下载中心的产物(便携包 zip / apk,几百 MB)。单独 scp 到线上,不入库、不进部署包。
+/server/site/dl/
+
+# 要上传到服务器 exeApk/ 的安装包(几百 MB)。不入库、不进部署包。
+/dist/
