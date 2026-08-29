@@ -1,0 +1,1 @@
+占位:for ABI in arm64-v8a x86_64 x86 → CGO_ENABLED=1 GOOS=android CC=<ndk>clang go build -buildmode=c-shared -o libagov.so → copy ../sdk/libs/<abi>/

@@ -1,4 +1,5 @@
 - [实现前必读AutoGo真源码](read-autogo-source-first.md) — 实现任何能力先读 AutoGo-src(真身克隆,非 android-agent 那份 mock 空壳);别凭函数名乱写
+- [美客多上架agent](cbtmercado-listing-agent.md) — 独立项目,知识写项目自己家(E:\Code\Net\DyAttributeBuilders\MeliBuilder\PROJECT-MEMORY.md;单独子文件夹但同旧代码一个git仓库,别另建库),别写进本记忆目录污染autogov1仓库
 - [视频源待办+全原生实锤](video-capture-todo.md) — 现用screenrecord(码率/分辨率是启动参数、180s上限);2026-08-14真机验证:shell身份dlopen libgui+binder通、createDisplay全套符号在、读出1080x1920 → 全原生取屏成立不用Java桥;坑=C调C++的sp<>返回值必须伪造成>16字节结构体走x8
 - [取帧成熟方案](video-capture-todo.md) — 高频找图再上官方android.os.SharedMemory+ImageReader(别手搓ashmem/别用minicap);现screencap够用
 - [架构定档](architecture-scope.md) — 不要虚拟屏/一机一实例,自研薄栈不绑AutoGo,识别混合,只自研编排+控制台+LLM
@@ -42,7 +43,7 @@
 - [device框架方案(scrcpy式)](device-framework-scrcpy.md) — 音量/震动/屏幕态走FakeContext+框架API(伪装com.android.shell)而非shell,跨ROM更通用、破MIUI音量拦;坑=先Looper.prepareMainLooper
 - [无线激活通知RemoteInput](wireless-activation-notif.md) — 免电脑配对改通知RemoteInput(对标AutoGo/Shizuku);自动开无线调试不可能(谁都不能);待完善端到端+可选Shizuku后端
 - [用户可编程层待定](user-programmability.md) — 对标AutoGo双轨:Go SDK(开发者写Go+编译,我们agent包已是现成SDK,门槛NDK)+ JS脚本(用户不编译);记录待定
-- [空壳SDK闭源分发模型](closed-sdk-stub-model.md) — 对外/护城河模型=空壳公开SDK+闭源真身(同import路径)+独占go-mod-replace重编;AutoGo实锤(能力包纯空壳非cgo)+纯Go PoC已验证;后期开发者轨用,现不拆
+- [空壳SDK闭源分发模型](closed-sdk-stub-model.md) — 对外/护城河模型=空壳公开SDK+闭源真身(同import路径)+独占重编(go-mod-replace 或 build-tag,二选一);⚠️AutoGo本身不用空壳(公开仓真cgo+闭源libAutoGo.a);**2026-08-26落成真能go build的6域25方法骨架(scratchpad/autoagent)+四轨暴露模型(MCP/客户端SDK/Flow/.so空壳)artifact**;go doc打出能力清单=用户发现面;待拍板开给谁/开到哪层
 - [非root agent被LMK杀](nonroot-agent-lmk-oom.md) — 重App前台+反复OCR内存峰值→非root agent静默被杀(无panic);已修:releaseFind FreeOSMemory压RSS+看护重启;构建补-lppocr;重起带-id phone
 - [录制器/回放](flow-record-replay.md) — biz已实现录制→flow.json→无LLM确定性免费回放(LLM当编译器);人话方法自录、随机滑回放重随机;盲操作免OCR顺带躲OOM;key在gitignored llm.env
 - [后台管理3期规划](admin-console-plan.md) — 运营层四块(设备/脚本/内容/任务);①批量动作条+②脚本管理(server/flows+回放引擎+变量槽)已建验证;authoring=录制/LLM生成(Qwen-VL眼睛+DeepSeek大脑,DeepSeek无API视觉)/拖拽三合一到同一flow.json;多租户先自用预留
@@ -70,6 +71,8 @@
 - [投屏改造已实现(C方案/Java桥)](video-capture-todo.md) — 桥里虚拟屏+MediaCodec硬编,码率在线可改不断流/无180s/关键帧按需;探测失败自动回退screenrecord;真机249帧8秒验证;纯原生方案8.1通9即死已弃用
 - [移除设备生命周期](device-remove-lifecycle.md) — 移除原来是DELETE=手机重连自己回来把名额抢回(最主要用途失效)+入口只在侧栏hover的✏里;改成留无主行(tenant_id=''+removed_from)+EnsureDevice规则0拒+Kick断连+可恢复;不加blocked列因为要改10处查询
 - [投屏默认参数定档](video-capture-todo.md) — 码率默认**1.5Mbps**(2026-08-16;原1M太糊,拆机看Ailin投屏6M@488×1080清晰→码率比分辨率重要;生效要重部署服务端);默认值钉在服务端;画面宽度不给人选,按屏幕长边≤1280自动(对标scrcpy--max-size)
+- [投屏迁WebRTC(A2已编码)](webrtc-video-migration.md) — **改A2:agent↔server(SFU)↔观看端全WebRTC,WS保留可切**(砍了方案B=负优化:留WS上行还叠WebRTC、拓扑没变还把弱网上行留TCP);pion纯Go零cgo,server公网IP中心点**免TURN**;**三端已编码并全过编译**(server新包server/webrtc+hub桥/proto/router/perm、agent新包agent/webrtc+core/commands、前端useWebRTC+store videoMode+DeviceDetail双模canvas↔video;**采集/编码链没动**);信令走现有两条WS(谁有track谁offer);多租户①订阅建PC前VisibleTo闸✅③单端口mux✅②并发上限TODO;待真机联调(**先验Tauri安卓WebView**)+agent重打包(commands含cgo需NDK);坑=WebRTC需安全上下文,内网http自动走WS
+- [WebRTC真机联调H264坑](webrtc-h264-debug.md) — 2026-08-27真机黑屏根因=**IDR关键帧不带SPS/PPS**(MediaCodec只流首发一次,WebRTC观众随时加入→解不了码;WS靠GOP缓存兜、WebRTC没有)+**帧对齐**(pion WriteSample要一帧一sample);两修都在agent/webrtc/publisher.go;定位靠**无头pion订阅端server/cmd/headless**(绕开浏览器,发PLI+逐包数NAL,一眼看出IDR有但SPS=0);构建坑=-checklinkname=0(anet)/-lppocr
 - [UiAutomation独占槽位](uiautomation-single-slot.md) — 孤儿scrcpy占着唯一槽位→控件树/粘贴/滚动全废但投屏点击照常(最难查);确诊=dumpsys accessibility崩NPE就是有人占着;已做白名单自动清理+错误码细化;顺带修了VideoEncoder.stop()锁反转卡桥2秒
 - [设备详情改AI会话](device-detail-chat.md) — 画面|会话|操控三栏;会话靠解析已有🧠日志流生成(零服务端改动,还白拿"别人发的也看得见"+刷新自动接上);brain是单轮的→用「新任务」分隔线如实标;OpsPanel只留全局急停;手机端布局没动只加对话tab
 - [OBS录屏参数定档](obs-recording-config.md) — 卡顿真因=recordEncoder.json空导致CBR2500编4K(不是掉帧是码率饿死)+窗口1280x820被放大1.79倍+WebView2失焦限帧;已定CQP18/1080p60/WGC必手选(自动会给BitBlt);配置在OBS目录不在仓库,备份_backup-20260814
@@ -84,6 +87,7 @@
 - [iOS被控端小白实现指南](ios-agent-guide.md) — 原理(TrollStore撬沙盒)+技术点(ldid/ct_bypass装、cgo→IOKit四原语、复用WS上层)+前置(缺iOS真机/需Mac)+分阶段步骤(PoC点屏截图→接agent→打壳)+风险;配方抄自拆Ailin
 - [iOS被控端计划(搁置)](ios-agent-plan.md) — 可行度高(Ailin实证Go+cgo+AutoGo路线,配方已知,上层全复用,数周PoC);**现状搁置=手上没iOS设备做不了PoC**,有真机再起
 - [拆Ailin的iOS被控端](ailin-ios-teardown.md) — 免越狱=TrollStore式(ldid盖353god权限+ct_bypass绕CoreTrust);**真身ios-release=Go+cgo+AutoGo(和我们同源!)+gorilla/ws**,cgo→IOKit(IOHIDEvent点击/CARenderServer+IOSurface截图/springboard拉App);**"cgo打iOS"已被实证可行,我们做iOS=加4个cgo原语+TrollStore壳,上层全复用,数周PoC**
+- [iOS免越狱投屏方案](ios-screencast-methods.md) — 拆EasyClick实证:iOS投屏无单一方案按场景拼;**实时流主力=ReplayKit广播扩展(1-60fps整屏跨App,官方合规)**、单帧找图=WDA截图(代理IPA需企业证书、显示Automation Running)、兜底=快捷指令HTTP/USB CoreMediaIO;对比Ailin越权直读framebuffer;我们做iOS投屏=ReplayKit→H.264→现有WS(对齐安卓虚拟屏+MediaCodec)
 - [面向用户叫token不叫卡密](say-token-not-kami.md) — 落地页/UI/文档/注释一律token,用户强调多次;内部标识符不强制;产品侧栏仍显示卡密未统一
 - [回复一律用中文](reply-in-chinese.md) — 所有面向用户的回复用简体中文,别夹日文/英文整句;用户多次纠正
 - [宣传强调多平台通用](promote-multiplatform-not-xhs.md) — 产品是通用GUI自动化,看得见的App都能操作(抖音/TikTok/Temu…),别说窄成"只发小红书";海报禁网址(站外引流)、禁贬低职业
@@ -94,3 +98,9 @@
 - [gelab-zero参照](gelab-zero-reference.md) — 阶跃星辰开源手机GUI Agent(同赛道);MIT代码+开源4B模型(AndroidWorld 75.86%,可本地/云API);纯PC+ADB无常驻agent(没我们护城河);值得抄=COMPLETE带status/stop_reason枚举/INFO双向问答/summary滚动历史/yadb免装IME中文输入
 - [MAI-UI参照](mai-ui-reference.md) — 阿里通义开源GUI Agent模型(Qwen3-VL底座,Apache2.0开2B/8B,OpenAI兼容可自托管进模型管理当换脑候选);借鉴=端云协同(我们flow固化的产品化版)+批量动作(砍每步截图往返);动作schema未公开,接前先读技术报告arXiv2607.28227别猜。手机端=薄harness(全文本轨迹自洽+图开窗history_n)长任务靠模型不靠架子;坐标0-999除999归一化(同我们千分制);接入=第三套方言(传输零改仅补extra_body)
 - [MobileWorld参照](mobileworld-reference.md) — 通义开源评测环境(Apache2.0,MAI-UI团队):201跨app任务/Docker rooted AVD/snapshot复位/程序化验证is_successful/模拟用户答ask_user;可当我们缺的V评测层(把brain包成BaseAgent丢registry);9agent注册表坐实"per-model驱动+注册表=标准答案";COMMON_APP_MAPPER~200真实中文app包名表可抄进apps.go;本地克隆scratchpad/mwfull
+- [拆firerpa/lamda(最全开源对标)](lamda-teardown.md) — MIT安卓全栈控制平台;设备端非APK=445MB Magisk模块+**Python引擎(.pyc闭源)**+Python客户端;自带adbd(内置ADB实锤)/frida/frpc/celery;TLS端口65000;已具**WebRTC投屏+MCP+agent**(=我们要做/已做的);内置ADB原理=root自启adbd+预置keys免开发者选项(我们root直连已覆盖,adbd只是对外生态接口非必需);160+PyAPI=SDK暴露地图;拓扑设备即服务器+Py脚本(≠我们云hub多租户)
+- [两台服务端并存](deploy-topology-two-servers.md) — 真机连本机server、模拟器+手机HTTPS控制台连VPS(经frpc.api-y.cn,本机没frpc);本机build/重启只影响真机那台,手机/模拟器看不到→治线上必须部署VPS;攒了4个修复待上VPS(重连/手机触摸/手机连接/撕裂);附本机重启env
+- [WebRTC撕裂根因=丢P帧](webrtc-tearing-pframe-drop.md) — 滑动撕裂=videoWorker丢单个H.264 P帧断了参考链(insertable-streams旁路浏览器解码器不自动PLI、桥GOP10s);正解=按关键帧边界丢(置needKey冻好帧)+worker喊needkey→webrtc_keyframe→server RequestKeyFrame→agent出IDR~1RTT恢复;2026-08-27真机验证有效
+- [ESP32硬件触摸接入方案(待拍板)](esp32-hw-touch-plan.md) — 三路对比:A server→板子(VPS隔NAT走不通)/B板子拨云端/**C手机agent当中继(推荐,拟人层全复用)**;固件3小改(pong带id/断线自动up/UDP发现);P0先验描述符+外接显示器视口坑+横屏换轴;key要P2加Consumer Control、text永远软件
+- [autogo.cc文档+autogo-mcp npm](autogo-cc-docs-and-mcp-npm.md) — 官方文档curl抓法/24模块/分发=插件+ag+端上解释器(快速调试)+APK外壳;npm autogo-mcp=600行dev-loop MCP(ag run/stop/deploy+adb+uiautomator dump)非设备能力面
+- [原生库瘦身待办](libs-slimming-todo.md) — OpenCV只编三模块(-13MB/ABI)+ncnn抽独立so共享(-4MB)+x86系未裁;对比AutoGo三ABI libs得出;独立任务随时可做
