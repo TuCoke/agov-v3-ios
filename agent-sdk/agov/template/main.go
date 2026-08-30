@@ -1,3 +1,12 @@
-// 职责:用户脚本入口(模板):import autogov.dev/sdk/motion;Tap 一下
-// 状态:占位,未实现。
 package main
+
+import (
+	"autogov.dev/sdk/app"
+	"autogov.dev/sdk/motion"
+)
+
+func main() {
+	motion.Init()
+	app.Launch("com.android.settings")
+	motion.Tap(0.5, 0.5)
+}
