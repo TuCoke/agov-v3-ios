@@ -1,18 +1,110 @@
-// Package motion —— 操作手机:触控与按键。坐标归一化 0..1。
-// 纯 Go 壳子:只声明能调什么;真身在 libagov.so,由 agov build 时链接。
-// 桌面 go build/vet 走这里(空操作),真机由 agov build 换绑定后调 .so。
+// Package motion 触控与按键。坐标为屏幕像素。
+// 实现是【胶水】:命令发给 utils.dex 框架桥(injectInputEvent,低延迟、多指、跨 ROM);
+// 桥不可用时回退 input 命令。拟人滑动曲线在 dex(二进制)里做。
 package motion
 
-const (
-	KeyBack  = 4
-	KeyHome  = 3
-	KeyMenu  = 82
-	KeyEnter = 66
+import (
+	"encoding/base64"
+	"fmt"
+	"strings"
+	"time"
+
+	"autogov.dev/sdk/internal/bridge"
+	"autogov.dev/sdk/internal/dev"
 )
 
-func Init()                                  {}
-func Tap(x, y float64)                        {}
-func Swipe(x1, y1, x2, y2 float64, durMs int) {}
-func Key(code int)                            {}
-func Back()                                   { Key(KeyBack) }
-func Home()                                   { Key(KeyHome) }
+func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+// Init 探测桥是否就绪(不调也会在首次操作时自动连接/拉起)。返回是否拿到低延迟注入(桥)。
+func Init() bool { return bridge.Available() }
+
+// HasInjector 当前是否有低延迟注入(桥可用)。
+func HasInjector() bool { return bridge.Available() }
+
+// Tap 点击像素坐标 (x, y)。
+func Tap(x, y int) {
+	if _, ok := bridge.Exec(fmt.Sprintf("t %d %d", x, y)); ok {
+		return
+	}
+	_ = dev.Run(fmt.Sprintf("input tap %d %d", x, y))
+}
+
+// LongPress 长按;durMs<=0 取 600ms。
+func LongPress(x, y, durMs int) {
+	if durMs <= 0 {
+		durMs = 600
+	}
+	if _, ok := bridge.Exec(fmt.Sprintf("d %d %d 0", x, y)); ok {
+		time.Sleep(time.Duration(durMs) * time.Millisecond)
+		bridge.Exec(fmt.Sprintf("u %d %d 0", x, y))
+		return
+	}
+	_ = dev.Run(fmt.Sprintf("input swipe %d %d %d %d %d", x, y, x, y, durMs))
+}
+
+// Swipe 从 (x1,y1) 滑到 (x2,y2),历时 durMs 毫秒(<=0 取默认);拟人轨迹在 dex 内生成。
+func Swipe(x1, y1, x2, y2, durMs int) {
+	if durMs <= 0 {
+		durMs = 300
+	}
+	if _, ok := bridge.Exec(fmt.Sprintf("s %d %d %d %d %d", x1, y1, x2, y2, durMs)); ok {
+		return
+	}
+	_ = dev.Run(fmt.Sprintf("input swipe %d %d %d %d %d", x1, y1, x2, y2, durMs))
+}
+
+// TouchDown / TouchMove / TouchUp 手动分解触摸(fingerID 0);桥不可用则无效。
+func TouchDown(x, y int) { bridge.Exec(fmt.Sprintf("d %d %d 0", x, y)) }
+func TouchMove(x, y int) { bridge.Exec(fmt.Sprintf("m %d %d 0", x, y)) }
+func TouchUp()           { bridge.Exec("u 0 0 0") }
+
+// Pinch 双指缩放:两指沿水平轴从 中心±fromR 到 中心±toR(像素半径),分 steps 步。仅桥可用。
+func Pinch(cx, cy, fromR, toR, durMs int) bool {
+	if !bridge.Available() {
+		return false
+	}
+	steps := 10
+	if durMs <= 0 {
+		durMs = 300
+	}
+	bridge.Exec(fmt.Sprintf("d %d %d 0", cx-fromR, cy))
+	bridge.Exec(fmt.Sprintf("d %d %d 1", cx+fromR, cy))
+	for i := 1; i <= steps; i++ {
+		r := fromR + (toR-fromR)*i/steps
+		bridge.Exec(fmt.Sprintf("m %d %d 0", cx-r, cy))
+		bridge.Exec(fmt.Sprintf("m %d %d 1", cx+r, cy))
+		time.Sleep(time.Duration(durMs/steps) * time.Millisecond)
+	}
+	bridge.Exec(fmt.Sprintf("u %d %d 0", cx-toR, cy))
+	bridge.Exec(fmt.Sprintf("u %d %d 1", cx+toR, cy))
+	return true
+}
+
+// Key 发送按键(Android KeyEvent 键码,见 Key* 常量)。
+func Key(code int) {
+	if _, ok := bridge.Exec(fmt.Sprintf("k %d", code)); ok {
+		return
+	}
+	_ = dev.Run(fmt.Sprintf("input keyevent %d", code))
+}
+
+// Text 往当前焦点输入框输入文字(中文可用)。须先点中输入框;失败返回 false。
+func Text(s string) bool {
+	if _, ok := bridge.Exec("ui.input " + b64(s)); ok {
+		return true
+	}
+	return dev.Run("input text "+shellQuote(s)) == nil
+}
+
+// Paste 写系统剪贴板再粘贴(桥不可用时输中文的兜底)。
+func Paste(s string) bool {
+	if _, ok := bridge.Exec("dev.clipset " + b64(s)); !ok {
+		return false
+	}
+	_, ok := bridge.Exec("ui.paste")
+	return ok
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}

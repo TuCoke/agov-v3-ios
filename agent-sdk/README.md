@@ -1,70 +1,52 @@
-# agent-sdk —— 安卓自动化 Go SDK 与工具链(框架 v4,2026-08-30)
+# agent-sdk —— 安卓自动化 Go SDK 与工具链(v5,2026-08-30)
 
-> 基于真机验证(小米5X arm64)重立。核心结论已实证:**我们的 Go 编成 c-shared libagov.so,用户 Go 脚本 NDK 编译时链接它,双 Go 运行时在真机稳定共存**(4000 次并发跨调 + 信号/panic 全过)。
+> v5 照 AutoGo 内核重立:**单 Go 运行时**——SDK 真身是普通 Go,和用户脚本编成一个二进制,直接调用 agent 能力包;
+> 没有 .so 边界、没有 JSON。用户项目里放的是从真身自动剥出的**纯 Go 空壳**。
+> 设计与流程见 docs/sdk-v5-design.md、docs/how-it-works.md、docs/plan-autogo-model.md;对标 AutoGo 差距见 docs/autogo-gap.md。
 
-## 一句话
-我们把"操作手机"的能力做成**预编译的 libagov.so(不发源码)**;用户拿到一套 **Go 壳子**(只告诉能调什么),用 Go 写业务脚本;IDE 插件用 **NDK 把用户脚本 + 壳子的 cgo 绑定 + 我们的 .so 一起编成一个二进制**,烧录到手机直接跑。现成 agent 的 so/bin/Go 代码**原样复用,不重写**。
-
-## 合体原理(真机验证过)
+## 分层
 ```
-用户 main.go(富 Go 类型)
-  │  motion.Tap(0.5,0.5) / uiacc.New().Text("x").Click()
-  ▼  sdk 壳子:_android.go = 薄 cgo 绑定(编组 Go→C 扁,无逻辑)
-  ▼══════ C ABI 边界(cgo)══════
-  ▼  libagov.so:export //export 层(C 扁→解回 Go 富)
-  ▼  复用的 agent 能力 Go 代码(真身在此) + inject/capture 的 C 原语
+用户 main.go            import "autogov.dev/sdk/motion" …
+sdk/  真身(唯一源)      像素坐标、*image.NRGBA、实例式 ocr/yolo;函数体一行调 agent 能力包
+stub/ 生成物            stubgen 从 sdk/ 剥函数体 → agov init 释放为用户项目 ./sdk(纯 Go,桌面编译/补全对着它)
+agent/{motion,images,uiacc,capture,device,app,files,storages,https,system,media,shell,ppocr,yolo}   能力核(直接复用,零改)
+utils.dex(桥)+ 原生 .so(opencv/yolo/ppocr)+ cgo(inject.c/match.cpp)   系统 API 的手 + 重活
 ```
-两个 Go 运行时(用户二进制 + .so)并存 —— 已在真机压测/信号测通过。
+- **壳子层无“通讯”**:sdk→agent 是普通函数调用;通讯只在 agent→设备(桥 socket + 帧,见 plan §6/§10)。
+- **闭源**:值钱的在 utils.dex(可 R8)/ 原生 .so / cgo 机器码;Go 真身随 agov 分发,可 garble。
 
-## 闭源如何成立
-- 开发者只拿 **壳子**(签名 + 薄 cgo 绑定,零逻辑)+ **预编译 libagov.so**(二进制),**拿不到源码**;
-- 值钱的能力全在 .so 里;`native`(inject/capture)是 C;可加 `license` 运行时授权;
-- 产物可 garble 混淆。
-
-## 产物(6)
-| # | 目录 | 是什么 |
+## 目录
+| 目录 | 是什么 | 状态 |
 |---|---|---|
-| ① | `sdk/` | 给用户的**壳子**:**纯 Go**(签名/类型/文档,函数体空,零 C/cgo)+ resources;桌面对着它编,不需 NDK |
-| ② | `sokernel/` | 编出 **libagov.so**(c-shared;复用 agent Go + `export` 扁包装 + `native` C 原语);闭源真身 |
-| ②b | `binding/` | **我们这边**的 cgo 绑定(同 module 路径,签名同 sdk):agov build 时 replace 换它、链 libagov.so;用户拿不到。cgo 只在这里 |
-| ③ | `tools/gen/` | **中枢**:一份签名表 → 富API/安卓绑定/桌面空壳/.so导出 四份 + 文档 + CI 比对 |
-| ④ | `agov/` | CLI(照 ag):init/build/run/deploy/stop/push/connect/nodes/logs/version/update/doctor/mcp;`template/` 用户项目 |
-| ⑤ | `agov-jetbrains/` `agov-vscode/` | IDE 壳(内嵌 agov + libagov.so,启动释放) |
-| ⑥ | `integration/` | 主仓库改动:能力包复用(推荐抽 sdk-impl 供 agent 与 .so 共用)、script_run 交接、server dev 组 |
+| sdk/ | 真身:13 包(motion/images/ocr/yolo/uiacc/device/app/files/storages/https/system/ime/media/utils),直调 agent | OK |
+| stub/ | 空壳:stubgen 生成,纯 Go 零 agent/零 C,桌面编译通过 | OK 生成 |
+| tools/stubgen | sdk → stub(剥函数体 + 复制 //agov:shared 文件 + 重算 import);-check 供 CI 校验 | OK |
+| tools/agov-build.ps1 | 换身编译(两行 replace:真身 + agent)+ NDK + deploy + run;CLI 落地前的过渡 | OK 真机换身编译通过 |
+| testdemoSDK/ | 用户样板(AutoGo 式 resources 布局) | OK 桌面编空壳 + 换身编真身通过 |
+| agov/ | CLI(照 ag,待 Go 落地) | TODO |
+| agov-jetbrains/ agov-vscode/ | IDE 壳 | TODO |
+| docs/ | 设计/流程/对标/原理 | OK |
 
-## 编译烧录(照 ag)
+## 加一个能力(两步)
 ```
-agov build -t arm64-v8a [-g]
-  CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC=<ndk>/aarch64-linux-android21-clang \
-  agov build: 把用户 go.mod 的 replace 从 ./sdk(纯Go) 换到 binding(cgo),再 NDK 编、链 libagov.so
-  → build/arm64-v8a/<name>
-agov deploy  推 libagov.so + 第三方 .so + resources + assets → /data/local/tmp/<name>/
-agov run     build + deploy + push 二进制 + LD_LIBRARY_PATH 起进程 + 跟日志
+sdk/<pkg> 写真身函数(调 agent)+ 文档  →  go run ./tools/stubgen(空壳自动更新)
+```
+//agov:shared 首行的文件 = 纯 Go 真实现(类型、Selector 链、utils、files.Path),原样进空壳;
+其余文件的导出函数由 stubgen 剥成零值体、丢掉 agent import。
+
+## 用法
+```
+go run ./tools/stubgen                                  # 生成/刷新空壳(在 agent-sdk 目录)
+cd testdemoSDK && go build ./...                        # 桌面对着空壳,纯 Go,不需 NDK
+powershell -File tools/agov-build.ps1 -Project ./testdemoSDK -Abi arm64-v8a -Deploy -Run
 ```
 
-## 唯一的新工程量:C-ABI 编组层
-c-shared 只能导出 C 函数,Go 富类型(选择器链、[]Node、图像字节)不能直接过 C 边界:
-- 简单值(坐标/开关)直接过;
-- 富类型走 `cabi` 约定:对象↔int64 句柄、字节/字符串封送、复杂参数用 JSON。
-- .so 侧 //export 包装 + 壳子侧 cgo 绑定,**两侧都由 tools/gen 从签名表生成**。
+## v5 相对 v4 的变化
+- 删除 sokernel/、binding/(cabi)、libagov.so、tools/gen(JSON 那套):**去掉第二个 Go 运行时和 JSON 边界**。
+- sdk/ 从“空壳”升级为“真身”;空壳改为 stub/ 生成物。
+- 坐标改**全像素**(对标 AutoGo);images 加 *image.NRGBA(Capture)。
 
-## 分期
-| 期 | 内容 | 验收 |
-|---|---|---|
-| P0 | 抽/复用一个能力(motion.Tap)→ sokernel 编 libagov.so → tools/gen 出 Tap 的三份 → agov init/build/run 打通端到端 | 用户 `motion.Tap` 经 NDK 编译烧录、真机点下去 |
-| P1 | 12 包能力全量过 gen;uiacc/images 富类型编组;JAR 插件(内嵌 agov+so);doctor/NDK 下载;garble;server dev 组(远程) | GoLand 右键 F7 跑真机;富类型链路通 |
-| P2 | build -t apk;license 授权;VS Code;libs 瘦身;快速调试(可选) | 打出能装 APK;授权卡点生效 |
-
-## 待拍板
-1. **能力复用方式**:sokernel 直接 import agent 包(A,省)/ 抽中立 `sdk-impl` 供两者共用(B,干净,推荐)。
-2. **编组约定**:富类型走 JSON(省事,略慢)/ 句柄+专用编解(快,复杂)。P0 建议 JSON。
-3. module 路径 `autogov.dev/sdk`。
-4. 与云控 agent 同机运行的交接规则(agent 让出 / 有 agent 拒跑)。
-5. 授权(在线 token / 离线 license / 先不做)。
-6. 开给谁 + 收费。
-
-## 不做
-IDE 内置下载 SDK(agov 内嵌)· 脚本库落库 · 三 ABI 全塞 APK · iOS(暂无设备)· 自研编译器(用系统 go + NDK)· C++ 重写能力(已证明 c-shared 复用 Go 即可)
-
-## 依据
-真机 PoC:scratchpad/goso-poc(链接/压测/信号三轮通过);记忆 docs/memory/closed-sdk-stub-model.md(2026-08-30 条目)。
+## 已验证 / 待办
+- 已验:stub 桌面纯 Go 编译;换身 NDK 编出单二进制(3.5MB,DT_NEEDED = opencv/yolo/ppocr/c++,**无 libagov**)。
+- 待做:真机实跑(设备重连后 -Run 一条命令)。分期见 sdk-v5-design.md §8:**P1 帧源(共享内存,当前仍用 screencap,最大性能项)** · P2 桥共享单例(解同机与 agent 抢 UiAutomation)· P4 API 补 ~35 项 · P5 agov CLI · P6 抽 core。
+- 待拍板 4 项(§9):真身分发+garble / 先直接 import agent / 全像素 / 桥多客户端。

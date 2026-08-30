@@ -115,3 +115,71 @@ metadata:
 - **agov build**:把用户 go.mod 的 `replace autogov.dev/sdk => ./sdk` 改指到 binding(临时目录),NDK 编译链 .so。用户项目里的 sdk/ 永远纯 Go。cgo 只在编译瞬间、在我们控制的临时目录出现。
 - **真机验证(MI 5X)**:① 用户桌面 `go build`(纯 Go 壳子)通过=空操作二进制;② 换身 binding + NDK 链 .so 编译通过;③ 真机跑=`model=MI 5X`/`/dev/input 真注入`/点击执行 EXIT=0。scratchpad/userscript2(纯Go编译)+ agovbuild(换身编译)。
 - **纠错要点**:build tag(_android/_stub 放同一 sdk 目录)不是用户要的——那样 cgo 文件还是在 sdk 里被用户看到。正解是两个独立目录(sdk 纯Go / binding 带cgo)+ build 时 replace 切换。tools/gen 产出三份:sdk 纯Go壳、binding cgo、sokernel export。
+
+## 2026-08-30 晚 · P1 落地:13 包 148 API 壳子 + 内核端到端真机通
+- **机制定案(实现层,用户不可见)**:C 边界只留 3 个导出 `agov_init / agov_call(name, argsJSON) / agov_free`,参数结果全 JSON(`[]byte` 走 JSON 原生 base64)。
+  → binding 里 cgo 只剩 `binding/internal/cabi/` 一个包,其余 binding/<pkg> **全部由 tools/gen 从 sdk 壳子生成**(签名一致由构造保证);内核每个能力 = `on("pkg.Fn", handler)` 一行注册;apinames_gen.go 让"漏实现"在 gen 时退出码 1、运行时打 WARN。
+- **壳子 = 唯一签名源**:`//agov:shared` 首行的文件是纯 Go 真实现(uiacc 类型+Selector 链 43 条件、utils、files.Path、motion 快捷键),原样复制进 binding;其余导出函数全是远端调用(参数必须命名/不能可变参数/方法接收者当第 0 个参数 `pkg.Type.Method`)。
+- **能力面**:motion(13)/images(14)/ocr(7)/yolo(3,句柄表)/uiacc(18)/device(30)/app(21)/files(19)/storages(6)/https(4)/system(5)/ime(7)/media(1)。坐标:motion 归一化、images/uiacc 像素。ocr.Load("") 默认 resDir/models/ocr。
+- **真机(MI 5X)两轮 EXIT=0**:设备信息 / app.Launch 设置 / `uiacc.New().TextContains("蓝牙").WaitFor(5000)` 命中并 Click 进 SubSettings / Screencap 56KB 落盘拉回是有效图 / Pixel+FindColor / OCR 28 行含"锁屏""更多连接方式" / storages 计数跨次累加 / Shell。第一轮桥被 root 旧桥孤儿挡住自动回退 uiautomator dump 也全通;`su -c pkill -f com.autogov.utils.Utils` 后第二轮桥路径通。
+- **libagov.so 6.88MB(三 ABI 都编过)**:比 P0 大是进了 images(OpenCV match.cpp)/ppocr/yolo/uiacc;build.ps1 的 CGO 参数与 run.bat 一致(-lopencv_java4 -lyolo -lppocr -llog)。
+- **工具**:`sokernel/build.ps1 [-Abi|-All]`、`tools/agov-build.ps1 -Project <dir> -Abi -Deploy -Run`(临时目录换身 replace→binding、NDK 编、推 libs/resources/utils.dex、LD_LIBRARY_PATH+AGOV_RES 起进程)。agov CLI 仍是 README。
+- **用户项目布局定了照 AutoGo**(testdemoSDK):resources/META-INF/autogov.toml(appPackage/appName)+ resources/libs/<abi> + resources/ui + resources/models(可选)。testdemoSDK 的 libs/models/build 已 gitignore。
+- **新坑**:①kernel 侧 selIn 这类含 slice 的结构体不能 `==` 比较(编译期);②Utils.java 用 split(" ",-1) 分词,ui.setsel 焦点框要发两个连续空格 `ui.setsel -  0 5`;③运行日志两套前缀:`[agov]` 是 .so 内核、无前缀是用户脚本的 log。
+- **待办**:agov CLI 落 Go(把两个 .ps1 搬进 cmd/*)、同机交接规则(root 旧桥 shell 杀不掉)、横屏坐标、resources/ui、license、garble、IDE 壳。
+
+## 2026-08-30 深夜 · 对标 autogo.cc 24 模块的差距清单(只记录,用户明确"先不实现")
+- 清单落在 `agent-sdk/docs/autogo-gap.md`(模块级三栏:有/缺/补法 + 产品层表 + 建议顺序);原理文档 `agent-sdk/docs/how-it-works.md`(三份同名代码 / 换身 / 部署布局 / 一次调用全路径 / 编组约定)。testdemoSDK 已搬进 agent-sdk/。
+- 结论:我们 13 包覆盖 AutoGo 13 个模块主体;**壳子/内核几行可补 ~35 个**(motion KeyDown/Up/PowerDialog/QuickSettings/Camera、images 图像对象模型 13 个可纯 Go 写在壳子、FindImageAll 抹黑循环、ocr/yolo 从图片识别、uiacc 8 个字符串选择器+ClickText、device getprop 系/SetBattery、files 3 个);**要动 agent 的**:多指 fingerID、uiacc 5 状态选择器(ui.dump 不输出)、Toast/PlayMP3/SendSMS(桥加命令)、FindColor dir、透明模板;**依赖脚本 APK 壳**:apkctl/imgui/console/hud/Alert/脚本输入法;**不做**:vdisplay/rhino。
+- 产品层缺:Go 版 agov CLI、IDE 插件、快速调试解释器(yaegi)、脚本 APK 壳、手机自助激活、garble、nodeserve、日志落盘、文档站、iOS。
+
+## 2026-08-30 深夜 · 与 AutoGo 原理对照(用户问"autogo 是这个原理吗,我们追求高性能")
+- **形似**:项目放空壳 + build 时 replace 换真身 + 值钱的在原生库 + CLI/项目布局 —— 一样。
+- **神不似(两处)**:①AutoGo 单 Go 运行时:真 Go SDK 源码(GitHub 公开)直接编进用户二进制,cgo 静态链 76KB 的 libAutoGo.a(C 原语),函数调用零编组;我们双运行时 + JSON 过 C 边界。②**帧源**:AutoGo `images` 包 init 时 `utils.Send("screenShotInit")`,goroutine 每 10ms 从 **ashmem 共享内存零拷贝**拿最新帧常驻 `capimg`,Pixel/FindColor 是内存读(ns~ms);我们每个 images 调用 exec 一次 `screencap` + PNG 解码(真机日志:Pixel、FindColor 各 ~0.5-1s)。
+- **性能真相**:JSON+cgo 每调 µs 级、不是瓶颈;瓶颈 = 每调一次截屏。要追平 AutoGo:P0 常驻帧源(桥 UtilsGrabFrame / 虚拟屏+SharedMemory+ImageReader,见 video-capture-todo)+ 内核帧缓存(N ms 内多次调用共用一帧);P1 大块数据(原始 RGBA 8MB)不走 JSON base64,加 raw 字节通道或共享内存;P2(可选)单运行时=源码进临时目录+garble 一起编(去掉双运行时,但 Go 源码会在用户机短暂落盘)。注入/控件树两家都是 socket 到 Java 侧,量级相当(AutoGo uiacc 还多一层 am broadcast+rhino JS)。
+
+## 2026-08-30 深夜 · 用户质疑"设计有点问题",做了源码级评审(agent-sdk/docs/design-review-vs-autogo.md)
+- **AutoGo 真身实锤(utils/java.go)**:脚本 init 时 DialUnix("@ags.socket"),连不上就 pkill com.ags.Main → 释放内嵌 ags.dex → app_process 自起 Java 助手(= 我们 utils.dex 桥同款);motion/uiacc/截屏**全部走 socket 文本命令**("d|x|y|f"、CallJavaMethod("js",…));images.init 发 screenShotInit 后 goroutine 每 10ms shmem_read ashmem 帧常驻 capimg;OpenCV/ncnn 在脚本进程内 cgo;libAutoGo.a 只有 shell/shmem。**→ AutoGo 本质就是"IPC 客户端 + 共享内存帧 + 进程内重活",之前"用户不要 IPC 客户端"的判断建立在错误前提上,需重新拍板。**
+- 我们 v4 的硬伤:①.so 复制整套运行时却无常驻帧(每调 exec screencap 0.5–1s)②JSON 边界堵死富类型③归一化/像素混用④每脚本一套桥/注入器/模型,与 agent 抢槽位⑤两运行时两套日志。
+- 三条路:A 止血(v4 + 常驻帧 + raw 通道)/ B 照 AutoGo(单运行时,Go 源构建期落盘 + garble)/ **C 常驻运行时(agent --local)+ 纯 Go 客户端 + 共享内存帧:免 NDK、Go 真身不出门、单运行时、多脚本共享 UiAutomation、云控共存**。建议 C;帧源是第一刀。待用户拍板。
+
+## 2026-08-30 深夜 · 落地方案 agent-sdk/docs/plan-autogo-model.md(待拍板 4 项)
+- 目标形态=AutoGo 内核:单 Go 运行时真身直调(脚本 import agent 能力包,NDK 编)+ 共享 Java 助手 utils.dex(改多客户端,connect-or-spawn 不盲杀)+ 帧走共享内存(Java 虚拟屏 ImageReader→SharedMemory 双缓冲,fd 经 LocalSocket SCM_RIGHTS 传,Go 端 ReadMsgUnix+unix.Mmap 纯 Go)+ 重活进程内 cgo。
+- 分期:P1 帧源(2-3 天,最大收益,agent 云控白拿提速)→ P2 助手共享(1 天,解同机抢槽)→ P3 单运行时(k_*.go 逻辑搬进 binding 直调体,删 sokernel/cabi/libagov.so)→ P4 API 修正(全像素/图像对象/35 个缺项)→ P5 agov CLI 落 Go。
+- 待拍板:①Go 真身可见性(建议照 AutoGo 源随 agov+garble;云编译留企业版)②能力包归属(先直接 import agent,后抽 sdk-impl)③坐标全像素④助手多客户端生命周期。前提核实:桥现单客户端 EOF 即退(要改)、虚拟屏 SurfaceControl.createDisplay 可再挂 ImageReader、x/sys 已在依赖、能力包不依赖 core/transport。
+
+## 2026-08-30 深夜 · SDK v5 方案(agent-sdk/docs/sdk-v5-design.md,重立而非补丁;待拍板)
+- 用户澄清"要基于 AutoGo 分析重新构建方案"。v5 五层:L4 用户脚本 / **L3 sdk 真身=唯一 API 源(像素、*image.NRGBA、实例式),stub 由 stubgen 从它剥体生成** / L2 core=agent 能力包(先直接 import,P6 抽 autogov.dev/core)/ L1 Java 助手 utils.dex(设备级共享单例、R8)+ 原生 .so + cgo 原语 / L0 Android。
+- 与 v4 的本质区别:**一份真身代码,空壳是生成物**(v4 是 sdk/binding/sokernel 三份靠 gen 对齐);单运行时直调,L3↔L2 无通讯,通讯只在 L2↔L1(socket 命令 + 共享内存帧);删 sokernel/cabi/libagov.so。
+- 流程:init 释放 stub → 桌面对着 stub 编 → build 临时目录两行 replace 指向缓存里释放的真身源(可 garble)+ NDK → run 推送起进程 → 运行期懒初始化(connect-or-spawn 助手、按需起帧流)。加能力=在 sdk 真身写函数 → stubgen → apicheck。
+- 分期 P1 帧源 → P2 助手共享 → P3 单运行时+剥壳 → P4 API 补齐 ~35 → P5 agov CLI → P6 抽 core。待拍板 4 项同前(真身分发方式/先用 agent 目录/全像素/动 agent 的 helper)。
+
+## 2026-08-30 深夜 · v5 落地实现(删 v4 双运行时,重铺 agent-sdk;单二进制真机换身编译通过)
+- **删**:sokernel/、binding/(cabi)、libagov.so、tools/gen(JSON 那套)、旧 sdk/。**去掉第二个 Go 运行时与 JSON 边界**。
+- **建**:`sdk/`=真身(13 包直调 agent 能力包,像素坐标,images 加 *image.NRGBA Capture,内部 internal/core 懒初始化+内嵌 utils.dex)+ `stub/`=空壳(tools/stubgen 从 sdk 剥函数体、复制 //agov:shared 文件、按剩余引用重算 import、丢弃非导出 helper 与 agent import)+ `tools/agov-build.ps1` v5(临时目录两行 replace:autogov.dev/sdk=>sdk真身、autogov1/agent=>agent + go mod tidy + NDK,CGO 参数同 run.bat)。
+- **验证**:①stub 桌面 `go build ./...` 纯 Go 通过(零 agent/零 C 残留)②testdemoSDK 对着 stub 桌面编译通过 ③换身 NDK 编出**单二进制 3.5MB,llvm-readelf DT_NEEDED = libopencv_java4/libyolo/libppocr/libc++/liblog,无 libagov.so** = 单运行时直链坐实。真机实跑差设备(本会话 MI 5X 中途 USB 掉线,重连后 -Run 即可)。
+- **回答"直接调 agent 会不会有问题"**:①shell 执行同 agent 机制、且比 v4 .so 更对(正常进程继承 PATH/uid,无空 PATH 坑)②go list 确认能力包只依赖 motion/curve/screen/shell 叶子包+stdlib+cgo,**不拖 core/transport/keepalive/webrtc/gorilla**,零 init() 副作用,import 惰性③唯一真问题=同机与 agent 抢 utils.dex 桥/UiAutomation 单槽位 → P2 桥共享单例解决(AutoGo 靠 pkill 硬抢)④耦合 → P6 抽 core。
+- 文档:agent-sdk/README.md(v5)、docs/sdk-v5-design.md(§10 通讯流程 AutoGo vs v5)、plan-autogo-model.md、how-it-works.md、autogo-gap.md。
+
+## 2026-08-30 深夜 · AutoGo 开/闭边界修正(用户:"他没公开源码,我们只拿到部分逻辑")
+- **AutoGo 公开的 Go 只是胶水/委托层**;实体闭源:ags.dex(Java 注入/UiAutomation/截屏→ashmem 的服务端)、libAutoGo.a(C:shell/shmem/socket)、libgoeval.so(解释器)。我们 grep AutoGo-src 只覆盖开源部分;"点击走 unix socket"仍成立(锚在开源的 Go 客户端 DialUnix,传输由客户端定),但 dex 内部注入实体看不到、只能行为反推。
+- **我们不缺这些实体**:agent/utils/Utils.java(47KB)、VideoEncoder.java(30KB)、inject.c、match.cpp 全是我们自己的源码——AutoGo 闭源那几块我们有等价源码在手,不是"只拿到部分"。
+- **隐患(v5 分发要正视)**:AutoGo 全部实体在闭源 dex/C,暴露 Go 零损失;**我们的真算法有一部分在 Go**(images/color.go 找色、uiacc 选择器匹配、motion/curve 拟人曲线、capture 编排),v5 若 build 时下发 Go 源会连算法一起漏,比 AutoGo 漏得多。→ 应对细化待拍板①:a garble(省)/ b 云编译(硬闭)/ c 把高价值 Go 算子下沉 native/dex(最像 AutoGo 最费力)。建议 a 起步、硬闭客户给 b、c 按需。价值地图另立。
+
+## 2026-08-30 深夜 · 自包含 Go 胶水 SDK 真机跑通(用户端测试通过)
+**定案落地(用户要求:agent 一行不改、Java 只以 dex 用、Go 当胶水、无上限扩展、一步到位):**
+- **sdk 自包含,不引用 agent**:`tools/vendorsync` 把 agent 能力层机械复制进 sdk/internal/impl 的路子【放弃】,改为 **sdk 自写胶水 + 值钱算法下沉到自编 native**:
+  - `sdk/native/libagovkit.so`(40KB,C/C++,NDK 编,随 SDK 发二进制):**找色像素循环 kit_color.c(从 color.go 移写)+ 模板找图 match.cpp + /dev/input inject.c**。=我们自己的 libAutoGo.a。build-kit.ps1 编三 ABI。
+  - `sdk/internal/{dev(shell+screencap),bridge(连/拉起 utils.dex 桥),kit(唯一 cgo,调 libagovkit)}`=胶水。
+  - 公开包全胶水:motion/uiacc→桥命令(dex injectInputEvent);images 找色→抓帧+kit;images 找图→kit cv_match;ocr/yolo→cgo libppocr/libyolo;device/app/files/storages/https/system/media→shell/stdlib。
+- **注入/控件树/采集/拟人滑动**复用 agent 的 **utils.dex(编译好的二进制,不改 agent 源)**;bridge 连不上就释放内嵌 dex + app_process 拉起。
+- **暴露面**:build 时用户盘只有 sdk 自己的胶水 Go(低价值)+ libagovkit/opencv/yolo/ppocr(.so 二进制)+ utils.dex(二进制);**云控 agent 永不出现**。要连胶水 Go 也藏→云编译(未做)。
+- **uiacc 对标 AutoGo 写法**:`New() *Uiacc`→选择器链→`FindOnce()/Find()/WaitFor() *UiObject`(活句柄,带 Click/SetText/GetText/GetBounds/GetParent/GetChildren…)。
+- **真机(MI 5X)用户端测试 EXIT=0 全绿**:injector(桥)=true;app.Launch 打开设置;uiacc.New().TextContains("蓝牙").WaitFor→UiObject,GetText="蓝牙"/GetId=android:id/title/GetBounds.CenterX=253/Click()=true→前台变化;找色经 libagovkit;OCR 经 libppocr 识别 19 条中文;net/http+goroutine 混写同二进制跑通(证"无上限扩展")。
+- **必修坑**:①inject.c 要 `#include "agovkit.h"` 否则 clang++ 把 C 函数 name-mangle 致链接 undefined。②**LD_LIBRARY_PATH 污染**:SDK 二进制带 LD_LIBRARY_PATH=libs 启动,exec 的 monkey/am/pm(app_process)继承后加载我们的 libc++ 崩→`app.Launch=false`;修=internal/dev init() `os.Unsetenv("LD_LIBRARY_PATH")`(对齐 agent,见 [[ldlibrarypath-appprocess-trap]])。
+- **P2 实锤**:同机 root agent.bin 在跑时占着 @autogov-bridge/UiAutomation,SDK 桥起不来(injector=false);停掉 agent 后 SDK 自起桥 injector=true。→ P2「桥共享单例」必要性坐实。**⚠️为测试用 su pkill 停了云控 agent.bin,看护(命令行含 agent.bin 被一并 pkill)未自愈,需用户用 aa.bat/deploy-phone 一键安装.bat(带其 server+token)重启。**
+- 产物:agent-sdk/{sdk(自包含),stub(生成),native/libagovkit,tools/{vendorsync(未采用),stubgen,agov-build.ps1},testdemoSDK};agov-build 单 replace(仅 sdk)+ CGO 链 libagovkit/opencv/yolo/ppocr。设计文档 docs/sdk-selfcontained-plan.md、sdk-v5-design.md。
+
+## 2026-08-30 · 记录:agov CLI + IDE 插件路线(暂不实现)+ imgui 交互探讨
+- **agov/插件路线(记录未做)**:次序=先 agov CLI(Go,把 agov-build.ps1 搬进去 + go:embed 内嵌真身/libagovkit/dex/模型 + NDK 定位;init/build/run/stop/deploy/doctor)→ 再 agov-jetbrains(Kotlin 零逻辑壳,ProcessBuilder 调 agov,F7/F8/ToolWindow,内嵌 agov 释放,照 AutoGo 插件→ag)→ 再 VS Code。用户最终=GoLand F7 一键真机;桌面对 stub 补全不需 NDK。详见 agent-sdk/docs/sdk-v5-design.md §12。
+- **imgui 交互(探讨,详见 agent-sdk/docs/imgui-interaction.md)**:澄清 AutoGo 脚本 UI=**原生 Dear ImGui(libimgui.so)不是 HTML**(ui/index.html 只是 APK 配置页);用户判断"HTML 不合理"成立→照原生 imgui。分两档:A 输出型 console/hud(SurfaceControl 主屏叠加层 + Canvas 文本,无 GL/无触摸路由,最省,建议先做);B 交互型 imgui(Dear ImGui + EGL/GL + **触摸路由**是最难,窗内吃触摸/窗外透传优先设 input region)。落我们分层=native 编 libagovui.so(Dear ImGui C++,重活)+ sdk/imgui 薄 cgo 胶水(Init/Run(draw)/Button/Text…即时模式)。悬浮层走 SurfaceControl 主屏叠加(shell/root 免 APK 悬浮窗权限;我们 VideoEncoder 用过 SurfaceControl 离屏虚拟屏,主屏叠加是新活)。不做 WebView。待拍板:A 够不够/直接 B;Dear ImGui vs 自绘;Surface 走 SurfaceControl 还是兼容 APK 悬浮窗。

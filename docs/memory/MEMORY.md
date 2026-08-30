@@ -43,7 +43,7 @@
 - [device框架方案(scrcpy式)](device-framework-scrcpy.md) — 音量/震动/屏幕态走FakeContext+框架API(伪装com.android.shell)而非shell,跨ROM更通用、破MIUI音量拦;坑=先Looper.prepareMainLooper
 - [无线激活通知RemoteInput](wireless-activation-notif.md) — 免电脑配对改通知RemoteInput(对标AutoGo/Shizuku);自动开无线调试不可能(谁都不能);待完善端到端+可选Shizuku后端
 - [用户可编程层待定](user-programmability.md) — 对标AutoGo双轨:Go SDK(开发者写Go+编译,我们agent包已是现成SDK,门槛NDK)+ JS脚本(用户不编译);记录待定
-- [空壳SDK闭源分发模型](closed-sdk-stub-model.md) — 对外/护城河模型=空壳公开SDK+闭源真身(同import路径)+独占重编(go-mod-replace 或 build-tag,二选一);⚠️AutoGo本身不用空壳(公开仓真cgo+闭源libAutoGo.a);**2026-08-26落成真能go build的6域25方法骨架(scratchpad/autoagent)+四轨暴露模型(MCP/客户端SDK/Flow/.so空壳)artifact**;go doc打出能力清单=用户发现面;待拍板开给谁/开到哪层
+- [空壳SDK闭源分发模型](closed-sdk-stub-model.md) — 开发者Go SDK定案+落地:sdk纯Go壳子(用户)/binding cgo(我们,gen生成)/sokernel c-shared libagov.so(复用agent零改);**2026-08-30 P1真机通:13包148API、C边界只3函数全JSON、tools/gen从壳子生成binding+核对内核注册表、agov-build.ps1换身编译推送运行、testdemoSDK照AutoGo布局**;**v5已落地**:删v4双运行时(sokernel/binding/libagov.so/gen),sdk改真身直调agent+stubgen剥空壳+agov-build两行replace;真机换身编出单二进制(DT_NEEDED=opencv/yolo/ppocr无libagov)证实单运行时,真机实跑差设备重连;方案见docs/sdk-v5-design.md、对标autogo-gap.md
 - [非root agent被LMK杀](nonroot-agent-lmk-oom.md) — 重App前台+反复OCR内存峰值→非root agent静默被杀(无panic);已修:releaseFind FreeOSMemory压RSS+看护重启;构建补-lppocr;重起带-id phone
 - [录制器/回放](flow-record-replay.md) — biz已实现录制→flow.json→无LLM确定性免费回放(LLM当编译器);人话方法自录、随机滑回放重随机;盲操作免OCR顺带躲OOM;key在gitignored llm.env
 - [后台管理3期规划](admin-console-plan.md) — 运营层四块(设备/脚本/内容/任务);①批量动作条+②脚本管理(server/flows+回放引擎+变量槽)已建验证;authoring=录制/LLM生成(Qwen-VL眼睛+DeepSeek大脑,DeepSeek无API视觉)/拖拽三合一到同一flow.json;多租户先自用预留
@@ -102,5 +102,9 @@
 - [两台服务端并存](deploy-topology-two-servers.md) — 真机连本机server、模拟器+手机HTTPS控制台连VPS(经frpc.api-y.cn,本机没frpc);本机build/重启只影响真机那台,手机/模拟器看不到→治线上必须部署VPS;攒了4个修复待上VPS(重连/手机触摸/手机连接/撕裂);附本机重启env
 - [WebRTC撕裂根因=丢P帧](webrtc-tearing-pframe-drop.md) — 滑动撕裂=videoWorker丢单个H.264 P帧断了参考链(insertable-streams旁路浏览器解码器不自动PLI、桥GOP10s);正解=按关键帧边界丢(置needKey冻好帧)+worker喊needkey→webrtc_keyframe→server RequestKeyFrame→agent出IDR~1RTT恢复;2026-08-27真机验证有效
 - [ESP32硬件触摸接入方案(待拍板)](esp32-hw-touch-plan.md) — 三路对比:A server→板子(VPS隔NAT走不通)/B板子拨云端/**C手机agent当中继(推荐,拟人层全复用)**;固件3小改(pong带id/断线自动up/UDP发现);P0先验描述符+外接显示器视口坑+横屏换轴;key要P2加Consumer Control、text永远软件
+- [ESP32板子首次点亮+HTTP](esp32-board-bringup.md) — N16R8到手;patch-config破镜像校验(已修重算XOR+SHA256)+qio_opi;静默rst:0x3复位=镜像校验,先烧原bin二分;netcmd.h=自开热点m5xBle+同端口HTTP/裸文本(/swipe?n=5已curl实测);LDF要求WiFi.h留main.cpp;待验安卓认不认BLE触摸
 - [autogo.cc文档+autogo-mcp npm](autogo-cc-docs-and-mcp-npm.md) — 官方文档curl抓法/24模块/分发=插件+ag+端上解释器(快速调试)+APK外壳;npm autogo-mcp=600行dev-loop MCP(ag run/stop/deploy+adb+uiautomator dump)非设备能力面
 - [原生库瘦身待办](libs-slimming-todo.md) — OpenCV只编三模块(-13MB/ABI)+ncnn抽独立so共享(-4MB)+x86系未裁;对比AutoGo三ABI libs得出;独立任务随时可做
+- [烧录单例锁root-pkill-bug](flash-pkill-root-bug.md) — 装了不显示≠卡密错;真因=旧root-agent占抽象socket锁、烧录pkill是shell身份杀不掉→新卡密agent起不来挂旧租户;修法su -c pkill(改了mod.rs待重打包);附诊断躲自我匹配技巧+只推内核勾选
+- [ROM注入AutoGo实证配方](rom-inject-autogo-recipe.md) — 灰产群控ROM=B方案焊进/system纯ROM不用Magisk:payload进etc/server+init.rc追加mysh服务(seclabel u:r:su:s0)+编译后sepolicy注permissive su域(唯一难点)+boot原厂+首开cp到/data自愈;verity天然关;复刻用WSL(simg2img+debugfs+magiskpolicy)
+- [小米5X(tiffany)ROM注入进度](rom-inject-tiffany-progress.md) — B方案焊agent进官方tiffany;verity天然关;构建套件已备F:\_agov_build(payload+agov-boot+agov.rc+build.sh);WSL两功能已启用待重启生效;重启后=装Ubuntu+apt simg2img/e2fsprogs+定稿sepolicy注域+跑build.sh出img+fastboot刷测

@@ -1,7 +1,238 @@
-// Package device —— 设备信息。纯 Go 壳子。
+// Package device 设备信息与状态(胶水:shell + 框架桥)。
 package device
 
-func Size() (int, int) { return 0, 0 }
-func Battery() int     { return 0 }
-func Model() string    { return "" }
-func Serial() string   { return "" }
+import (
+	"os"
+	"strconv"
+	"strings"
+
+	"autogov.dev/sdk/internal/bridge"
+	"autogov.dev/sdk/internal/dev"
+)
+
+func getprop(k string) string {
+	out, _ := dev.Shell("getprop " + k)
+	return strings.TrimSpace(out)
+}
+
+func settingGet(ns, k string) string {
+	out, _ := dev.Shell("settings get " + ns + " " + k)
+	return strings.TrimSpace(out)
+}
+
+func atoi(s string) int { n, _ := strconv.Atoi(strings.TrimSpace(s)); return n }
+
+// firstIntAfter 在 out 里找含 key 的行,取该行第一个整数。
+func firstIntAfter(out, key string) int {
+	for _, ln := range strings.Split(out, "\n") {
+		if strings.Contains(ln, key) {
+			for _, tok := range strings.FieldsFunc(ln, func(r rune) bool { return r < '0' || r > '9' }) {
+				if tok != "" {
+					return atoi(tok)
+				}
+			}
+		}
+	}
+	return 0
+}
+
+// Size 屏幕物理分辨率(宽, 高),不随旋转变化。
+func Size() (int, int) { return dev.Size() }
+
+// CurrentSize 当前朝向下的分辨率(横屏交换)。
+func CurrentSize() (int, int) {
+	w, h := dev.Size()
+	if Rotation()%2 == 1 {
+		return h, w
+	}
+	return w, h
+}
+
+// Density 屏幕 DPI。
+func Density() int {
+	out, _ := dev.Shell("wm density")
+	return firstIntAfter(out, "ensity")
+}
+
+// Rotation 屏幕旋转 0/1/2/3。
+func Rotation() int {
+	out, _ := dev.Shell("dumpsys input | grep -m1 SurfaceOrientation")
+	return firstIntAfter(out, "Orientation")
+}
+
+func Model() string          { return getprop("ro.product.model") }
+func Serial() string         { return getprop("ro.serialno") }
+func AndroidVersion() string { return getprop("ro.build.version.release") }
+
+// Battery 电量百分比。
+func Battery() int {
+	out, _ := dev.Shell("dumpsys battery")
+	return firstIntAfter(out, "level:")
+}
+
+// BatteryStatus 电池状态:1 未知 2 充电 3 放电 4 不充 5 满。
+func BatteryStatus() int {
+	out, _ := dev.Shell("dumpsys battery")
+	return firstIntAfter(out, "status:")
+}
+
+// IsScreenOn 屏幕是否亮着。
+func IsScreenOn() bool {
+	out, _ := dev.Shell("dumpsys power | grep -m1 'Display Power'")
+	if strings.Contains(out, "state=ON") {
+		return true
+	}
+	out, _ = dev.Shell("dumpsys power | grep -m1 mWakefulness=")
+	return strings.Contains(out, "Awake")
+}
+
+// ScreenUnlocked 是否已解锁(粗判)。
+func ScreenUnlocked() bool {
+	out, _ := dev.Shell("dumpsys window | grep -m1 mDreamingLockscreen")
+	return strings.Contains(out, "false")
+}
+
+// Wake 亮屏并保持常亮。
+func Wake() { _ = dev.Run("input keyevent 224; svc power stayon true") }
+
+// Sleep 取消常亮。
+func Sleep() { _ = dev.Run("svc power stayon false") }
+
+// SetDisplayPower 亮/灭屏。
+func SetDisplayPower(on bool) {
+	if on {
+		_ = dev.Run("input keyevent 224")
+	} else {
+		_ = dev.Run("input keyevent 223")
+	}
+}
+
+// GetBrightness 当前亮度 0..255。
+func GetBrightness() int { return atoi(settingGet("system", "screen_brightness")) }
+
+// GetBrightnessMode 亮度模式:0 手动 1 自动。
+func GetBrightnessMode() int { return atoi(settingGet("system", "screen_brightness_mode")) }
+
+// SetBrightness 设亮度 0..255(切手动)。
+func SetBrightness(v int) {
+	_ = dev.Run("settings put system screen_brightness_mode 0; settings put system screen_brightness " + strconv.Itoa(v))
+}
+
+// SetBrightnessMode 设自动/手动。
+func SetBrightnessMode(auto bool) {
+	m := "0"
+	if auto {
+		m = "1"
+	}
+	_ = dev.Run("settings put system screen_brightness_mode " + m)
+}
+
+// GetVolume 某音量流的 (当前, 最大);走框架桥。
+func GetVolume(stream int) (int, int) {
+	reply, ok := bridge.Exec("dev.volget " + strconv.Itoa(stream))
+	if !ok {
+		return 0, 0
+	}
+	f := strings.Fields(reply) // "ok cur max"
+	if len(f) >= 3 {
+		return atoi(f[1]), atoi(f[2])
+	}
+	return 0, 0
+}
+
+// SetVolume 设某音量流。
+func SetVolume(stream, v int) {
+	bridge.Exec("dev.volset " + strconv.Itoa(stream) + " " + strconv.Itoa(v))
+}
+
+// Vibrate 震动 ms 毫秒(走框架桥)。
+func Vibrate(ms int) error { bridge.Exec("dev.vibrate " + strconv.Itoa(ms)); return nil }
+
+// CancelVibration 停止震动。
+func CancelVibration() error { bridge.Exec("dev.vibcancel"); return nil }
+
+// GetIp 局域网 IP。
+func GetIp() string {
+	out, _ := dev.Shell("ip -f inet addr show wlan0 2>/dev/null | grep -m1 inet")
+	for _, tok := range strings.Fields(out) {
+		if strings.Contains(tok, ".") && strings.Contains(tok, "/") {
+			return strings.Split(tok, "/")[0]
+		}
+	}
+	return ""
+}
+
+// GetWifiMac WiFi MAC。
+func GetWifiMac() string {
+	b, err := os.ReadFile("/sys/class/net/wlan0/address")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// GetAndroidId ANDROID_ID。
+func GetAndroidId() string { return settingGet("secure", "android_id") }
+
+// Imei IMEI(Android 10+ 非 root 取不到,返回空)。
+func Imei() string { return "" }
+
+// MemInfo 内存 (总量 KB, 可用 KB)。
+func MemInfo() (int, int) {
+	b, _ := os.ReadFile("/proc/meminfo")
+	total, avail := 0, 0
+	for _, ln := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(ln, "MemTotal:") {
+			total = firstIntAfter(ln, ":")
+		} else if strings.HasPrefix(ln, "MemAvailable:") {
+			avail = firstIntAfter(ln, ":")
+		}
+	}
+	return total, avail
+}
+
+// Foreground 当前前台窗口(pkg/Activity)。
+func Foreground() string {
+	out, _ := dev.Shell("dumpsys window | grep -m1 mCurrentFocus")
+	f := strings.Fields(strings.TrimRight(out, "}\r\n"))
+	if len(f) > 0 {
+		return f[len(f)-1]
+	}
+	return ""
+}
+
+// Reboot 重启设备(需 root)。
+func Reboot() error { return dev.Run("su -c reboot || reboot") }
+
+// Notifications 读当前通知栏(best-effort)。
+func Notifications() []Notification {
+	out, _ := dev.Shell("dumpsys notification --noredact 2>/dev/null")
+	var res []Notification
+	var cur Notification
+	for _, ln := range strings.Split(out, "\n") {
+		ln = strings.TrimSpace(ln)
+		switch {
+		case strings.HasPrefix(ln, "pkg="):
+			if cur.Pkg != "" {
+				res = append(res, cur)
+			}
+			cur = Notification{Pkg: strings.Fields(strings.TrimPrefix(ln, "pkg="))[0]}
+		case strings.Contains(ln, "android.title="):
+			cur.Title = after(ln, "android.title=")
+		case strings.Contains(ln, "android.text="):
+			cur.Text = after(ln, "android.text=")
+		}
+	}
+	if cur.Pkg != "" {
+		res = append(res, cur)
+	}
+	return res
+}
+
+func after(s, key string) string {
+	i := strings.Index(s, key)
+	if i < 0 {
+		return ""
+	}
+	return strings.TrimSpace(s[i+len(key):])
+}

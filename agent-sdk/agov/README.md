@@ -17,3 +17,6 @@
 
 NDK r27c 首编自动下载到 C:\Users\Public / /Users/Shared(本机已有);--json 供 IDE 壳。
 libagov.so 由我们预编好,随 agov 内嵌、agov build 时链接(不发源码)。
+
+> 2026-08-30:CLI 尚未落 Go 代码。build/deploy/run 三步先用 `../tools/agov-build.ps1`(换身 + NDK 编 + 推送 + 起进程,真机验过),
+> 内核用 `../sokernel/build.ps1`;CLI 落地时把这两个脚本的逻辑搬进 cmd/build.go、cmd/deploy.go、cmd/run.go 即可。
