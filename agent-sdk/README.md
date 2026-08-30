@@ -24,8 +24,9 @@
 ## 产物(6)
 | # | 目录 | 是什么 |
 |---|---|---|
-| ① | `sdk/` | 给用户的**壳子**:每包三文件(富API `pkg.go` + 安卓 cgo 绑定 `_android.go` + 桌面空壳 `_stub.go`)+ libs/<abi>/(放 .so)+ resources + docs |
+| ① | `sdk/` | 给用户的**壳子**:**纯 Go**(签名/类型/文档,函数体空,零 C/cgo)+ resources;桌面对着它编,不需 NDK |
 | ② | `sokernel/` | 编出 **libagov.so**(c-shared;复用 agent Go + `export` 扁包装 + `native` C 原语);闭源真身 |
+| ②b | `binding/` | **我们这边**的 cgo 绑定(同 module 路径,签名同 sdk):agov build 时 replace 换它、链 libagov.so;用户拿不到。cgo 只在这里 |
 | ③ | `tools/gen/` | **中枢**:一份签名表 → 富API/安卓绑定/桌面空壳/.so导出 四份 + 文档 + CI 比对 |
 | ④ | `agov/` | CLI(照 ag):init/build/run/deploy/stop/push/connect/nodes/logs/version/update/doctor/mcp;`template/` 用户项目 |
 | ⑤ | `agov-jetbrains/` `agov-vscode/` | IDE 壳(内嵌 agov + libagov.so,启动释放) |
@@ -35,7 +36,7 @@
 ```
 agov build -t arm64-v8a [-g]
   CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC=<ndk>/aarch64-linux-android21-clang \
-  go build 用户main.go + sdk/*_android.go(cgo 绑定)  链接 sdk/libs/arm64-v8a/libagov.so
+  agov build: 把用户 go.mod 的 replace 从 ./sdk(纯Go) 换到 binding(cgo),再 NDK 编、链 libagov.so
   → build/arm64-v8a/<name>
 agov deploy  推 libagov.so + 第三方 .so + resources + assets → /data/local/tmp/<name>/
 agov run     build + deploy + push 二进制 + LD_LIBRARY_PATH 起进程 + 跟日志

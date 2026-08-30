@@ -1,5 +1,3 @@
-//go:build android
-
 package app
 
 /*
@@ -11,9 +9,4 @@ package app
 import "C"
 import "unsafe"
 
-// Launch 按包名拉起应用。
-func Launch(pkg string) {
-	c := C.CString(pkg)
-	defer C.free(unsafe.Pointer(c))
-	C.agov_launch(c)
-}
+func Launch(pkg string) { c := C.CString(pkg); defer C.free(unsafe.Pointer(c)); C.agov_launch(c) }

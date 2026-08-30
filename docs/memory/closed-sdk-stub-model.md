@@ -107,3 +107,11 @@ metadata:
 - 滑动是 agent 的拟人 21 点曲线(复用未改)✅ /dev/input 真注入 ✅
 产物:agent-sdk/sokernel/export.go(10 导出)、agent-sdk/sdk/{motion,device,app,images}/(各 pkg.go+_android.go+_stub.go+agov.h)、libagov.so 3.75MB;演示脚本 scratchpad/userscript。
 **结论**:方案 v4 的能力面可按此模式无限扩(每能力=export.go 加一个 //export + sdk 加绑定/空壳),将来由 tools/gen 从签名表自动生成这两侧。**agent 全程零改动(只读 import)**——用户强调过 agent 不能动。
+
+## 2026-08-30 · 架构纠正(用户强调):SDK 壳子必须纯 Go,零 C
+用户原话:"我们架子 sdk 内为什么会有 c 语言…要的是直接 sdk 里面 go 壳子,不掺和任何 c"。→ **纠正我 P0 把 cgo 放进 sdk 的错**。正确 = **完全照 AutoGo**:
+- **sdk/(发给用户)= 纯 Go 空壳**:只有函数签名/类型/常量/文档,函数体空(返回零值),**零 import "C"、零 .so、零 .h**。用户桌面 `go build`/IDE 补全对着它,不需 NDK、不碰 C。
+- **binding/(我们这边,不发用户)= cgo 绑定**:同 module 路径 autogov.dev/sdk、签名一字不差,函数体是 cgo 调 libagov.so;`libs/<abi>/libagov.so` 也放这。
+- **agov build**:把用户 go.mod 的 `replace autogov.dev/sdk => ./sdk` 改指到 binding(临时目录),NDK 编译链 .so。用户项目里的 sdk/ 永远纯 Go。cgo 只在编译瞬间、在我们控制的临时目录出现。
+- **真机验证(MI 5X)**:① 用户桌面 `go build`(纯 Go 壳子)通过=空操作二进制;② 换身 binding + NDK 链 .so 编译通过;③ 真机跑=`model=MI 5X`/`/dev/input 真注入`/点击执行 EXIT=0。scratchpad/userscript2(纯Go编译)+ agovbuild(换身编译)。
+- **纠错要点**:build tag(_android/_stub 放同一 sdk 目录)不是用户要的——那样 cgo 文件还是在 sdk 里被用户看到。正解是两个独立目录(sdk 纯Go / binding 带cgo)+ build 时 replace 切换。tools/gen 产出三份:sdk 纯Go壳、binding cgo、sokernel export。

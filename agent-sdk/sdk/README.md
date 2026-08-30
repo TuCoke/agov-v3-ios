@@ -1,10 +1,8 @@
-# autogov SDK —— 给用户的壳子(操作手机的 Go API)
+# autogov SDK —— 给用户的壳子(纯 Go,零 C/cgo)
 
-用户 import 它写脚本。每个包三个文件:
-- `<pkg>.go`          富 Go API 的类型/常量/签名 + 文档(两端共用,无逻辑)
-- `<pkg>_android.go`  //go:build android —— 薄 cgo 绑定:把参数编组成 C 扁类型,调 libagov.so 的导出函数,再解回 Go 富类型
-- `<pkg>_stub.go`     //go:build !android —— 零值空壳:桌面 IDE 补全、`go build`/`go vet` 秒过(不需 NDK/.so)
+用户 import 它写脚本。**这里面只有纯 Go:函数签名、类型、常量、文档,函数体是空的。**
+- 桌面 `go build`/`go vet`/IDE 补全:直接对着这份纯 Go 壳子,**不需要 NDK、不掺和任何 C**。
+- 真机行为:`agov build` 时把本包(replace)悄悄换成我们这边带 cgo 的 `binding/`(链接 libagov.so),
+  在临时目录完成,**用户项目里的 sdk/ 永远是纯 Go**。
 
-**里面没有能力逻辑**(逻辑在 libagov.so 里),给用户看到也不泄露 IP。
-三个文件全由 `../tools/gen` 从签名表生成,与 .so 导出层永远对齐。
-`agov init` 把本目录释放到用户项目;`agov build`(GOOS=android)走 _android.go 链 libagov.so。
+照 AutoGo:项目里放纯 Go 空壳,`ag build` 换真身。C 全在我们这边,用户看不到。
