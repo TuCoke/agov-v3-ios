@@ -1,0 +1,28 @@
+package dev.autogov.plugin
+
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.components.PersistentStateComponent
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.State
+import com.intellij.openapi.components.Storage
+
+/** 应用级配置:agov 路径、目标 ABI、设备序列号、是否 garble。全局持久化。 */
+@Service(Service.Level.APP)
+@State(name = "AgovSettings", storages = [Storage("autogov.xml")])
+class AgovSettings : PersistentStateComponent<AgovSettings.St> {
+    data class St(
+        var agovPath: String = "",        // 留空则用 PATH 里的 agov
+        var abi: String = "arm64-v8a",
+        var deviceSerial: String = "",
+        var garble: Boolean = false,
+    )
+
+    private var st = St()
+    override fun getState() = st
+    override fun loadState(s: St) { st = s }
+
+    companion object {
+        val instance: AgovSettings
+            get() = ApplicationManager.getApplication().getService(AgovSettings::class.java)
+    }
+}
