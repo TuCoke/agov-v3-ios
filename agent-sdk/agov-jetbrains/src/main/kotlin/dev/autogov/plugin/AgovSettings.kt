@@ -11,7 +11,8 @@ import com.intellij.openapi.components.Storage
 @State(name = "AgovSettings", storages = [Storage("autogov.xml")])
 class AgovSettings : PersistentStateComponent<AgovSettings.St> {
     data class St(
-        var agovPath: String = "",        // 留空则用 PATH 里的 agov
+        var agovPath: String = "",        // 留空则用内嵌释放的 agov,再退到 PATH
+        var agovHome: String = "",        // 留空则用内嵌释放的 home,再由 agov 自行搜索
         var abi: String = "arm64-v8a",
         var deviceSerial: String = "",
         var garble: Boolean = false,

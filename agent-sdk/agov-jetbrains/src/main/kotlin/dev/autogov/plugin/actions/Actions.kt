@@ -43,6 +43,13 @@ class DoctorAction : AnAction() {
     }
 }
 
+/** 检查更新:强制重抽内嵌 agov + SDK 家目录,再报版本。 */
+class CheckUpdateAction : AnAction() {
+    override fun actionPerformed(e: AnActionEvent) {
+        e.project?.let { AgovRunner.checkUpdate(it) }
+    }
+}
+
 /** 初始化项目:弹框问名字 → agov init <name>(在当前项目目录下建子项目)。 */
 class InitAction : AnAction() {
     override fun actionPerformed(e: AnActionEvent) {

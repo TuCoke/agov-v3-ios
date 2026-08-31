@@ -13,6 +13,7 @@ import javax.swing.JPanel
 /** 设置页(Settings → Tools → AutoGov)。 */
 class AgovConfigurable : Configurable {
     private val agovPath = TextFieldWithBrowseButton()
+    private val agovHome = TextFieldWithBrowseButton()
     private val abi = JComboBox(arrayOf("arm64-v8a", "x86_64", "x86"))
     private val serial = JBTextField()
     private val garble = JBCheckBox("编译时 garble 混淆")
@@ -25,8 +26,13 @@ class AgovConfigurable : Configurable {
             "选择 agov 可执行文件", null, null,
             FileChooserDescriptorFactory.createSingleFileDescriptor()
         )
+        agovHome.addBrowseFolderListener(
+            "选择 agent-sdk 目录(含 sdk/ stub/)", null, null,
+            FileChooserDescriptorFactory.createSingleFolderDescriptor()
+        )
         panel = FormBuilder.createFormBuilder()
-            .addLabeledComponent("agov 路径(留空用 PATH):", agovPath)
+            .addLabeledComponent("agov 路径(留空=内嵌/PATH):", agovPath)
+            .addLabeledComponent("AGOV_HOME(留空=内嵌/自动):", agovHome)
             .addLabeledComponent("目标 ABI:", abi)
             .addLabeledComponent("设备序列号(留空=唯一设备):", serial)
             .addComponent(garble)
@@ -38,13 +44,15 @@ class AgovConfigurable : Configurable {
 
     override fun isModified(): Boolean {
         val s = AgovSettings.instance.state
-        return agovPath.text != s.agovPath || (abi.selectedItem as String) != s.abi ||
+        return agovPath.text != s.agovPath || agovHome.text != s.agovHome ||
+            (abi.selectedItem as String) != s.abi ||
             serial.text != s.deviceSerial || garble.isSelected != s.garble
     }
 
     override fun apply() {
         val s = AgovSettings.instance.state
         s.agovPath = agovPath.text.trim()
+        s.agovHome = agovHome.text.trim()
         s.abi = abi.selectedItem as String
         s.deviceSerial = serial.text.trim()
         s.garble = garble.isSelected
@@ -53,6 +61,7 @@ class AgovConfigurable : Configurable {
     override fun reset() {
         val s = AgovSettings.instance.state
         agovPath.text = s.agovPath
+        agovHome.text = s.agovHome
         abi.selectedItem = s.abi
         serial.text = s.deviceSerial
         garble.isSelected = s.garble

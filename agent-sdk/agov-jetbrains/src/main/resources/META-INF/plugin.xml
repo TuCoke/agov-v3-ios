@@ -38,6 +38,8 @@
                     description="agov devices"/>
             <action id="AutoGov.Doctor" class="dev.autogov.plugin.actions.DoctorAction" text="环境自检"
                     description="agov doctor"/>
+            <action id="AutoGov.CheckUpdate" class="dev.autogov.plugin.actions.CheckUpdateAction" text="检查更新"
+                    description="释放内嵌 agov / SDK 并报版本"/>
         </group>
     </actions>
 </idea-plugin>
