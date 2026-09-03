@@ -42,6 +42,10 @@ const defaultServer = "ws://127.0.0.1:9091/agent"
 // 会变成每 2 秒重启一次的死循环。
 const exitDuplicate = 3
 
+// rejectBackoff 被服务端【主动拒绝接入】(名额满/已移除/别人的设备)后的退避间隔。
+// 这类拒绝是账号级的,秒级重连纯属白连 + 刷屏;等用户去控制台恢复/换卡,退避到点自然会再连上。
+const rejectBackoff = 60 * time.Second
+
 // agentLock 单例锁:占着抽象命名空间 socket,进程存活期间一直持有(不可被 GC/关闭)。
 var agentLock net.Listener
 
@@ -371,6 +375,14 @@ func runEndpoints(s *core.Session, endpoints []string) bool {
 		if time.Since(start) > 5*time.Second {
 			log.Printf("[conn] 端点 %s 掉线(将重头再试): %v", ep, err)
 			return true
+		}
+		// 服务端【主动拒绝接入】(名额满/已被移除/是别人的设备):这是账号级的,换端点也一样,
+		// 重连更是白连。所以打人话 + 退避,别再每 3 秒空连刷屏。等被移除的设备去控制台恢复/换卡后,
+		// 退避到点自然会再试上。
+		if code, reason, ok := transport.RejectReason(err); ok {
+			log.Printf("[拒绝] 服务端拒绝接入(%d):%s —— 重连无用,%v 后再试", code, reason, rejectBackoff)
+			time.Sleep(rejectBackoff)
+			return false
 		}
 		log.Printf("[conn] 端点 %s 连不上: %v", ep, err)
 	}

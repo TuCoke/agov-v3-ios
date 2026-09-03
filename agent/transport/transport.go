@@ -3,6 +3,7 @@ package transport
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"strings"
 	"sync"
@@ -10,6 +11,19 @@ import (
 
 	"github.com/gorilla/websocket"
 )
+
+// RejectReason 从 Run 返回的错误里取出服务端【主动拒绝接入】时带的原因。
+//
+// 服务端拒绝(名额满/已被移除/是别人的设备)时会发一个带原因文本的 WS 关闭帧(code 4000+)。
+// 有了它,上层就能:①把人话打进日志(不再是一行冷冰冰的 close 1006)②对这种账号级的
+// 永久拒绝退避重连,而不是每 3 秒空连一次刷屏。ok=false 表示是普通断线,照常快速重连。
+func RejectReason(err error) (code int, reason string, ok bool) {
+	var ce *websocket.CloseError
+	if errors.As(err, &ce) && ce.Code >= 4000 {
+		return ce.Code, ce.Text, true
+	}
+	return 0, "", false
+}
 
 // authToken 公网服务端鉴权 token;非空则拨号时附到每个 URL 上(?token= 或 &token=)。
 // 覆盖所有端点(静态/发现/切公网),一处设置全生效。
