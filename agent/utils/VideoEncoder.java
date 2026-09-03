@@ -70,6 +70,47 @@ final class VideoEncoder {
     private VideoEncoder() {
     }
 
+    /**
+     * 组装编码器 MediaFormat。withProfile=true 时钉 Constrained Baseline profile ——
+     * 硬解兼容性最广(所有平台/WebView 都吃)。个别编码器不认 profile 会 configure 失败,
+     * 调用方据此去掉 profile 重来(见 start)。
+     */
+    private static MediaFormat buildFormat(int w, int h, int bitRate, int fps, boolean withProfile, boolean withPrepend) {
+        MediaFormat fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
+        fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
+        fmt.setInteger(MediaFormat.KEY_FRAME_RATE, fps > 0 ? fps : 30);
+        // 【真正限制输入帧率】KEY_FRAME_RATE 只是给码率分配的提示,管不住 Surface 的输入帧率。
+        // 120Hz 屏的虚拟屏会按刷新率狂产帧(实测 ~114fps),码率被摊糊。max-fps-to-encoder 才是
+        // Surface 编码器真正的输入帧率上限(scrcpy 同款,Google 内部 key)。
+        try { fmt.setFloat("max-fps-to-encoder", (float) (fps > 0 ? fps : 30)); } catch (Throwable ignored) {}
+        // 关键帧间隔 10 秒(对标 scrcpy):我们按需请求关键帧伺候新观众,不靠密集 I 帧;间隔大 = 带宽尖峰少。
+        fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10);
+        // 实时优先级 + 最小排队(降延迟)。老机型忽略即可。
+        try { fmt.setInteger("priority", 0); fmt.setInteger("latency", 1); } catch (Throwable ignored) {}
+        // 每个 I 帧自带 SPS/PPS(API 26+):WebRTC 观众随时加入,裸 IDR 解不了码会黑屏。平台级正规解。
+        //
+        // 【为什么受 withPrepend 控制,而不是无脑 try/catch】setInteger 到 MediaFormat 上永远不抛 ——
+        // 真正拒绝它的是 configure():模拟器的软件编码器(OMX.google.h264.encoder)不认这个 key,
+        // configure 直接 -1010 挂掉(logcat: "could not be configured to emit SPS/PPS before IDR frames"),
+        // 而不是忽略。所以 try/catch 包不住,必须让调用方在 configure 失败后把它【摘掉】重试。
+        // 摘掉它不丢功能:发布端(publisher.go)本就有 SPS/PPS 兜底,会给裸 IDR 补上参数集。
+        if (withPrepend) {
+            try { fmt.setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1); } catch (Throwable ignored) {}
+        }
+        // 静止画面不黑屏:超过 100ms 没新帧就把上一帧再编一次(极小 P 帧),编码器持续产出,关键帧请求随时兑现。
+        try { fmt.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100000L); } catch (Throwable ignored) {}
+        // 【硬解兼容】Constrained Baseline 是硬件解码器支持最广的 profile。打包 exe 的 WebView 无软解器,
+        // profile 不对就整个解不了 —— 钉成 Baseline 最保险(代价:同码率画质略降,无 CABAC/B 帧)。
+        if (withProfile) {
+            try {
+                fmt.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedBaseline);
+                fmt.setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel4);
+            } catch (Throwable ignored) {}
+        }
+        return fmt;
+    }
+
     // ---------------------------------------------------------------- 对外命令
 
     /**
@@ -89,31 +130,39 @@ final class VideoEncoder {
             int w = Math.max(16, encW / 16 * 16);
             int h = Math.max(16, encH / 16 * 16);
 
-            String enc = pickHardwareEncoder();
+            String enc = pickEncoder();
             if (enc == null) {
-                // 只有软编(OMX.google.* / c2.android.*)。它吃 CPU、帧率上不去,
-                // 在低端机上会把 agent 一起拖垮 —— 宁可回退 screenrecord(系统内部会选它自己的编码器)。
-                return "err no_hw_encoder";
+                // 连软件 AVC 编码器都没有 —— 这台确实编不了,让 Go 侧回退 screenrecord
+                // (系统内部另有它自己的编码路径)。
+                return "err no_avc_encoder";
             }
+            boolean sw = isSoftwareEncoder(enc);
 
-            MediaFormat fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
-            fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
-            fmt.setInteger(MediaFormat.KEY_FRAME_RATE, fps > 0 ? fps : 30);
-            // 关键帧间隔给大(3 秒)。我们有服务端 GOP 缓存 + 按需请求关键帧(见 requestKeyFrame),
-            // 不需要靠密集 I 帧来伺候中途加入的观众 —— 那样纯属浪费码率。
-            fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 3);
-            // 实时优先级 + 最小排队。API 23+ 才有,老机型忽略即可,所以单独 try。
-            // 不设的话编码器会为了压缩率多排几帧,直接体现为投屏延迟。
-            try {
-                fmt.setInteger("priority", 0); // 0 = realtime
-                fmt.setInteger("latency", 1);
-            } catch (Throwable ignored) {
+            // 三档递降 configure,每档换个更"素"的 format 重试(每次都 release + 重建 codec,
+            // 因为 configure 失败后的 codec 处于 error 态,不能复用):
+            //   ① profile + prepend(全量:硬解兼容最广 + 每 IDR 自带参数集)—— 真机硬编走这档
+            //   ② 去 profile           —— 个别编码器不认 Constrained Baseline profile
+            //   ③ 再去 prepend         —— 模拟器软件编码器不认 PREPEND_HEADER(-1010),摘掉才配得上
+            // withProfile / withPrepend 见 buildFormat 的注释。三档全挂才认这台真编不了。
+            boolean[][] tiers = {{true, true}, {false, true}, {false, false}};
+            Throwable lastCfgErr = null;
+            boolean configured = false;
+            for (boolean[] t : tiers) {
+                try {
+                    codec = MediaCodec.createByCodecName(enc);
+                    codec.configure(buildFormat(w, h, bitRate, fps, t[0], t[1]), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                    configured = true;
+                    break;
+                } catch (Throwable e) {
+                    lastCfgErr = e;
+                    try { if (codec != null) codec.release(); } catch (Throwable ignored) {}
+                    codec = null;
+                }
             }
-
-            codec = MediaCodec.createByCodecName(enc);
-            codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            if (!configured) {
+                // 三档都配不上 —— 让 Go 侧回退 screenrecord。原因带回去便于查(常见 -1010 = 某个 key 不认)。
+                return "err configure:" + (lastCfgErr == null ? "?" : lastCfgErr.getMessage());
+            }
             inputSurface = codec.createInputSurface();
 
             display = createDisplay("autogov-screen");
@@ -134,7 +183,9 @@ final class VideoEncoder {
             pumpThread = new Thread(VideoEncoder::pumpLoop, "autogov-video-pump");
             pumpThread.setDaemon(true);
             pumpThread.start();
-            return "ok " + w + "x" + h;
+            // 把编码器名带回去:Go 的起流日志能看到走了哪颗编码器、是不是软编(模拟器路径),
+            // 兼容性数据只能从真实设备群里长出来。ok 前缀不变(Go 侧只按前缀判成败)。
+            return "ok " + w + "x" + h + (sw ? " sw:" : " hw:") + enc;
         } catch (Throwable e) {
             cleanupLocked();
             // 原因要带回去 —— Go 侧的降级日志里能看到到底是编码器不行还是虚拟屏不行,
@@ -247,8 +298,8 @@ final class VideoEncoder {
                             byte[] frame = new byte[info.size];
                             buf.get(frame);
                             try {
-                                // 帧格式和命令通道一致:[4 字节大端长度][数据],Go 侧好读
-                                writeFrame(out, frame);
+                                // 帧格式:[8B PTS][4B len][数据]。PTS = 编码器给的真实采集时刻。
+                                writeFrame(out, frame, info.presentationTimeUs);
                             } catch (Throwable e) {
                                 // 对端断了(控制台关了/网断了/agent 退了)。
                                 // 【没有消费者就别继续编码】:白耗电、白占虚拟屏。
@@ -320,8 +371,13 @@ final class VideoEncoder {
         acceptThread.start();
     }
 
-    private static void writeFrame(OutputStream out, byte[] frame) throws java.io.IOException {
+    // 帧格式:[8 字节大端 PTS(微秒)][4 字节大端长度][H264 数据]。
+    // PTS = 编码器的 presentationTimeUs = 帧的真实采集时刻。Go 侧据此打 WebRTC 的 RTP 时间戳
+    // (不再按固定 1/fps 猜)——变帧率下时间轴才是真的、画面才平顺。这是 scrcpy 的传输协议做法。
+    private static void writeFrame(OutputStream out, byte[] frame, long ptsUs) throws java.io.IOException {
         out.write(new byte[]{
+                (byte) (ptsUs >>> 56), (byte) (ptsUs >>> 48), (byte) (ptsUs >>> 40), (byte) (ptsUs >>> 32),
+                (byte) (ptsUs >>> 24), (byte) (ptsUs >>> 16), (byte) (ptsUs >>> 8), (byte) ptsUs,
                 (byte) (frame.length >>> 24), (byte) (frame.length >>> 16),
                 (byte) (frame.length >>> 8), (byte) frame.length});
         out.write(frame);
@@ -426,25 +482,48 @@ final class VideoEncoder {
 
     // ---------------------------------------------------------------- 编码器选择
 
+    /** 软件 AVC 编码器判定:Google 参考实现(OMX.google.* / c2.android.*),非厂商硬编。 */
+    private static boolean isSoftwareEncoder(String name) {
+        return name.startsWith("OMX.google.") || name.startsWith("c2.android.");
+    }
+
     /**
-     * 只挑硬件编码器。
+     * 选编码器:优先硬件,没有硬件再退而用软件。
      *
-     * <p>软编({@code OMX.google.*} / {@code c2.android.*})一律拒绝:它吃 CPU、帧率上不去,
-     * 而 agent 已经有过被 LMK 杀掉的前科,再加一个 CPU 大户是自找麻烦。
-     * 拒绝之后 Go 侧会回退 screenrecord —— 用户只是失去"在线调码率",画面照旧。
+     * <p>【为什么软件编码器不再一律拒绝】原来只挑硬编、软编一律返回 null 让 Go 侧回退
+     * screenrecord。但回退 screenrecord 在【没有硬编】的设备上并不省 CPU —— screenrecord
+     * 内部同样只能用这颗软件编码器({@code OMX.google.*} / {@code c2.android.*}),CPU 一样烧,
+     * 却白白丢掉了桥独有的三件事:<b>按需关键帧、在线改码率、每个 IDR 自带 SPS/PPS</b>。
+     * 而"没有硬编"在现实里几乎只等于"模拟器"(真机自 2013 年起普遍带硬件 AVC 编码器),
+     * 模拟器又跑在 PC 的胖 CPU 上,软编那点开销根本不是问题。
+     * 所以:有硬编用硬编;没硬编就用软编把桥跑起来,把按需关键帧要回来 ——
+     * 这正是"当前视频源不支持按需关键帧 / 静止黑屏"那两条的根因(模拟器被踢去 screenrecord)。
      *
-     * <p>实测:小米 5X(高通)是 {@code OMX.qcom.video.encoder.avc};
-     * 雷电模拟器只有 {@code OMX.google.h264.encoder},会走这条 return null。
+     * <p>真机(有硬编)走第一趟就返回,永远到不了第二趟 —— 对真机零行为变化。
+     *
+     * <p>实测:小米 5X(高通)是 {@code OMX.qcom.video.encoder.avc}(第一趟命中);
+     * 雷电/夜神等模拟器只有 {@code OMX.google.h264.encoder} / {@code c2.android.avc.encoder}
+     * (第一趟落空、第二趟命中)。
+     *
+     * @return 编码器名;或 null(连软件 AVC 编码器都没有,才让 Go 侧回退 screenrecord)。
      */
-    private static String pickHardwareEncoder() {
+    private static String pickEncoder() {
         MediaCodecList list = new MediaCodecList(MediaCodecList.ALL_CODECS);
+        // 第一趟:只要硬件编码器。
         for (MediaCodecInfo info : list.getCodecInfos()) {
             if (!info.isEncoder()) continue;
             for (String t : info.getSupportedTypes()) {
                 if (!MediaFormat.MIMETYPE_VIDEO_AVC.equalsIgnoreCase(t)) continue;
-                String n = info.getName();
-                if (n.startsWith("OMX.google.") || n.startsWith("c2.android.")) continue;
-                return n;
+                if (isSoftwareEncoder(info.getName())) continue;
+                return info.getName();
+            }
+        }
+        // 第二趟:退而求其次,软件 AVC 编码器(模拟器/无硬编设备)。
+        for (MediaCodecInfo info : list.getCodecInfos()) {
+            if (!info.isEncoder()) continue;
+            for (String t : info.getSupportedTypes()) {
+                if (!MediaFormat.MIMETYPE_VIDEO_AVC.equalsIgnoreCase(t)) continue;
+                return info.getName();
             }
         }
         return null;

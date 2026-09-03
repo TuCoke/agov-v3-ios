@@ -53,6 +53,22 @@ type Cmd struct {
 	Sim     float64 `json:"sim"`     // find_color: 相似度 0.1..1(默认 0.9)
 	Dir     int     `json:"dir"`     // find_color: 查找方向 0-3
 	Intent  *Intent `json:"intent"`  // start_activity: Intent 规格
+
+	// 投屏模式 + WebRTC 信令(video_start / webrtc_answer / webrtc_ice)。
+	Mode string          `json:"mode"` // video_start: "webrtc"=WebRTC 发布;""/"ws"=WS 二进制上传
+	SDP  string          `json:"sdp"`  // webrtc_answer: server 的 answer
+	ICE  json.RawMessage `json:"ice"`  // webrtc_ice: ICE 候选(webrtc.ICECandidateInit 的 JSON)
+
+	// video_start(mode=webrtc):server 下发的 STUN/TURN —— 手机在封 UDP 的网络下靠 TURN
+	// 中继才能连上 SFU。凭证不硬编在 agent,随命令发下来。空则只走直连。
+	ICEServers []ICEServer `json:"iceServers"`
+}
+
+// ICEServer 和浏览器原生 RTCIceServer 同形(STUN 无需账号;TURN 要 username/credential)。
+type ICEServer struct {
+	URLs       []string `json:"urls"`
+	Username   string   `json:"username"`
+	Credential string   `json:"credential"`
 }
 
 // Intent 是 start_activity 的 Intent 规格(与 app.IntentOptions 对应)。
@@ -67,12 +83,24 @@ type Intent struct {
 	Flags      []string          `json:"flags,omitempty"`
 }
 
+// Publisher 是 WebRTC 发布端的最小接口(实体在 agent/webrtc)。
+// 用接口而不是直接依赖 webrtc 包,让薄核心不反向依赖上层(同 VideoSource 的路子)。
+type Publisher interface {
+	HandleAnswer(sdp string) error
+	HandleICE(ice json.RawMessage) error
+	WriteSample(chunk []byte, ptsUs int64)
+	Close()
+}
+
 // Ctx 是命令执行上下文:handler 通过它访问连接、设备信息、视频流。
 type Ctx struct {
 	Conn  *transport.Conn
 	ID    string
 	W, H  int
 	Video capture.VideoSource
+	// Pub 当前 WebRTC 发布端(video_start mode=webrtc 时建;WS 模式为 nil)。
+	// 命令按顺序单 worker 执行(见 Session.Run 的 cmds worker),读写它无需加锁。
+	Pub Publisher
 }
 
 // Handler 是命令处理器。约定:耗时操作(找图/检测/拉起App/滑动/截图)自行 go 开协程,

@@ -184,15 +184,13 @@ var (
 	VideoWidth   = 0       // 编码宽度上限(0 = 按屏幕自动);>0 则强制,仅供调试
 	// VideoFPS 请求的帧率上限。
 	//
-	// 【为什么是 20 而不是 30】投的是手机 UI:大部分时间静止(静止时编码器根本不出帧),
-	// 变化集中在滚动和转场。30fps 的额外 10 帧几乎全花在"滚动过程中的中间态"上,
-	// 而人看的是滚完之后的那一屏。同样的码率下,帧率降下来每帧能分到更多比特 ——
-	// 动起来反而更干净,弱网上尤其明显。
+	// 【为什么 30】对标 scrcpy(默认跑 60fps 才顺):20fps 是 50ms 一跳,滚动肉眼可见地卡;
+	// 30fps(33ms)明显跟手。低码率下"降帧率保每帧比特"的思路对,但 20 压过头了 ——
+	// 30fps@1.5Mbps 每帧仍有 ~50kbit,清晰度够,又比 20 顺。真机实测卡顿主因就是帧率太低。
+	// (编码器真正限帧靠 max-fps-to-encoder,见 VideoEncoder.java;KEY_FRAME_RATE 只管不住输入。)
 	//
-	// 【它是建流时定死的】MediaCodec 的 KEY_FRAME_RATE 在 configure 时生效,
-	// 运行中改不了(码率可以,帧率不行)。所以界面上没有"帧率"这个下拉 ——
-	// 放一个点了没反应的控件比不放更糟。
-	VideoFPS = 20
+	// 【它是建流时定死的】运行中改不了(码率可以,帧率不行)。所以界面上没有"帧率"下拉。
+	VideoFPS = 30
 )
 
 // VideoSource 是投屏视频源的抽象(【留好的升级位】)。
@@ -207,9 +205,11 @@ var (
 //   - 全局默认宽度  → 只是起流时的默认值,不该参与运行中的判断
 //
 // 真实踩过的两个:
-//   ① 把编码尺寸当成源矩形传给 setDisplayProjection → 只抓到屏幕左上角一块,画面变局部放大
-//   ② 转屏检测拿"按全局默认宽度算出的编码尺寸"和"按本次流宽度算出的编码尺寸"比 →
-//      两者天然不等 → 每隔几秒误判一次"转屏了"就停流
+//
+//	① 把编码尺寸当成源矩形传给 setDisplayProjection → 只抓到屏幕左上角一块,画面变局部放大
+//	② 转屏检测拿"按全局默认宽度算出的编码尺寸"和"按本次流宽度算出的编码尺寸"比 →
+//	   两者天然不等 → 每隔几秒误判一次"转屏了"就停流
+//
 // 用一个结构体把两组数捆在一起,上面那两种写法就写不出来了。
 type ScreenSpec struct {
 	ScreenW, ScreenH int // 设备真实尺寸
@@ -243,7 +243,11 @@ const encAlign = 16
 //
 // 【绝不放大】:720x1280 的低端机不会被拉成 1080x1920 —— 放大只增加带宽和编码负担,
 // 一个像素的细节都变不出来。
-const autoMaxLong = 1920
+//
+// 【2026-08 定档 1600】按用户选的"省流"档:长边 1600(2K 屏 1440x3200 → 720x1600),
+// 配 30fps + 2Mbps ≈ 60~90kbit/帧,手机屏看足够清晰,又省 30% 带宽/解码量。
+// 分辨率和码率是同一笔预算的两头 —— 降到 1600 后 2Mbps 就够,不用再往上堆。
+const autoMaxLong = 1600
 
 // NewScreenSpec 按"宽度上限"等比缩出编码尺寸。
 // targetW<=0 表示【自动】:按 autoMaxLong 限长边(不放大),见那里的注释。
@@ -285,9 +289,13 @@ func (s ScreenSpec) valid() bool {
 	return s.ScreenW > 0 && s.ScreenH > 0 && s.EncW > 0 && s.EncH > 0
 }
 
+// ChunkFunc 收到一段(起始码对齐的)H.264 数据 + 该帧的采集时刻 ptsUs(微秒,来自编码器
+// presentationTimeUs)。ptsUs<=0 表示该源不提供 PTS(如 screenrecord),下游按墙钟/固定间隔兜底。
+type ChunkFunc func(data []byte, ptsUs int64)
+
 type VideoSource interface {
-	// Start 开始出流。onChunk 收到每段(起始码对齐的)H.264 数据。
-	Start(spec ScreenSpec, bitRate int, onChunk func([]byte))
+	// Start 开始出流。onChunk 收到每段(起始码对齐的)H.264 数据 + 该帧 PTS。
+	Start(spec ScreenSpec, bitRate int, onChunk ChunkFunc)
 	// Stop 停止出流。
 	Stop()
 	// Running 是否正在出流(缩略图循环据此避让)。
@@ -323,26 +331,31 @@ type autoSource struct {
 	using    VideoSource // 当前实际在用的那个;nil = 没在投屏
 }
 
-func (a *autoSource) Start(spec ScreenSpec, bitRate int, onChunk func([]byte)) {
+func (a *autoSource) Start(spec ScreenSpec, bitRate int, onChunk ChunkFunc) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.bridge == nil {
 		a.bridge = &bridgeStream{}
 	}
-	if a.fallback == nil {
-		a.fallback = &H264Stream{}
-	}
+	// 【screenrecord 已停用】它又卡、又有坑(码率是启动参数、改一次断流;180s 硬上限;
+	// 不支持按需关键帧)。现在【只走 Java 桥】(虚拟屏 + MediaCodec)。
+	// 桥起不来就明确报错、不再静默回退到卡的 screenrecord —— 让问题暴露出来去修桥。
+	// if a.fallback == nil {
+	// 	a.fallback = &H264Stream{}
+	// }
 
 	a.bridge.Start(spec, bitRate, onChunk)
 	if a.bridge.Running() {
 		a.using = a.bridge
 		return
 	}
-	// 桥不行就回退。日志里带上原因(no_hw_encoder / create_display_failed / socket 连不上),
-	// 否则线上只能看到"用了 screenrecord",查不出为什么。
-	log.Printf("[video] 桥编码器不可用(%s),回退 screenrecord", a.bridge.LastErr())
-	a.fallback.Start(spec, bitRate, onChunk)
-	a.using = a.fallback
+	// 桥不行:不再回退 screenrecord。留错日志(no_avc_encoder / create_display_failed / socket 连不上),
+	// 让问题暴露、去修桥,而不是悄悄给一路又卡又缺关键帧的画面。
+	log.Printf("[video] 桥编码器不可用(%s),本次不投屏(screenrecord 已停用)", a.bridge.LastErr())
+	a.using = nil
+	// --- screenrecord 回退(已停用,先注释,别删)---
+	// a.fallback.Start(spec, bitRate, onChunk)
+	// a.using = a.fallback
 }
 
 func (a *autoSource) Stop() {
@@ -420,8 +433,8 @@ func (s *H264Stream) SetBitrate(int) bool { return false }
 // 这也正是静止画面会黑屏、新观众要等下一个 I 帧的根因(服务端只能用 GOP 缓存兜)。
 func (s *H264Stream) RequestKeyFrame() bool { return false }
 
-// Start 开始投屏。onChunk 收到每段(起始码对齐的)H.264 数据。
-func (s *H264Stream) Start(spec ScreenSpec, bitRate int, onChunk func([]byte)) {
+// Start 开始投屏。onChunk 收到每段(起始码对齐的)H.264 数据(screenrecord 无 PTS,传 0)。
+func (s *H264Stream) Start(spec ScreenSpec, bitRate int, onChunk ChunkFunc) {
 	if !spec.valid() {
 		log.Printf("[video] screenrecord 起流失败:尺寸无效 %+v", spec)
 		return
@@ -490,7 +503,7 @@ const (
 	stableHits   = 3 // 连续 3 次读到同一个新尺寸(≈3 秒)才认为方向真的变了
 )
 
-func (s *H264Stream) loop(spec ScreenSpec, bitRate int, onChunk func([]byte)) {
+func (s *H264Stream) loop(spec ScreenSpec, bitRate int, onChunk ChunkFunc) {
 	for s.isRunning() {
 		// 每轮重算尺寸:屏幕可能在上一段流跑着的时候转过了。
 		// (外层循环本来就会因 --time-limit 180 到期而重入,顺路刷新。)
@@ -570,7 +583,7 @@ func (s *H264Stream) watchSize(cur ScreenSpec, cmd *exec.Cmd, stop <-chan struct
 
 // pump 从 H.264 裸流按 NAL 边界切分整段发出;空闲 100ms 刷出扣留的 NAL
 // (解决静止画面首个 IDR 被永久扣住导致网页黑屏)。
-func (s *H264Stream) pump(r io.Reader, onChunk func([]byte)) {
+func (s *H264Stream) pump(r io.Reader, onChunk ChunkFunc) {
 	dataCh := make(chan []byte, 64)
 	done := make(chan struct{})
 	go func() {
@@ -618,7 +631,7 @@ func (s *H264Stream) pump(r io.Reader, onChunk func([]byte)) {
 			}
 			if started {
 				if b := lastBoundary(buf); b > 0 {
-					onChunk(buf[:b])
+					onChunk(buf[:b], 0) // screenrecord 无 PTS,传 0(下游按墙钟兜底)
 					rem := make([]byte, len(buf)-b)
 					copy(rem, buf[b:])
 					buf = rem
@@ -626,7 +639,7 @@ func (s *H264Stream) pump(r io.Reader, onChunk func([]byte)) {
 			}
 		case <-idle.C:
 			if started && len(buf) > 4 && time.Since(lastData) >= 100*time.Millisecond {
-				onChunk(buf)
+				onChunk(buf, 0)
 				buf = buf[:0]
 			}
 		}

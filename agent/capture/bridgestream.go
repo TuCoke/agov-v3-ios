@@ -55,7 +55,7 @@ type bridgeStream struct {
 	// 我们自己的 H264Stream.loop 本来也是这个模式(外层 loop 用新尺寸重入)。
 	spec    ScreenSpec
 	bitRate int
-	onChunk func([]byte)
+	onChunk ChunkFunc
 }
 
 // LastErr 最近一次起流失败的原因。给 autoSource 打降级日志用 ——
@@ -80,14 +80,14 @@ func (s *bridgeStream) Running() bool {
 // 【同步判断成败】:先发 vid.start 等桥的回执(它会同步做完选编码器/configure/
 // createInputSurface/建虚拟屏/start),ok 了再连视频 socket。这样调用方靠 Running()
 // 就能立刻知道这台机器行不行 —— 而不是"等几秒看有没有帧"那种又慢又不准的猜法。
-func (s *bridgeStream) Start(spec ScreenSpec, bitRate int, onChunk func([]byte)) {
+func (s *bridgeStream) Start(spec ScreenSpec, bitRate int, onChunk ChunkFunc) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.startLocked(spec, bitRate, onChunk)
 }
 
 // startLocked 真正起流。调用方须持 s.mu。
-func (s *bridgeStream) startLocked(spec ScreenSpec, bitRate int, onChunk func([]byte)) {
+func (s *bridgeStream) startLocked(spec ScreenSpec, bitRate int, onChunk ChunkFunc) {
 	if s.running {
 		return
 	}
@@ -104,7 +104,7 @@ func (s *bridgeStream) startLocked(spec ScreenSpec, bitRate int, onChunk func([]
 	ack, ok := motion.UtilsExec(fmt.Sprintf("vid.start %d %d %d %d %d %d",
 		spec.ScreenW, spec.ScreenH, spec.EncW, spec.EncH, bitRate, VideoFPS))
 	if !ok {
-		// 桥明确告诉我们为什么不行(no_hw_encoder / create_display_failed / 异常名)。
+		// 桥明确告诉我们为什么不行(no_avc_encoder / create_display_failed / 异常名)。
 		// 这条信息要留住:它决定了这台机器以后该不该再试。
 		s.lastErr = ack
 		return
@@ -175,12 +175,13 @@ func (s *bridgeStream) RequestKeyFrame() bool {
 	return ok
 }
 
-// pump 读 [4 字节大端长度][H.264 数据],整段交给 onChunk。
+// pump 读 [8 字节大端 PTS(微秒)][4 字节大端长度][H.264 数据],整段 + PTS 交给 onChunk。
 //
 // 帧格式和命令通道一致,不是巧合:两边都要"任意大小、无行长限制、能装二进制",
-// 长度前缀是最省事的答案(桥的协议注释里也写了同一个理由)。
-func (s *bridgeStream) pump(conn net.Conn, stop <-chan struct{}, onChunk func([]byte)) {
-	var hdr [4]byte
+// 长度前缀是最省事的答案(桥的协议注释里也写了同一个理由)。PTS 前缀是为了让 WebRTC 发布端
+// 用真实采集时刻打 RTP 时间戳(变帧率下画面才平顺,抄 scrcpy 的传输协议)。
+func (s *bridgeStream) pump(conn net.Conn, stop <-chan struct{}, onChunk ChunkFunc) {
+	var hdr [12]byte // [8B PTS][4B len]
 	for {
 		select {
 		case <-stop:
@@ -193,7 +194,8 @@ func (s *bridgeStream) pump(conn net.Conn, stop <-chan struct{}, onChunk func([]
 			s.dropped(err)
 			return
 		}
-		n := binary.BigEndian.Uint32(hdr[:])
+		ptsUs := int64(binary.BigEndian.Uint64(hdr[0:8]))
+		n := binary.BigEndian.Uint32(hdr[8:12])
 		if n == 0 || n > maxVideoFrameBytes {
 			// 长度异常 = 流错位,继续读只会读出垃圾。断掉让上层重来。
 			s.dropped(fmt.Errorf("帧长度异常 %d", n))
@@ -205,7 +207,7 @@ func (s *bridgeStream) pump(conn net.Conn, stop <-chan struct{}, onChunk func([]
 			return
 		}
 		if onChunk != nil {
-			onChunk(buf)
+			onChunk(buf, ptsUs)
 		}
 	}
 }

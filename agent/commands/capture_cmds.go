@@ -2,11 +2,13 @@ package commands
 
 import (
 	"fmt"
+	"log"
 
 	"autogov1/agent/capture"
 	"autogov1/agent/core"
 	"autogov1/agent/device"
 	"autogov1/agent/transport"
+	"autogov1/agent/webrtc"
 )
 
 func init() {
@@ -48,9 +50,42 @@ func init() {
 		// 只传一个字符串的老写法,让下游分不清"抓哪块屏"和"编成多大" —— 真出过 bug
 		// (投影源矩形用了编码尺寸 → 只抓到屏幕左上角一块)。
 		spec := capture.NewScreenSpec(w, h, vw)
-		ctx.Video.Start(spec, br, func(chunk []byte) { _ = ctx.Conn.WriteBinary(transport.BinVideo, chunk) })
+
+		// 投屏模式:webrtc → 建发布端,onChunk 推进 track;否则(ws/空)→ WS 二进制上传(原样)。
+		if c.Mode == "webrtc" {
+			// 【幂等安全:重连/重订阅必须能真正换上新发布端】
+			// 服务端在"没有活着的发布端"时会补发 video_start(闲置后旧发布端 PC 挂掉的常见情形)。
+			// 若不先停掉,下面的 ctx.Video.Start 在源【已在跑】时是幂等的(直接返回、不换 onChunk)——
+			// 采集帧仍喂【旧的(已死的)publisher】,新 publisher 一帧都收不到 → 新观众黑屏。
+			// 这正是"闲久了再点经常连不上"的 agent 半:先把旧源+旧发布端彻底停掉,
+			// 保证下面 Start 的新 WriteSample 真正接上。首次投屏时这两下都是空操作(没在跑/Pub 为 nil),
+			// 不产生断流;只有重订阅时才闪一下,可接受。
+			ctx.Video.Stop()
+			if ctx.Pub != nil {
+				ctx.Pub.Close()
+				ctx.Pub = nil
+			}
+			pub, err := webrtc.NewPublisher(ctx.Conn, c.ICEServers, capture.VideoFPS)
+			if err != nil {
+				// 建发布端失败(极少)→ 回落 WS,保证仍有画面(和"WS 保留可切"一致)。
+				log.Printf("[video] WebRTC 发布端建立失败,回落 WS: %v", err)
+				ctx.Video.Start(spec, br, func(chunk []byte, _ int64) { _ = ctx.Conn.WriteBinary(transport.BinVideo, chunk) })
+				return
+			}
+			ctx.Pub = pub
+			ctx.Video.Start(spec, br, pub.WriteSample)
+			return
+		}
+		// WS 模式不需要 PTS(GOP 缓存那套按到达顺序处理),忽略即可。
+		ctx.Video.Start(spec, br, func(chunk []byte, _ int64) { _ = ctx.Conn.WriteBinary(transport.BinVideo, chunk) })
 	})
-	core.Register("video_stop", func(ctx *core.Ctx, c core.Cmd) { ctx.Video.Stop() })
+	core.Register("video_stop", func(ctx *core.Ctx, c core.Cmd) {
+		ctx.Video.Stop()
+		if ctx.Pub != nil {
+			ctx.Pub.Close()
+			ctx.Pub = nil
+		}
+	})
 
 	// video_cfg 运行中改码率 —— 不重启编码器、不断流。
 	//
@@ -74,7 +109,27 @@ func init() {
 	// (见 docs/memory/video-static-idr-hold.md,服务端的 GOP 缓存本来是为了兜这个)。
 	core.Register("video_key", func(ctx *core.Ctx, c core.Cmd) {
 		ok := ctx.Video.RequestKeyFrame()
-		opResult(ctx, c.ID, ok, map[bool]string{true: "已请求关键帧", false: "当前视频源不支持按需关键帧"}[ok], nil)
+		// video_key 是【系统自愈】命令:服务端在新观众加入 / 硬解丢帧自愈时【不带 id】fire-and-forget
+		// 地下发,没人等回执。这种情况【不回 op_result】—— 否则 screenrecord 源(出不了按需关键帧)
+		// 会每丢一帧就回一次"不支持",在控制台刷屏(多设备时一台安静一台狂刷,踩过)。
+		// 只有【显式带 id】请求时(将来若加"手动催关键帧"按钮)才回执反馈。
+		if c.ID != "" {
+			opResult(ctx, c.ID, ok, map[bool]string{true: "已请求关键帧", false: "当前视频源不支持按需关键帧"}[ok], nil)
+		}
+	})
+
+	// WebRTC 发布腿信令:server 的 answer / ICE 候选。仅 webrtc 模式下 ctx.Pub 非 nil。
+	core.Register("webrtc_answer", func(ctx *core.Ctx, c core.Cmd) {
+		if ctx.Pub != nil {
+			if err := ctx.Pub.HandleAnswer(c.SDP); err != nil {
+				log.Printf("[video] WebRTC answer 处理失败: %v", err)
+			}
+		}
+	})
+	core.Register("webrtc_ice", func(ctx *core.Ctx, c core.Cmd) {
+		if ctx.Pub != nil {
+			_ = ctx.Pub.HandleICE(c.ICE)
+		}
 	})
 	core.Register("screenshot", func(ctx *core.Ctx, c core.Cmd) {
 		go func() {
