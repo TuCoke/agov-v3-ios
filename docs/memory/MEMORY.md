@@ -13,7 +13,7 @@
 - [离线仍显示在线](device-liveness-offline.md) — PC侧桥接替死机发心跳;修法=adbagent自检get-state断连+server心跳超时巡检
 - [WebCodecs需安全上下文](video-static-idr-hold.md) — 视频解码只在 localhost/HTTPS 可用;局域网HTTP打开会 VideoDecoder undefined 黑屏,远程需HTTPS
 - [LLM视觉决策已接通](llm-vision-integration.md) — 模型选qwen3-vl-plus;locate-adapter适配;自然语言→截图→归一化坐标→点击真机验证通过;key只放env勿入库
-- [.bat编码规矩](bat-must-be-ascii.md) — 自己人的bat纯ASCII;**面向用户的可用中文=GBK存+开头chcp936**(缺chcp在Win11 UTF-8代码页整屏乱码);别从MSYS调(find/timeout被顶)
+- [.bat编码规矩](bat-must-be-ascii.md) — **铁律:.bat 一律纯ASCII+无BOM+CRLF三项缺一不可,中文全放.ps1(UTF-8带BOM)当薄壳调**;~~GBK+chcp936~~那条已作废(2026-09-03实测连炸两次,chcp换页会撕断命令);Write/Edit产出LF必须转CRLF;ps1别设OutputEncoding;别从MSYS调(find/timeout被顶)
 - [手机端一键安装器](phone-installer.md) — deploy-phone/就是要发出去的整个文件夹(bat+adb+APK+内核就地打包),真机通;三个bat坑(for/f单引号、echo管道JSON、验证不吭声);待办=模拟器adb打架/219MB
 - [直接拉起App](open-app-direct.md) — 打开App不靠视觉,按包名monkey拉起(仿AutoGo app.launch);agent/app包+服务端名字→包名表;浏览器等秒开
 - [远程剪贴板+ADBKeyBoard输入法](remote-clipboard-todo.md) — 剪贴板UI仍没做;ADBKeyBoard开源输入法已集成(motion/ime.go走commitText破联想搜索框)编译通过;**plan B=用时切、用完切回**(不设默认,免挡人工打字;A14真机切100ms+切回OK);装机只enable不set默认;AutoGo其实不切IME(走剪贴板);待端到端真跑
@@ -31,7 +31,7 @@
 - [控制台React重写](react-console.md) — server/webapp:Vite+React+TS+Zustand,构建进web/,legacy备份;WS/视频/MCP协议不变
 - [连接健壮性](agent-connection-robustness.md) — agent多端点(adb优先→LAN)+UDP自动发现(9092)+保活可开关;首次adb后不关机拔adb也连
 - [手机屏日志窗待办](on-device-log-ui-todo.md) — 仿AutoGo console(imgui覆盖窗)手机上显示日志;重活待定;暂用agent.log+tail
-- [frp公网穿透待办+部署拓扑](frp-tunnel-todo.md) — 服务端拓扑A(VPS跑server,现状)/B(frp中转,后端本机,文档设计,疑AutoGo走法)/C(后端跑手机里)待拍板;远程已通(token=xx123);APK连远程持久化卡在MIUI service-intent extras不生效(修法=MainActivity intent)
+- [frp公网穿透待办+部署拓扑](frp-tunnel-todo.md) — 服务端拓扑A(VPS跑server,现状)/B(frp中转,后端本机,文档设计,疑AutoGo走法)/C(后端跑手机里)待拍板;远程已通(token=xx123);APK连远程持久化卡在MIUI service-intent extras不生效(修法=MainActivity intent);Mac远程访问=方案已对齐未动手(frpc在Mac只穿SSH 6022、VNC走SSH隧道)
 - [根仓库git化+记忆搬入项目](repo-git-setup.md) — 根已git init;记忆真身移到docs/memory(.claude侧junction);大二进制/密钥忽略;换机跑_restore-junction.bat
 - [APK壳计划(参考AutoGo)](apk-shell-plan.md) — AutoAgent壳P0~P2已写完+编译+真机验证通过(root部署/拉agent/看护/悬浮窗日志);构建环境已搭(JDK17+SDK在C:\Users\Public);修了pkill-f自杀bug;待做P1免root激活/P3框架注入
 - [框架/业务分离](framework-business-separation.md) — 我们已是框架(能力层)+业务(LLM+MCP编排)分层;MCP工具集=冻结API边界,业务只在其上不下沉;学AutoGo分离纪律不抄rhino;待办:边界文档+业务独立层
@@ -44,6 +44,7 @@
 - [无线激活通知RemoteInput](wireless-activation-notif.md) — 免电脑配对改通知RemoteInput(对标AutoGo/Shizuku);自动开无线调试不可能(谁都不能);待完善端到端+可选Shizuku后端
 - [用户可编程层待定](user-programmability.md) — 对标AutoGo双轨:Go SDK(开发者写Go+编译,我们agent包已是现成SDK,门槛NDK)+ JS脚本(用户不编译);记录待定
 - [空壳SDK闭源分发模型](closed-sdk-stub-model.md) — 开发者Go SDK定案+落地:sdk纯Go壳子(用户)/binding cgo(我们,gen生成)/sokernel c-shared libagov.so(复用agent零改);**2026-08-30 P1真机通:13包148API、C边界只3函数全JSON、tools/gen从壳子生成binding+核对内核注册表、agov-build.ps1换身编译推送运行、testdemoSDK照AutoGo布局**;**v5已落地**:删v4双运行时(sokernel/binding/libagov.so/gen),sdk改真身直调agent+stubgen剥空壳+agov-build两行replace;真机换身编出单二进制(DT_NEEDED=opencv/yolo/ppocr无libagov)证实单运行时,真机实跑差设备重连;方案见docs/sdk-v5-design.md、对标autogo-gap.md
+- [SDK源码不暴露的选项与定案](sdk-source-hiding-options.md) — Go SDK编.so给用户链接=安卓办不到(三buildmode全堵);值钱算法早已进cgo .so零泄露,只剩薄Go胶水;藏它三选一(AOT+embed障眼法/云编译真藏/yaegi真藏但砍泛型);"100%真Go+真藏"只云编译;AutoGo=yaegi+libgoeval.so+Symbols+AOT兜底;用户倾向直接AOT暂不折腾
 - [非root agent被LMK杀](nonroot-agent-lmk-oom.md) — 重App前台+反复OCR内存峰值→非root agent静默被杀(无panic);已修:releaseFind FreeOSMemory压RSS+看护重启;构建补-lppocr;重起带-id phone
 - [录制器/回放](flow-record-replay.md) — biz已实现录制→flow.json→无LLM确定性免费回放(LLM当编译器);人话方法自录、随机滑回放重随机;盲操作免OCR顺带躲OOM;key在gitignored llm.env
 - [后台管理3期规划](admin-console-plan.md) — 运营层四块(设备/脚本/内容/任务);①批量动作条+②脚本管理(server/flows+回放引擎+变量槽)已建验证;authoring=录制/LLM生成(Qwen-VL眼睛+DeepSeek大脑,DeepSeek无API视觉)/拖拽三合一到同一flow.json;多租户先自用预留
@@ -85,13 +86,13 @@
 - [拆com.ailin的APK](ailin-apk-teardown.md) — 16.6MB=钥匙+下载器(业务ailin.dex云端下载,零opencv/ncnn/模型/内核,自己只有12个类,dex大半是BouncyCastle);Shizuku式Binder常驻(ServiceManager.addService+AIDL,激活后不依赖adb)+三源热更新+USB代理借电脑网+绕VPN;两个洞=下载dex零校验+疑似信任所有证书
 - [规模带宽+端上LLM可行性](scale-bandwidth-ondevice-llm.md) — 流量大头=brain逐步截图(服务器进出各一次);缩略图+按需视频已省(但缩略图无条件3s推、可门控);Ailin省=端上确定性决策非云LLM→我们正解=flow固化;端上跑LLM旗舰POC~75%但机群不值(准度/延迟/便宜机);省服务器流量三路(手机直连云须短token/端上模型/少brain多flow)
 - [iOS被控端小白实现指南](ios-agent-guide.md) — 原理(TrollStore撬沙盒)+技术点(ldid/ct_bypass装、cgo→IOKit四原语、复用WS上层)+前置(缺iOS真机/需Mac)+分阶段步骤(PoC点屏截图→接agent→打壳)+风险;配方抄自拆Ailin
-- [iOS被控端计划(搁置)](ios-agent-plan.md) — 可行度高(Ailin实证Go+cgo+AutoGo路线,配方已知,上层全复用,数周PoC);**现状搁置=手上没iOS设备做不了PoC**,有真机再起
+- [iOS被控端计划(主机侧推进中)](ios-agent-plan.md) — 主机侧纯Go已落地`agent-ios/`包(driver+wda/coredevice/trollstore,build/vet全过不需真机);**WDA激活已实现**(稳定/兼容优先→exec现成go-ios/tidevice拉起+转发,自研纯Go DTX等真机;爱思助手只管签名安装,装≠激活);仍无iOS真机做端到端PoC
 - [拆Ailin的iOS被控端](ailin-ios-teardown.md) — 免越狱=TrollStore式(ldid盖353god权限+ct_bypass绕CoreTrust);**真身ios-release=Go+cgo+AutoGo(和我们同源!)+gorilla/ws**,cgo→IOKit(IOHIDEvent点击/CARenderServer+IOSurface截图/springboard拉App);**"cgo打iOS"已被实证可行,我们做iOS=加4个cgo原语+TrollStore壳,上层全复用,数周PoC**
 - [iOS免越狱投屏方案](ios-screencast-methods.md) — 拆EasyClick实证:iOS投屏无单一方案按场景拼;**实时流主力=ReplayKit广播扩展(1-60fps整屏跨App,官方合规)**、单帧找图=WDA截图(代理IPA需企业证书、显示Automation Running)、兜底=快捷指令HTTP/USB CoreMediaIO;对比Ailin越权直读framebuffer;我们做iOS投屏=ReplayKit→H.264→现有WS(对齐安卓虚拟屏+MediaCodec)
 - [面向用户叫token不叫卡密](say-token-not-kami.md) — 落地页/UI/文档/注释一律token,用户强调多次;内部标识符不强制;产品侧栏仍显示卡密未统一
 - [回复一律用中文](reply-in-chinese.md) — 所有面向用户的回复用简体中文,别夹日文/英文整句;用户多次纠正
 - [宣传强调多平台通用](promote-multiplatform-not-xhs.md) — 产品是通用GUI自动化,看得见的App都能操作(抖音/TikTok/Temu…),别说窄成"只发小红书";海报禁网址(站外引流)、禁贬低职业
-- [第三方扩展MCP不开源](mcp-partner-extension.md) — 四层扩展模型:A并置MCP(他跑自己server,零改动)/B Webhook注册工具(塞进我们门面、逻辑在他URL)/C flow配置/D SDK空壳;边界=工具schema公开、实现黑盒;建议A+B;待拍板"别人是谁"+"哪种扩展"
+- [第三方扩展MCP不开源(已定向)](mcp-partner-extension.md) — 四层扩展模型:A并置MCP(他跑自己server,零改动)/B Webhook注册工具(塞进我们门面、逻辑在他URL)/C flow配置/D SDK空壳;边界=工具schema公开、实现黑盒;建议A+B;待拍板"别人是谁"+"哪种扩展"
 - [全平台打包定档](all-platform-packaging.md) — 手机端ABI表在四处(payload.rs/build-portable.ps1/sync-assets.bat/aa.bat+一键安装.bat)必须同步;x86_64已补齐、armeabi-v7a卡在缺ncnn+OpenCV预编库;选架构按abilist挑第一个有完整料的;APK只带真机架构(否则200MB);mac/linux必须在本机跑build-portable.sh(webview编不出来,.sh未在真机验过)
 - [.bat调.cmd必须加call](bat-call-cmd-wrapper.md) — NDK clang是.cmd包装器,不加call会摧毁call :label帧+errorlevel检查静默失效(编译根本没跑却不报错);裸gradlew.bat/build.bat在沙箱下找不到,一律绝对路径
 - [官网首页+路由](landing-site-routing.md) — /=官网 /console/=后台,**服务端零路由代码**(打包时摆目录:官网占根、控制台Move进console/、assets留根,靠vite base='/'的绝对路径命中);官网源码必须在server/site不能进server/web(否则被打进exe+被emptyOutDir清);/agent是设备WS绝不能占;挪后台不用给MCP/api加前缀;下载列表走downloads.json改了即时生效
@@ -102,9 +103,28 @@
 - [两台服务端并存](deploy-topology-two-servers.md) — 真机连本机server、模拟器+手机HTTPS控制台连VPS(经frpc.api-y.cn,本机没frpc);本机build/重启只影响真机那台,手机/模拟器看不到→治线上必须部署VPS;攒了4个修复待上VPS(重连/手机触摸/手机连接/撕裂);附本机重启env
 - [WebRTC撕裂根因=丢P帧](webrtc-tearing-pframe-drop.md) — 滑动撕裂=videoWorker丢单个H.264 P帧断了参考链(insertable-streams旁路浏览器解码器不自动PLI、桥GOP10s);正解=按关键帧边界丢(置needKey冻好帧)+worker喊needkey→webrtc_keyframe→server RequestKeyFrame→agent出IDR~1RTT恢复;2026-08-27真机验证有效
 - [ESP32硬件触摸接入方案(待拍板)](esp32-hw-touch-plan.md) — 三路对比:A server→板子(VPS隔NAT走不通)/B板子拨云端/**C手机agent当中继(推荐,拟人层全复用)**;固件3小改(pong带id/断线自动up/UDP发现);P0先验描述符+外接显示器视口坑+横屏换轴;key要P2加Consumer Control、text永远软件
-- [ESP32板子首次点亮+HTTP](esp32-board-bringup.md) — N16R8到手;patch-config破镜像校验(已修重算XOR+SHA256)+qio_opi;静默rst:0x3复位=镜像校验,先烧原bin二分;netcmd.h=自开热点m5xBle+同端口HTTP/裸文本(/swipe?n=5已curl实测);LDF要求WiFi.h留main.cpp;待验安卓认不认BLE触摸
+- [ESP32板子点亮+真触摸实锤](esp32-board-bringup.md) — **OTG+Win8多点描述符=手机真触摸端到端成功(点击/双击/长按/滑动/双指缩放全灵)**;**BLE三形态(触摸/绝对鼠标/相对鼠标)在小米5X/MIUI/A8.1全不出反应=该ROM不路由BLE HID,S3无经典蓝牙→无可用无线通道**;Consumer媒体键该ROM也不认;修了patch破镜像校验+qio_opi静默复位+CH343口不拔手机热更;命令全封装走热点HTTP(/swipe /tap /pinch /key /text);m5xBle:8099;**无线走软件agent、硬件走USB兜底**;接平台A/B-②/C待拍板
 - [autogo.cc文档+autogo-mcp npm](autogo-cc-docs-and-mcp-npm.md) — 官方文档curl抓法/24模块/分发=插件+ag+端上解释器(快速调试)+APK外壳;npm autogo-mcp=600行dev-loop MCP(ag run/stop/deploy+adb+uiautomator dump)非设备能力面
+- [流程图做本地别发artifact](diagrams-local-not-artifact.md) — 用户要求:流程图/示意图一律写成本地HTML(存项目里如agent-esp32S3/docs/),别用Artifact发到claude.ai;Artifact工具无删除动作,已发的用户自己在图库删
 - [原生库瘦身待办](libs-slimming-todo.md) — OpenCV只编三模块(-13MB/ABI)+ncnn抽独立so共享(-4MB)+x86系未裁;对比AutoGo三ABI libs得出;独立任务随时可做
 - [烧录单例锁root-pkill-bug](flash-pkill-root-bug.md) — 装了不显示≠卡密错;真因=旧root-agent占抽象socket锁、烧录pkill是shell身份杀不掉→新卡密agent起不来挂旧租户;修法su -c pkill(改了mod.rs待重打包);附诊断躲自我匹配技巧+只推内核勾选
 - [ROM注入AutoGo实证配方](rom-inject-autogo-recipe.md) — 灰产群控ROM=B方案焊进/system纯ROM不用Magisk:payload进etc/server+init.rc追加mysh服务(seclabel u:r:su:s0)+编译后sepolicy注permissive su域(唯一难点)+boot原厂+首开cp到/data自愈;verity天然关;复刻用WSL(simg2img+debugfs+magiskpolicy)
 - [小米5X(tiffany)ROM注入进度](rom-inject-tiffany-progress.md) — B方案焊agent进官方tiffany;verity天然关;构建套件已备F:\_agov_build(payload+agov-boot+agov.rc+build.sh);WSL两功能已启用待重启生效;重启后=装Ubuntu+apt simg2img/e2fsprogs+定稿sepolicy注域+跑build.sh出img+fastboot刷测
+- [SDK文档站](sdk-docs-site.md) — agent-sdk/website(VuePress);API页由tools/genapi从SDK真源码自动生成别手改;Go要手动加PATH、npm用.cmd;已加能力速查页+deploy.yml;对外前待拍板开源/命名/放哪
+- [SDK逐能力测试台](sdk-capability-test-harness.md) — testdemoSDK/demo/每能力一个testXxx子包+参数分发;雷电x86_64真机11包全绿;两bug=yolo缺cocoLabels(已修COCO80)/ocr detect段错误(TBB task_arena空指针未修)
+- [agov插件打包+环境供给](agov-plugin-packaging.md) — 插件零逻辑壳转调agov.exe;改SDK要同步仓库/~/.autogov/插件资源三处;打包=bundle.ps1 -WithHome+缓存gradle8.11.1(无gradlew);agov setup一键补齐NDK/adb(Go只检查不下GoLand自带)
+- [产品定名Gomaton](product-name-gomaton.md) — 2026-09-01定名Gomaton(Go+automaton自动机)取代AutoGov/AutoGo/AutoAgent;文档站已推github.com/TuCoke/Gomaton;全量改名(import/CLI/~/.autogov/插件id/落地页)待做,值钱代码不受影响
+- [WebRTC是SFU+TURN配置全链路](webrtc-turn-config.md) — 观看走server出口(direct只是没绕TURN非绕开server);TURN凭证只在server env不在客户端;三处漏配已修(SFU接TURN+install-server.sh+webrtc.env);coturn实测健康(50000-50200/凭证在env);安全组要开50000-50200的IPv4;**教训:我STUN端口解析bug把50038误报8448害白重启coturn**;overlay当relay/direct探测器
+- [P2P vs SFU投屏拓扑(待定)](webrtc-p2p-vs-sfu.md) — 用户想观看不走server流量(真P2P手机↔观看端直连);能做但两死穴(手机上行N倍+4G CGNAT穿不透还是掉TURN没省);只在一台手机同时1观众才划算,群控1操作员看1台合适;成熟做法混合;决策待定=一台手机同时几人看
+- [MCP框架化给用户开发](mcp-framework-for-users.md) — 定向未实现:用户import我们mcp框架+sdk能力包写自己工具、换身编译只拿空壳;三层复用(dev门面79工具/13包148API/组合)+UseDeviceTools(None=能力当库用省16.5k token);**零成本关键=tools.go 1222行只依赖hub 6个方法、hub不依赖DB可内嵌**;不用服务端三形态(跑手机/跑电脑内嵌mini-hub/纯adb退化)但agent必须在;⚠️AutoGLM不吃MCP(文本动作协议)要走另一套;待拍板编译目标host还是android
+- [说"开放给用户"=框架化](open-to-users-means-framework.md) — 不是卖服务也不是挂载第三方,而是import+写代码+我们工具链编译+只给空壳;顺带确认不暴露源码/零业务耦合/复用已封装
+- [脱机版单机APK](local-offline-apk.md) — locaAgent/:不经服务器手机直连模型,UI已雷电验证;不做无障碍走shell激活(内置adb能连不能开5555,闭环差pm grant WRITE_SECURE_SETTINGS)
+- [测试用雷电别动真机](test-on-emulator-not-real-phone.md) — 真机63dfa249是用户生产机(K50/A14/HyperOS/无root),验证一律雷电;雷电端口重启会变必须先adb devices+带-s;只有无线调试配对必须真机
+- [单机版本地内核](local-kernel-module.md) — local-kernel/ 独立模块引用 agent(零改动)+ locaAgent 一键打包 61.5MB APK 自释放自激活,雷电全链路通;坑=A9+禁明文HTTP连回环也拦/口令每个入口都要setToken/assets拷贝要递归/编译要-checklinkname=0+-lppocr+Push-Location;adb-tcp档雷电握手失败,无线调试只能真机验
+- [脱机版离线语音输入](offline-voice-input.md) — Vosk 打进 APK(按住说话/悬浮条/设置自检),雷电验通;**手势期间改悬浮窗尺寸会触发ACTION_CANCEL致"说着说着自己结束"(气泡要拆独立窗口)**;中途停顿≠说完(只有松手算);准不准的根治=换系统端上识别待拍板;坑=安卓11+禁后台录音需 microphone 前台类型、权限只能 Activity 要、空结果也要回调、长按不能和按住说话共用按钮
+- [HyperOS真机四坑](hyperos-install-mic-traps.md) — adb install 被USB安装开关拒(push+pm install绕)/RECORD_AUDIO的appop单独ignore致静音/logcat被小米刷爆只能靠截图dumpsys/am start不exported报错但其实起来了
+- [报错要说下一步](error-ux-say-the-next-step.md) — 别把原始异常(Failed to connect 127.0.0.1)给用户/一次说全缺哪几步/慢操作要进度条三档收尾/检查必须下沉共用层(否则第二入口绕过)/别拿缓存状态误拒/失败下一步做成按钮但别偷跳系统设置
+- [无线调试激活三个bug](wireless-debug-activation-bugs.md) — tryAuto从不试无线端口(配对了也白搭)/配对端口是一次性不能跑命令(要用_adb-tls-connect的动态端口)/**填码通知发不出来**(MIUI把新装应用importance=NONE,判据必须用areNotificationsEnabled不是查权限);别在生产机盲点系统设置坐标
+- [libadb的shell流坑](libadb-shell-stream-closed.md) — **真根因**:openStream("shell:"+cmd)一次性形式抛Stream closed,必须openStream("shell:")+写命令进outputStream+末尾exit;定位靠看adbd侧日志(它早就说Handshake succeeded);MIUI通知要用户亲自点、USB安装勾了"不再提示"后adb装包静默失败
+- [闲鱼点击检测机制](xianyu-click-detection.md) — 反编译取证:三层(每次触摸物理指纹toolType/pressure/deviceId+always-on WUA签名含isRoot+端智能BehaviX行为模型)→服务端FAIL_SYS_USER_VALIDATE→退登;反检测方向=补多点触控协议+坐标时间抖动+免root
+- [两产品抢单例锁连不上](two-product-lock-collision.md) — 云控agent.bin与脱机kernel.bin共用@autogov1-agent锁互锁;ss -lxp定位;烧录exe补杀kernel.bin+force-stop脱机APK(已改mod.rs);重启仍可能race
