@@ -29,30 +29,41 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	_ "github.com/go-sql-driver/mysql" // 注册名 "mysql"
+	_ "modernc.org/sqlite"             // 纯 Go SQLite,注册名 "sqlite"(不是 cgo 的 go-sqlite3)
 )
 
 // DB 是持久化入口。所有方法都要显式收 tenantID —— 见包注释第 1 条。
-type DB struct{ db *sql.DB }
-
-// Open 连接 MySQL 并把 schema 补齐到最新。
 //
-// dsn 形如 user:pass@tcp(host:3306)/autogov
-// 查询参数可以不写,Open 会补上必需的那几个。
+// driver 记后端名("mysql" | "sqlite"):同一套服务端既能连线上 MySQL,
+// 又能用纯 Go 的 SQLite 跑本地/单机。方言只在三处 upsert 分叉(见各方法),
+// 其余 SQL 两边通用。MySQL 那条路径的行为和以前一字不差。
+type DB struct {
+	db     *sql.DB
+	driver string
+}
+
+// Open 按连接串挑后端,建库/连库并把 schema 补齐到最新。
+//
+// MySQL:dsn 形如 user:pass@tcp(host:3306)/autogov(含 @tcp( 就走这条)。
+// SQLite:dsn 以 file: / sqlite: 开头,或就是个文件路径(不含 @tcp()——纯 Go、单文件。
 func Open(dsn string) (*DB, error) {
 	dsn = strings.TrimSpace(dsn)
 	if dsn == "" {
 		return nil, fmt.Errorf("缺少数据库连接串(设 AUTOGO_MYSQL_DSN)")
 	}
-	// 一眼能认出填错的情况:有人可能沿用旧习惯填了个文件路径。
-	// 与其让 driver 抛一句难懂的解析错误,不如当场说清楚。
-	if !strings.Contains(dsn, "@tcp(") {
-		return nil, fmt.Errorf("连接串格式不对,应形如 user:pass@tcp(host:3306)/autogov(当前: %q)", dsn)
+
+	// SQLite 分支:file: / sqlite: 前缀,或干脆是个文件路径(不像 MySQL 的 user@tcp(...))。
+	if strings.HasPrefix(dsn, "file:") || strings.HasPrefix(dsn, "sqlite:") || !strings.Contains(dsn, "@tcp(") {
+		return openSQLite(dsn)
 	}
 
+	// ---- MySQL(保持原样)----
 	// 补齐必要参数,而不是要求调用方每次写全 —— 少一个就是一类线上故障:
 	//   parseTime  不加的话 DATETIME 扫进 time.Time 会报错(我们只存 int64,留作后用)
 	//   charset    不加可能落到 latin1,中文和 emoji 直接写不进去
@@ -80,7 +91,48 @@ func Open(dsn string) (*DB, error) {
 		return nil, fmt.Errorf("连不上数据库(检查地址/账号密码/防火墙是否放行本机): %w", err)
 	}
 
-	d := &DB{db: sqldb}
+	d := &DB{db: sqldb, driver: "mysql"}
+	if err := d.migrate(); err != nil {
+		sqldb.Close()
+		return nil, err
+	}
+	return d, nil
+}
+
+// openSQLite 打开(必要时新建)一个纯 Go 的 SQLite 库。
+//
+// sqlite: 只是我们自己的前缀,driver 不认得要剥掉;file: 是 SQLite 官方 URI 前缀,原样交给它。
+func openSQLite(dsn string) (*DB, error) {
+	// 剥掉两种前缀,给 modernc 一个【裸文件路径】。
+	// 【不能保留 file:】—— Windows 绝对路径带盘符(C:\...),file:C:\... 是非法 URI,
+	// modernc 的 URI 解析会失败,报 "unable to open database file (14)"。裸路径它直接认。
+	path := dsn
+	path = strings.TrimPrefix(path, "sqlite:")
+	path = strings.TrimPrefix(path, "file:")
+	path = strings.TrimSpace(path)
+	// 库文件的父目录得先存在,否则首次建库报 unable to open。
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		_ = os.MkdirAll(dir, 0o755)
+	}
+
+	sqldb, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("打开 SQLite 失败: %w", err)
+	}
+
+	// SQLite 写是串行的:多连接并发写只会互相撞 "database is locked"。
+	// 单连接 + WAL(读写不互斥)+ busy_timeout(撞上了等而不是立刻报错)最稳。
+	sqldb.SetMaxOpenConns(1)
+	if _, err := sqldb.Exec(`PRAGMA journal_mode=WAL;`); err != nil {
+		sqldb.Close()
+		return nil, fmt.Errorf("设置 WAL 失败: %w", err)
+	}
+	if _, err := sqldb.Exec(`PRAGMA busy_timeout=5000;`); err != nil {
+		sqldb.Close()
+		return nil, fmt.Errorf("设置 busy_timeout 失败: %w", err)
+	}
+
+	d := &DB{db: sqldb, driver: "sqlite"}
 	if err := d.migrate(); err != nil {
 		sqldb.Close()
 		return nil, err
@@ -89,7 +141,26 @@ func Open(dsn string) (*DB, error) {
 }
 
 // Driver 返回后端名,给启动日志用。
-func (d *DB) Driver() string { return "mysql" }
+func (d *DB) Driver() string { return d.driver }
+
+// leftN 返回"取列前 n 个字符"的 SQL 片段,后面跟一个 ? 占位符收 n。
+// MySQL 有 LEFT();SQLite 没有,用等价的 substr(col,1,?)。两者结果一致,
+// 且 MySQL 分支产出的 SQL 与从前逐字相同(LEFT(col, ?))。
+func (d *DB) leftN(col string) string {
+	if d.driver == "sqlite" {
+		return "substr(" + col + ", 1, ?)"
+	}
+	return "LEFT(" + col + ", ?)"
+}
+
+// forUpdate 返回行级排他锁子句。MySQL 用 FOR UPDATE;SQLite 不支持该语法,
+// 而它连接池锁死在单连接(见 openSQLite),事务天然串行,不需要也返回空串。
+func (d *DB) forUpdate() string {
+	if d.driver == "sqlite" {
+		return ""
+	}
+	return " FOR UPDATE"
+}
 
 // Close 关闭数据库。
 func (d *DB) Close() error { return d.db.Close() }

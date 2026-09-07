@@ -217,7 +217,7 @@ func (d *DB) RevealToken(ctx context.Context, tenantID, id string) (string, erro
 	}
 	var box []byte
 	err := d.db.QueryRowContext(ctx,
-		`SELECT secret FROM tokens WHERE tenant_id = ? AND LEFT(key_hash, ?) = ?`,
+		`SELECT secret FROM tokens WHERE tenant_id = ? AND `+d.leftN("key_hash")+` = ?`,
 		tenantID, len(id), id).Scan(&box)
 	if err == sql.ErrNoRows {
 		return "", ErrNotFound
@@ -273,7 +273,7 @@ func (d *DB) RevokeTokenByID(ctx context.Context, tenantID, id string) error {
 	}
 	res, err := d.db.ExecContext(ctx,
 		`UPDATE tokens SET status = 'revoked'
-		  WHERE tenant_id = ? AND LEFT(key_hash, ?) = ?`, tenantID, len(id), id)
+		  WHERE tenant_id = ? AND `+d.leftN("key_hash")+` = ?`, tenantID, len(id), id)
 	if err != nil {
 		return err
 	}
@@ -364,8 +364,8 @@ func (d *DB) RegenerateToken(ctx context.Context, tenantID, id, newToken string)
 	err = tx.QueryRowContext(ctx,
 		`SELECT key_hash, COALESCE(label,''), COALESCE(max_devices, 999), expires_at
 		   FROM tokens
-		  WHERE tenant_id = ? AND LEFT(key_hash, ?) = ? AND status = 'active'
-		  FOR UPDATE`, tenantID, len(id), id).Scan(&oldHash, &label, &maxDevices, &exp)
+		  WHERE tenant_id = ? AND `+d.leftN("key_hash")+` = ? AND status = 'active'`+d.forUpdate(),
+		tenantID, len(id), id).Scan(&oldHash, &label, &maxDevices, &exp)
 	if err == sql.ErrNoRows {
 		return "", ErrNotFound
 	}
@@ -452,8 +452,13 @@ func (d *DB) ListTokens(ctx context.Context, tenantID string) ([]*Token, error) 
 	// 【列表里不带明文】。这个接口每次开页面都要调,把凭证放进去等于让它
 	// 出现在每一次响应、每一条日志、每一张截图里。只给一个"有没有"的标记,
 	// 真要看再单独调 reveal(那一下会记审计)。
+	// 指纹取前 10 位:MySQL 用 LEFT,SQLite 没有 LEFT 用等价的 substr。
+	fp := `LEFT(t.key_hash, 10)`
+	if d.driver == "sqlite" {
+		fp = `substr(t.key_hash, 1, 10)`
+	}
 	rows, err := d.db.QueryContext(ctx,
-		`SELECT LEFT(t.key_hash, 10), t.tenant_id, COALESCE(t.label,''), t.status, COALESCE(t.expires_at,0),
+		`SELECT `+fp+`, t.tenant_id, COALESCE(t.label,''), t.status, COALESCE(t.expires_at,0),
 		        t.created_at, COALESCE(t.last_used_at,0), COALESCE(t.max_devices,0),
 		        (SELECT COUNT(1) FROM devices d WHERE d.token_hash = t.key_hash),
 		        (t.secret IS NOT NULL)

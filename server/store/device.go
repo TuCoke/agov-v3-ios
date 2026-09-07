@@ -301,12 +301,16 @@ func (d *DB) EnsureDevice(ctx context.Context, tenantID, tokenHash, id, name, mo
 		}
 	}
 	now := time.Now().Unix()
-	// INSERT IGNORE:主键撞了就当没发生,不报错。
-	// 上面已经查过一次归属,这里的 IGNORE 是防并发 —— 同一台设备的两个连接
-	// 同时走到这里时,后到的那个静默失败即可,不该抛错给调用方。
-	_, err = d.db.ExecContext(ctx,
-		`INSERT IGNORE INTO devices (id, tenant_id, token_hash, name, model, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`, id, tenantID, tokenHash, name, model, now, now)
+	// 主键撞了就当没发生,不报错。上面已经查过一次归属,这里的 IGNORE 是防并发 ——
+	// 同一台设备的两个连接同时走到这里时,后到的那个静默失败即可,不该抛错给调用方。
+	// MySQL 写 INSERT IGNORE,SQLite 写 INSERT OR IGNORE。
+	insert := `INSERT IGNORE INTO devices (id, tenant_id, token_hash, name, model, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`
+	if d.driver == "sqlite" {
+		insert = `INSERT OR IGNORE INTO devices (id, tenant_id, token_hash, name, model, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`
+	}
+	_, err = d.db.ExecContext(ctx, insert, id, tenantID, tokenHash, name, model, now, now)
 	return err
 }
 

@@ -131,3 +131,4 @@
 - [云手机DIY vs真机墙](cloud-phone-diy-vs-real-devices.md) — 要过MOMO/Hunter等检测则容器多开判死(伪造整台假手机必露破绽);正解=免root真机+ESP32硬件触摸(没东西要藏);硬件只建议买一台RK3588盒子当边缘节点(机顶盒二合一在这落地);容器只留作评测环境
 - [探讨时别急着下结论](explore-dont-conclude.md) — 用户在探讨阶段反感一上来就"定案/买这个/一句话结论"催拍板;要开放摊开选项+权衡+未知数一起聊,决定权留给他;和act-dont-ask不冲突(那条管执行阶段别每步问)
 - [模拟器验自启计划](emulator-autostart-test-plan.md) — 用AOSP模拟器(agov27,x86_64 A8.1,-writable-system)验ROM的/system开机自启;雷电改不了(锁死)、arm64模拟器被砍;x86测试料在_agov_build\emu-x86;WHPX已启用待重启;重启后=起模拟器+adb注入/system+reboot验agent自启
+- [本地版SQLite服务端](local-server-sqlite.md) — 本地自用版:store加纯Go SQLite双后端(modernc,DSN前缀分派,migrateSQLite建最终schema,3处upsert方言分支;坑=剥file:前缀否则Windows盘符CANTOPEN);localserver=现有server二进制+run-local.ps1启动器(SQLite DSN+空token+adb reverse);client-portable加-Local档打包;端到端验证雷电agent连SQLite服务端上线,零MySQL纯Go

@@ -44,13 +44,21 @@ func (d *DB) SaveFlow(ctx context.Context, tenantID, name, platform, intent, bod
 		return err
 	}
 	now := time.Now().UnixMilli()
-	// ON DUPLICATE KEY:命中 (tenant,name) 唯一键就更新,id 保持不变(新建才用上面生成的)。
-	_, err = d.db.ExecContext(ctx,
-		`INSERT INTO flows (id, tenant_id, name, platform, intent, body, status, source, app_ver, device, success_cnt, created_at, updated_at)
+	// upsert:命中 (tenant,name) 唯一键就更新,id 保持不变(新建才用上面生成的)。
+	// 两个方言语义等价,只是冲突子句写法不同。
+	upsert := `INSERT INTO flows (id, tenant_id, name, platform, intent, body, status, source, app_ver, device, success_cnt, created_at, updated_at)
 		 VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?)
 		 ON DUPLICATE KEY UPDATE platform=VALUES(platform), intent=VALUES(intent), body=VALUES(body),
 		   status=VALUES(status), source=VALUES(source), app_ver=VALUES(app_ver), device=VALUES(device),
-		   updated_at=VALUES(updated_at)`,
+		   updated_at=VALUES(updated_at)`
+	if d.driver == "sqlite" {
+		upsert = `INSERT INTO flows (id, tenant_id, name, platform, intent, body, status, source, app_ver, device, success_cnt, created_at, updated_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?)
+		 ON CONFLICT(tenant_id,name) DO UPDATE SET platform=excluded.platform, intent=excluded.intent, body=excluded.body,
+		   status=excluded.status, source=excluded.source, app_ver=excluded.app_ver, device=excluded.device,
+		   updated_at=excluded.updated_at`
+	}
+	_, err = d.db.ExecContext(ctx, upsert,
 		id, tenantID, name, platform, intent, body, status, source, appVer, device, now, now)
 	return err
 }

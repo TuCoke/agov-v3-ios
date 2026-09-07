@@ -11,11 +11,14 @@
 - 直接 `import autogov1/server/{hub,automation,router,store,flows}` 复用核心,**不用 replace、不用复制核心**。
 - 核心(hub/automation/router/mcp/brain)本来就**零依赖 store**,天然可复用。
 
-## 结构(建好后)
+## 结构(定案:不新写 Go main,localserver = 现有 server 二进制 + 启动器)
+store 支持 SQLite 后,现有 `autogov-server.exe` 传个 `file:` DSN 就是本地服务端 —— 无需再抽 main/写新 main(最省代码、零重复、线上 server 一行不动)。
     server/cmd/localserver/
-      main.go        薄壳:装配核心 + store(SQLite DSN)+ 本地默认(127/空token/非strict)
-      README.md      本文件
-    运行时生成:./data/autogov.db(自动建表)
+      run-local.ps1   启动器:设 SQLite DSN(file:./data/autogov.db)+ 起服务端 + 给 USB 手机 adb reverse + 开控制台
+      本地服务端.bat   双击壳(纯 ASCII/CRLF)→ 调 run-local.ps1
+      README.md       本文件
+    运行时生成:./data/autogov.db + ./data/(flows/素材/token.key)
+打包时:把 `autogov-server.exe` 复制成 `localserver.exe` 放进 client-portable,和这两个启动器一起走。
 
 ## 依赖的改动(下一步做,都很小)
 1. **store 加 SQLite 双后端**(唯一的真活,很小):

@@ -23,12 +23,18 @@ import (
 // 那种"代码和库不一致"的状态最难查 —— 代码上明明给了权限,实际就是没有。
 func (d *DB) SeedRoles(ctx context.Context) error {
 	now := time.Now().Unix()
+	// seed 用固定主键 id,重复启动就撞主键 —— 命中就把 name 刷成最新。
+	upsertRole := `INSERT INTO roles (id, tenant_id, code, name, builtin, created_at)
+			 VALUES (?, '', ?, ?, 1, ?)
+			 ON DUPLICATE KEY UPDATE name = VALUES(name)`
+	if d.driver == "sqlite" {
+		upsertRole = `INSERT INTO roles (id, tenant_id, code, name, builtin, created_at)
+			 VALUES (?, '', ?, ?, 1, ?)
+			 ON CONFLICT(id) DO UPDATE SET name = excluded.name`
+	}
 	for role, pts := range perm.Matrix {
 		id := builtinRoleID(role)
-		if _, err := d.db.ExecContext(ctx,
-			`INSERT INTO roles (id, tenant_id, code, name, builtin, created_at)
-			 VALUES (?, '', ?, ?, 1, ?)
-			 ON DUPLICATE KEY UPDATE name = VALUES(name)`,
+		if _, err := d.db.ExecContext(ctx, upsertRole,
 			id, string(role), perm.RoleName[role], now); err != nil {
 			return fmt.Errorf("写入预置角色 %s 失败: %w", role, err)
 		}
@@ -72,12 +78,16 @@ func (d *DB) SetScope(ctx context.Context, userID string, scope perm.Scope, grou
 	if scope != perm.ScopeGroup {
 		return nil
 	}
+	// 主键 (user_id,grp) 撞了就忽略;MySQL 是 INSERT IGNORE,SQLite 是 INSERT OR IGNORE。
+	insScope := `INSERT IGNORE INTO user_device_scope (user_id, grp) VALUES (?, ?)`
+	if d.driver == "sqlite" {
+		insScope = `INSERT OR IGNORE INTO user_device_scope (user_id, grp) VALUES (?, ?)`
+	}
 	for _, g := range groups {
 		if g = strings.TrimSpace(g); g == "" {
 			continue
 		}
-		if _, err := d.db.ExecContext(ctx,
-			`INSERT IGNORE INTO user_device_scope (user_id, grp) VALUES (?, ?)`, userID, g); err != nil {
+		if _, err := d.db.ExecContext(ctx, insScope, userID, g); err != nil {
 			return err
 		}
 	}

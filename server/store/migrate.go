@@ -299,6 +299,12 @@ var migrations = []string{
 // 包在事务里也回滚不了,反而会造出"以为回滚了其实没有"的错觉。
 // 逐条记版本至少保证失败点之前的都算数,重启后从断点继续。
 func (d *DB) migrate() error {
+	// SQLite 是全新建的本地库,不需要重放 MySQL 的历史迁移(那些 ALTER 是给
+	// 已发布的线上库逐版本升级用的)。直接建"最终 schema"即可,见 migrateSQLite。
+	if d.driver == "sqlite" {
+		return d.migrateSQLite()
+	}
+
 	// 版本表本身要先存在。它只有一行,列 v 就是当前版本。
 	// MySQL 没有 SQLite 的 PRAGMA user_version 那种自带整数槽,只能自建。
 	if _, err := d.db.Exec(
@@ -329,6 +335,177 @@ func (d *DB) migrate() error {
 		}
 		if _, err := d.db.Exec(`UPDATE schema_version SET v = ? WHERE id = 1`, i+1); err != nil {
 			return fmt.Errorf("写 schema 版本失败: %w", err)
+		}
+	}
+	return nil
+}
+
+// sqliteSchema 是 SQLite 的"最终 schema":把 MySQL 那边逐版本 ALTER 出来的列
+// 全部直接写进 CREATE TABLE 的最终形态。全新库不需要重放历史,靠 IF NOT EXISTS 幂等,
+// 所以也不需要 schema_version 表。
+//
+// 【和 MySQL 迁移保持等价】。这里逐表对照 migrations 里的最终态转写方言:
+//   - 去掉 ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+//   - 内联的 KEY idx_xxx(cols) 拆成表后单独 CREATE INDEX(SQLite 建表内不认 KEY)
+//   - UNIQUE KEY name(cols) → UNIQUE(cols)(去掉索引名)
+//   - VARBINARY(n)→BLOB、MEDIUMTEXT→TEXT;VARCHAR/INT/BIGINT/TINYINT 直接保留(亲和类型)
+//   - BIGINT AUTO_INCREMENT PRIMARY KEY → INTEGER PRIMARY KEY AUTOINCREMENT
+//
+// v4(UPDATE tokens)、v5(回填 user_roles)是给老库补数据用的,对全新库无意义,不搬。
+var sqliteSchema = []string{
+	// ---- tenants(含 v7 parent_tenant、v8 max_devices)----
+	`CREATE TABLE IF NOT EXISTS tenants (
+		id            VARCHAR(64) PRIMARY KEY,
+		name          VARCHAR(255) NOT NULL,
+		status        VARCHAR(16) NOT NULL DEFAULT 'active',
+		created_at    BIGINT NOT NULL,
+		max_devices   INT NOT NULL DEFAULT 999,
+		parent_tenant VARCHAR(64) NOT NULL DEFAULT ''
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_tenants_parent ON tenants(parent_tenant)`,
+
+	// ---- tokens(含 v4 默认 999 的 max_devices、v6 secret)----
+	`CREATE TABLE IF NOT EXISTS tokens (
+		key_hash     VARCHAR(64) PRIMARY KEY,
+		tenant_id    VARCHAR(64) NOT NULL,
+		label        VARCHAR(255),
+		status       VARCHAR(16) NOT NULL DEFAULT 'active',
+		expires_at   BIGINT,
+		created_at   BIGINT NOT NULL,
+		last_used_at BIGINT,
+		max_devices  INT NOT NULL DEFAULT 999,
+		secret       BLOB
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_token_tenant ON tokens(tenant_id)`,
+
+	// ---- devices(含 v2 token_hash、v9 removed_from、v11 paused)----
+	`CREATE TABLE IF NOT EXISTS devices (
+		id           VARCHAR(64) PRIMARY KEY,
+		tenant_id    VARCHAR(64) NOT NULL,
+		name         VARCHAR(255),
+		grp          VARCHAR(255),
+		note         VARCHAR(1024),
+		model        VARCHAR(255),
+		created_at   BIGINT NOT NULL,
+		updated_at   BIGINT NOT NULL,
+		token_hash   VARCHAR(64),
+		removed_from VARCHAR(64) NOT NULL DEFAULT '',
+		paused       TINYINT NOT NULL DEFAULT 0
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_devices_tenant ON devices(tenant_id)`,
+	`CREATE INDEX IF NOT EXISTS idx_devices_token ON devices(token_hash)`,
+
+	// ---- users(含 v3 is_platform_admin、scope)----
+	`CREATE TABLE IF NOT EXISTS users (
+		id                VARCHAR(64) PRIMARY KEY,
+		username          VARCHAR(64) NOT NULL UNIQUE,
+		password_hash     VARCHAR(255) NOT NULL,
+		tenant_id         VARCHAR(64) NOT NULL,
+		status            VARCHAR(16) NOT NULL DEFAULT 'active',
+		created_at        BIGINT NOT NULL,
+		last_login_at     BIGINT,
+		is_platform_admin TINYINT NOT NULL DEFAULT 0,
+		scope             VARCHAR(8) NOT NULL DEFAULT 'ALL'
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_users_tenant ON users(tenant_id)`,
+
+	// ---- sessions ----
+	`CREATE TABLE IF NOT EXISTS sessions (
+		id         VARCHAR(64) PRIMARY KEY,
+		user_id    VARCHAR(64) NOT NULL,
+		created_at BIGINT NOT NULL,
+		expires_at BIGINT NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)`,
+
+	// ---- roles ----
+	`CREATE TABLE IF NOT EXISTS roles (
+		id         VARCHAR(64) PRIMARY KEY,
+		tenant_id  VARCHAR(64) NOT NULL DEFAULT '',
+		code       VARCHAR(32) NOT NULL,
+		name       VARCHAR(64) NOT NULL,
+		builtin    TINYINT NOT NULL DEFAULT 0,
+		created_at BIGINT NOT NULL,
+		UNIQUE (tenant_id, code)
+	)`,
+
+	// ---- role_permissions ----
+	`CREATE TABLE IF NOT EXISTS role_permissions (
+		role_id VARCHAR(64) NOT NULL,
+		perm    VARCHAR(48) NOT NULL,
+		PRIMARY KEY (role_id, perm)
+	)`,
+
+	// ---- user_roles ----
+	`CREATE TABLE IF NOT EXISTS user_roles (
+		user_id VARCHAR(64) NOT NULL,
+		role_id VARCHAR(64) NOT NULL,
+		PRIMARY KEY (user_id, role_id)
+	)`,
+
+	// ---- user_device_scope ----
+	`CREATE TABLE IF NOT EXISTS user_device_scope (
+		user_id VARCHAR(64) NOT NULL,
+		grp     VARCHAR(255) NOT NULL,
+		PRIMARY KEY (user_id, grp)
+	)`,
+
+	// ---- audit_logs ----
+	`CREATE TABLE IF NOT EXISTS audit_logs (
+		id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		tenant_id  VARCHAR(64) NOT NULL,
+		user_id    VARCHAR(64) NOT NULL,
+		username   VARCHAR(64) NOT NULL,
+		action     VARCHAR(48) NOT NULL,
+		target     VARCHAR(255),
+		detail     VARCHAR(1024),
+		ip         VARCHAR(64),
+		at         BIGINT NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_audit_tenant_at ON audit_logs(tenant_id, at)`,
+	`CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_logs(user_id)`,
+
+	// ---- llm_models(v10)----
+	`CREATE TABLE IF NOT EXISTS llm_models (
+		id         VARCHAR(64) PRIMARY KEY,
+		tenant_id  VARCHAR(64) NOT NULL DEFAULT '',
+		name       VARCHAR(64) NOT NULL,
+		base_url   VARCHAR(512) NOT NULL,
+		model      VARCHAR(128) NOT NULL,
+		api_key    BLOB,
+		key_tail   VARCHAR(16) NOT NULL DEFAULT '',
+		is_default TINYINT NOT NULL DEFAULT 0,
+		note       VARCHAR(255) NOT NULL DEFAULT '',
+		created_at BIGINT NOT NULL,
+		updated_at BIGINT NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_llm_tenant ON llm_models(tenant_id)`,
+
+	// ---- flows(v12)----
+	`CREATE TABLE IF NOT EXISTS flows (
+		id          VARCHAR(64) PRIMARY KEY,
+		tenant_id   VARCHAR(64) NOT NULL DEFAULT '',
+		name        VARCHAR(128) NOT NULL,
+		platform    VARCHAR(32) NOT NULL DEFAULT '',
+		intent      VARCHAR(64) NOT NULL DEFAULT '',
+		body        TEXT NOT NULL,
+		status      VARCHAR(16) NOT NULL DEFAULT 'verified',
+		source      VARCHAR(16) NOT NULL DEFAULT 'human',
+		app_ver     VARCHAR(64) NOT NULL DEFAULT '',
+		device      VARCHAR(64) NOT NULL DEFAULT '',
+		success_cnt INT NOT NULL DEFAULT 0,
+		created_at  BIGINT NOT NULL,
+		updated_at  BIGINT NOT NULL,
+		UNIQUE (tenant_id, name)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_flow_intent ON flows(tenant_id, platform, intent, status)`,
+}
+
+// migrateSQLite 建"最终 schema"。全部 IF NOT EXISTS,幂等,重复启动无害。
+func (d *DB) migrateSQLite() error {
+	for i, ddl := range sqliteSchema {
+		if _, err := d.db.Exec(ddl); err != nil {
+			return fmt.Errorf("SQLite 建表第 %d 步失败: %w", i+1, err)
 		}
 	}
 	return nil

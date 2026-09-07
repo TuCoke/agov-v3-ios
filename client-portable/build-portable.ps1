@@ -12,6 +12,10 @@ param(
     # 而他根本不知道该往"服务端"那个框里填什么,"双击就能用"就不成立。
     # 自己本地调试时传 -Server 127.0.0.1:9091。
     [string]$Server = 'frpc.api-y.cn',
+    # 【本地版】-Local:把后端也打进包(localserver.exe + SQLite),不显式给 -Server 时
+    # $Server 默认改成 127.0.0.1:9091。一个文件夹 = 控制台 + 本地服务端 + agent,
+    # 解压即用、不连公网、不依赖 MySQL(靠 adb reverse 把手机的 127 打到本机,见启动器)。
+    [switch]$Local,
     # 【要给手机端哪些架构备内核】。默认全上 —— 装机器面对的是别人的手机和模拟器,
     # 少一个架构的表现是那台机器在装机页直接标"不支持",而人是插上线才发现的。
     # 名字必须和 payload.rs 的 ABI_TABLE 对得上(那份是唯一的架构↔文件名对照表)。
@@ -41,12 +45,21 @@ $WebApp  = Join-Path $Root 'server\webapp'
 $Tauri   = Join-Path $WebApp 'src-tauri'
 $Phone   = Join-Path $Root 'deploy-phone'
 $Out     = Join-Path $Root 'client-portable'
+# 【离线本地版单独出到 client-portable-local\】—— 绝不能和在线包(client-portable\)同一个目录:
+# 在线包连公网 frpc、离线包连 127+SQLite,混在一起会把在线包覆盖掉、也分不清哪个是哪个。
+if ($Local) { $Out = Join-Path $Root 'client-portable-local' }
 $AppName = 'AutoAgent云控台'
 
 function Info($m) { Write-Host "  $m" }
 function Ok($m)   { Write-Host "  [OK]   $m" -ForegroundColor Green }
 function Fail($m) { Write-Host "  [失败] $m" -ForegroundColor Red }
 function Warn($m) { Write-Host "  [注意] $m" -ForegroundColor Yellow }
+
+# -Local:没显式给 -Server 就默认连本机(前端/客户端都会烧成连本地服务端)。
+if ($Local -and -not $PSBoundParameters.ContainsKey('Server')) {
+    $Server = '127.0.0.1:9091'
+    Info "[本地版] 服务器地址 -> $Server(localserver.exe + SQLite 一并打进包)"
+}
 
 # NDK + OpenCV(和 run.bat 同一套),只在重编 agent 内核时用;缺了就回退到已有的预编 bin。
 $NDK   = 'C:\Users\Public\android-ndk-r27c'
@@ -540,6 +553,25 @@ if (Test-Path $Out) {
 }
 New-Item -ItemType Directory -Force $Out | Out-Null
 Copy-Item $exe (Join-Path $Out "$AppName.exe") -Force
+
+# 【本地版】把后端也打进包:localserver.exe(= autogov-server.exe,支持 SQLite)+ web 控制台 + 启动器。
+# 前面已用 $Server=127 编过前端,server\web 就是连本机那份。
+if ($Local) {
+    $srvExe = Join-Path $Root 'server\autogov-server.exe'
+    if (Test-Path $srvExe) {
+        Copy-Item $srvExe (Join-Path $Out 'localserver.exe') -Force
+        $srvWeb = Join-Path $Root 'server\web'
+        if (Test-Path $srvWeb) { Copy-Item $srvWeb (Join-Path $Out 'web') -Recurse -Force }
+        $lsDir = Join-Path $Root 'server\cmd\localserver'
+        foreach ($f in 'run-local.ps1', '本地服务端.bat') {
+            $s = Join-Path $lsDir $f
+            if (Test-Path $s) { Copy-Item $s (Join-Path $Out $f) -Force }
+        }
+        Ok '本地后端已打进包:localserver.exe + web + 启动器(双击「本地服务端.bat」起服务端+开控制台)'
+    } else {
+        Warn "缺 server\autogov-server.exe —— 先在 server\ 编出来(GOOS=windows go build -o autogov-server.exe .),再打 -Local 包"
+    }
+}
 
 # 装机素材:整个 deploy-phone 的内容放到 exe 旁边的 payload\ 里。
 # 【程序按 exe 位置找 payload】,所以这个相对关系不能变 —— 只把 exe 拷出去会"包不完整"。
