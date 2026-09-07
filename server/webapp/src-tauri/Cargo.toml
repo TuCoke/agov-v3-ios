@@ -23,6 +23,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+# 本地包:把 Go 服务端二进制 include_bytes! 进这个 exe(一个 exe 装下前后端,见 flash/localsrv.rs)。
+# 只有 build-portable.ps1 -Local 才开 —— 在线版不开:不嵌、不增体积、那段代码走不到。
+# build.rs 见 CARGO_FEATURE_LOCAL_SERVER,把 LOCALSERVER_BIN 指向的服务端拷进 OUT_DIR。
+local-server = []
 
 # release 体积优化:客户端 exe 要发给用户装,越小越好。
 #   strip         去符号表(减小最明显,零风险)

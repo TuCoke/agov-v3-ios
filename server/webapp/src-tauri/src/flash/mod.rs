@@ -9,6 +9,7 @@
 
 pub mod adb;
 pub mod fs;
+pub mod localsrv;
 pub mod net;
 pub mod payload;
 

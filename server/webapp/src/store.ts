@@ -50,6 +50,11 @@ if (typeof window !== 'undefined' && !(window as any).__autogovFetchPatched) {
   }
 }
 
+// 是否本地自用版(离线单机包)。打包时烧进来(build-portable.ps1 -Local 设 VITE_LOCAL=1)。
+// 【只有本地版为 true】:在线包不设这个变量 → false,登录门等一切照旧。
+// 本地版据此:匿名身份直接放行(不弹登录)、服务端自启期间自动重试(见 TokenGate)。
+export const IS_LOCAL = ((import.meta as any).env?.VITE_LOCAL === '1')
+
 // 是否运行在 Tauri 壳里(桌面/手机客户端);浏览器里则为 false。
 export function inTauri(): boolean {
   if (typeof window === 'undefined') return false
@@ -473,7 +478,13 @@ export const useStore = create<Store>((set, get) => ({
   status: 'all',
   onlineFirst: true, // 默认开:进来第一眼就该是能干活的那几台
   videoMode: (() => {
-    const v = (typeof localStorage !== 'undefined' && localStorage.getItem('autogov.videomode')) || 'auto'
+    // 用户在设置里选过的永远优先(存本地);没选过才看打包烧进来的默认值。
+    // 【VITE_DEFAULT_VIDEOMODE 只有本地包会烧成 'ws'】(见 build-portable.ps1 的 -Local):
+    // 本地 127 走 WS 的 GOP 缓存链路最省最稳,不必过 WebRTC 的 SFU/ICE。
+    // 在线包不设这个变量 → 回落 'auto'(安全上下文里落成 WebRTC),行为不变。
+    const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('autogov.videomode') : null
+    const baked = ((import.meta as any).env?.VITE_DEFAULT_VIDEOMODE || '').trim()
+    const v = saved || baked || 'auto'
     return v === 'webrtc' || v === 'ws' ? (v as VideoMode) : 'auto'
   })(),
   logs: [],

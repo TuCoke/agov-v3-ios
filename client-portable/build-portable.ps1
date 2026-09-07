@@ -69,6 +69,26 @@ $Sdk   = 'C:\Users\Public\android-sdk'  # 出安卓版控制台用(tauri android
 $GoExe = (Get-Command go -ErrorAction SilentlyContinue).Source
 if (-not $GoExe -and (Test-Path 'C:\Program Files\Go\bin\go.exe')) { $GoExe = 'C:\Program Files\Go\bin\go.exe' }
 
+# 【本地版】Go 服务端二进制要在【Rust 编译前】就位 —— 它会被 include_bytes! 嵌进控制台 exe
+# (一个 exe 装下前后端,见 flash/localsrv.rs)。缺了就用纯 Go 现编一个(CGO_ENABLED=0,
+# modernc SQLite,不碰线上 MySQL 路径);编不了就明确报错。
+$LocalSrvExe = $null
+if ($Local) {
+    $LocalSrvExe = Join-Path $Root 'server\autogov-server.exe'
+    if (-not (Test-Path $LocalSrvExe)) {
+        if (-not $GoExe) { Fail '缺 server\autogov-server.exe,且没找到 go —— 装 Go 或先在 server\ 手动编一个'; exit 1 }
+        Info '[本地版] 现编 Go 服务端(CGO_ENABLED=0,纯 Go SQLite)…'
+        Push-Location (Join-Path $Root 'server')
+        $env:CGO_ENABLED = '0'; $env:GOOS = 'windows'; $env:GOARCH = 'amd64'
+        & $GoExe build -o autogov-server.exe . 2>&1 | ForEach-Object { Info $_ }
+        $grc = $LASTEXITCODE
+        Remove-Item Env:\CGO_ENABLED, Env:\GOOS, Env:\GOARCH -ErrorAction SilentlyContinue
+        Pop-Location
+        if ($grc -ne 0 -or -not (Test-Path $LocalSrvExe)) { Fail "Go 服务端编译失败(退出码 $grc)"; exit 1 }
+    }
+    Ok ("[本地版] 服务端就位:{0:N1} MB(将嵌进控制台 exe)" -f ((Get-Item $LocalSrvExe).Length / 1MB))
+}
+
 # ================= 手机端 ABI 表 =================
 # 【这份表是本脚本里唯一的架构清单】。加一个架构就在这儿加一行,别在下面几步里
 # 各写一份 —— 原来 "重编内核"/"新鲜度守卫"/"拷进 payload" 三处各自硬编码了
@@ -179,9 +199,13 @@ $ErrorActionPreference = 'Continue'
 try {
     # 服务器地址通过 Vite 的环境变量烧进前端(见 store.ts 的 defaultServer)
     $env:VITE_DEFAULT_SERVER = $Server
+    # 本地版默认投屏走 WS:127 用 WS 的 GOP 缓存链路最省最稳,不必过 WebRTC 的 SFU/ICE
+    # (见 store.ts 的 videoMode 默认值)。在线版不设 → 回落 auto(WebRTC),行为不变。
+    # VITE_LOCAL=1:本地自用版标记 —— 匿名直接进、不弹登录/服务端框(见 TokenGate)。
+    if ($Local) { $env:VITE_DEFAULT_VIDEOMODE = 'ws'; $env:VITE_LOCAL = '1' }
     cmd /c "npm run build 2>&1" | Select-Object -Last 6 | ForEach-Object { Info $_ }
     $rc = $LASTEXITCODE
-} finally { $ErrorActionPreference = $prev; Remove-Item Env:\VITE_DEFAULT_SERVER -ErrorAction SilentlyContinue }
+} finally { $ErrorActionPreference = $prev; Remove-Item Env:\VITE_DEFAULT_SERVER, Env:\VITE_DEFAULT_VIDEOMODE, Env:\VITE_LOCAL -ErrorAction SilentlyContinue }
 Pop-Location
 if ($rc -ne 0) { Fail "前端构建失败(退出码 $rc)"; exit 1 }
 Ok "默认服务器已烧进包里: $Server"
@@ -199,6 +223,20 @@ Push-Location $Tauri
 # 而 $ErrorActionPreference='Stop' 会把原生命令的 stderr 输出当成终止性错误 ——
 # 于是编译刚打出一行 "Compiling app v0.1.0" 脚本就挂了,而编译本身没问题。
 # 成败只看退出码。
+# 本地版:控制台用【独立 identifier】-> 独立的 WebView/localStorage,永远默认连 127,
+# 不继承在线版在"设置"里存过的服务器地址(否则本地版会连到公网 frpc)。编完还原。
+$confPath = Join-Path $Tauri 'tauri.conf.json'; $confBak = $null
+if ($Local) {
+    $confBak = "$confPath.online-bak"
+    Copy-Item $confPath $confBak -Force
+    $conf = (Get-Content $confPath -Raw -Encoding UTF8) -replace '"com\.autogov\.console"', '"com.autogov.console.local"'
+    [IO.File]::WriteAllText($confPath, $conf, (New-Object System.Text.UTF8Encoding($false)))  # 无 BOM,免得 serde_json 解析炸
+    Info '本地版: 控制台 identifier -> com.autogov.console.local(独立本地存储,固定连 127)'
+}
+# 本地版:把 Go 服务端二进制路径交给 build.rs(它拷进 OUT_DIR 供 include_bytes! 嵌入)+ 开 local-server feature。
+# 在线版:$featArgs 为空、不设 LOCALSERVER_BIN → 不嵌、不增体积、行为不变。
+$featArgs = ''
+if ($Local) { $env:LOCALSERVER_BIN = $LocalSrvExe; $featArgs = ' --features local-server' }
 $prev = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 try {
@@ -210,9 +248,13 @@ try {
     #
     # 只 clean 自己(-p app),依赖的编译产物全留着 —— 代价约 30 秒,不是几分钟。
     cmd /c "cargo clean -p app 2>&1" | Out-Null
-    cmd /c "cargo build --release 2>&1" | Select-String -Pattern '^error|warning: unused|Finished' | ForEach-Object { Info $_ }
+    cmd /c "cargo build --release$featArgs 2>&1" | Select-String -Pattern '^error|warning: unused|Finished' | ForEach-Object { Info $_ }
     $rc = $LASTEXITCODE
-} finally { $ErrorActionPreference = $prev }
+} finally {
+    $ErrorActionPreference = $prev
+    Remove-Item Env:\LOCALSERVER_BIN -ErrorAction SilentlyContinue
+    if ($confBak) { Move-Item $confBak $confPath -Force; Info '已还原 tauri.conf.json(在线版 identifier)' }
+}
 Pop-Location
 if ($rc -ne 0) { Fail "编译失败(退出码 $rc)"; exit 1 }
 }
@@ -550,27 +592,27 @@ if (Test-Path $Out) {
         ForEach-Object { Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
     Clear-Artifact (Join-Path $Out "$AppName.exe") 'exe'
     Clear-Artifact (Join-Path $Out 'payload') 'payload'
+    # 【本地版】清掉早期版本留下的、现在已并进 exe 的遗留物(localserver.exe / web / bat 启动器)——
+    # 否则重打后旧件还赖在包里,污染"就一个 exe"的干净树。data\ 是运行时状态(SQLite 库),
+    # 不该随包分发,一并清掉(要留测试数据就别往同一个输出目录重打)。
+    if ($Local) {
+        foreach ($stale in 'localserver.exe', 'web', 'run-local.ps1', '本地服务端.bat', 'data') {
+            $p = Join-Path $Out $stale
+            if (Test-Path $p) { Remove-Item $p -Recurse -Force -ErrorAction SilentlyContinue; Info "清理遗留物: $stale" }
+        }
+    }
 }
 New-Item -ItemType Directory -Force $Out | Out-Null
 Copy-Item $exe (Join-Path $Out "$AppName.exe") -Force
 
-# 【本地版】把后端也打进包:localserver.exe(= autogov-server.exe,支持 SQLite)+ web 控制台 + 启动器。
-# 前面已用 $Server=127 编过前端,server\web 就是连本机那份。
+# 【本地版】后端已在编译期 include_bytes! 进控制台 exe(见 flash/localsrv.rs)——
+# 不再放独立的 localserver.exe / web / bat 启动器:包里就一个 exe(+ payload 装机素材 + 重打入口)。
 if ($Local) {
-    $srvExe = Join-Path $Root 'server\autogov-server.exe'
-    if (Test-Path $srvExe) {
-        Copy-Item $srvExe (Join-Path $Out 'localserver.exe') -Force
-        $srvWeb = Join-Path $Root 'server\web'
-        if (Test-Path $srvWeb) { Copy-Item $srvWeb (Join-Path $Out 'web') -Recurse -Force }
-        $lsDir = Join-Path $Root 'server\cmd\localserver'
-        foreach ($f in 'run-local.ps1', '本地服务端.bat') {
-            $s = Join-Path $lsDir $f
-            if (Test-Path $s) { Copy-Item $s (Join-Path $Out $f) -Force }
-        }
-        Ok '本地后端已打进包:localserver.exe + web + 启动器(双击「本地服务端.bat」起服务端+开控制台)'
-    } else {
-        Warn "缺 server\autogov-server.exe —— 先在 server\ 编出来(GOOS=windows go build -o autogov-server.exe .),再打 -Local 包"
-    }
+    # 只带一个"再打一次"入口(智能寻路到 ..\client-portable\build-portable.ps1),
+    # 从 client-portable-local\ 里点就能重打,不用回在线菜单。
+    $repack = Join-Path $PSScriptRoot '打本地包.bat'
+    if (Test-Path $repack) { Copy-Item $repack (Join-Path $Out '打包本地.bat') -Force }
+    Ok '本地版:前端 + Go 服务端 + SQLite 全在这一个 exe 里,双击即用(首次在 data\ 建库)'
 }
 
 # 装机素材:整个 deploy-phone 的内容放到 exe 旁边的 payload\ 里。
@@ -684,7 +726,42 @@ $androidNote = if ($androidApk) { @"
 别把它装到被控手机上 —— 那台装的是另一个 App，由上面的装机流程完成。
 "@ } else { '' }
 
-$readme = @"
+$readme = if ($Local) { @"
+AutoAgent 云控台 —— 本地版（离线自用）
+================================================================
+
+一个 exe 就是全部
+----------------------------------------------------------------
+前端、服务端、数据库（SQLite）全都编译进了这一个 exe。
+双击 "$AppName.exe"：它会自己在本机（$Server）把服务端起好、并打开控制台。
+不连公网、不用填服务器地址、也不用点别的东西。
+
+· 首次启动会在旁边建一个 data\ 目录（SQLite 库 + 你的脚本/素材 + 服务端日志）。
+· 关掉控制台窗口 = 一起停掉服务端。
+· 想清空重来：关掉后删掉 data\ 再开即可。
+
+装手机
+----------------------------------------------------------------
+左边侧栏点【装机】：插上手机（先开 USB 调试）→ 自动出现在列表 → 勾选 → 开始安装。
+装机要用旁边的 payload 目录，所以整个文件夹一起放、别只把 exe 拖出去。
+（只想在本机用控制台、不装手机的话，可以删掉 payload\，只留 exe 也能跑。）
+
+手机要先打开 USB 调试：
+  设置 → 关于本机 → 连点"版本号"7 次 → 返回 → 开发者选项 → USB 调试
+小米/红米还要额外打开同一页里的"USB 安装"。
+
+这个包支持的手机类型
+----------------------------------------------------------------
+$(($Packed | ForEach-Object { "  · $($_.Abi.PadRight(12)) $($_.What)" }) -join "`n")
+插上之后装机页会自己认，认不出来的会写明"不支持"，不用你判断。
+
+出问题时
+----------------------------------------------------------------
+· 服务端日志在 data\localserver.log。
+· 控制台一直显示"连接中"：多半是 $Server 被没退干净的旧实例占着 ——
+  关掉所有本程序窗口，等几秒再开。
+· 需要 WebView2 运行时（Win10 1803 以上和 Win11 都自带）。
+"@ } else { @"
 AutoAgent 云控台 —— 免安装版
 ================================================================
 
@@ -732,7 +809,7 @@ $androidNote
 
 它会打印素材找到了没、adb 在哪、带了哪些手机架构的内核。
 把输出发给我们即可。
-"@
+"@ }
 $path = Join-Path $Out '使用说明.txt'
 [System.IO.File]::WriteAllText($path, ($readme -replace "`r?`n", "`r`n"), [System.Text.Encoding]::GetEncoding('GBK'))
 Ok '使用说明.txt (GBK + CRLF)'

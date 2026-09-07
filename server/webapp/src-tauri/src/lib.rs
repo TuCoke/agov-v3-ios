@@ -27,6 +27,10 @@ pub fn run() {
                     .build(),
             )?;
         }
+        // 本地包(exe 同目录有 localserver.exe):自己把 SQLite 服务端拉起来 ——
+        // 用户只双击这一个 exe,不用再点 bat / 盯后台黑窗。在线包没那文件,这段不触发。
+        #[cfg(desktop)]
+        flash::localsrv::start(app.handle());
         Ok(())
     });
 
@@ -66,6 +70,8 @@ pub fn run() {
             // 只在桌面端有 adb / flash 模块;手机端此分支被 cfg 掉,闭包体为空。
             #[cfg(desktop)]
             if let tauri::RunEvent::Exit = _event {
+                // 本地包:收掉自带的服务端子进程(不收会变孤儿、占着 :9091)。
+                flash::localsrv::stop();
                 flash::shutdown_adb(_app);
             }
         });

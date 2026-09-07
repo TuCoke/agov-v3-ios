@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { useStore, inTauri, serverLabel } from '../store'
+import { useStore, inTauri, serverLabel, IS_LOCAL } from '../store'
 
 // 进入主界面前的一道门:先确认身份,再放行。
 //
@@ -66,8 +66,11 @@ export function TokenGate({ children }: { children: React.ReactNode }) {
         return
       }
       const m: Me = await r.json()
-      if (m.anonymous) {
-        setMe(null) // 匿名不放行,见文件头
+      // 【本地自用版:匿名就是正常身份,直接放行】。本地服务端故意不设 AUTOGO_STRICT
+      //(空 token 落到首个租户),单机单租户,登录纯属多余。只有在线/网页版才把匿名挡在门外
+      // (见文件头:那时匿名进来是一个不属于任何人的空租户,像坏了)。
+      if (m.anonymous && !IS_LOCAL) {
+        setMe(null)
         return
       }
       setMe(m)
@@ -81,11 +84,17 @@ export function TokenGate({ children }: { children: React.ReactNode }) {
       await useStore.getState().loadIdentity()
     } catch (e) {
       setMe(null) // 服务端没起来也走这条:让用户看到明确的失败,而不是空界面
-      // 【这里必须说话】。之前这条分支只是静默 setMe(null),于是出现过
-      // "登录明明成功了,却停在登录页、也没有任何提示" —— 因为登录走的是
-      // 另一条通道(客户端在 Rust 里发),而随后这次 /api/me 连不上。
-      // 一个不出声的失败,比一个报错难查十倍。
-      setErr(`连不上 ${serverLabel(useStore.getState().settings)} —— 检查服务端地址(${String(e)})`)
+      // 本地版:服务端是 exe 自带的,启动要一两秒(自解压 + 拉起),头几次 /api/me 连不上是正常的 ——
+      // 别报"检查服务端地址"吓人,显示"正在启动"并由下面的重试 effect 自动接上。
+      if (IS_LOCAL) {
+        setErr('正在启动本地服务端…')
+      } else {
+        // 【这里必须说话】。之前这条分支只是静默 setMe(null),于是出现过
+        // "登录明明成功了,却停在登录页、也没有任何提示" —— 因为登录走的是
+        // 另一条通道(客户端在 Rust 里发),而随后这次 /api/me 连不上。
+        // 一个不出声的失败,比一个报错难查十倍。
+        setErr(`连不上 ${serverLabel(useStore.getState().settings)} —— 检查服务端地址(${String(e)})`)
+      }
     } finally {
       setChecking(false)
     }
@@ -95,6 +104,16 @@ export function TokenGate({ children }: { children: React.ReactNode }) {
     void check()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings.token])
+
+  // 本地版:exe 自带的服务端启动要一两秒,头几次 /api/me 连不上很正常。
+  // 没认到身份时每秒重试一次 —— 服务端一起来就自动进,用户不用点任何东西。
+  // (在线版不做:那边"连不上"就是要提示用户检查地址,不该无限空转。)
+  useEffect(() => {
+    if (!IS_LOCAL || me || checking) return
+    const t = setTimeout(() => void check(), 1000)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [me, checking])
 
   // 站在门口时才去问试用名额:进了主界面还每次查纯属浪费。
   useEffect(() => {
@@ -225,6 +244,19 @@ export function TokenGate({ children }: { children: React.ReactNode }) {
 
   if (checking) {
     return <div className="gate"><div className="gate-box"><p className="hint">正在确认身份…</p></div></div>
+  }
+
+  // 本地自用版:永远不显示登录/注册/Token 那一套 —— 匿名就是身份(见 check)。
+  // 服务端由 exe 自带,还没起来时就显示"正在启动",由重试 effect 自动接上,进主界面。
+  if (!me && IS_LOCAL) {
+    return (
+      <div className="gate">
+        <div className="gate-box">
+          <p className="hint">正在启动本地服务端…</p>
+          {err && err !== '正在启动本地服务端…' && <p className="gate-err">{err}</p>}
+        </div>
+      </div>
+    )
   }
 
   if (!me) {

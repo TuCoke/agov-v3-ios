@@ -62,7 +62,14 @@ node_modules/
 /client-portable/*
 !/client-portable/build-portable.ps1
 !/client-portable/一键打包.bat
+!/client-portable/pack-menu.ps1
+!/client-portable/打本地包.bat
 /client-portable.zip
+
+# 离线本地版产物目录(build-portable.ps1 -Local 出的东西,含 32MB exe + payload,419MB;每次重新打)。
+# 【整个忽略】:里面全是生成物(exe / payload / 打包本地.bat 拷贝 / 使用说明.txt)——
+# 源头脚本都在 client-portable\,这边一个都不该进库。
+/client-portable-local/
 
 # ===== 单独版本化的子仓库(有自己的 .git + gitee 远程)=====
 /agent-cgo/

@@ -1,62 +1,8 @@
 @echo off
-chcp 936 >nul
-setlocal enableextensions
-cd /d "%~dp0"
-
-REM chcp 936 ÊÇ±ØĞëµÄ:±¾ÎÄ¼ş°´ GBK ´æ,¶ø Win11 ¿ªÁË"UTF-8 È«ÇòÓïÑÔÖ§³Ö"ºó
-REM cmd µÄÄ¬ÈÏ´úÂëÒ³ÊÇ 65001 ¡ª¡ª ²»ÇĞµÄ»°ÏÂÃæµÄÖĞÎÄÊÇÕûÆÁÂÒÂë(Êµ²â²È¹ı)¡£
-
-echo ================================================================
-echo    AutoGov ¿Í»§¶Ë´ò°ü
-echo ================================================================
-echo.
-echo   Ä¬ÈÏ·şÎñÆ÷: frpc.api-y.cn
-echo   ÊÖ»ú¶Ë¼Ü¹¹: arm64-v8a + x86_64 + x86(armeabi-v7a È±ÁÏ,×Ô¶¯Ìø¹ı)
-echo.
-echo   Ñ¡Ò»¸ö:
-echo.
-echo     1  Windows ±ãĞ¯°ü                £¨³£ÓÃ£¬Ô¼ 5 ·ÖÖÓ£©
-echo     2  Windows ±ãĞ¯°ü + °²×¿°æ¿ØÖÆÌ¨  £¨¶à¼¸·ÖÖÓ±à Rust£©
-echo     3  Windows ±ãĞ¯°ü£¨Ö»¸øÕæ»ú£©     £¨È¥µôÄ£ÄâÆ÷¼Ü¹¹£¬°üĞ¡Ò»¶à°ë£©
-echo     4  Ö»ÖØĞÂ×°Åä                     £¨²»ÖØ±à£¬¼¸ÃëÖÓ£»¸ÄÁËËµÃ÷ÊéÊ±ÓÃ£©
-echo.
-echo     ÆäËûÏµÍ³µÄ°ü²»ÔÚÕâÌ¨»úÆ÷ÉÏ´ò£º
-echo       macOS / Linux ÒªÔÚ¡¾ÄÇÌ¨»úÆ÷¡¿ÉÏÅÜ build-portable.sh¡£
-echo       Tauri µÄ½çÃæÓÃµÄÊÇÏµÍ³×Ô´øµÄ webview£¨mac ÊÇ WKWebView¡¢
-echo       linux ÊÇ webkit2gtk£©£¬´Ó Windows ½»²æ±àÒë²»³öÀ´¡£
-echo.
-set "OPT="
-set /p "OPT=ÊäÈë 1-4 ºó»Ø³µ£¨Ö±½Ó»Ø³µ = 1£©: "
-if not defined OPT set "OPT=1"
-
-set "ARGS="
-if "%OPT%"=="1" set "ARGS="
-if "%OPT%"=="2" set "ARGS=-Android"
-if "%OPT%"=="3" set "ARGS=-NoX86"
-if "%OPT%"=="4" set "ARGS=-AssembleOnly"
-if not defined ARGS if not "%OPT%"=="1" (
-  echo.
-  echo   ²»ÈÏÊ¶µÄÑ¡Ïî "%OPT%"£¬°´ 1 ´¦Àí¡£
-  set "ARGS="
-)
-
-REM ÃüÁîĞĞ²ÎÊıÓÅÏÈ£ºaa Ê½ÓÃ·¨ Ò»¼ü´ò°ü.bat -Server 1.2.3.4:9091 -Android
-REM ´«ÁË²ÎÊı¾ÍÍêÈ«ÓÃ²ÎÊı£¬²»×ßÉÏÃæµÄ²Ëµ¥½á¹û£¨Ê¡µÃÁ½´¦µş¼Ó³öÆæ¹Ö×éºÏ£©¡£
-if not "%~1"=="" set "ARGS=%*"
-
-echo.
-echo ---------------------------------------------------------------
-echo   ¿ªÊ¼´ò°ü: powershell build-portable.ps1 %ARGS%
-echo ---------------------------------------------------------------
-echo.
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0build-portable.ps1" %ARGS%
-set "RC=%ERRORLEVEL%"
-echo.
-if "%RC%"=="0" (
-  echo [Íê³É] ²úÎï¾ÍÔÚÕâ¸öÎÄ¼ş¼ĞÀï¡£
-  echo        ·¢¸ø±ğÈË£ºÕû¸öÎÄ¼ş¼ĞÑ¹³É zip£¬µ«±ğ´øÉÏ±¾ bat ºÍÁ½¸ö build-portable ½Å±¾¡£
-) else (
-  echo [Ê§°Ü] ÍË³öÂë %RC% ¡ª¡ª ÉÏÃæÓĞ¾ßÌåÔ­Òò¡£
-)
+setlocal
+REM One-click packaging launcher. The (Chinese) menu lives in pack-menu.ps1
+REM (UTF-8 BOM). This .bat stays pure ASCII on purpose -- see memory bat-must-be-ascii.
+REM Passes any extra args straight through, e.g.  ä¸€é”®æ‰“åŒ….bat -Server 1.2.3.4:9091 -Android
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0pack-menu.ps1" %*
 echo.
 pause
