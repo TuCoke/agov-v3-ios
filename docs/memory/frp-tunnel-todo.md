@@ -38,4 +38,8 @@ metadata:
 
 **当前卡点(与 A/B/C 无关)**:设备连上远程能显示,但**掉了**——因为 **APK AgentService 看护按 Config(server=127.0.0.1 本地)反复重拉 agent**,把连远程那个覆盖。要连远程持久,必须让 APK 的 `Config.server`=远程。**坑**:`am start-foreground-service --es server wss://...` 在 MIUI 8.1(MI 5X)上 **extras 不生效**(onStartCommand 跑了、通知也发了,但 server/deviceId 都没写进 shared_prefs;token/deviceId 是更早配的)。**修法(进行中,未完成)**:给 `MainActivity` 也加 intent extras 配置(Activity 分发 extras 可靠 + 会 un-stop 应用):`am start -n com.autoagent/.MainActivity --es server ... --es token ... --ez start true`。或让用户 App 内手填服务端地址(UI 路径 Config.save 一定生效)。
 
+## Mac 远程访问(2026-08-31,只出方案未动手,用户明确"要方案不要改动")
+
+用户提出"frp 部署在 Mac 上实现远程访问"。**方案已对齐待拍板,不写文件**:frpc 跑 Mac、复用 VPS frps(7000 口),只穿 SSH(VPS:6022→Mac:22),VNC 看桌面走 SSH 隧道不直暴公网;Mac 侧 LaunchDaemon 常驻。落地时要做:VPS allowPorts+ufw+云安全组加 6022、Mac 开远程登录。**frps 是否真的已部署在 VPS 上未确认**(拓扑 A 现状是 nginx→9091 直达,不经 frp)。
+
 **本轮未提交的改动**(23ac91b 之后):agent 单例锁(`main.go` 抢抽象 socket `@autogov1-agent`,防多开重复设备,已真机验证 #1 绑定成功)、`run.bat` 修 app.py 抢 9091(PORT=8010)、`MainActivity` 无线配对通知权限时序修。deploy-server/autogov-server 已重编(新代码,含 X-Forwarded-For 修 conn=wan)但**没 push 到 VPS**(现网仍旧二进制,显示 conn=adb)。

@@ -19,3 +19,11 @@ utils.dex 桥(`app_process ... com.autogov.utils.Utils`)是 agent 的子进程,�
 **验证法**:`ps -A -o PID,PPID,ARGS | grep com.autogov.utils`——桥的 PPID 应指向当前 agent,不是 1。`grep 'uiacc] scroll' agent.log` 看是 `(UiAutomation)` 还是 `(swipe fallback)`。
 
 相关:[[ldlibrarypath-appprocess-trap]] [[injection-no-root-needed]] [[rom-command-compat]]
+
+## 2026-08-30 · 桥起不来(no_bridge)根因:root 属主 utils.dex,shell 读不了
+**现象**:MI 5X 投屏没画面,日志 `框架桥 socket 连不上,回退 input/dev-input` + `桥编码器不可用(err no_bridge)`。
+**根因**:`/data/local/tmp/utils.dex` 是 `root:root 0640`(上一轮 agent 以 **root** 跑时释放的),而本轮 agent 以 **shell(2000)** 跑(装机免root/我杀了 root agent 后)——others 无权限 → **shell 读不了这个 dex** → `app_process` 加载不了 → 桥起不来 → 视频源(bridgeStream MediaCodec)拿不到桥。之前有 screenrecord 兜底(现已停用)所以没暴露,停用后直接没画面。
+**为什么覆盖不了**:`ensureUtilsDex` 用 `os.WriteFile` 覆盖,shell 改不动 root 的 0640 文件(EACCES)→ 退回"用现有的"(那个又读不了)。这是 [[flash-pkill-root-bug]] 同源的 root/shell 混用坑。
+**修法(assets_dex.go ensureUtilsDex)**:WriteFile 失败时 `os.Remove` 旧文件再重写(/data/local/tmp 目录归 shell,删文件看目录权限不看文件属主)→ 拿到本进程属主、0644 全可读的新 dex(root 后来跑也能覆盖)。**需重编 agent 才对所有设备自愈**;单台救急=`rm utils.dex` 后重启 agent。
+**真机验证**:删旧 dex → 跑 agent 重新释放为 `shell shell 0644`(READABLE)→ 手动 `app_process ... com.autogov.utils.Utils` → `@autogov-bridge` socket 绑上(SOCKET-UP)、桥起来了。
+**诊断技巧**:桥启动被 `>/dev/null 2>&1` 吞错误 —— 手动不吞跑一次看真实报错;查进程/socket 别用含字面包名的命令(pkill/pgrep 自我匹配,exit 143),用变量拼 `P=com.autogov.utils; pgrep -f "${P}.Utils"`。
