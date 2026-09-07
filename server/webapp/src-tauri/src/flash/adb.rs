@@ -316,6 +316,16 @@ impl Adb {
         self.out(&["-s", serial, "shell", cmd])
     }
 
+    /// 这台设备有没有可用的 root(Magisk/su)。
+    ///
+    /// 【为什么要探】内核的运行身份必须【一次定死、全程一致】:有 root 就永远以 root 起、
+    /// 以 root 杀、文件 root 属主;没 root 就永远 shell。混着来(一会 root 一会 shell)会导致
+    /// 一个 uid 建的文件/进程另一个 uid 读不了、杀不掉 —— utils.dex 权限、pkill 杀不动、
+    /// 设备挂错租户等一连串问题都是这个总病根。见 flash-pkill-root-bug / utils-bridge-lifecycle。
+    pub fn has_root(&self, serial: &str) -> bool {
+        matches!(self.shell(serial, "su -c id 2>/dev/null"), Ok(out) if out.contains("uid=0"))
+    }
+
     /// 从设备拉一个文件/目录到本地目录。remote 是设备上的绝对路径,local_dir 是本地目录 ——
     /// adb pull 会把文件放进这个目录、保留原文件名。
     pub fn pull(&self, serial: &str, remote: &str, local_dir: &std::path::Path) -> Result<(), String> {

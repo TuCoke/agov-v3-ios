@@ -1,0 +1,19 @@
+{
+	"folders": [
+		{
+			"path": "."
+		},
+		{
+			"path": "../goofish/salted-fish-http-interface"
+		},
+		{
+			"path": "../vscode/yuyuApp/fish-assistant/project"
+		},
+		{
+			"path": "../CbtMercado"
+		}
+	],
+	"settings": {
+		"liveServer.settings.multiRootWorkspaceName": "autogov1"
+	}
+}

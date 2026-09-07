@@ -105,4 +105,26 @@ func (s *SafeConn) Close() error {
 	return s.conn.Close()
 }
 
+// CloseReason 主动拒绝对端时用:先发一个【带原因的 WebSocket 关闭帧】,再关连接。
+//
+// 【为什么要它】服务端拒绝一个 agent(名额满/已移除/是别人的设备)时,原来是直接 Close ——
+// 对端只看到一行冷冰冰的 "close 1006 unexpected EOF",完全不知道为什么,只会无脑重连。
+// 排查这种"注册后被断开"要一路翻到数据库才知道是"被移除"。发个带原因的关闭帧后,
+// gorilla 的 CloseError.Error() 会把这段原因文本带出来,agent 现有的"连不上: <err>"日志
+// 就直接打出"已被移除,去控制台恢复接入"这类人话。code 用 4000+ 应用段。
+func (s *SafeConn) CloseReason(code int, reason string) error {
+	s.closeMu.RLock()
+	already := s.closed
+	s.closeMu.RUnlock()
+	if !already {
+		// 给对端 1 秒读到关闭帧;发不发得出去都无所谓,后面照样关。
+		s.writeMu.Lock()
+		_ = s.conn.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(code, reason),
+			time.Now().Add(time.Second))
+		s.writeMu.Unlock()
+	}
+	return s.Close() // 复用幂等 Close
+}
+
 func (s *SafeConn) RemoteAddr() string { return s.conn.RemoteAddr().String() }

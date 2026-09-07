@@ -1,0 +1,28 @@
+#!/system/bin/sh
+# agov 开机自启引导。对照灰产 ROM 的 myshell,【故意去掉】关 adb / 跳开机向导 / 自愈重启
+# 这些隐匿手段——我们自己产品不需要隐藏,留着 adb 方便运维。
+
+# 等系统起来
+while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 1; done
+
+SRC=/system/etc/server
+DIR=/data/local/tmp/agov
+# /system 只读,可执行文件拷到 /data 再跑;恢复出厂后 /data 被清,此处会重新拷(自愈)
+if [ ! -f "$DIR/agent.bin" ]; then
+    mkdir -p "$DIR"
+    cp -rf "$SRC/agent.bin" "$DIR/agent.bin"
+    cp -rf "$SRC/libs/." "$DIR/"
+    [ -f "$SRC/frpc" ] && cp -rf "$SRC/frpc" "$SRC/frpc.ini" "$DIR/"
+fi
+sleep 2
+chmod 755 "$DIR/agent.bin"
+
+# 可选:frpc 内网穿透(有配置才起)
+if [ -f "$DIR/frpc" ] && [ -f "$DIR/frpc.ini" ]; then
+    chmod 755 "$DIR/frpc"
+    nohup "$DIR/frpc" -c "$DIR/frpc.ini" >"$DIR/frpc.log" 2>&1 &
+fi
+
+# 以 root 启动 agent(LD_LIBRARY_PATH 让它找到同目录 .so)
+cd "$DIR"
+LD_LIBRARY_PATH="$DIR" nohup ./agent.bin -id "rom-$(getprop ro.serialno)" >"$DIR/agent.log" 2>&1 &

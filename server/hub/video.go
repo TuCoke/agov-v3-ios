@@ -1,6 +1,41 @@
 package hub
 
-import "autogov1/server/proto"
+import (
+	"os"
+	"strings"
+	"sync"
+
+	"autogov1/server/proto"
+)
+
+// ICEServersFromEnv 从 env 读 STUN/TURN(WebRTC 兜底中继),供 video_start 下发给 agent、
+// 以及 /api/rtcconfig 下发给浏览器。凭证只配在服务端这一处,客户端不硬编。
+//
+// 配法(见 coturn-docker.sh 输出):
+//   AUTOGO_TURN_URL=turn:公网IP:3478   AUTOGO_TURN_USER=xxx   AUTOGO_TURN_PASS=xxx
+// 不配则返回 nil —— 客户端 iceServers 为空,只走直连(方案一),行为和现在一样。
+var (
+	iceOnce  sync.Once
+	iceCache []proto.ICEServer
+)
+
+func ICEServersFromEnv() []proto.ICEServer {
+	iceOnce.Do(func() {
+		base := strings.TrimSpace(os.Getenv("AUTOGO_TURN_URL"))
+		if base == "" {
+			return
+		}
+		user := strings.TrimSpace(os.Getenv("AUTOGO_TURN_USER"))
+		pass := strings.TrimSpace(os.Getenv("AUTOGO_TURN_PASS"))
+		stun := strings.Replace(base, "turn:", "stun:", 1) // 同主机的 STUN(无需账号)
+		iceCache = []proto.ICEServer{
+			{URLs: []string{stun}},
+			{URLs: []string{base + "?transport=udp"}, Username: user, Credential: pass},
+			{URLs: []string{base + "?transport=tcp"}, Username: user, Credential: pass},
+		}
+	})
+	return iceCache
+}
 
 // GOP 缓存上限。超过就停止累积并标记截断 —— 只为兜住异常情况
 // (码率过高 / 关键帧间隔过长),正常一组在 2 Mbps、1s 关键帧间隔下约 250KB。
@@ -18,20 +53,17 @@ const maxGOPBytes = 4 << 20 // 4 MB
 // 一滚就花)。手机 UI 大部分时间静止(静止时编码器不出帧),码率只在滚动/转场那几秒
 // 起作用;而观看端是公网、还可能多人同看,码率是成倍放大的成本。1.5M 是"清晰一点"
 // 和"多人同看不炸带宽"之间的折中,要更清晰的人自己往上调(界面有档位)。
-const defaultBitrate = 1500000
+const defaultBitrate = 2000000
 
-// defaultFPS 投屏默认帧率。
+// defaultFPS 投屏默认帧率。【这里才是真正生效的帧率】—— video_start 带着它下发,
+// 覆盖 agent 自己的默认值。所以调帧率改这一个常量,别去改 agent 的 capture.VideoFPS(白改)。
 //
-// 【为什么 20 而不是 30】投的是手机 UI:大半时间静止(静止时编码器不出帧),
-// 变化集中在滚动/转场。同样码率下帧率低一点,每帧分到的比特更多,动起来更干净 ——
-// 弱网上尤其明显。30 的那 10 帧几乎全花在滚动中间态上,而人看的是滚完那一屏。
-//
-// 【和码率一样钉在服务端】设备上的 agent 版本参差不齐,让每台自己定就会出现
-// "界面写着 20fps、某台在跑 30fps"。
+// 【2026-08 定档 30(省流档)】20fps 滚动肉眼可见顿;60fps 又要 ~5M 码率才不糊。
+// 30fps 是平衡点:操控足够跟手,720×1600@30fps 配 2Mbps ≈ 89kbit/帧,清晰不糊。
+// (硬解目标环境 30/60 都扛得住;卡不卡的主因是码率×帧率的匹配,不是帧率本身。)
 //
 // 【建流时定死,运行中改不了】MediaCodec 的 KEY_FRAME_RATE 在 configure 时生效。
-// 所以界面上没有帧率下拉 —— 放个点了没反应的控件比不放更糟。
-const defaultFPS = 20
+const defaultFPS = 30
 
 // 画面宽度【不再由人选】,一律 0 = 让 agent 按这块屏的长边自己算。
 //
@@ -140,9 +172,10 @@ func (h *Hub) videoStartCmd(deviceID string) proto.Cmd {
 	}
 	return proto.Cmd{
 		Type: "cmd", Cmd: "video_start",
-		Bitrate: br,
-		VWidth:  c.width, // 恒为 0(自动);控制台不再提供这一项,见文件头注释
-		VFps:    defaultFPS,
+		Bitrate:    br,
+		VWidth:     c.width, // 恒为 0(自动);控制台不再提供这一项,见文件头注释
+		VFps:       defaultFPS,
+		ICEServers: ICEServersFromEnv(), // WebRTC 发布端的 STUN/TURN(封 UDP 网络靠它中继);未配则 nil
 	}
 }
 

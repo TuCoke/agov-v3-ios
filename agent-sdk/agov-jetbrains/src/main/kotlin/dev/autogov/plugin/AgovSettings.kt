@@ -13,7 +13,8 @@ class AgovSettings : PersistentStateComponent<AgovSettings.St> {
     data class St(
         var agovPath: String = "",        // 留空则用内嵌释放的 agov,再退到 PATH
         var agovHome: String = "",        // 留空则用内嵌释放的 home,再由 agov 自行搜索
-        var abi: String = "arm64-v8a",
+        var adbPath: String = "",         // adb 路径;留空则 agov 走 Android SDK/PATH 探测
+        var abi: String = "arm64-v8a,x86_64,x86", // CSV,多选
         var deviceSerial: String = "",
         var garble: Boolean = false,
     )

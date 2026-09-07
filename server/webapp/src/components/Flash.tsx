@@ -65,6 +65,10 @@ export function Flash() {
   const [cardId, setCardId] = useState('')
   // 操作员看不到卡密页(没有 token:view),只能让管理员发一张给他粘进来
   const [pasted, setPasted] = useState('')
+  // 只推内核(不装 App)。给没开「USB 安装(安全设置)」的手机用 ——
+  // 装 App 那步会被 MIUI 拦,而内核的地址/卡密走命令行、和 App 无关,跳过照样连上。
+  // 代价:没有 App 的开机自启/停止勾选/日志界面。
+  const [kernelOnly, setKernelOnly] = useState(false)
   const logRef = useRef<HTMLDivElement>(null)
   // 上一轮见过哪些设备 —— 用来判断"这台是新插上来的"(新的默认勾上)
   const seen = useRef<Set<string>>(new Set())
@@ -190,7 +194,7 @@ export function Flash() {
     for (const serial of serials) {
       patch(serial, { state: 'doing', msg: '' })
       try {
-        const out = await invoke<string>('flash_install', { serial, server, token, retryAfterUsbInstall })
+        const out = await invoke<string>('flash_install', { serial, server, token, retryAfterUsbInstall, kernelOnly })
         patch(serial, {
           state: out === 'online' ? 'ok' : 'pending',
           msg: out === 'online' ? '已上线' : '装完了,还没看到它上线',
@@ -477,9 +481,14 @@ export function Flash() {
           )}
 
           {err && <p className="fl-err">{err}</p>}
+          <label className="fl-chk" style={{ margin: '6px 2px', fontSize: 13 }}
+            title="不安装 App,只推内核并拉起。适合没开「USB 安装(安全设置)」被拦装 App 的手机(尤其小米/红米)。内核的服务器地址和卡密走命令行、和 App 无关,跳过照样能连上。代价:没有 App 的开机自启/停止勾选/日志界面。">
+            <input type="checkbox" checked={kernelOnly} onChange={(e) => setKernelOnly(e.target.checked)} />
+            <span>只推送内核(不装 App)—— 手机没开「USB 安装」被拦时勾这个</span>
+          </label>
           <div className="fl-actions">
             <button className="fl-btn primary" disabled={!canFlash} onClick={doInstall}>
-              {n > 1 ? `开始安装（${n} 台）` : '开始安装'}
+              {n > 1 ? `开始安装（${n} 台）` : '开始安装'}{kernelOnly ? '·只推内核' : ''}
             </button>
           </div>
         </section>

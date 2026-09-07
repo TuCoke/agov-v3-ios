@@ -338,12 +338,21 @@ pub async fn flash_install(
     server: String,
     token: String,
     retry_after_usb_install: bool,
+    // 【只推送内核】:跳过装 APK / am start / 输入法,只推内核并拉起。
+    // 用于没开「USB 安装(安全设置)」的手机 —— 装 APK 那步会被 MIUI 拦
+    // (INSTALL_FAILED_USER_RESTRICTED),而 agent 的 server/token 本来就走命令行、
+    // 和 APK 无关,所以跳过 APK 照样能连公网(见 apkless-mode)。
+    // 代价:没有 APK 的开机自启/停止勾选/日志界面 —— 内核靠 nohup 守护循环自己活。
+    kernel_only: bool,
 ) -> Result<String, String> {
     // 【最长的一个】:装 APK + 推 40MB 文件 + 等 6 秒验证上线,整整半分钟。
     // 之前它跑在主线程上,所以一点「开始安装」整个界面就死住 ——
     // 而进度条本身就是发给界面的,界面卡住了连进度都刷不出来,
     // 用户看到的是"点了没反应",最坏的一种失败样子。
-    offload(move || install_blocking(&app, serial, server, token, retry_after_usb_install)).await
+    offload(move || {
+        install_blocking(&app, serial, server, token, retry_after_usb_install, kernel_only)
+    })
+    .await
 }
 
 fn install_blocking(
@@ -352,11 +361,20 @@ fn install_blocking(
     server: String,
     token: String,
     retry_after_usb_install: bool,
+    kernel_only: bool,
 ) -> Result<String, String> {
     let state = app.state::<Flash>();
     let token = token.trim().to_string();
     let ep = net::endpoints(&server)?;
     let a = adb_of(&state)?;
+
+    // 【一次定死内核运行身份】有 root 就全程 root、没 root 就全程 shell(见 adb::has_root 注释)。
+    // 之前不判 root:客户端总以 shell 起、aa.bat 有 root 走 APK、我又用 su 杀 —— 同机多 uid 混用,
+    // 才有 utils.dex 读不了 / pkill 杀不动 / 挂错租户那一连串坑。这里探一次,启动与杀进程都按它走。
+    let use_root = a.has_root(&serial);
+    emit(&app, &serial, 1, "info",
+        if use_root { "检测到 root:内核将以 root 运行(统一身份)" } else { "无 root:内核以 shell 运行(免 root)" });
+
     let (apk, bin, extras, kernel_ver, adbkb) = {
         let g = state.payload.lock().unwrap();
         let p = g.as_ref().ok_or("还没检测安装包")?;
@@ -388,26 +406,36 @@ fn install_blocking(
         emit(&app, &serial, 1, "warn", "已建立 USB 端口转发(拔线后失效)");
     }
 
-    emit(&app, &serial, 1, "info", "正在安装 App…");
-    if let Err(e) = a.install(&serial, &apk) {
-        if e.contains("INSTALL_FAILED_USER_RESTRICTED") && !retry_after_usb_install {
-            return Err("USB_INSTALL_BLOCKED".into());
+    if kernel_only {
+        // 只推内核:不装 APK、不写 am start。内核的 server/token 走命令行(见下面的 launch),
+        // 和 APK 无关。心跳目录 APK 装了才会自动建 —— 这里没有 APK,自己建一下,
+        // 免得内核写心跳文件失败、手机上误显示"未运行"。
+        emit(&app, &serial, 1, "info", "只推送内核模式:跳过 App 安装(适合没开 USB 安装的手机)");
+        let hbdir = format!("/sdcard/Android/data/{}/files", adb::PKG);
+        let _ = a.shell(&serial, &format!("mkdir -p '{hbdir}'"));
+        emit(&app, &serial, 2, "ok", "跳过 App 配置(地址/卡密由内核命令行直接接收)");
+    } else {
+        emit(&app, &serial, 1, "info", "正在安装 App…");
+        if let Err(e) = a.install(&serial, &apk) {
+            if e.contains("INSTALL_FAILED_USER_RESTRICTED") && !retry_after_usb_install {
+                return Err("USB_INSTALL_BLOCKED".into());
+            }
+            return Err(format!("App 安装失败:\n{e}"));
         }
-        return Err(format!("App 安装失败:\n{e}"));
-    }
-    emit(&app, &serial, 1, "ok", "App 已安装");
+        emit(&app, &serial, 1, "ok", "App 已安装");
 
-    // 把地址和卡密用启动参数灌进 App(MIUI 上只有 Activity 这条路可靠)。
-    // App 里配好只是为了用户能看日志、重启、开机自启 —— 内核由下一步直接拉起。
-    emit(&app, &serial, 2, "info", "写入服务器地址和卡密…");
-    let _ = a.shell(
-        &serial,
-        &format!(
-            "am start -n com.autoagent/.MainActivity --es server '{}' --es token '{}'",
-            ep.ws, token
-        ),
-    );
-    emit(&app, &serial, 2, "ok", "配置已写入 App");
+        // 把地址和卡密用启动参数灌进 App(MIUI 上只有 Activity 这条路可靠)。
+        // App 里配好只是为了用户能看日志、重启、开机自启 —— 内核由下一步直接拉起。
+        emit(&app, &serial, 2, "info", "写入服务器地址和卡密…");
+        let _ = a.shell(
+            &serial,
+            &format!(
+                "am start -n com.autoagent/.MainActivity --es server '{}' --es token '{}'",
+                ep.ws, token
+            ),
+        );
+        emit(&app, &serial, 2, "ok", "配置已写入 App");
+    }
 
     emit(&app, &serial, 3, "info", "推送内核和模型(约 20 秒)…");
     a.push(&serial, &bin, &format!("{TMP}/agent.bin"))?;
@@ -422,6 +450,10 @@ fn install_blocking(
     // 只装 + enable,【不设默认】—— 它没可见键盘,设成默认人就打不了字了(养号机要人登录/验证码)。
     // agent 用时临时切过去、用完切回(见 agent/motion/ime.go)。缺失或装失败自动退回桥,不拦装机。
     if let Some(kb) = &adbkb {
+        if kernel_only {
+            // 只推内核模式不装任何 App(输入法也是 App)。缺了它 agent 自动退回桥输入。
+            emit(&app, &serial, 3, "info", "只推内核:跳过自动化输入法安装");
+        } else {
         let ok = a
             .push(&serial, kb, &format!("{TMP}/ADBKeyboard.apk"))
             .and_then(|_| {
@@ -433,6 +465,7 @@ fn install_blocking(
         if ok.is_ok() {
             let _ = a.shell(&serial, "ime enable com.android.adbkeyboard/.AdbIME");
             emit(&app, &serial, 3, "ok", "已装自动化输入法(ADBKeyBoard,用时切换)");
+        }
         }
     }
 
@@ -457,7 +490,30 @@ fn install_blocking(
         emit(&app, &serial, 4, "info", format!("内核版本 {kernel_ver}"));
     }
 
-    let _ = a.shell(&serial, "pkill -f agent.bin");
+    // 【先把旧 agent + 所有看护循环彻底清掉,新的才能拿到单例锁(抽象 socket @autogov1-agent)】。
+    //
+    // 旧写法只 `pkill -f agent.bin`,是 adb shell(uid 2000)身份。
+    // 但设备一旦被 root 激活过 / 自更新到 slot_a,旧 agent 是【root】——shell 杀不动 root 进程,
+    // 旧 agent 赖着占锁 → 新 agent bind 失败退 rc=3 → 看护判 "another agent holds the lock" →
+    // 新卡密的 agent 永远起不来,设备一直挂在【旧卡密】的租户下,新控制台里死活不显示。踩过。
+    //
+    // 修:优先用 root 杀(能杀 root 旧 agent),再用 shell 兜底;-9 连看护 sh 循环一起清
+    // (它们 cmdline 里也含 agent.bin,会被 -f 匹配到,不清就每次装机叠一个、都在抢锁)。
+    //
+    // 【补:把脱机版(com.gomaton.local)彻底卸掉,一台机只留云控这一个产品】。
+    // 云控 agent.bin 和脱机 kernel.bin 同源、共用【同一把】单例锁 @autogov1-agent —— 脱机版先跑
+    // 就把锁占死 → 云控新 agent bind 失败退 rc=3 → 看护每 5 分钟撞墙、永远起不来
+    // (真机 63dfa249 踩过:ss -lxp 实锤锁被 kernel.bin 占着,pkill -x agent.bin 名字对不上杀不到)。
+    // 【顺序要紧:先杀内核、再卸 APK】。kernel.bin 是 setsid detached(ppid=1)的孤儿进程,
+    // 卸 APK 杀不掉它 —— 只卸不杀则孤儿内核仍占锁,只杀不卸则开机自启又抢回来;两步都做才根治、扛重启。
+    let _ = a.shell(
+        &serial,
+        "su -c 'pkill -9 -f agent.bin; pkill -9 -f kernel.bin' 2>/dev/null; \
+         pkill -9 -f agent.bin 2>/dev/null; pkill -9 -f kernel.bin 2>/dev/null; \
+         pm uninstall com.gomaton.local 2>/dev/null; true",
+    );
+    // 等内核退出、内核态释放那个抽象 socket 锁,否则新进程 bind 仍 EADDRINUSE。
+    std::thread::sleep(std::time::Duration::from_millis(600));
     // 脱离 adb 运行(拔线也不停)+ 看护循环(被系统杀掉后 2 秒重启)。
     // nohup ... & exit 这个写法是必须的:不 detach 的话 adb shell 一断,内核跟着死。
     // 【必须带 -heartbeat】。APK 壳是另一个 uid,看不见 shell 起的进程,
@@ -507,21 +563,29 @@ fn install_blocking(
     // 时才答 run —— 单纯的"库里没记录"要答 stop,否则手机上刚勾的停止 60 秒后自己复活。
     // 同样因为不能有 &,标记走路径段而不是 &local=1。
     let wake = format!("{}/api/agent/wake", ep.api);
+    // 【整条看护循环用 su -c(root)或 sh -c(shell)起】。
+    //
+    // 关键:重定向必须在 su【里面】—— Magisk 的 `su -c "cmd" >>log` 只回传退出码、【不回传子进程
+    // stdout/stderr】(真机实测:只看到 rc,agent 日志一个字没有)。所以不能"外层 sh、内层 su 包 agent",
+    // 那样 agent.log 会是空的、诊断全瞎。正解:让整条循环(agent 输出 + 看护日志 + truncate)都在
+    // su 的 root sh 里跑 —— 日志一致落 agent.log(root 属主 0644,shell 仍可读),身份也一致。
+    // (循环体内无单引号,所以 su -c '…' / sh -c '…' 单引号包裹都安全。)
+    let runner = if use_root { "su -c" } else { "sh -c" };
+    let ws = ep.ws.clone();
     let launch = format!(
-        "nohup sh -c ': >{TMP}/agent.log; cd {TMP}; \
+        "nohup {runner} ': >{TMP}/agent.log; cd {TMP}; \
          G(){{ curl -s -m 8 $1 || wget -q -O - $1; }}; \
-         WB={wake}/$(getprop ro.serialno); TK=?token={}; \
+         WB={wake}/$(getprop ro.serialno); TK=?token={token}; \
          while true; do \
          if [ -f {pause} ]; then \
          U=$WB$TK; if [ -f {pause}.local ]; then U=$WB/local$TK; fi; \
          R=$(G $U); [ x$R = xrun ] && rm -f {pause} {pause}.local && continue; \
          sleep 60; continue; fi; \
-         LD_LIBRARY_PATH={TMP} {TMP}/agent.bin -server {} -token {} -heartbeat {} >>{TMP}/agent.log 2>&1; \
+         LD_LIBRARY_PATH={TMP} {TMP}/agent.bin -server {ws} -token {token} -heartbeat {hb} >>{TMP}/agent.log 2>&1; \
          rc=$?; \
          if [ $rc = 3 ]; then echo watchdog: another agent holds the lock, recheck in 5min >>{TMP}/agent.log; sleep 300; continue; fi; \
          echo watchdog: agent exited rc=$rc, restart in 2s >>{TMP}/agent.log; sleep 2; done' \
-         </dev/null >/dev/null 2>&1 & exit",
-        token, ep.ws, token, hb
+         </dev/null >/dev/null 2>&1 & exit"
     );
     let _ = a.shell(&serial, &launch);
     emit(&app, &serial, 4, "ok", "内核已启动");

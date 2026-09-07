@@ -1,10 +1,18 @@
 // Package app 应用控制(胶水:monkey/am/pm/cmd/dumpsys)。
+//
+// 能力总览:
+//   - 启动/前台:Launch 按包名启动、CurrentPackage / CurrentActivity 查前台、GetBrowserPackage 默认浏览器。
+//   - 安装管理:Install / Uninstall、Enable / Disable、Clear 清数据、ForceStop 强停。
+//   - 查询:Installed 是否已装、Version 版本名、Name 显示名、List 列应用(第三方/含系统、可过滤)。
+//   - 打开:OpenUrl 打开网址、OpenSetting 应用详情页、ViewFile 用 VIEW Intent 打开本地文件。
+//   - Intent:StartActivity / SendBroadcast / StartService 按 IntentOptions 发任意 Intent。
+//   - 其他:IgnoreBattOpt 加电池优化白名单(免 Doze)。
 package app
 
 import (
 	"strings"
 
-	"autogov.dev/sdk/internal/dev"
+	"gomaton.dev/sdk/internal/dev"
 )
 
 func q(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
@@ -72,21 +80,40 @@ func List(includeSystem bool, filter string) []AppInfo {
 
 func run(cmd string) error { return dev.Run(cmd) }
 
-func Install(path string) error  { return run("pm install -r " + q(path)) }
+// Install 安装 APK(-r 覆盖安装)。
+func Install(path string) error { return run("pm install -r " + q(path)) }
+
+// Uninstall 卸载应用。
 func Uninstall(pkg string) error { return run("pm uninstall " + pkg) }
-func Clear(pkg string) error     { return run("pm clear " + pkg) }
+
+// Clear 清除应用数据(pm clear)。
+func Clear(pkg string) error { return run("pm clear " + pkg) }
+
+// ForceStop 强制停止应用(am force-stop)。
 func ForceStop(pkg string) error { return run("am force-stop " + pkg) }
-func Enable(pkg string) error    { return run("pm enable " + pkg) }
-func Disable(pkg string) error   { return run("pm disable-user " + pkg) }
+
+// Enable 启用应用组件(pm enable)。
+func Enable(pkg string) error { return run("pm enable " + pkg) }
+
+// Disable 对当前用户停用应用(pm disable-user)。
+func Disable(pkg string) error { return run("pm disable-user " + pkg) }
+
+// IgnoreBattOpt 把应用加入电池优化白名单(免 Doze 限制)。
 func IgnoreBattOpt(pkg string) error {
 	return run("dumpsys deviceidle whitelist +" + pkg)
 }
+
+// OpenSetting 打开该应用的「应用详情」系统设置页。
 func OpenSetting(pkg string) error {
 	return run("am start -a android.settings.APPLICATION_DETAILS_SETTINGS -d package:" + pkg)
 }
+
+// OpenUrl 用系统默认应用打开一个 URL(VIEW Intent)。
 func OpenUrl(url string) error {
 	return run("am start -a android.intent.action.VIEW -d " + q(url))
 }
+
+// ViewFile 用 VIEW Intent 打开本地文件;mime 可空(空则由系统推断)。
 func ViewFile(path, mime string) error {
 	c := "am start -a android.intent.action.VIEW -d file://" + path + " --grant-read-uri-permission"
 	if mime != "" {
@@ -133,7 +160,11 @@ func buildIntent(verb string, o IntentOptions) string {
 	return b.String()
 }
 
-// StartActivity / SendBroadcast / StartService 发 Intent。
+// StartActivity 按 IntentOptions 发 Intent 启动 Activity(am start)。
 func StartActivity(o IntentOptions) error { return run(buildIntent("am start", o)) }
+
+// SendBroadcast 按 IntentOptions 发送广播(am broadcast)。
 func SendBroadcast(o IntentOptions) error { return run(buildIntent("am broadcast", o)) }
-func StartService(o IntentOptions) error  { return run(buildIntent("am startservice", o)) }
+
+// StartService 按 IntentOptions 启动 Service(am startservice)。
+func StartService(o IntentOptions) error { return run(buildIntent("am startservice", o)) }

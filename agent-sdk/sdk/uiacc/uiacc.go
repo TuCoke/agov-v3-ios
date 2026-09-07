@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"autogov.dev/sdk/internal/bridge"
+	"gomaton.dev/sdk/internal/bridge"
 )
 
 func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
@@ -230,8 +230,10 @@ func (o *UiObject) SetText(text string) bool {
 	return false
 }
 
-// ScrollForward / ScrollBackward 对控件滚一页。
-func (o *UiObject) ScrollForward() bool  { return o.scroll(true) }
+// ScrollForward 对控件向前(向下/向右)滚一页。
+func (o *UiObject) ScrollForward() bool { return o.scroll(true) }
+
+// ScrollBackward 对控件向后(向上/向左)滚一页。
 func (o *UiObject) ScrollBackward() bool { return o.scroll(false) }
 func (o *UiObject) scroll(forward bool) bool {
 	if by, val, ok := nodeBy(o.n); ok {
@@ -241,7 +243,7 @@ func (o *UiObject) scroll(forward bool) bool {
 	return false
 }
 
-// Collapse / Expand 折叠 / 展开。
+// Collapse 折叠控件(如可展开的列表项)。
 func (o *UiObject) Collapse() bool {
 	by, val, ok := nodeBy(o.n)
 	if !ok {
@@ -251,6 +253,7 @@ func (o *UiObject) Collapse() bool {
 	return r
 }
 
+// Expand 展开控件(如可展开的列表项)。
 func (o *UiObject) Expand() bool {
 	by, val, ok := nodeBy(o.n)
 	if !ok {
@@ -260,9 +263,13 @@ func (o *UiObject) Expand() bool {
 	return r
 }
 
-// Copy / Cut / Paste 对当前焦点输入框做复制/剪切/粘贴。
-func Copy() bool  { _, ok := bridge.Exec("ui.copy"); return ok }
-func Cut() bool   { _, ok := bridge.Exec("ui.cut"); return ok }
+// Copy 对当前焦点输入框执行复制。
+func Copy() bool { _, ok := bridge.Exec("ui.copy"); return ok }
+
+// Cut 对当前焦点输入框执行剪切。
+func Cut() bool { _, ok := bridge.Exec("ui.cut"); return ok }
+
+// Paste 对当前焦点输入框执行粘贴。
 func Paste() bool { _, ok := bridge.Exec("ui.paste"); return ok }
 
 // SetSelection 设置当前焦点输入框选区 [start, end)。

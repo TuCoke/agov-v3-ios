@@ -11,7 +11,8 @@ $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $SdkRoot = (Resolve-Path (Join-Path $Here "..")).Path      # agent-sdk/
 $Res = Join-Path $Here "src\main\resources"
 $Go = "C:\Program Files\Go\bin\go.exe"
-$version = "0.1.0"
+# 每次打包用时间戳做释放版本戳:变了 AgovBootstrap 才会重抽 agov/home(否则装了新插件也不更新)。
+$version = Get-Date -Format "yyyyMMdd-HHmmss"
 
 # 1) 编 Windows agov → resources/bin/win_x64/agov.exe
 $binWin = Join-Path $Res "bin\win_x64"
@@ -23,24 +24,34 @@ Set-Content -Path (Join-Path $Res "bin\version.txt") -Value $version -NoNewline
 Write-Host "已嵌入 agov.exe + version=$version"
 
 if ($WithHome) {
-    # 2) 组装 SDK 家目录(sdk 真身 + stub 空壳 + 原生库 + utils.dex + 模型)→ resources/home/,并生成 FILES.txt
-    $home = Join-Path $Res "home"
-    if (Test-Path $home) { Remove-Item -Recurse -Force $home }
-    New-Item -ItemType Directory -Force $home | Out-Null
-    Copy-Item -Recurse (Join-Path $SdkRoot "sdk") (Join-Path $home "sdk")
-    Copy-Item -Recurse (Join-Path $SdkRoot "stub") (Join-Path $home "stub")
-    # 原生库(每 ABI):libagovkit/opencv/yolo/ppocr/c++ 从 testdemoSDK 样板取(或你自己的产物)
+    # 2) 组装 SDK 家目录 = sdk 真身 + stub 空壳(作 AGOV_HOME:换身编译的 replace 目标 + init 释放源)。
+    #    只装这两个(小,含 sdk/internal/bridge/utils.dex);原生库/模型属【项目资源】,由 agov init 落进新项目或用户自备。
+    $homeOut = Join-Path $Res "home"
+    if (Test-Path $homeOut) { Remove-Item -Recurse -Force $homeOut }
+    New-Item -ItemType Directory -Force $homeOut | Out-Null
+    Copy-Item -Recurse (Join-Path $SdkRoot "sdk") (Join-Path $homeOut "sdk")
+    Copy-Item -Recurse (Join-Path $SdkRoot "stub") (Join-Path $homeOut "stub")
+    # 原生库 + 模型 → home:让 agov build/deploy 在项目没带时自动回退取用(init 的空项目也能直接跑)。
+    # 只带有完整 libagovkit 的 ABI(默认 arm64-v8a);模型 = OCR/YOLO。
     $srcLibs = Join-Path $SdkRoot "testdemoSDK\resources\libs"
-    if (Test-Path $srcLibs) { Copy-Item -Recurse $srcLibs (Join-Path $home "libs") }
+    if (Test-Path $srcLibs) {
+        New-Item -ItemType Directory -Force (Join-Path $homeOut "libs") | Out-Null
+        Get-ChildItem $srcLibs -Directory | Where-Object { Test-Path (Join-Path $_.FullName "libagovkit.so") } | ForEach-Object {
+            Copy-Item -Recurse $_.FullName (Join-Path $homeOut "libs\$($_.Name)")
+        }
+    }
     $models = Join-Path $SdkRoot "..\agent\resources\models"
-    if (Test-Path $models) { Copy-Item -Recurse $models (Join-Path $home "models") }
+    if (Test-Path $models) { Copy-Item -Recurse $models (Join-Path $homeOut "models") }
+    # demo:每个能力的用法示例,供 agov init -demo 拷进新项目(只带 demo/ 文件夹,不带分发器 main.go)。
+    $demo = Join-Path $SdkRoot "testdemoSDK\demo"
+    if (Test-Path $demo) { Copy-Item -Recurse $demo (Join-Path $homeOut "demo") }
     # FILES.txt:相对 home 的所有文件(供插件枚举释放,classpath 无法列目录)
-    Push-Location $home
+    Push-Location $homeOut
     try {
-        Get-ChildItem -Recurse -File | ForEach-Object { $_.FullName.Substring($home.Length + 1).Replace("\", "/") } |
-            Set-Content -Path (Join-Path $home "FILES.txt")
+        Get-ChildItem -Recurse -File | ForEach-Object { $_.FullName.Substring($homeOut.Length + 1).Replace("\", "/") } |
+            Set-Content -Path (Join-Path $homeOut "FILES.txt")
     } finally { Pop-Location }
-    $sz = (Get-ChildItem -Recurse -File $home | Measure-Object Length -Sum).Sum
-    Write-Host ("已嵌入 SDK 家目录 ({0:N1} MB)" -f ($sz / 1MB))
+    $sz = (Get-ChildItem -Recurse -File $homeOut | Measure-Object Length -Sum).Sum
+    Write-Host ("已嵌入 SDK 家目录 sdk+stub ({0:N2} MB)" -f ($sz / 1MB))
 }
 Write-Host "完成。现在可 gradle buildPlugin(JAVA_HOME=C:\Users\Public\jdk17)。"

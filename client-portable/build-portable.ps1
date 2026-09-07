@@ -116,7 +116,9 @@ function Build-Agent {
         $env:CGO_CXXFLAGS = "-I$ocvSL/jni/include -std=c++11"
         $env:CGO_LDFLAGS  = "-L$ocvSL/libs/$Abi -lopencv_java4 -L$soSL -lyolo -lppocr -llog"
         # -trimpath -ldflags "-s -w":去符号表/DWARF/路径,内核瘦身约 30%(热更包只发这个 bin)
-        & $GoExe build -trimpath -ldflags '-s -w' -o $OutBin . 2>&1 | Select-String -Pattern 'error|undefined|cannot|Finished' | ForEach-Object { Info $_ }
+        # -checklinkname=0:WebRTC(pion)在 Android 依赖 wlynxg/anet,它用 //go:linkname hack
+        # net.zoneCache;Go 1.23+ 收紧 linkname 会报 "invalid reference to net.zoneCache",关掉该检查。
+        & $GoExe build -trimpath -ldflags '-s -w -checklinkname=0' -o $OutBin . 2>&1 | Select-String -Pattern 'error|undefined|cannot|Finished' | ForEach-Object { Info $_ }
         $ok = ($LASTEXITCODE -eq 0)
     } finally {
         $ErrorActionPreference = $prev

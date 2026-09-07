@@ -1,10 +1,12 @@
 <idea-plugin>
     <id>dev.autogov.plugin</id>
-    <name>AutoGov</name>
-    <vendor>autogov</vendor>
+    <name>Gomaton</name>
+    <vendor>gomaton</vendor>
     <description><![CDATA[
-        在 GoLand/IntelliJ 里一键把 autogov Go 自动化脚本编译、部署、运行到安卓真机。
-        插件本身零逻辑,所有动作都调用 agov CLI:F7 运行、F8 停止、初始化项目、环境自检。
+        Build, deploy and run Gomaton Go automation scripts on a real Android device
+        straight from GoLand / IntelliJ. The plugin is a thin shell that drives the
+        bundled <code>agov</code> CLI: F7 to run, F8 to stop, init a project, doctor, check update.
+        <br/>在 GoLand 里一键把 Gomaton Go 自动化脚本编译、部署、运行到安卓真机(F7 运行 / F8 停止)。
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>
@@ -12,34 +14,81 @@
     <extensions defaultExtensionNs="com.intellij">
         <applicationService serviceImplementation="dev.autogov.plugin.AgovSettings"/>
         <applicationConfigurable instance="dev.autogov.plugin.AgovConfigurable"
-                                 displayName="AutoGov" id="dev.autogov.settings"/>
-        <toolWindow id="AutoGov" anchor="bottom" icon="AllIcons.Toolwindows.ToolWindowRun"
+                                 displayName="Gomaton" id="dev.autogov.settings"/>
+        <toolWindow id="Gomaton" anchor="bottom" icon="AllIcons.Toolwindows.ToolWindowRun"
                     factoryClass="dev.autogov.plugin.AgovToolWindow"/>
     </extensions>
 
     <actions>
-        <group id="AutoGov.Menu" text="AutoGov" popup="true">
+        <!-- 二级弹出菜单 "Gomaton":同时挂到编辑器右键(对齐 AutoGo)与 Tools 菜单。 -->
+        <!-- 菜单对标 AutoGo:快速调试 / 运行 / 停止 / 同步资源 / 节点助手 / 编译> / 连接设备> / 初始项目> / 推送文件 / 文档 / 设置 / 检查更新 -->
+        <group id="Gomaton.Menu" text="Gomaton" popup="true" icon="AllIcons.Actions.Execute">
+            <add-to-group group-id="EditorPopupMenu" anchor="first"/>
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="first"/>
             <add-to-group group-id="ToolsMenu" anchor="last"/>
-            <action id="AutoGov.Run" class="dev.autogov.plugin.actions.RunAction" text="运行 (F7)"
-                    description="agov run:编译 + 部署 + 运行,跟日志">
+
+            <action id="Gomaton.QuickDebug" class="dev.autogov.plugin.actions.QuickDebugAction" text="快速调试"
+                    description="端上解释器免编译快速迭代(开发中)" icon="AllIcons.Actions.StartDebugger">
+                <keyboard-shortcut keymap="$default" first-keystroke="F6"/>
+            </action>
+            <action id="Gomaton.Run" class="dev.autogov.plugin.actions.RunAction" text="运行项目"
+                    description="agov run:编译 + 部署 + 运行,跟日志" icon="AllIcons.Actions.Execute">
                 <keyboard-shortcut keymap="$default" first-keystroke="F7"/>
             </action>
-            <action id="AutoGov.Stop" class="dev.autogov.plugin.actions.StopAction" text="停止 (F8)"
-                    description="agov stop:停止设备上的脚本">
+            <action id="Gomaton.Stop" class="dev.autogov.plugin.actions.StopAction" text="停止运行"
+                    description="agov stop:停止设备上的脚本" icon="AllIcons.Actions.Suspend">
                 <keyboard-shortcut keymap="$default" first-keystroke="F8"/>
             </action>
-            <action id="AutoGov.Build" class="dev.autogov.plugin.actions.BuildAction" text="编译"
-                    description="agov build"/>
-            <action id="AutoGov.Deploy" class="dev.autogov.plugin.actions.DeployAction" text="部署"
-                    description="agov deploy"/>
-            <action id="AutoGov.Init" class="dev.autogov.plugin.actions.InitAction" text="初始化项目"
-                    description="agov init"/>
-            <action id="AutoGov.Devices" class="dev.autogov.plugin.actions.DevicesAction" text="设备列表"
-                    description="agov devices"/>
-            <action id="AutoGov.Doctor" class="dev.autogov.plugin.actions.DoctorAction" text="环境自检"
-                    description="agov doctor"/>
-            <action id="AutoGov.CheckUpdate" class="dev.autogov.plugin.actions.CheckUpdateAction" text="检查更新"
-                    description="释放内嵌 agov / SDK 并报版本"/>
+            <action id="Gomaton.Deploy" class="dev.autogov.plugin.actions.DeployAction" text="同步资源"
+                    description="agov deploy:推 libs/resources/utils.dex/二进制" icon="AllIcons.Actions.Refresh">
+                <keyboard-shortcut keymap="$default" first-keystroke="F10"/>
+            </action>
+            <action id="Gomaton.NodeHelper" class="dev.autogov.plugin.actions.NodeHelperAction" text="节点助手"
+                    description="浏览器里看控件树+截图、点击定位、生成 uiacc 选择器" icon="AllIcons.Actions.ShowAsTree"/>
+
+            <group id="Gomaton.BuildMenu" text="编译项目" popup="true"
+                   description="按 ABI 编译" icon="AllIcons.Actions.Compile">
+                <action id="Gomaton.Build" class="dev.autogov.plugin.actions.BuildAction" text="编译(设置里的 ABI)"
+                        description="agov build:用设置里勾选的第一个 ABI"/>
+                <separator/>
+                <action id="Gomaton.BuildArm64" class="dev.autogov.plugin.actions.BuildArm64Action" text="arm64-v8a"
+                        description="agov build -t arm64-v8a"/>
+                <action id="Gomaton.BuildX64" class="dev.autogov.plugin.actions.BuildX64Action" text="x86_64"
+                        description="agov build -t x86_64"/>
+                <action id="Gomaton.BuildX86" class="dev.autogov.plugin.actions.BuildX86Action" text="x86"
+                        description="agov build -t x86"/>
+            </group>
+
+            <group id="Gomaton.DeviceMenu" text="连接设备" popup="true"
+                   description="设备与环境" icon="AllIcons.General.Add">
+                <action id="Gomaton.Devices" class="dev.autogov.plugin.actions.DevicesAction" text="列出设备"
+                        description="agov devices"/>
+                <action id="Gomaton.PickAdb" class="dev.autogov.plugin.actions.PickAdbAction" text="选择 adb"
+                        description="选择 adb 可执行文件路径"/>
+                <separator/>
+                <action id="Gomaton.Doctor" class="dev.autogov.plugin.actions.DoctorAction" text="环境自检(只检查)"
+                        description="agov doctor:只检查环境是否齐全,不下载" icon="AllIcons.General.InspectionsEye"/>
+            </group>
+
+            <group id="Gomaton.InitMenu" text="初始项目" popup="true"
+                   description="新建/接上项目" icon="AllIcons.Actions.ModuleDirectory">
+                <action id="Gomaton.InitAndroid" class="dev.autogov.plugin.actions.InitAndroidAction" text="Android 项目"
+                        description="agov init:就地把当前工程接上 SDK"/>
+                <action id="Gomaton.InitDemo" class="dev.autogov.plugin.actions.InitDemoAction" text="示例 Demo"
+                        description="agov init -demo:额外带上 demo/ 目录,每个能力一个用法示例"/>
+            </group>
+
+            <action id="Gomaton.Setup" class="dev.autogov.plugin.actions.SetupAction" text="环境检测"
+                    description="agov setup:检查环境,缺 ndk/adb 自动下载(进度打到控制台)" icon="AllIcons.Actions.Download"/>
+            <action id="Gomaton.PushFile" class="dev.autogov.plugin.actions.PushFileAction" text="推送文件"
+                    description="选文件推到设备(开发中)" icon="AllIcons.Actions.Upload"/>
+            <separator/>
+            <action id="Gomaton.Doc" class="dev.autogov.plugin.actions.DocAction" text="官方文档"
+                    description="打开文档" icon="AllIcons.General.Web"/>
+            <action id="Gomaton.Settings" class="dev.autogov.plugin.actions.SettingsAction" text="其他设置"
+                    description="打开 Gomaton 设置" icon="AllIcons.General.Settings"/>
+            <action id="Gomaton.CheckUpdate" class="dev.autogov.plugin.actions.CheckUpdateAction" text="检查更新"
+                    description="释放内嵌 agov / SDK 并报版本" icon="AllIcons.Actions.CheckOut"/>
         </group>
     </actions>
 </idea-plugin>

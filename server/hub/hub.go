@@ -10,6 +10,7 @@ import (
 
 	"autogov1/server/perm"
 	"autogov1/server/proto"
+	"autogov1/server/webrtc"
 )
 
 // Device 代表一台已连接的 Agent(手机)。
@@ -301,6 +302,8 @@ type Hub struct {
 
 	logMu  sync.Mutex
 	logBuf []proto.LogEntry
+
+	rtc *webrtc.Gateway // WebRTC SFU 网关(main 里注入;nil = 未启用,投屏退化为纯 WS)
 }
 
 // videoCfg 一台设备的投屏参数。0 = 让 agent 用它自己的默认值。
@@ -400,7 +403,14 @@ func (h *Hub) AddDevice(d *Device) {
 	h.mu.Unlock()
 
 	h.Logf(d.ID, "ok", "设备上线 %s %dx%d", d.Model, d.Width, d.Height)
-	if resub {
+	// 【重连恢复投屏】WebRTC 观众优先:它们不走 c.subs(上面的 resub 看不到),须单独据 SFU 的
+	// HasViewers 判断,让新 agent 重新用 WebRTC 发布(StartPublish 发 video_start mode=webrtc)。
+	// 新发布端接上同一条转发 track,已有观众无感恢复。否则(WS 观众)走原来的 WS resub。
+	switch {
+	case h.rtc != nil && h.rtc.HasViewers(d.ID):
+		h.Logf(d.ID, "info", "重连:恢复 WebRTC 投屏")
+		h.StartPublish(d.ID)
+	case resub:
 		h.Logf(d.ID, "info", "重连:恢复投屏")
 		if err := conn.WriteJSONTimeout(startCmd, deviceWriteTimeout); err != nil {
 			conn.Close()
@@ -449,7 +459,8 @@ func (h *Hub) RemoveClient(c *Client) {
 	h.mu.Lock()
 	delete(h.clients, c)
 	h.mu.Unlock()
-	c.closeVideo() // 停掉视频发送协程,别泄漏
+	c.closeVideo()         // 停掉视频发送协程,别泄漏
+	h.WebRTCCloseViewer(c) // 退掉它的所有 WebRTC 订阅(nil-safe)
 }
 
 // ---------- 命令下发 ----------

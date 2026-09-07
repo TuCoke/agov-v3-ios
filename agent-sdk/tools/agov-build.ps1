@@ -1,5 +1,5 @@
 # agov build/deploy/run 的脚本版(自包含 SDK;agov CLI 落地前的过渡)。
-# sdk 已自包含(不引用 agent):换身只有一条 replace autogov.dev/sdk => <sdk真身>。
+# sdk 已自包含(不引用 agent):换身只有一条 replace gomaton.dev/sdk => <sdk真身>。
 # 用户盘上只出现 sdk 自己的代码(含 internal/impl 胶水),【云控 agent 永不暴露】。
 # 原生:链接 libagovkit.so(找色/找图/注入)+ libopencv_java4/libyolo/libppocr(算法/推理)+ utils.dex(桥,二进制)。
 #
@@ -46,7 +46,7 @@ $realSl = $Real.Replace("\", "/")
 $gomod = Join-Path $tmp "go.mod"
 $txt = Get-Content $gomod -Raw
 $txt = ($txt -split "`r?`n" | Where-Object { $_ -notmatch 'replace\s+autogov\.dev/sdk\s*=>' }) -join "`n"
-$txt += "`nreplace autogov.dev/sdk => $realSl`n"
+$txt += "`nreplace gomaton.dev/sdk => $realSl`n"
 Set-Content -Path $gomod -Value $txt -NoNewline
 
 # ---- 2) NDK 编译(链 libagovkit + opencv/yolo/ppocr)----
@@ -77,12 +77,19 @@ Get-ChildItem $projLibs -Filter *.so | ForEach-Object {
 }
 $res = Join-Path $Project "resources"
 if (Test-Path $res) {
-    Get-ChildItem $res | Where-Object { $_.Name -ne "libs" } | ForEach-Object {
+    # 除 libs / models 外的资源(META-INF / ui 等);models 单独走打底+覆盖
+    Get-ChildItem $res | Where-Object { $_.Name -ne "libs" -and $_.Name -ne "models" } | ForEach-Object {
         & $Adb @adbArgs push $_.FullName "$dev/resources/" | Out-Null
     }
 }
-if (-not (Test-Path (Join-Path $res "models"))) {
-    & $Adb @adbArgs push (Join-Path $Repo "agent\resources\models") "$dev/resources/" | Out-Null
+# 模型:先推内嵌默认打底(OCR + yolov8n),再推项目自带覆盖(用户自定义模型)
+$modelsBase = Join-Path $Repo "agent\resources\models"
+if (Test-Path $modelsBase) {
+    & $Adb @adbArgs push $modelsBase "$dev/resources/" | Out-Null
+}
+$projModels = Join-Path $res "models"
+if (Test-Path $projModels) {
+    & $Adb @adbArgs push $projModels "$dev/resources/" | Out-Null
 }
 & $Adb @adbArgs shell "pkill -f $dev/$name >/dev/null 2>&1; true" | Out-Null
 & $Adb @adbArgs push $bin "$dev/$name" | Out-Null

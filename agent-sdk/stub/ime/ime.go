@@ -1,4 +1,11 @@
 // Package ime 剪贴板、文本输入与输入法(胶水:框架桥 + shell)。
+//
+// 能力总览:
+//   - 剪贴板:GetClipText / SetClipText 读写系统剪贴板。
+//   - 文本输入:InputText 往焦点输入框提交文本(走 commitText,能过联想/搜索框)、
+//     PasteText 置剪贴板再粘贴。
+//   - 输入法:GetCurrentIME / SetCurrentIME 查/切当前输入法、GetIMEList 列已装输入法。
+//     惯例是「用时切、用完切回」,不设默认,免挡人工打字。
 package ime
 
 // GetClipText 读系统剪贴板文本。

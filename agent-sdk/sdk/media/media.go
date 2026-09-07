@@ -2,7 +2,7 @@
 package media
 
 import (
-	"autogov.dev/sdk/internal/dev"
+	"gomaton.dev/sdk/internal/dev"
 )
 
 // ScanFile 通知系统媒体库扫描文件(存进相册后让图库能看到)。

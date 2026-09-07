@@ -21,6 +21,15 @@ func (r *Router) registerAll() {
 	r.routes["subscribe"] = func(c *hub.Client, m *proto.ClientMsg) { h.Subscribe(c, m.DeviceID) }
 	r.routes["unsubscribe"] = func(c *hub.Client, m *proto.ClientMsg) { h.Unsubscribe(c, m.DeviceID) }
 
+	// WebRTC 投屏信令(观看端腿):start 请求订阅、answer/ice 交换。
+	// 发布端腿(agent)在 main 的 agent 读循环里处理。权限见 perm.WSCommand["webrtc_*"]=DeviceView。
+	r.routes["webrtc_start"] = func(c *hub.Client, m *proto.ClientMsg) { h.WebRTCSubscribe(c, m.DeviceID) }
+	r.routes["webrtc_stop"] = func(c *hub.Client, m *proto.ClientMsg) { h.WebRTCUnsubscribe(c, m.DeviceID) }
+	r.routes["webrtc_answer"] = func(c *hub.Client, m *proto.ClientMsg) { h.WebRTCViewerAnswer(c, m.DeviceID, m.SDP) }
+	r.routes["webrtc_ice"] = func(c *hub.Client, m *proto.ClientMsg) { h.WebRTCViewerICE(c, m.DeviceID, m.ICE) }
+	// 观看端主动催关键帧:硬解 worker 按关键帧边界丢帧后,靠它快速恢复(见 videoWorker/DeviceDetail)。
+	r.routes["webrtc_keyframe"] = func(c *hub.Client, m *proto.ClientMsg) { h.WebRTCRequestKeyFrame(c, m.DeviceID) }
+
 	// 投屏参数(码率 / 画面宽度)。
 	//
 	// 权限不在这里判 —— 走 perm.WSCommand["video_cfg"] = DeviceControl,由 Dispatch 统一拦。

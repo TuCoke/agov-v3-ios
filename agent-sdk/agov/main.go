@@ -16,6 +16,7 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"os"
@@ -23,6 +24,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 const version = "0.1.0"
@@ -44,6 +46,16 @@ func main() {
 		os.Exit(2)
 	}
 	e := resolveEnv()
+	// 触碰 adb 的命令:先以 detached(stdio 指向 NUL)方式把 adb 常驻服务拉起来。
+	// 否则若某条 adb 命令顺手 fork 出 server,server 会继承 agov 的 stdout/stderr 管道句柄赖着不放,
+	// 导致 IDE 工具窗/被管道接的终端一直等不到 EOF,agov 明明退出了却像卡死。
+	switch os.Args[1] {
+	case "run", "deploy", "stop", "devices", "nodes":
+		// 新电脑零配置:adb 没找到就自动下载(会打印进度到控制台),再拉起常驻服务。
+		// doctor 只报告不下载,故不在此列。
+		_ = ensureADB(&e)
+		startAdbDetached(e.adb)
+	}
 	var err error
 	switch os.Args[1] {
 	case "init":
@@ -58,6 +70,10 @@ func main() {
 		err = cmdDeploy(e, os.Args[2:])
 	case "devices":
 		err = stream(exec.Command(e.adb, "devices", "-l"))
+	case "setup":
+		err = cmdSetup(&e)
+	case "nodes":
+		err = cmdNodes(e, os.Args[2:])
 	case "doctor":
 		err = cmdDoctor(e)
 	case "version", "-v", "--version":
@@ -80,6 +96,8 @@ func usage() {
   agov stop  [-s dev]           停止
   agov deploy [-t abi] [-s dev] 部署
   agov devices                  列设备
+  agov setup                    准备环境(检查并自动下载缺失的 go/ndk/adb)
+  agov nodes  [-s dev]          节点助手(浏览器里看控件树+截图,点击定位)
   agov doctor                   自检
   agov version
 `)
@@ -95,8 +113,43 @@ func resolveEnv() env {
 	e.stub = filepath.Join(e.home, "stub")
 	e.goBin = firstExist(os.Getenv("AGOV_GO"), which("go"), `C:\Program Files\Go\bin\go.exe`, "go")
 	e.ndk = firstExist(os.Getenv("AGOV_NDK"), `C:\Users\Public\android-ndk-r27c`)
-	e.adb = firstExist(os.Getenv("AGOV_ADB"), filepath.Join(e.repo, "tools", "adb", "adb.exe"), which("adb"), "adb")
+	e.adb = firstExist(adbCandidates(e.repo)...)
 	return e
+}
+
+// adbCandidates 依次:AGOV_ADB → 仓库自带 → PATH → Android SDK 常见位置 → 裸 "adb"。
+func adbCandidates(repo string) []string {
+	var c []string
+	add := func(s string) {
+		if s != "" {
+			c = append(c, s)
+		}
+	}
+	exe := "adb"
+	if runtime.GOOS == "windows" {
+		exe = "adb.exe"
+	}
+	add(os.Getenv("AGOV_ADB"))
+	if repo != "" {
+		add(filepath.Join(repo, "tools", "adb", "adb.exe"))
+	}
+	add(which("adb"))
+	if h := os.Getenv("ANDROID_HOME"); h != "" {
+		add(filepath.Join(h, "platform-tools", exe))
+	}
+	if h := os.Getenv("ANDROID_SDK_ROOT"); h != "" {
+		add(filepath.Join(h, "platform-tools", exe))
+	}
+	if la := os.Getenv("LOCALAPPDATA"); la != "" {
+		add(filepath.Join(la, "Android", "Sdk", "platform-tools", exe))
+	}
+	if up := os.Getenv("USERPROFILE"); up != "" {
+		add(filepath.Join(up, "AppData", "Local", "Android", "Sdk", "platform-tools", exe))
+	}
+	// agov setup 自动下载的 platform-tools(新电脑零配置的落点)
+	add(filepath.Join(autogovDir(), "platform-tools", "platform-tools", exe))
+	add("adb")
+	return c
 }
 
 // findHome 找 agent-sdk 目录(含 sdk/go.mod 与 stub/go.mod):env AGOV_HOME → 可执行文件旁 → 逐级上溯 cwd。
@@ -146,46 +199,230 @@ func cmdDoctor(e env) error {
 	check("ndk", e.ndk, dirExists(e.ndk))
 	check("adb", e.adb, isExecResolvable(e.adb))
 	if !ok {
-		return fmt.Errorf("环境不完整(用 AGOV_HOME/AGOV_GO/AGOV_NDK/AGOV_ADB 覆盖路径)")
+		return fmt.Errorf("环境不完整 —— 运行「准备环境」(agov setup)自动下载缺失项")
 	}
 	fmt.Println("  OK")
 	return nil
 }
 
+// cmdSetup 环境自检 + 一键补齐 Android 工具链:检查各项,缺 ndk/adb 就自动下载,进度全打到控制台。
+// 供插件「准备环境」动作调用 —— 让用户看得见在下什么、下到哪,而不是构建时突然卡住不知所以。
+//
+// 【Go 只检查不下载】:在 GoLand 里开发本就配好了 Go,agov 不代下 Go;找不到就提示去 GoLand 配。
+// 真正 GoLand 不提供、需要我们补的是 NDK(交叉编译)和 adb(连设备)。
+func cmdSetup(e *env) error {
+	fmt.Println("agov setup:检查并准备 Android 工具链(缺的会自动下载,仅首次;NDK 较大)")
+	report := func(name, path string, okItem bool) {
+		mark := "✓"
+		if !okItem {
+			mark = "✗"
+		}
+		fmt.Printf("  %s %-7s %s\n", mark, name, path)
+	}
+
+	// home/sdk/stub 由插件内嵌释放,缺了只能重装插件,不能下载。
+	if e.home == "" || !dirExists(e.sdkReal) || !dirExists(e.stub) {
+		report("home", e.home, e.home != "")
+		return fmt.Errorf("SDK 家目录缺失 —— 请重装插件(或设 AGOV_HOME 指向 agent-sdk)")
+	}
+	report("home", e.home, true)
+
+	// Go:只检查不下载(GoLand 自带)。找不到只提示,不阻塞 NDK/adb 的下载。
+	goOK := isExecResolvable(e.goBin)
+	report("go", e.goBin, goOK)
+	if !goOK {
+		fmt.Println("  ! go 未找到 —— 在 GoLand 配好 Go SDK 即可(agov 不代下 Go)")
+	}
+
+	if err := ensureNDK(e); err != nil {
+		report("ndk", e.ndk, false)
+		return err
+	}
+	report("ndk", e.ndk, true)
+
+	if err := ensureADB(e); err != nil {
+		report("adb", e.adb, false)
+		return err
+	}
+	report("adb", e.adb, true)
+
+	// garble 只在代码混淆构建(-g)时需要,且要 go;go 没找到就跳过,装不上也不致命。
+	if goOK {
+		if g, err := ensureGarble(*e); err != nil {
+			fmt.Println("  ! garble  未就绪(仅代码混淆需要,可后补):", err)
+		} else {
+			report("garble", g, true)
+		}
+	}
+
+	if goOK {
+		fmt.Println("环境就绪 —— 现在可以「编译」/「运行」了。")
+	} else {
+		fmt.Println("Android 工具链(NDK/adb)就绪;Go 请在 GoLand 里配好后再「编译」。")
+	}
+	return nil
+}
+
 // ---- init ----
 
+// cmdInit:无参 = 就地初始化当前工程(推荐,对标 AutoGo);带名字 = 在当前目录下建子项目。
 func cmdInit(e env, args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("用法: agov init <name>")
-	}
-	name := args[0]
 	if e.home == "" {
 		return fmt.Errorf("找不到 SDK(设 AGOV_HOME 指向 agent-sdk 目录)")
 	}
-	proj, _ := filepath.Abs(name)
-	if dirExists(proj) {
-		return fmt.Errorf("目录已存在: %s", proj)
+	// -demo:带上「每个能力怎么用」的可运行示例(demo/ 子包 + 分发器 main.go)。
+	withDemo := false
+	var rest []string
+	for _, a := range args {
+		if a == "-demo" || a == "--demo" {
+			withDemo = true
+			continue
+		}
+		rest = append(rest, a)
 	}
-	// go.mod
-	must(os.MkdirAll(proj, 0o755))
-	writeFile(filepath.Join(proj, "go.mod"),
-		"module "+name+"\n\ngo 1.22\n\nrequire autogov.dev/sdk v0.0.0\n\nreplace autogov.dev/sdk => ./sdk\n")
-	// main.go(像素坐标)
-	writeFile(filepath.Join(proj, "main.go"),
-		"package main\n\nimport (\n\t\"autogov.dev/sdk/app\"\n\t\"autogov.dev/sdk/motion\"\n\t\"autogov.dev/sdk/utils\"\n)\n\nfunc main() {\n\tmotion.Init()\n\tapp.Launch(\"com.android.settings\")\n\tutils.Sleep(1000)\n\tmotion.Tap(540, 960)\n\tutils.Log(\"done\")\n}\n")
-	// stub 空壳 → ./sdk
-	if err := copyTree(e.stub, filepath.Join(proj, "sdk"), nil); err != nil {
+	var proj string
+	if len(rest) >= 1 {
+		proj, _ = filepath.Abs(rest[0])
+		must(os.MkdirAll(proj, 0o755))
+	} else {
+		proj, _ = os.Getwd()
+	}
+	return initProject(e, proj, withDemo)
+}
+
+// modelsReadme 放进新项目的 resources/models/README.md,说明模型布局与自定义方式。
+const modelsReadme = "# 模型目录\n\n" +
+	"端上 OCR / YOLO 走 ncnn 推理。**默认模型(OCR + yolov8n)在部署时由 SDK 自动打底提供,这里留空也能用。**\n" +
+	"把你自己的模型放进对应子目录即可**覆盖**默认:\n\n" +
+	"```\n" +
+	"resources/models/\n" +
+	"  ocr/           # 换 OCR:det.param/det.bin/rec.param/rec.bin(留空用默认)\n" +
+	"  yolo/          # 换 YOLO:你的 .param/.bin(+ 可选 labels.txt,每行一个类名)\n" +
+	"```\n\n" +
+	"YOLO 用法(代码里用 files.Path 取设备路径):\n\n" +
+	"```go\n" +
+	"y, err := yolo.New(\n" +
+	"    files.Path(\"models/yolo/best.param\"),\n" +
+	"    files.Path(\"models/yolo/best.bin\"),\n" +
+	"    files.Path(\"models/yolo/labels.txt\"), // 空则用内置 COCO80\n" +
+	"    640, 0.25, 0.45)                       // targetSize / conf / nms\n" +
+	"```\n\n" +
+	"格式必须是 ncnn 的 .param/.bin;从 YOLO 的 .pt/ONNX 转 ncnn 后放进来即可。\n"
+
+// initProject 幂等地把 proj 变成/补成 agov 项目:go.mod(require+replace ./sdk + go>=1.25.1)、
+// main.go(缺才建,不覆盖用户代码)、./sdk 空壳、resources/META-INF、resources/models 结构。
+func initProject(e env, proj string, withDemo bool) error {
+	name := filepath.Base(proj)
+	if err := ensureGoMod(proj, name); err != nil {
 		return err
 	}
-	// resources 布局 + 提示
-	for _, d := range []string{"resources/libs/arm64-v8a", "resources/models", "resources/META-INF"} {
-		must(os.MkdirAll(filepath.Join(proj, d), 0o755))
+	// main.go:缺才建极简示例,不覆盖用户已有代码。
+	// 【不用 demo 的分发器 main.go】—— 它 import 全部 14 个 demo 子包,会让 agov run 去跑全部测试,
+	// 还可能触发个别能力的重活/崩溃。demo/ 只作参考,主入口保持极简。
+	mainGo := filepath.Join(proj, "main.go")
+	if !fileExists(mainGo) {
+		writeFile(mainGo,
+			"package main\n\nimport (\n\t\"gomaton.dev/sdk/app\"\n\t\"gomaton.dev/sdk/motion\"\n\t\"gomaton.dev/sdk/utils\"\n)\n\nfunc main() {\n\tmotion.Init()\n\t// demo/ 目录:每个能力(app/device/motion/images/uiacc/ocr/yolo…)一个用法示例,照着改。\n\t// 想一键跑全部示例:import \"<本项目>/demo/runner\",调 runner.RunAll()(或 runner.Run(\"app\",\"device\"))。\n\tapp.Launch(\"com.android.settings\")\n\tutils.Sleep(1000)\n\tmotion.Tap(540, 960)\n\tutils.Log(\"done\")\n}\n")
 	}
-	writeFile(filepath.Join(proj, "resources", "META-INF", "autogov.toml"),
-		"appPackage=\"com.autogov."+name+"\"\nappName=\""+name+"\"\n")
-	writeFile(filepath.Join(proj, ".gitignore"), "/build/\n/resources/libs/*/lib*.so\n/resources/models/\n")
-	fmt.Printf("已创建项目 %s\n  下一步:把 libagovkit/opencv/yolo/ppocr .so 放入 resources/libs/<abi>/,agov run\n", proj)
+	// ./sdk 空壳:缺才铺(补全用)
+	if !dirExists(filepath.Join(proj, "sdk")) {
+		if err := copyTree(e.stub, filepath.Join(proj, "sdk"), nil); err != nil {
+			return err
+		}
+	}
+	// demo:只带 demo/ 文件夹作「每个能力怎么用」的参考示例(缺才铺;子包相对 import 的模块名改写成本项目名)。
+	// 不进二进制(main.go 不 import 它),纯参考。
+	if withDemo {
+		if src := resolveDemo(e); src != "" && !dirExists(filepath.Join(proj, "demo")) {
+			if err := copyDemo(src, filepath.Join(proj, "demo"), "testdemoSDK", name); err != nil {
+				return err
+			}
+		}
+	}
+	// resources/META-INF
+	must(os.MkdirAll(filepath.Join(proj, "resources", "META-INF"), 0o755))
+	if !fileExists(filepath.Join(proj, "resources", "META-INF", "autogov.toml")) {
+		writeFile(filepath.Join(proj, "resources", "META-INF", "autogov.toml"),
+			"appPackage=\"com.autogov."+name+"\"\nappName=\""+name+"\"\n")
+	}
+	// resources/models:给出结构 + 说明,让用户在 IDE 里一眼看到模型放哪。
+	// OCR/YOLO 默认在部署时由内嵌 SDK 打底提供;把自定义模型放这里即覆盖。
+	must(os.MkdirAll(filepath.Join(proj, "resources", "models", "yolo"), 0o755))
+	if !fileExists(filepath.Join(proj, "resources", "models", "README.md")) {
+		writeFile(filepath.Join(proj, "resources", "models", "README.md"), modelsReadme)
+	}
+	if !fileExists(filepath.Join(proj, "resources", "models", "yolo", ".gitkeep")) {
+		writeFile(filepath.Join(proj, "resources", "models", "yolo", ".gitkeep"), "")
+	}
+	if !fileExists(filepath.Join(proj, ".gitignore")) {
+		// 忽略模型二进制(体积大),但保留 README/.gitkeep 让目录结构进版本库
+		writeFile(filepath.Join(proj, ".gitignore"),
+			"/build/\n/resources/libs/*/lib*.so\n/resources/models/**/*.param\n/resources/models/**/*.bin\n")
+	}
+	fmt.Printf("已初始化 agov 项目:%s\n  直接可运行:agov run(原生库/模型由内嵌 SDK 自动提供,只管写代码)\n", proj)
 	return nil
+}
+
+// ensureGoMod 保证 go.mod 存在且接上 SDK(require+replace ./sdk)、go 指令 >=1.25.1。幂等。
+func ensureGoMod(proj, name string) error {
+	gomod := filepath.Join(proj, "go.mod")
+	if !fileExists(gomod) {
+		writeFile(gomod, "module "+name+"\n\ngo 1.25.1\n\nrequire gomaton.dev/sdk v0.0.0\n\nreplace gomaton.dev/sdk => ./sdk\n")
+		return nil
+	}
+	b, err := os.ReadFile(gomod)
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(string(b), "\n")
+	hasGo, hasSDK := false, false
+	for i, ln := range lines {
+		t := strings.TrimSpace(ln)
+		if strings.HasPrefix(t, "go ") {
+			hasGo = true
+			if goLess(strings.TrimSpace(strings.TrimPrefix(t, "go ")), "1.25") {
+				lines[i] = "go 1.25.1"
+			}
+		}
+		if strings.Contains(t, "gomaton.dev/sdk") {
+			hasSDK = true
+		}
+	}
+	out := strings.Join(lines, "\n")
+	if !hasGo {
+		out += "\ngo 1.25.1\n"
+	}
+	if !hasSDK {
+		out += "\nrequire gomaton.dev/sdk v0.0.0\nreplace gomaton.dev/sdk => ./sdk\n"
+	}
+	return os.WriteFile(gomod, []byte(out), 0o644)
+}
+
+// goLess 比较 go 版本 a < b(只看 major.minor)。
+func goLess(a, b string) bool {
+	pa, pb := verNums(a), verNums(b)
+	for i := 0; i < 2; i++ {
+		if pa[i] != pb[i] {
+			return pa[i] < pb[i]
+		}
+	}
+	return false
+}
+
+func verNums(s string) [2]int {
+	var out [2]int
+	parts := strings.Split(s, ".")
+	for i := 0; i < 2 && i < len(parts); i++ {
+		n := 0
+		for _, c := range parts[i] {
+			if c < '0' || c > '9' {
+				break
+			}
+			n = n*10 + int(c-'0')
+		}
+		out[i] = n
+	}
+	return out
 }
 
 // ---- build ----
@@ -199,7 +436,7 @@ type buildOpts struct {
 }
 
 func parseOpts(args []string) buildOpts {
-	o := buildOpts{abi: "arm64-v8a"}
+	o := buildOpts{} // abi 空 = 自动探测设备 ABI(见 resolveAbi)
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "-t":
@@ -239,20 +476,214 @@ func triple(abi string) (goarch, tri string, err error) {
 	return "", "", fmt.Errorf("未知 abi: %s", abi)
 }
 
+// resolveLibs 原生库目录:项目 resources/libs/<abi> 优先(含 libagovkit.so),否则回退内嵌 home/libs/<abi>。
+// 这样 agov init 出来的空项目也能直接编译运行——库由内嵌 home 提供,用户只写代码。
+func resolveLibs(e env, proj, abi string) (string, error) {
+	for _, d := range []string{
+		filepath.Join(proj, "resources", "libs", abi),
+		filepath.Join(e.home, "libs", abi),
+	} {
+		if fileExists(filepath.Join(d, "libagovkit.so")) {
+			return d, nil
+		}
+	}
+	return "", fmt.Errorf("缺 libagovkit.so(项目 resources/libs/%s 与内嵌 home/libs/%s 都没有;非 arm64 需先 sdk/native/build-kit.ps1 -Abi %s)", abi, abi, abi)
+}
+
+// resolveModelsBase 内嵌默认模型目录(OCR/YOLO 打底,部署时先推它再让项目覆盖)。
+// home/models 优先(插件分发里带);dev 下回退同级 agent/resources/models(带默认 ocr + yolov8n)。
+func resolveModelsBase(e env) string {
+	if p := filepath.Join(e.home, "models"); dirExists(p) {
+		if es, _ := os.ReadDir(p); len(es) > 0 {
+			return p
+		}
+	}
+	if p := filepath.Join(filepath.Dir(e.home), "agent", "resources", "models"); dirExists(p) {
+		return p
+	}
+	return ""
+}
+
+// detectAbi 探测已连接设备的 CPU ABI(getprop);取不到或不是我们支持的三种返回 ""。
+func detectAbi(e env, serial string) string {
+	a := []string{}
+	if serial != "" {
+		a = append(a, "-s", serial)
+	}
+	a = append(a, "shell", "getprop ro.product.cpu.abi")
+	out, err := exec.Command(e.adb, a...).Output()
+	if err != nil {
+		return ""
+	}
+	abi := strings.TrimSpace(string(out))
+	switch abi {
+	case "arm64-v8a", "x86_64", "x86":
+		return abi
+	}
+	return ""
+}
+
+// deviceOnline 是否有一台在线设备(serial 为空=任意一台;否则匹配序列号)。
+func deviceOnline(e env, serial string) bool {
+	out, _ := exec.Command(e.adb, "devices").Output()
+	for _, ln := range strings.Split(string(out), "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln == "" || strings.HasPrefix(ln, "List of devices") {
+			continue
+		}
+		f := strings.Fields(ln)
+		if len(f) >= 2 && f[1] == "device" && (serial == "" || f[0] == serial) {
+			return true
+		}
+	}
+	return false
+}
+
+func waitOnline(e env, serial string, secs int) bool {
+	for i := 0; i < secs; i++ {
+		if deviceOnline(e, serial) {
+			return true
+		}
+		time.Sleep(time.Second)
+	}
+	return deviceOnline(e, serial)
+}
+
+// deviceEntry 是 `adb devices` 里的一行:序列号 + 状态。
+type deviceEntry struct{ serial, state string }
+
+// listDevices 解析 `adb devices` 的所有条目。
+func listDevices(e env) []deviceEntry {
+	out, _ := exec.Command(e.adb, "devices").Output()
+	var ds []deviceEntry
+	for _, ln := range strings.Split(string(out), "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln == "" || strings.HasPrefix(ln, "List of devices") {
+			continue
+		}
+		if f := strings.Fields(ln); len(f) >= 2 {
+			ds = append(ds, deviceEntry{f[0], f[1]})
+		}
+	}
+	return ds
+}
+
+// onlineSerials 返回处于 "device" 在线态的序列号。
+func onlineSerials(e env) []string {
+	var s []string
+	for _, d := range listDevices(e) {
+		if d.state == "device" {
+			s = append(s, d.serial)
+		}
+	}
+	return s
+}
+
+// pruneGhosts 清掉 TCP 幽灵条目(ip:port 且非在线态)——多是重复 `adb connect` 给已连设备造出的
+// offline 僵尸;留着会让不带 -s 的命令报 "more than one device",并把 deviceOnline 判断搅乱。
+func pruneGhosts(e env) {
+	for _, d := range listDevices(e) {
+		if d.state != "device" && strings.Contains(d.serial, ":") {
+			run(exec.Command(e.adb, "disconnect", d.serial))
+		}
+	}
+}
+
+// resolveSerial 未显式 -s 时,自动锁定到唯一在线设备,让后续所有 adb 命令都带 -s,
+// 避免多设备/幽灵共存时的 "more than one device"。多台在线则真机优先于 emulator。
+func resolveSerial(e env, o *buildOpts) {
+	if o.serial != "" {
+		return
+	}
+	on := onlineSerials(e)
+	if len(on) == 1 {
+		o.serial = on[0]
+		return
+	}
+	if len(on) > 1 {
+		for _, s := range on {
+			if !strings.HasPrefix(s, "emulator-") && !strings.Contains(s, ":") {
+				o.serial = s
+				return
+			}
+		}
+		o.serial = on[0]
+	}
+}
+
+// ensureDevice 保证有在线设备——离线就【自动恢复】(reconnect / 重启 adb / 连常见模拟器端口),
+// 让用户不必手动折腾 adb。都恢复不了才报错。
+func ensureDevice(e env, serial string) error {
+	pruneGhosts(e) // 先清 offline 幽灵,免得僵尸条目把判断和后续命令搅乱
+	if deviceOnline(e, serial) {
+		return nil
+	}
+	fmt.Println("== 设备离线,自动恢复 adb …")
+	run(exec.Command(e.adb, "reconnect", "offline"))
+	if waitOnline(e, serial, 3) {
+		pruneGhosts(e)
+		return nil
+	}
+	// 只有【完全没有在线设备】时才重启 server + 连模拟器端口;否则会给已连设备造 offline 幽灵。
+	if len(onlineSerials(e)) == 0 {
+		run(exec.Command(e.adb, "kill-server"))
+		run(exec.Command(e.adb, "start-server"))
+		for _, p := range []string{
+			"127.0.0.1:62001", "127.0.0.1:62025", "127.0.0.1:62026", "127.0.0.1:62027", // Nox
+			"127.0.0.1:5555", "127.0.0.1:5557", "127.0.0.1:21503", "127.0.0.1:7555", // 雷电/MuMu/通用
+		} {
+			run(exec.Command(e.adb, "connect", p))
+		}
+	}
+	// 显式给了 TCP 序列号(ip:port)才主动 connect;USB 序列号 connect 无意义
+	if serial != "" && strings.Contains(serial, ":") {
+		run(exec.Command(e.adb, "connect", serial))
+	}
+	ok := waitOnline(e, serial, 6)
+	pruneGhosts(e) // 连端口可能又造了幽灵,收尾再清一次
+	if ok {
+		return nil
+	}
+	return fmt.Errorf("没有在线设备。确认模拟器/真机已启动;真机需授权 USB 调试。可点「连接设备」查看")
+}
+
+// resolveAbi 定 o.abi:显式 -t 优先;否则探测设备;都没有回退 arm64-v8a。
+func resolveAbi(e env, o *buildOpts) {
+	if o.abi != "" {
+		return
+	}
+	if d := detectAbi(e, o.serial); d != "" {
+		o.abi = d
+		fmt.Println("== 自动选用设备 ABI:", d)
+		return
+	}
+	o.abi = "arm64-v8a"
+}
+
 // cmdBuild 换身编译,返回产物二进制路径。
 func cmdBuild(e env, args []string) (string, error) {
 	o := parseOpts(args)
+	resolveAbi(e, &o)
+	return buildWith(e, o)
+}
+
+// buildWith 用已定好的 buildOpts 换身编译。
+func buildWith(e env, o buildOpts) (string, error) {
 	if e.home == "" {
 		return "", fmt.Errorf("找不到 SDK(设 AGOV_HOME)")
+	}
+	// 新电脑零依赖:缺 go/NDK 自动下载补齐
+	if err := ensureToolchain(&e); err != nil {
+		return "", err
 	}
 	name := filepath.Base(o.proj)
 	goarch, tri, err := triple(o.abi)
 	if err != nil {
 		return "", err
 	}
-	projLibs := filepath.Join(o.proj, "resources", "libs", o.abi)
-	if !fileExists(filepath.Join(projLibs, "libagovkit.so")) {
-		return "", fmt.Errorf("缺 %s\\libagovkit.so(先构建原生库 sdk/native/build-kit.ps1 -Abi %s)", projLibs, o.abi)
+	projLibs, err := resolveLibs(e, o.proj, o.abi)
+	if err != nil {
+		return "", err
 	}
 	// 临时目录换身
 	tmp := filepath.Join(os.TempDir(), "agov-build", name)
@@ -261,7 +692,7 @@ func cmdBuild(e env, args []string) (string, error) {
 	if err := copyTree(o.proj, tmp, map[string]bool{"build": true, "resources": true, "sdk": true, ".git": true, ".idea": true}); err != nil {
 		return "", err
 	}
-	// go.mod:替换 replace autogov.dev/sdk => 自包含真身
+	// go.mod:替换 replace gomaton.dev/sdk => 自包含真身
 	gomod := filepath.Join(tmp, "go.mod")
 	txt, err := os.ReadFile(gomod)
 	if err != nil {
@@ -269,40 +700,58 @@ func cmdBuild(e env, args []string) (string, error) {
 	}
 	var keep []string
 	for _, ln := range strings.Split(string(txt), "\n") {
-		if !strings.Contains(ln, "replace") || !strings.Contains(ln, "autogov.dev/sdk") {
+		if !strings.Contains(ln, "replace") || !strings.Contains(ln, "gomaton.dev/sdk") {
 			keep = append(keep, ln)
 		}
 	}
 	realSl := filepath.ToSlash(e.sdkReal)
-	out := strings.TrimRight(strings.Join(keep, "\n"), "\n") + "\nreplace autogov.dev/sdk => " + realSl + "\n"
+	out := strings.TrimRight(strings.Join(keep, "\n"), "\n") + "\nreplace gomaton.dev/sdk => " + realSl + "\n"
 	must(os.WriteFile(gomod, []byte(out), 0o644))
 
 	// NDK 编译
 	outDir := filepath.Join(o.proj, "build", o.abi)
 	must(os.MkdirAll(outDir, 0o755))
 	bin := filepath.Join(outDir, name)
-	tc := filepath.Join(e.ndk, "toolchains", "llvm", "prebuilt", "windows-x86_64", "bin")
+	tc := filepath.Join(e.ndk, "toolchains", "llvm", "prebuilt", ndkHost(), "bin")
+	clangExt := ""
+	if runtime.GOOS == "windows" {
+		clangExt = ".cmd"
+	}
 	libSl := filepath.ToSlash(projLibs)
-	goBuild := "build"
-	buildArgs := []string{"build", "-trimpath", "-ldflags", "-s -w", "-o", bin, "."}
-	_ = goBuild
-	cmd := exec.Command(e.goBin, buildArgs...)
+	var cmd *exec.Cmd
+	if o.garble {
+		gb, gerr := ensureGarble(e)
+		if gerr != nil {
+			return "", gerr
+		}
+		// garble 作为 go 的替身:混淆标识符 + 字符串字面量(-literals),自带 trimpath。
+		cmd = exec.Command(gb, "-literals", "build", "-ldflags", "-s -w", "-o", bin, ".")
+	} else {
+		cmd = exec.Command(e.goBin, "build", "-trimpath", "-ldflags", "-s -w", "-o", bin, ".")
+	}
 	cmd.Dir = tmp
 	cmd.Env = append(os.Environ(),
 		"CGO_ENABLED=1", "GOOS=android", "GOARCH="+goarch,
-		"CC="+filepath.Join(tc, tri+"-clang.cmd"),
-		"CXX="+filepath.Join(tc, tri+"-clang++.cmd"),
+		"CC="+filepath.Join(tc, tri+"-clang"+clangExt),
+		"CXX="+filepath.Join(tc, tri+"-clang++"+clangExt),
 		"CGO_LDFLAGS=-L"+libSl+" -lagovkit -lopencv_java4 -lyolo -lppocr -llog",
+		// garble 要调用 go 工具链;自动下载的 go 不在 PATH 上,补进去
+		"PATH="+filepath.Dir(e.goBin)+string(os.PathListSeparator)+os.Getenv("PATH"),
 	)
-	fmt.Printf("== build %s [%s]\n", name, o.abi)
+	mode := ""
+	if o.garble {
+		mode = " (garble 混淆)"
+	}
+	fmt.Printf("== build %s [%s]%s\n", name, o.abi, mode)
 	if err := stream(cmd); err != nil {
-		return "", fmt.Errorf("go build 失败: %w", err)
+		return "", fmt.Errorf("编译失败: %w", err)
 	}
 	if fi, err := os.Stat(bin); err == nil {
-		fmt.Printf("   -> %s (%.2f MB)\n", bin, float64(fi.Size())/1024/1024)
-	}
-	if o.garble {
-		fmt.Println("   (注:-g garble 尚未接入,产物未混淆)")
+		tag := ""
+		if o.garble {
+			tag = ",已混淆"
+		}
+		fmt.Printf("   -> %s (%.2f MB%s)\n", bin, float64(fi.Size())/1024/1024, tag)
 	}
 	return bin, nil
 }
@@ -319,10 +768,15 @@ func (o buildOpts) adbArgs(rest ...string) []string {
 
 func cmdDeploy(e env, args []string) error {
 	o := parseOpts(args)
+	if err := ensureDevice(e, o.serial); err != nil {
+		return err
+	}
+	resolveSerial(e, &o) // 锁定唯一在线设备,后续 adb 命令统一带 -s
+	resolveAbi(e, &o)
 	bin := filepath.Join(o.proj, "build", o.abi, filepath.Base(o.proj))
 	if !fileExists(bin) {
 		var err error
-		if bin, err = cmdBuild(e, args); err != nil {
+		if bin, err = buildWith(e, o); err != nil {
 			return err
 		}
 	}
@@ -332,38 +786,73 @@ func cmdDeploy(e env, args []string) error {
 func deploy(e env, o buildOpts, bin string) error {
 	name := filepath.Base(o.proj)
 	dev := "/data/local/tmp/" + name
-	projLibs := filepath.Join(o.proj, "resources", "libs", o.abi)
 	res := filepath.Join(o.proj, "resources")
 	run(exec.Command(e.adb, o.adbArgs("shell", "mkdir -p "+dev+"/libs "+dev+"/resources")...))
-	fmt.Println("== deploy libs")
-	libs, _ := filepath.Glob(filepath.Join(projLibs, "*.so"))
+	// 原生库:项目优先,回退内嵌 home
+	libsDir, err := resolveLibs(e, o.proj, o.abi)
+	if err != nil {
+		return err
+	}
+	fmt.Println("== deploy libs from", libsDir)
+	libs, _ := filepath.Glob(filepath.Join(libsDir, "*.so"))
 	for _, l := range libs {
 		run(exec.Command(e.adb, o.adbArgs("push", l, dev+"/libs/"+filepath.Base(l))...))
 	}
+	// 项目 resources 里除 libs / models 外的东西(META-INF / ui 等);models 单独处理(打底+覆盖)
 	if dirExists(res) {
 		entries, _ := os.ReadDir(res)
 		for _, en := range entries {
-			if en.Name() == "libs" {
+			if en.Name() == "libs" || en.Name() == "models" {
 				continue
 			}
 			run(exec.Command(e.adb, o.adbArgs("push", filepath.Join(res, en.Name()), dev+"/resources/")...))
 		}
 	}
-	// utils.dex(框架桥,agent 编译产物,以 dex 二进制随 SDK 走)
+	// 模型:先推内嵌默认打底(OCR/YOLO 默认),再推项目自带覆盖(用户自定义模型)。
+	// 这样 init scaffold 出的空 models 目录不会顶掉内嵌默认;用户放同名模型则覆盖。
+	if base := resolveModelsBase(e); base != "" {
+		run(exec.Command(e.adb, o.adbArgs("push", base, dev+"/resources/")...))
+	}
+	if pm := filepath.Join(res, "models"); dirExists(pm) {
+		run(exec.Command(e.adb, o.adbArgs("push", pm, dev+"/resources/")...))
+	}
+	// utils.dex(框架桥,以 dex 二进制随 SDK 走)
 	dex := filepath.Join(e.sdkReal, "internal", "bridge", "utils.dex")
 	if fileExists(dex) {
 		run(exec.Command(e.adb, o.adbArgs("push", dex, "/data/local/tmp/utils.dex")...))
 	}
-	run(exec.Command(e.adb, o.adbArgs("shell", "pkill -f "+dev+"/"+name+" >/dev/null 2>&1; true")...))
-	run(exec.Command(e.adb, o.adbArgs("push", bin, dev+"/"+name)...))
-	run(exec.Command(e.adb, o.adbArgs("shell", "chmod 755 "+dev+"/"+name)...))
-	fmt.Println("   ->", dev)
+	// 停旧进程,再用「推临时名 → 原子 mv 覆盖」替换二进制。
+	// 【为什么不直接 push 覆盖】:pkill 是异步的,旧进程还没真正退出时仍占着可执行文件,
+	// 此刻 adb push 覆盖会撞 ETXTBSY(Text file busy)导致 push 失败、设备上留着旧二进制——
+	// 表现就是「改了代码 run 却跑旧的,手动再同步一次才好」的偶发 bug。
+	// mv 覆盖对正在运行的可执行文件是安全的(旧 inode 归运行中的进程,新文件顶上名字),
+	// 不必等进程完全退出,从根上消除这个竞态。
+	// 停旧进程。【关键】pkill -f 匹配的是进程 cmdline;脚本是以 ./<name> 相对路径跑的,
+	// 进程 cmdline 里根本没有 dev/<name> 这个绝对路径 —— 老代码用绝对路径匹配 = 一个也杀不到,
+	// 旧进程一直活着占着可执行文件,导致下面覆盖二进制失败、设备留旧版本(改了代码 run 却跑旧的)。
+	// 按 <name>(项目名)匹配才能命中相对路径跑起来的进程。
+	run(exec.Command(e.adb, o.adbArgs("shell", "pkill -f "+name+" >/dev/null 2>&1; true")...))
+	tmpBin := dev + "/" + name + ".new"
+	run(exec.Command(e.adb, o.adbArgs("push", bin, tmpBin)...))
+	// 用「rm 旧 + mv 新」替换二进制:rm 对正在运行的可执行文件也能删(旧进程留着自己的 inode),
+	// 删完 mv 的目标已不存在 = 纯改名,绝不会撞 ETXTBSY/Text file busy。比 mv -f 覆盖更保险。
+	run(exec.Command(e.adb, o.adbArgs("shell", "chmod 755 "+tmpBin+" && rm -f "+dev+"/"+name+" && mv "+tmpBin+" "+dev+"/"+name)...))
+	var binMB float64
+	if fi, err := os.Stat(bin); err == nil {
+		binMB = float64(fi.Size()) / 1e6
+	}
+	fmt.Printf("== 部署完成 ✅  已推送到 %s(可执行 %.1fMB + 原生库 %d 个)\n", dev, binMB, len(libs))
 	return nil
 }
 
 func cmdRun(e env, args []string) error {
 	o := parseOpts(args)
-	bin, err := cmdBuild(e, args)
+	if err := ensureDevice(e, o.serial); err != nil {
+		return err
+	}
+	resolveSerial(e, &o) // 锁定唯一在线设备,后续 adb 命令统一带 -s
+	resolveAbi(e, &o)
+	bin, err := buildWith(e, o)
 	if err != nil {
 		return err
 	}
@@ -374,11 +863,13 @@ func cmdRun(e env, args []string) error {
 	dev := "/data/local/tmp/" + name
 	fmt.Println("== run", dev+"/"+name)
 	line := "cd " + dev + " && LD_LIBRARY_PATH=" + dev + "/libs AGOV_RES=" + dev + "/resources ./" + name + "; echo EXIT=$?"
-	return stream(exec.Command(e.adb, o.adbArgs("shell", line)...))
+	return streamRun(exec.Command(e.adb, o.adbArgs("shell", line)...))
 }
 
 func cmdStop(e env, args []string) error {
 	o := parseOpts(args)
+	pruneGhosts(e)
+	resolveSerial(e, &o) // 多设备/幽灵时也能精确停到目标设备
 	name := filepath.Base(o.proj)
 	dev := "/data/local/tmp/" + name
 	fmt.Println("== stop", name)
@@ -392,7 +883,61 @@ func stream(cmd *exec.Cmd) error {
 	return cmd.Run()
 }
 
-func run(cmd *exec.Cmd) { cmd.Stdout, cmd.Stderr = io.Discard, io.Discard; _ = cmd.Run() }
+// streamRun 跑设备进程并逐行转发,过滤掉安卓旧链接器的 PIE 噪音("WARNING: linker:"),让输出干净。
+func streamRun(cmd *exec.Cmd) error {
+	pr, pw := io.Pipe()
+	cmd.Stdout, cmd.Stderr = pw, pw
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	go func() {
+		sc := bufio.NewScanner(pr)
+		sc.Buffer(make([]byte, 1<<20), 1<<20)
+		for sc.Scan() {
+			line := sc.Text()
+			if strings.Contains(line, "WARNING: linker:") {
+				continue
+			}
+			fmt.Println(line)
+		}
+		close(done)
+	}()
+	err := cmd.Wait()
+	_ = pw.Close()
+	<-done
+	return err
+}
+
+// run 跑一条不关心输出的 adb 命令。stdio 必须指向真实的 NUL 文件句柄,不能用 io.Discard:
+// io.Discard 会让 exec 在内部开管道 + 拷贝协程,一旦该命令 fork 出常驻 adb server,
+// server 继承管道写端不放,cmd.Wait() 永远等不到 EOF → 卡死(尤其自愈里的 start-server)。
+func run(cmd *exec.Cmd) {
+	if devnull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0); err == nil {
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = devnull, devnull, devnull
+		_ = cmd.Run()
+		_ = devnull.Close()
+		return
+	}
+	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+	_ = cmd.Run()
+}
+
+// startAdbDetached 预启动 adb 常驻服务,把它的 stdio 指向 NUL(而非 agov 自己的输出管道),
+// 这样后续任何 adb push/shell 都只是连上已有 server 的短命客户端,退出即释放句柄,agov 收尾不再卡。
+func startAdbDetached(adb string) {
+	if adb == "" {
+		return
+	}
+	devnull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		return
+	}
+	defer devnull.Close()
+	cmd := exec.Command(adb, "start-server")
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = devnull, devnull, devnull
+	_ = cmd.Run()
+}
 
 func copyTree(src, dst string, skipDir map[string]bool) error {
 	return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
@@ -412,6 +957,42 @@ func copyTree(src, dst string, skipDir map[string]bool) error {
 		b, err := os.ReadFile(p)
 		if err != nil {
 			return err
+		}
+		return os.WriteFile(filepath.Join(dst, rel), b, 0o644)
+	})
+}
+
+// resolveDemo 定位 demo 模板目录:插件分发里 home/demo;dev 回退 home/testdemoSDK/demo。
+func resolveDemo(e env) string {
+	if p := filepath.Join(e.home, "demo"); dirExists(p) {
+		return p
+	}
+	if p := filepath.Join(e.home, "testdemoSDK", "demo"); dirExists(p) {
+		return p
+	}
+	return ""
+}
+
+// copyDemo 拷贝 demo 模板到新项目,并把 .go 里的模块名 oldMod 改写为 newMod
+// (demo 子包互相 import 用模块相对路径,如 testdemoSDK/demo/tk → <项目名>/demo/tk)。
+func copyDemo(src, dst, oldMod, newMod string) error {
+	return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		if rel == "." {
+			return os.MkdirAll(dst, 0o755)
+		}
+		if info.IsDir() {
+			return os.MkdirAll(filepath.Join(dst, rel), 0o755)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		if strings.HasSuffix(p, ".go") {
+			b = []byte(strings.ReplaceAll(string(b), oldMod, newMod))
 		}
 		return os.WriteFile(filepath.Join(dst, rel), b, 0o644)
 	})

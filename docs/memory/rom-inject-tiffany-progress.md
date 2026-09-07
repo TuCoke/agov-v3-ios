@@ -41,3 +41,13 @@ metadata:
 5. 测试:`fastboot flash system system_agov.img`(bootloader 需已解锁,用户确认;救砖有 FIX-PHONE.bat)→ 开机看 /data/local/tmp/agent.log + 控制台是否上线
 
 前置待用户确认:tiffany 的 bootloader 是否已解锁。见 [[injection-no-root-needed]]。
+
+## 本地 127 模型定档(2026-09-07)——解决"配置焊进 /system 要重刷"的设计缺陷
+用户拍板:**本地自用、不上公网** → 那个缺陷基本消失。走**本地 127 + adb reverse**(server/main.go:56 内建后门):
+- 服务端本地 `:9091`,`AUTOGO_STRICT` 不设 → 空 token 匿名进首个租户(单租户,无需 per-device token)。
+- 主机侧 `adb reverse tcp:9091 tcp:9091`(run.bat:134 / 一键安装.bat:254 已自动做)。
+- 设备侧 agent 连 `ws://127.0.0.1:9091/agent`(127 永远回环、经 reverse 打到主机,**地址永不变**)。
+- **我们 ROM 包已是这版**:`_agov_build/server/server.txt=ws://127.0.0.1:9091/agent`、`token.txt` 空 → ROM 通用、刷一次不用再碰(换 server/租户都不重刷)。
+- 要求:设备走 USB(adb reverse 需 adb;我们 ROM 保留了 adb 未学灰产关);无线要 adb-over-TCP(农场一般 USB 够用)。
+- 坑:别用线上多租户 MySQL(kehu1/2/3,设备分散看不全);本地跑本地 MySQL 或统一默认租户。
+- 公网多客户才需方案 B(序列号认领)/C(激活码);本地不用做。

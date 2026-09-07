@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 深色配色。脱机版是面向普通用户的 App(不是运维面板),深色更像截图里那类
+     执行面板,而且悬浮窗盖在别的 App 上时深色不刺眼。 -->
+<resources>
+    <color name="bg">#FF0B0E14</color>
+    <color name="card">#FF151A23</color>
+    <color name="cardSoft">#FF1C2230</color>
+    <color name="line">#FF262E3D</color>
+    <color name="textMain">#FFE6EAF2</color>
+    <color name="muted">#FF8A93A6</color>
+    <color name="accent">#FF4F7DFF</color>
+    <color name="ok">#FF22C55E</color>
+    <color name="warn">#FFF59E0B</color>
+    <color name="danger">#FFEF4444</color>
+    <color name="pill">#1AFFFFFF</color>
+    <color name="hint">#FF59627A</color>
+</resources>

@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gomaton 悬浮窗 · 可拖 + 可缩小 · 交互草图</title>
+<style>
+  :root{
+    --bg:#0b0e14; --card:#151a23; --soft:#1c2230; --line:#262e3d;
+    --text:#e6eaf2; --muted:#8a93a6; --hint:#59627a;
+    --accent:#4f7dff; --ok:#22c55e; --warn:#f59e0b; --danger:#ef4444;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+       font:14px/1.6 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  .wrap{max-width:1180px;margin:0 auto;padding:28px 20px 60px}
+  h1{font-size:22px;margin:0 0 6px}
+  .sub{color:var(--muted);font-size:13px;margin-bottom:20px}
+  .note{background:var(--card);border:1px solid var(--line);border-radius:12px;
+        padding:12px 14px;color:var(--muted);font-size:12.5px;margin-bottom:22px}
+  .note b{color:var(--text)}
+
+  .cols{display:flex;gap:26px;align-items:flex-start;flex-wrap:wrap}
+  .left{flex:1 1 430px;min-width:340px}
+  .right{flex:0 0 auto}
+
+  .tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+  .tab{padding:9px 14px;border-radius:999px;background:var(--soft);
+       border:1px solid var(--line);color:var(--muted);cursor:pointer;font-size:13px}
+  .tab.on{background:var(--accent);border-color:var(--accent);color:#fff}
+
+  .panelcard{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+  .panelcard h3{margin:0 0 8px;font-size:15px}
+  .panelcard p{margin:0 0 8px;color:var(--muted);font-size:13px}
+  .kv{display:flex;gap:10px;font-size:12.5px;margin-top:4px}
+  .kv span:first-child{color:var(--hint);flex:0 0 84px}
+  .kv span:last-child{color:var(--muted)}
+  .good{color:var(--ok)} .bad{color:var(--danger)} .mid{color:var(--warn)}
+
+  .ctrls{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+  button.btn{padding:9px 13px;border-radius:10px;border:1px solid var(--line);
+             background:var(--soft);color:var(--text);cursor:pointer;font-size:13px}
+  button.btn:hover{border-color:var(--accent)}
+  button.btn.hot{background:var(--accent);border-color:var(--accent);color:#fff}
+  label.row{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:12.5px}
+  input[type=range]{width:118px}
+
+  table{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:8px}
+  th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);color:var(--muted)}
+  th{color:var(--hint);font-weight:500;font-size:11.5px}
+  td:first-child{color:var(--text)}
+  .verdict{background:linear-gradient(180deg,rgba(79,125,255,.14),rgba(79,125,255,.05));
+           border:1px solid rgba(79,125,255,.35)}
+  .warncard{background:linear-gradient(180deg,rgba(239,68,68,.13),rgba(239,68,68,.04));
+            border:1px solid rgba(239,68,68,.35)}
+  .num{font-size:26px;font-weight:700;color:var(--text)}
+  .stat{display:flex;gap:20px;margin:6px 0 2px}
+  .stat div span{display:block;color:var(--hint);font-size:11px}
+
+  /* ---------- 手机 ---------- */
+  .phone{width:392px;height:800px;border-radius:38px;border:9px solid #222835;
+         background:#fff;position:relative;overflow:hidden;box-shadow:0 20px 60px #0008}
+  .statusbar{height:30px;background:#f5f6f8;display:flex;align-items:center;
+             justify-content:space-between;padding:0 16px;font-size:11px;color:#333}
+  .app{position:absolute;inset:30px 0 0 0;background:#fff;color:#20242c;overflow:hidden;user-select:none}
+  .appbar{background:#00a08a;color:#fff;padding:14px 18px;font-size:17px;font-weight:600}
+  .appitem{display:flex;gap:14px;padding:14px 18px;border-bottom:1px solid #eef0f3;position:relative}
+  .appitem.hit{background:#dff3ef}
+  .appitem .ic{width:26px;height:26px;border-radius:8px;background:#dff3ef;flex:0 0 auto}
+  .appitem .t{font-size:15px}
+  .appitem .d{font-size:12px;color:#8b93a1}
+  .appsec{padding:12px 18px 4px;font-size:12px;color:#8b93a1}
+
+  /* ---------- 悬浮窗(就是那一条) ---------- */
+  .ov{position:absolute;z-index:8;cursor:grab;
+      background:rgba(16,20,28,var(--a,.94));
+      border:1px solid rgba(255,255,255,.10);
+      color:var(--text);display:flex;align-items:center;
+      font:13px/1.4 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+      box-shadow:0 8px 24px #0006;transition:width .18s, height .18s, border-radius .18s, padding .18s}
+  .ov.dragging{cursor:grabbing;transition:none}
+  .ov.wide{border-radius:22px;padding:11px 13px;gap:9px}
+  .ov.mini{border-radius:999px;padding:7px 11px;gap:7px;justify-content:center}
+  .ov.dotonly{border-radius:50%;padding:0;justify-content:center;width:26px;height:26px}
+  .ov.ball{border-radius:50%;padding:0;justify-content:center;width:46px;height:46px;
+           background:rgba(79,125,255,var(--a,.94));border-color:rgba(255,255,255,.25)}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--accent);flex:0 0 auto;animation:blink 1.2s infinite}
+  .ov.ball .dot{display:none}
+  @keyframes blink{0%,100%{opacity:1}50%{opacity:.25}}
+  .one{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .chip{flex:0 0 auto;padding:3px 9px;border-radius:999px;background:rgba(255,255,255,.08);
+        border:1px solid rgba(255,255,255,.12);color:var(--muted);font-size:11px}
+  .grip{flex:0 0 auto;color:var(--hint);font-size:14px;letter-spacing:-2px;padding-right:2px}
+
+  /* 可点区域高亮 */
+  .ov.showhit{outline:2px dashed rgba(239,68,68,.9);outline-offset:2px}
+  .ov.showhit::after{content:"吃点击";position:absolute;top:-19px;left:0;
+        font-size:10px;color:#ff9b9b}
+
+  .tapdot{position:absolute;width:16px;height:16px;border-radius:50%;z-index:9;
+          transform:translate(-50%,-50%);pointer-events:none;animation:pop .5s ease-out forwards}
+  .tapdot.ok{background:rgba(34,197,94,.85)}
+  .tapdot.eaten{background:rgba(239,68,68,.9)}
+  @keyframes pop{from{transform:translate(-50%,-50%) scale(.3);opacity:1}
+                 to{transform:translate(-50%,-50%) scale(2.2);opacity:0}}
+
+  .hintline{width:392px;text-align:center;color:var(--hint);font-size:12px;margin-top:10px;line-height:1.7}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>悬浮窗 = 居中那条(可拖 + 可缩小)</h1>
+  <div class="sub">按上一份草图(overlay-sketch.html)的路子做的第二份:这次只讨论一件东西 —— 那条本身。</div>
+
+  <div class="note">
+    <b>这一版的前提</b>:居中那条就是悬浮窗,<b>没有第二个悬浮件</b>。它能<b>拖到任何位置</b>,
+    也能<b>缩小</b>成一个小东西待着 —— 缩小态顶替了原来那颗球。<br>
+    手机里的条<b>可以直接用鼠标拖</b>,拖到左右边缘会吸边;点它 = 缩小/展开(和真机上的手势一致)。
+  </div>
+
+  <div class="cols">
+    <div class="left">
+      <div class="tabs">
+        <div class="tab on" data-v="mini">缩小态 A · 小药丸(点+步号)</div>
+        <div class="tab" data-v="dotonly">B · 只剩一个点</div>
+        <div class="tab" data-v="ball">C · 圆球(旧球的形)</div>
+      </div>
+
+      <div class="ctrls">
+        <button class="btn hot" id="toggle">缩小 ⇄ 展开</button>
+        <button class="btn" id="play">⏸ 暂停模拟</button>
+        <button class="btn" id="reset">↺ 重放</button>
+        <label class="row">不透明度 <input type="range" id="alpha" min="35" max="100" value="94"><span id="alphaV">94%</span></label>
+        <label class="row"><input type="checkbox" id="hit" checked> 高亮可点区域</label>
+      </div>
+
+      <div class="panelcard warncard">
+        <h3>⚠️ 能拖能点 = 会抢走自动化自己的点击</h3>
+        <p>我们注入的点击(<code>input tap</code> / <code>/dev/input</code>)走系统正常的输入派发:
+        <b>那个坐标上最顶层的窗口吃掉它</b> —— 也就是这条。它一居中就横跨屏幕中段,
+        而那正是列表项和按钮最密的地带。</p>
+        <p>点下面的按钮真打几下试试:红点 = 被悬浮窗吃掉(自动化会"莫名点不动",而日志一切正常)。</p>
+        <div class="ctrls" style="margin:6px 0 0">
+          <button class="btn" id="tap1">模拟注入 1 次点击</button>
+          <button class="btn" id="tap30">连打 30 次</button>
+          <button class="btn" id="tapclr">清计数</button>
+        </div>
+        <div class="stat">
+          <div><b class="num" id="cTotal">0</b><span>注入次数</span></div>
+          <div><b class="num good" id="cOk">0</b><span>点到 App</span></div>
+          <div><b class="num bad" id="cEat">0</b><span>被条吃掉</span></div>
+          <div><b class="num" id="cRate">—</b><span>吃掉率</span></div>
+        </div>
+        <p style="margin-top:8px">当前形态遮住 <b id="areaNow">—</b> 的屏幕面积(理论吃掉率就是这个数)。</p>
+      </div>
+
+      <div class="panelcard">
+        <h3>三种缩小态的账</h3>
+        <table>
+          <tr><th>形态</th><th>尺寸</th><th>占屏面积</th><th>缩小后还能看到什么</th></tr>
+          <tr><td>A 小药丸</td><td>≈92×30dp</td><td class="good">≈1.4%</td><td>在跑 + 第几步</td></tr>
+          <tr><td>B 只剩一个点</td><td>26×26dp</td><td class="good">≈0.3%</td><td>只知道"在跑"</td></tr>
+          <tr><td>C 圆球</td><td>46×46dp</td><td class="good">≈1.0%</td><td>步号(球里写数字)</td></tr>
+          <tr><td>展开态(一行)</td><td>全宽×56dp</td><td class="bad">≈7%</td><td>在干什么 + 第几步</td></tr>
+        </table>
+        <p style="margin-top:8px">所以真正的取舍不是"要不要能拖",而是<b>默认停在哪个态</b>:
+        展开着看得清但吃 7% 的点击,缩小着几乎不碍事但只能看个进度。</p>
+      </div>
+
+      <div class="panelcard verdict">
+        <h3>我的建议</h3>
+        <p><b>① 形态用 A(小药丸)。</b>缩到 1.4% 已经基本不碍事,而且缩小后仍然看得见"第几步"——
+        B 那个点只能告诉你"还活着",跑到哪一步不知道,等于每次都要展开一下。</p>
+        <p><b>② 默认缩小,执行开始时自动展开 3 秒再自己缩回去。</b>
+        既让用户看清"它开始干什么了",又不长期占着 7% 的点击面积。想一直看就自己点开,它就不再自动缩。</p>
+        <p><b>③ 接内核后把吃掉率降到零</b>:内核在每次注入前后给 App 发一下"我要点了",
+        App 把悬浮窗临时置成不可点(约 300ms)。这条链路我们本来就要建(本地 API),
+        代价只是多一个字段。<b>在那之前,吃掉率就是上面那个数。</b></p>
+        <p style="color:var(--muted)">另:一键停止仍留在通知栏 —— 屏幕上这条不管展开还是缩小都不该放"停止",
+        它太容易被自动化自己点到(那可就真停了)。</p>
+      </div>
+
+      <div class="panelcard">
+        <h3>交互规则(草图里已经能试)</h3>
+        <div class="kv"><span>拖</span><span>按住条拖到任何位置;靠近左右边缘吸边</span></div>
+        <div class="kv"><span>点</span><span>缩小 ⇄ 展开</span></div>
+        <div class="kv"><span>位置</span><span>记住(拖开一定是因为它挡住了什么,下次不该又挡回去)</span></div>
+        <div class="kv"><span>待命</span><span>屏幕上什么都没有;有任务才出现</span></div>
+        <div class="kv"><span>收尾</span><span>显示"已完成"停 6 秒,然后撤掉</span></div>
+      </div>
+    </div>
+
+    <div class="right">
+      <div class="phone" id="phone">
+        <div class="statusbar"><span>13:14</span><span>▲ ▮▮ 84%</span></div>
+        <div class="app" id="app">
+          <div class="appbar">设置</div>
+          <div class="appsec">建议</div>
+          <div class="appitem"><div class="ic"></div><div><div class="t">使用指纹</div><div class="d">使用指纹解锁</div></div></div>
+          <div class="appitem"><div class="ic"></div><div><div class="t">设置"勿扰"时间安排</div><div class="d">在特定时间将设备静音</div></div></div>
+          <div class="appsec">无线和网络</div>
+          <div class="appitem"><div class="ic"></div><div><div class="t">WLAN</div><div class="d">"7D144"</div></div></div>
+          <div class="appitem"><div class="ic"></div><div><div class="t">蓝牙</div><div class="d">已停用</div></div></div>
+          <div class="appitem"><div class="ic"></div><div><div class="t">移动网络</div><div class="d">已关闭</div></div></div>
+          <div class="appitem"><div class="ic"></div><div><div class="t">更多</div><div class="d">VPN / 热点 / 飞行模式</div></div></div>
+          <div class="appsec">系统</div>
+          <div class="appitem"><div class="ic"></div><div><div class="t">日期和时间</div><div class="d">自动</div></div></div>
+          <div class="appitem"><div class="ic"></div><div><div class="t">关于手机</div><div class="d">Android 9</div></div></div>
+        </div>
+
+        <div class="ov wide" id="ov">
+          <span class="grip">⣿</span>
+          <span class="dot"></span>
+          <span class="one" id="ovText">打开 WLAN 开关</span>
+          <span class="chip" id="ovStep">第 4 步</span>
+        </div>
+      </div>
+      <div class="hintline">
+        用鼠标拖那条试试 · 点它缩小/展开<br>
+        红色虚线框 = 会吃掉点击的区域
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const STEPS = [
+  "打开设置", "点击「网络和互联网」", "点击「WLAN」", "打开 WLAN 开关",
+  "等待 2 秒", "点击「Gomaton-5G」", "任务完成"
+];
+
+const phone = document.getElementById('phone');
+const app   = document.getElementById('app');
+const ov    = document.getElementById('ov');
+const ovText= document.getElementById('ovText');
+const ovStep= document.getElementById('ovStep');
+
+let shape = 'mini';      // 缩小态的形状
+let mini  = false;       // 现在是不是缩着
+let i = 0, playing = true, alpha = 94, showHit = true;
+let cTotal = 0, cOk = 0, cEat = 0;
+
+// ---- 位置:居中偏上一点起步 ----
+let x = 10, y = 372;
+function layout(){
+  ov.className = 'ov ' + (mini ? shape : 'wide') + (showHit ? ' showhit' : '');
+  ov.style.setProperty('--a', alpha/100);
+  if (!mini) { ov.style.width = (phone.clientWidth - 18 - 20) + 'px'; }
+  else if (shape === 'mini') { ov.style.width = 'auto'; }
+  else { ov.style.width = ''; }
+  // 缩小时把文字藏掉(只留点/步号)
+  ovText.style.display = mini ? 'none' : '';
+  ovStep.style.display = (mini && shape === 'dotonly') ? 'none' : '';
+  document.querySelector('.grip').style.display = mini ? 'none' : '';
+  if (mini && shape === 'ball') { ovStep.style.background='transparent'; ovStep.style.border='0'; ovStep.style.color='#fff'; }
+  else { ovStep.style.background=''; ovStep.style.border=''; ovStep.style.color=''; }
+  clampAndPlace();
+  areaReadout();
+}
+function clampAndPlace(){
+  const pw = phone.clientWidth - 18, ph = phone.clientHeight - 18;
+  const r = ov.getBoundingClientRect();
+  const w = r.width || 120, h = r.height || 40;
+  x = Math.max(6, Math.min(x, pw - w - 6));
+  y = Math.max(36, Math.min(y, ph - h - 6));
+  ov.style.left = x + 'px';
+  ov.style.top  = y + 'px';
+}
+function areaReadout(){
+  const pw = phone.clientWidth - 18, ph = phone.clientHeight - 48; // 去掉状态栏
+  const r = ov.getBoundingClientRect();
+  const pct = (r.width * r.height) / (pw * ph) * 100;
+  document.getElementById('areaNow').textContent = pct.toFixed(1) + '%';
+}
+
+// ---- 拖动 + 点击 ----
+let dragging = false, moved = false, sx=0, sy=0, ox=0, oy=0;
+ov.addEventListener('pointerdown', e => {
+  dragging = true; moved = false;
+  sx = e.clientX; sy = e.clientY; ox = x; oy = y;
+  ov.classList.add('dragging');
+  ov.setPointerCapture(e.pointerId);
+});
+ov.addEventListener('pointermove', e => {
+  if (!dragging) return;
+  const dx = e.clientX - sx, dy = e.clientY - sy;
+  if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true;
+  x = ox + dx; y = oy + dy;
+  clampAndPlace();
+});
+ov.addEventListener('pointerup', e => {
+  dragging = false;
+  ov.classList.remove('dragging');
+  if (!moved) { mini = !mini; layout(); return; }
+  // 吸边:靠近左右边缘就贴上去(缩小态最常见的用法)
+  const pw = phone.clientWidth - 18;
+  const r = ov.getBoundingClientRect();
+  if (x < 40) x = 6;
+  else if (x + r.width > pw - 40) x = pw - r.width - 6;
+  clampAndPlace();
+});
+
+// ---- 模拟注入点击 ----
+function injectTap(){
+  const pw = phone.clientWidth - 18, ph = phone.clientHeight - 18;
+  // 权重偏向列表区(真实自动化点的就是这些行)
+  const tx = 20 + Math.random() * (pw - 60);
+  const ty = 60 + Math.random() * (ph - 120);
+  const r = ov.getBoundingClientRect();
+  const pr = phone.getBoundingClientRect();
+  const ovX = r.left - pr.left - 9, ovY = r.top - pr.top - 9;
+  const eaten = tx >= ovX && tx <= ovX + r.width && ty >= ovY && ty <= ovY + r.height;
+
+  const d = document.createElement('div');
+  d.className = 'tapdot ' + (eaten ? 'eaten' : 'ok');
+  d.style.left = tx + 'px'; d.style.top = ty + 'px';
+  phone.appendChild(d);
+  setTimeout(() => d.remove(), 520);
+
+  cTotal++; if (eaten) cEat++; else cOk++;
+  document.getElementById('cTotal').textContent = cTotal;
+  document.getElementById('cOk').textContent = cOk;
+  document.getElementById('cEat').textContent = cEat;
+  document.getElementById('cRate').textContent = (cEat / cTotal * 100).toFixed(0) + '%';
+}
+
+// ---- 模拟步骤推进 ----
+function render(){
+  const last = i === STEPS.length - 1;
+  ovText.textContent = STEPS[i];
+  ovStep.textContent = (mini && shape === 'ball') ? (i + 1) : ('第 ' + (i + 1) + ' 步');
+  ov.querySelector('.dot').style.background = last ? 'var(--ok)' : 'var(--accent)';
+  ov.querySelector('.dot').style.animation = last ? 'none' : '';
+}
+setInterval(() => { if (playing) { i = (i + 1) % STEPS.length; render(); } }, 2200);
+
+// ---- 控件 ----
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
+  document.querySelectorAll('.tab').forEach(z => z.classList.remove('on'));
+  t.classList.add('on'); shape = t.dataset.v; mini = true; layout(); render();
+});
+document.getElementById('toggle').onclick = () => { mini = !mini; layout(); render(); };
+document.getElementById('play').onclick = e => {
+  playing = !playing; e.target.textContent = playing ? '⏸ 暂停模拟' : '▶ 继续模拟';
+};
+document.getElementById('reset').onclick = () => { i = 0; render(); };
+document.getElementById('alpha').oninput = e => {
+  alpha = +e.target.value;
+  document.getElementById('alphaV').textContent = alpha + '%';
+  layout();
+};
+document.getElementById('hit').onchange = e => { showHit = e.target.checked; layout(); };
+document.getElementById('tap1').onclick = injectTap;
+document.getElementById('tap30').onclick = () => {
+  let n = 0; const t = setInterval(() => { injectTap(); if (++n >= 30) clearInterval(t); }, 60);
+};
+document.getElementById('tapclr').onclick = () => {
+  cTotal = cOk = cEat = 0;
+  document.getElementById('cTotal').textContent = 0;
+  document.getElementById('cOk').textContent = 0;
+  document.getElementById('cEat').textContent = 0;
+  document.getElementById('cRate').textContent = '—';
+};
+
+layout(); render();
+</script>
+</body>
+</html>

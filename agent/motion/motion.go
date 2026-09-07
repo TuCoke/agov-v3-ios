@@ -5,7 +5,7 @@ package motion
 
 /*
 #include <stdlib.h>
-int  inj_open(const char* dev, int mx, int my);
+int  inj_open(const char* dev, int mx, int my, int pmax, int mmax);
 int  inj_probe(void);
 int  inj_down(double nx, double ny);
 int  inj_move(double nx, double ny);
@@ -47,14 +47,14 @@ func Init(screenW, screenH, dpi int) bool {
 	if dpi > 0 {
 		dpPx = float64(dpi) / 160 // Android 定义:1dp = dpi/160 像素
 	}
-	dev, mx, my := findTouchDevice()
+	dev, mx, my, pmax, mmax := findTouchDevice()
 	if dev != "" {
 		cdev := C.CString(dev)
-		ok := C.inj_open(cdev, C.int(mx), C.int(my)) == 0 && C.inj_probe() == 0
+		ok := C.inj_open(cdev, C.int(mx), C.int(my), C.int(pmax), C.int(mmax)) == 0 && C.inj_probe() == 0
 		C.free(unsafe.Pointer(cdev))
 		if ok {
 			haveInj = true
-			log.Printf("[motion] /dev/input 注入器就绪 (%s max %dx%d)", dev, mx, my)
+			log.Printf("[motion] /dev/input 注入器就绪 (%s max %dx%d pmax=%d mmax=%d)", dev, mx, my, pmax, mmax)
 			return true
 		}
 		C.inj_close()

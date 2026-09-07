@@ -18,10 +18,14 @@ func LongPress(x, y, durMs int) {}
 // Swipe 从 (x1,y1) 滑到 (x2,y2),历时 durMs 毫秒(<=0 取默认);拟人轨迹在 dex 内生成。
 func Swipe(x1, y1, x2, y2, durMs int) {}
 
-// TouchDown / TouchMove / TouchUp 手动分解触摸(fingerID 0);桥不可用则无效。
+// TouchDown 手动分解触摸:手指(id 0)在 (x,y) 按下;桥不可用则无效。
 func TouchDown(x, y int) {}
+
+// TouchMove 手动分解触摸:手指(id 0)移动到 (x,y);需先 TouchDown;桥不可用则无效。
 func TouchMove(x, y int) {}
-func TouchUp()           {}
+
+// TouchUp 手动分解触摸:抬起手指(id 0);桥不可用则无效。
+func TouchUp() {}
 
 // Pinch 双指缩放:两指沿水平轴从 中心±fromR 到 中心±toR(像素半径),分 steps 步。仅桥可用。
 func Pinch(cx, cy, fromR, toR, durMs int) bool { var r0 bool; return r0 }

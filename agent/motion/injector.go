@@ -9,37 +9,49 @@ import (
 	"autogov1/agent/shell"
 )
 
-// findTouchDevice 解析 getevent -pl,返回带 ABS_MT_POSITION_X 的设备路径及 X/Y 最大值。
-func findTouchDevice() (string, int, int) {
+// findTouchDevice 解析 getevent -pl,返回带 ABS_MT_POSITION_X 的设备路径、X/Y 最大值,
+// 以及压力/接触面积轴的 raw max(ABS_MT_PRESSURE / ABS_MT_TOUCH_MAJOR;0 = 该设备不声明该轴)。
+// 压力/面积交给 inject.c 逐帧仿真 —— 但【仅在设备真声明该轴时】才发,免造出设备本没有的信号。
+func findTouchDevice() (path string, mx, my, pmax, mmax int) {
 	s, err := shell.Out("getevent -pl")
 	if err != nil || s == "" {
-		return "", 0, 0
+		return "", 0, 0, 0, 0
 	}
-	var curPath, foundPath string
-	var mx, my int
+	var curPath string
+	var cmx, cmy, cpmax, cmmax int // 当前设备块累积的轴
 	hasX := false
+	// finalize:当前块若是触摸屏(有 ABS_MT_POSITION_X)就把它的轴落到返回值。
+	finalize := func() bool {
+		if hasX && curPath != "" {
+			path, mx, my, pmax, mmax = curPath, cmx, cmy, cpmax, cmmax
+			return true
+		}
+		return false
+	}
 	for _, line := range strings.Split(s, "\n") {
 		if i := strings.Index(line, "/dev/input/event"); i >= 0 {
-			if hasX && foundPath != "" {
-				return foundPath, mx, my
+			if finalize() { // 上一个块就是触摸屏 → 用它(轴都在块内,读全了才返回)
+				return
 			}
 			curPath = strings.TrimSpace(line[i:])
 			hasX = false
-			mx, my = 0, 0
+			cmx, cmy, cpmax, cmmax = 0, 0, 0, 0
+			continue
 		}
-		if strings.Contains(line, "ABS_MT_POSITION_X") {
+		switch {
+		case strings.Contains(line, "ABS_MT_POSITION_X"):
 			hasX = true
-			foundPath = curPath
-			mx = parseMax(line)
-		}
-		if strings.Contains(line, "ABS_MT_POSITION_Y") {
-			my = parseMax(line)
+			cmx = parseMax(line)
+		case strings.Contains(line, "ABS_MT_POSITION_Y"):
+			cmy = parseMax(line)
+		case strings.Contains(line, "ABS_MT_PRESSURE"):
+			cpmax = parseMax(line)
+		case strings.Contains(line, "ABS_MT_TOUCH_MAJOR"):
+			cmmax = parseMax(line)
 		}
 	}
-	if hasX && foundPath != "" {
-		return foundPath, mx, my
-	}
-	return "", 0, 0
+	finalize() // 最后一个块(无后继设备行触发)
+	return
 }
 
 func parseMax(line string) int {

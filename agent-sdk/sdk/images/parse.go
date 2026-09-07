@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"autogov.dev/sdk/internal/kit"
+	"gomaton.dev/sdk/internal/kit"
 )
 
 // 颜色串解析(胶水,非算法):"RRGGBB" / "RRGGBB-偏色" / "A|B" 多选 → []kit.Spec。

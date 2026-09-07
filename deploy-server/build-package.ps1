@@ -190,7 +190,15 @@ else { Ok 'web(两边各一份,已排除非构建产物 html)' }
 # Linux:安装脚本 + nginx 配置
 Copy-Item (Join-Path $Deploy 'install-server.sh')   $OutLin
 Copy-Item (Join-Path $Deploy 'nginx-autogov.conf')  $OutLin
-Ok 'linux: install-server.sh / nginx-autogov.conf'
+# WebRTC TURN 凭证(gitignored 的 webrtc.env)。带上它,线上 install-server.sh 会自动 source,
+# 不用每次手动传 AUTOGO_TURN_* env。没有这个文件时不报错(留空=线上无 TURN,启动日志会警告)。
+$WebrtcEnv = Join-Path $Deploy 'webrtc.env'
+if (Test-Path $WebrtcEnv) {
+    Copy-Item $WebrtcEnv $OutLin
+    Ok 'linux: install-server.sh / nginx-autogov.conf / webrtc.env(含 TURN)'
+} else {
+    Warn 'linux: install-server.sh / nginx-autogov.conf(没找到 deploy-server\webrtc.env,线上将无 TURN 中继)'
+}
 
 # Windows:启动脚本。必须是 GBK —— cmd 按当前代码页解析 .bat,
 # 存成 UTF-8 的话中文会被拆成乱码字节,轻则显示乱码、重则被当命令执行(踩过)。

@@ -45,6 +45,11 @@ type AgentMsg struct {
 	// yolo_result / ui_result:原样透传的数组
 	Boxes json.RawMessage `json:"boxes,omitempty"`
 	Nodes json.RawMessage `json:"nodes,omitempty"`
+
+	// webrtc 信令(agent 作为发布端 offerer):
+	// Type=webrtc_offer 带 SDP;Type=webrtc_ice 带候选(webrtc.ICECandidateInit 的 JSON)。
+	SDP string          `json:"sdp,omitempty"`
+	ICE json.RawMessage `json:"ice,omitempty"`
 }
 
 // Cmd 是下发给 Agent 的命令,也是 Client 发起命令时携带的载荷。
@@ -90,6 +95,24 @@ type Cmd struct {
 	Sim    float64 `json:"sim,omitempty"`    // find_color 等: 相似度 0.1..1
 	Dir    int     `json:"dir,omitempty"`    // find_color: 查找方向 0-3
 	Intent *Intent `json:"intent,omitempty"` // start_activity: Intent 规格
+
+	// 投屏模式(video_start):"webrtc"=让 agent 用 WebRTC 发布画面;""/"ws"=沿用 WS 二进制上传。
+	// omitempty + 老 agent 忽略未知字段 → 服务端可先上,老内核仍走 WS。
+	Mode string `json:"mode,omitempty"`
+	// webrtc 信令(server→agent):Cmd 取 "webrtc_answer" 带 SDP / "webrtc_ice" 带候选。
+	SDP string          `json:"sdp,omitempty"`
+	ICE json.RawMessage `json:"ice,omitempty"`
+
+	// video_start(mode=webrtc):把 STUN/TURN 服务器下发给 agent 的发布端 —— 手机在封 UDP 的
+	// 网络下靠 TURN 中继才能连上 SFU。凭证只配在 server(env),随命令发下来,agent 不硬编。
+	ICEServers []ICEServer `json:"iceServers,omitempty"`
+}
+
+// ICEServer 和浏览器原生 RTCIceServer 同形(STUN 无需账号;TURN 要 username/credential)。
+type ICEServer struct {
+	URLs       []string `json:"urls"`
+	Username   string   `json:"username,omitempty"`
+	Credential string   `json:"credential,omitempty"`
 }
 
 // Intent 是 start_activity 的 Intent 规格(am start)。
@@ -152,6 +175,10 @@ type ClientMsg struct {
 	Contents []string `json:"contents,omitempty"` // 内容池:一对一分给设备,用完即止
 	VarName  string   `json:"varName,omitempty"`  // 内容注入到脚本的哪个变量槽(空=第一个)
 	JobID    string   `json:"jobId,omitempty"`
+
+	// webrtc 信令(观看端):Type=webrtc_start 请求订阅 / webrtc_answer 带 SDP / webrtc_ice 带候选。
+	SDP string          `json:"sdp,omitempty"`
+	ICE json.RawMessage `json:"ice,omitempty"`
 }
 
 // DeviceInfo 是下发给 Client 的设备摘要。
@@ -212,6 +239,10 @@ type ServerMsg struct {
 	// type=tasks:任务编排状态快照(tasks 包序列化后原样透传;
 	// proto 是最底层包,不能反向依赖 tasks,所以用 RawMessage)
 	Jobs json.RawMessage `json:"jobs,omitempty"`
+
+	// webrtc 信令(server→观看端):Type=webrtc_offer 带 SDP / webrtc_ice 带候选。
+	SDP string          `json:"sdp,omitempty"`
+	ICE json.RawMessage `json:"ice,omitempty"`
 }
 
 // KeyName 把常见 Android keycode 翻成可读名(日志用)。

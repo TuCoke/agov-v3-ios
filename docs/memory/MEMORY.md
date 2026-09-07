@@ -128,3 +128,6 @@
 - [libadb的shell流坑](libadb-shell-stream-closed.md) — **真根因**:openStream("shell:"+cmd)一次性形式抛Stream closed,必须openStream("shell:")+写命令进outputStream+末尾exit;定位靠看adbd侧日志(它早就说Handshake succeeded);MIUI通知要用户亲自点、USB安装勾了"不再提示"后adb装包静默失败
 - [闲鱼点击检测机制](xianyu-click-detection.md) — 反编译取证:三层(每次触摸物理指纹toolType/pressure/deviceId+always-on WUA签名含isRoot+端智能BehaviX行为模型)→服务端FAIL_SYS_USER_VALIDATE→退登;反检测方向=补多点触控协议+坐标时间抖动+免root
 - [两产品抢单例锁连不上](two-product-lock-collision.md) — 云控agent.bin与脱机kernel.bin共用@autogov1-agent锁互锁;ss -lxp定位;烧录exe补杀kernel.bin+force-stop脱机APK(已改mod.rs);重启仍可能race
+- [云手机DIY vs真机墙](cloud-phone-diy-vs-real-devices.md) — 要过MOMO/Hunter等检测则容器多开判死(伪造整台假手机必露破绽);正解=免root真机+ESP32硬件触摸(没东西要藏);硬件只建议买一台RK3588盒子当边缘节点(机顶盒二合一在这落地);容器只留作评测环境
+- [探讨时别急着下结论](explore-dont-conclude.md) — 用户在探讨阶段反感一上来就"定案/买这个/一句话结论"催拍板;要开放摊开选项+权衡+未知数一起聊,决定权留给他;和act-dont-ask不冲突(那条管执行阶段别每步问)
+- [模拟器验自启计划](emulator-autostart-test-plan.md) — 用AOSP模拟器(agov27,x86_64 A8.1,-writable-system)验ROM的/system开机自启;雷电改不了(锁死)、arm64模拟器被砍;x86测试料在_agov_build\emu-x86;WHPX已启用待重启;重启后=起模拟器+adb注入/system+reboot验agent自启

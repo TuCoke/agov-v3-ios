@@ -6,7 +6,7 @@ import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.ui.content.ContentFactory
 
-/** 注册底部 "AutoGov" 工具窗,内容就是 AgovConsole 的控制台组件。 */
+/** 注册底部 "Gomaton" 工具窗,内容就是 AgovConsole 的控制台组件。 */
 class AgovToolWindow : ToolWindowFactory {
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
         val console = project.service<AgovConsole>()

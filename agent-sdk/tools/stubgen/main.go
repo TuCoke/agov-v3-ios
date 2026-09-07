@@ -241,6 +241,6 @@ var _ = types.ExprString
 
 func writeGoMod(dst string) {
 	// stub 是纯 Go、独立 module,便于 agov init 释放到用户项目;module 路径与真身一致。
-	gomod := "module autogov.dev/sdk\n\ngo 1.22\n"
+	gomod := "module gomaton.dev/sdk\n\ngo 1.22\n"
 	_ = os.WriteFile(filepath.Join(dst, "go.mod"), []byte(gomod), 0o644)
 }

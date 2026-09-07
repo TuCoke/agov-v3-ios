@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 应用图标的前景:一部手机 + 一圈"自己被点了一下"的涟漪。
+     【为什么画这个而不是字母或齿轮】图标要在 48dp 见方、和几十个应用挤在一起时
+     一眼认出来。"手机 + 点击涟漪"直接说出这个 App 干什么(它替你点手机),
+     而字母 G 和几个 Go 生态的应用撞脸,齿轮则是"设置类"的通用语言,都不合适。
+     【为什么不画机器人/机械臂】那类图形细节多,缩到 48dp 就糊成一团。
+
+     108x108 是 adaptive icon 的画布,中心 72x72 才是各家启动器都不会裁掉的安全区 ——
+     所以手机轮廓画在 38~70 这一段,四周留足。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 手机轮廓(描边,不填充:填满了就没有"屏幕"的感觉) -->
+    <path
+        android:pathData="M44,27 L64,27 A7,7 0 0 1 71,34 L71,74 A7,7 0 0 1 64,81 L44,81 A7,7 0 0 1 37,74 L37,34 A7,7 0 0 1 44,27 Z"
+        android:strokeColor="#E6EAF2"
+        android:strokeWidth="4"
+        android:fillColor="#00000000"
+        android:strokeLineJoin="round" />
+
+    <!-- 点击涟漪:两道弧,越外越淡 —— 表达"这一下不是人点的,是它自己点的" -->
+    <path
+        android:pathData="M62.5,45.5 A13,13 0 0 1 62.5,62.5"
+        android:strokeColor="#4F7DFF"
+        android:strokeWidth="3.6"
+        android:fillColor="#00000000"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M69,39.5 A21,21 0 0 1 69,68.5"
+        android:strokeColor="#4F7DFF"
+        android:strokeWidth="3.2"
+        android:fillColor="#00000000"
+        android:strokeLineCap="round"
+        android:strokeAlpha="0.55" />
+
+    <!-- 被点中的那个点:实心,是整个图标的视觉重心 -->
+    <path
+        android:pathData="M54,47 m-6.5,0 a6.5,6.5 0 1 0 13,0 a6.5,6.5 0 1 0 -13,0"
+        android:fillColor="#4F7DFF" />
+
+    <!-- 屏幕下方两条短线:暗示"正在一步步执行"的步骤流 -->
+    <path
+        android:pathData="M45,66 L63,66"
+        android:strokeColor="#E6EAF2"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:strokeAlpha="0.5" />
+    <path
+        android:pathData="M45,73 L56,73"
+        android:strokeColor="#E6EAF2"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:strokeAlpha="0.28" />
+</vector>

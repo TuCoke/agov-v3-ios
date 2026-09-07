@@ -1,0 +1,7 @@
+service agov /system/bin/sh /system/etc/server/agov-boot
+    class late_start
+    seclabel u:r:magisk:s0
+    oneshot
+
+on property:sys.boot_completed=1
+    start agov

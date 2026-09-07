@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"autogov.dev/sdk/internal/bridge"
-	"autogov.dev/sdk/internal/dev"
+	"gomaton.dev/sdk/internal/bridge"
+	"gomaton.dev/sdk/internal/dev"
 )
 
 func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
@@ -53,10 +53,14 @@ func Swipe(x1, y1, x2, y2, durMs int) {
 	_ = dev.Run(fmt.Sprintf("input swipe %d %d %d %d %d", x1, y1, x2, y2, durMs))
 }
 
-// TouchDown / TouchMove / TouchUp 手动分解触摸(fingerID 0);桥不可用则无效。
+// TouchDown 手动分解触摸:手指(id 0)在 (x,y) 按下;桥不可用则无效。
 func TouchDown(x, y int) { bridge.Exec(fmt.Sprintf("d %d %d 0", x, y)) }
+
+// TouchMove 手动分解触摸:手指(id 0)移动到 (x,y);需先 TouchDown;桥不可用则无效。
 func TouchMove(x, y int) { bridge.Exec(fmt.Sprintf("m %d %d 0", x, y)) }
-func TouchUp()           { bridge.Exec("u 0 0 0") }
+
+// TouchUp 手动分解触摸:抬起手指(id 0);桥不可用则无效。
+func TouchUp() { bridge.Exec("u 0 0 0") }
 
 // Pinch 双指缩放:两指沿水平轴从 中心±fromR 到 中心±toR(像素半径),分 steps 步。仅桥可用。
 func Pinch(cx, cy, fromR, toR, durMs int) bool {

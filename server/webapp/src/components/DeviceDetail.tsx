@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, Drawer, Tabs } from '@mantine/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useMediaQuery } from '@mantine/hooks'
-import { connMeta, inTauri, targets, TASK_META, taskOf, usePerm, useStore } from '../store'
+import { connMeta, effectiveVideoMode, inTauri, targets, TASK_META, taskOf, usePerm, useStore } from '../store'
 import { useH264 } from '../useH264'
+import { useWebRTC } from '../useWebRTC'
 import { OpsPanel } from './OpsPanel'
 import { FileManager } from './FileManager'
 import { LogLine } from './LogLine'
@@ -97,15 +98,38 @@ export function DeviceDetail() {
   const devLogRef = useRef<HTMLDivElement>(null)
   const mobLogRef = useRef<HTMLDivElement>(null)
   const pressing = useRef(false)
-  const { feed, reset, hint, frame } = useH264(screenRef)
+  // 双模投屏:按能力/设置选 WebRTC 或 WS。两个 hook 都无条件调用(hook 规则),
+  // 只有当前模式那个是激活的:WS 靠 setVideoSink 喂帧,WebRTC 靠 deviceId 建 PC。
+  const videoMode = useStore((s) => s.videoMode)
+  const mode = effectiveVideoMode(videoMode)
+  // onNeedKey:worker 丢帧后催服务端出一个关键帧(WebRTC 硬解路径专用,加快撕裂后的恢复)。
+  const wsVid = useH264(screenRef, () => {
+    if (openId) send({ type: 'webrtc_keyframe', deviceId: openId })
+  })
+  // 【WebRTC 也走硬解】把 useH264 的 feed 传给 useWebRTC:它拿到 WebRTC 编码帧后直接喂进
+  // 同一套 WebCodecs 硬解器画到 canvas(和 WS 一样顺),绕开 Chrome WebRTC 的软解。
+  // 浏览器不支持 insertable streams 时,useWebRTC 回退 <video>(codecMode=false)。
+  const rtcVid = useWebRTC(mode === 'webrtc' ? openId : null, wsVid.workerRef, wsVid.feed)
+  // rtcCodec:WebRTC 且走了硬解 canvas。此时画面/朝向/hint 由 useH264 解码器提供。
+  const rtcCodec = mode === 'webrtc' && rtcVid.codecMode
+  const hint = mode === 'webrtc' ? (rtcCodec ? rtcVid.hint || wsVid.hint : rtcVid.hint) : wsVid.hint
+  const frame = mode === 'webrtc' ? (rtcCodec ? wsVid.frame : rtcVid.frame) : wsVid.frame
+  // mediaEl 返回当前渲染的媒体元素:软解回退是 <video>,其余(WS / WebRTC 硬解)都是 canvas。
+  const mediaEl = (): HTMLElement | null =>
+    mode === 'webrtc' && !rtcVid.codecMode ? rtcVid.videoRef.current : screenRef.current
   const curAddr = useStore((s) => s.devices.find((x) => x.id === s.openId)?.addr)
 
+  // 两种模式都用 useH264 解码器画到 canvas:WS 走全局 sink 喂帧(WS 二进制→feed);
+  // WebRTC 走 useWebRTC 的 onEncoded 直喂(编码帧→feed)。切设备/切模式都要 reset 解码器
+  // (重新 configure、needKey);WebRTC 软解回退(codecMode=false)时不用解码器,reset 也无害。
   useEffect(() => {
     if (!openId) return
-    reset()
-    setVideoSink(feed)
-    return () => setVideoSink(null)
-  }, [openId, curAddr, feed, reset, setVideoSink])
+    wsVid.reset()
+    if (mode === 'ws') {
+      setVideoSink(wsVid.feed)
+      return () => setVideoSink(null)
+    }
+  }, [openId, curAddr, mode, wsVid.feed, wsVid.reset, setVideoSink])
 
   // 手机端:画面是横的、而窗口是竖的 → 把页面转横,让画面撑满。
   //
@@ -196,7 +220,9 @@ export function DeviceDetail() {
   // canvas 的内在尺寸由解码器设成设备真实分辨率(useH264 里 canvas.width = f.displayWidth),
   // CSS 只做等比缩放,所以 canvas 的显示矩形 === 画面矩形,用 getBoundingClientRect 折算即准确。
   const relXY = (cx: number, cy: number) => {
-    const r = screenRef.current!.getBoundingClientRect()
+    const el = mediaEl()
+    if (!el) return { x: 0, y: 0 }
+    const r = el.getBoundingClientRect()
     return {
       x: Math.min(1, Math.max(0, (cx - r.left) / r.width)),
       y: Math.min(1, Math.max(0, (cy - r.top) / r.height)),
@@ -232,7 +258,7 @@ export function DeviceDetail() {
   const touchRef = useRef(touchEv)
   touchRef.current = touchEv
   useEffect(() => {
-    const el = screenRef.current
+    const el = mediaEl()
     if (!el) return
     const opt: AddEventListenerOptions = { passive: false }
     const onStart = (e: TouchEvent) => touchRef.current(0, e)
@@ -248,9 +274,16 @@ export function DeviceDetail() {
       el.removeEventListener('touchend', onEnd)
       el.removeEventListener('touchcancel', onEnd)
     }
-    // isMobile 要进依赖:canvas 在手机端(.pstage)和桌面端(.pvideo)是两处渲染,
-    // 切换时 screenRef 指向新的 DOM 节点,不重绑就会绑在已经卸载的那个上。
-  }, [isMobile, openId])
+    // 媒体元素会换 DOM 节点,换了就必须重绑,否则监听器留在【已卸载】的旧元素上 →
+    // 手机上滑动/点击全失灵(桌面走 React 的 onMouseDown 属性,每次渲染自动重挂,不受影响,
+    // 所以这个坑只在手机端出现)。会触发换节点的三件事都要进依赖:
+    //   · isMobile —— 手机端(.pstage)/桌面端(.pvideo)两处渲染
+    //   · mode     —— WS / WebRTC 切换
+    //   · rtcCodec —— 【关键、之前漏了】WebRTC 内部还会在 canvas(硬解)↔ <video>(回退)之间切:
+    //                 codecMode 一变,screenEl 就从 <video> 换成 <canvas>,而 mode 没变、不重绑,
+    //                 监听器就绑在刚卸载的 <video> 上 → 触摸没人收。桥修好后画面真的出来了、
+    //                 codecMode 翻成 true 走 canvas,这个漏依赖才暴露成"手机点不动"。
+  }, [isMobile, openId, mode, rtcCodec])
   const sendKey = (k: number) => targets().forEach((id) => send({ type: 'cmd', deviceId: id, cmd: { cmd: 'key', key: k } }))
 
   // 窗口置顶:客户端壳里让这台的操控窗常在最前(盯一台时省得被别的窗口盖住)。
@@ -296,18 +329,62 @@ export function DeviceDetail() {
     </div>
   )
 
-  const canvasEl = (
-    <canvas
-      id="screen"
-      ref={screenRef}
-      width={300}
-      height={640}
-      onMouseDown={(e) => { pressing.current = true; mouse(0, e) }}
-      onMouseMove={(e) => { if (pressing.current) mouse(2, e) }}
-      // 触摸事件【不在这里绑】:React 的合成事件是 passive 的,preventDefault 不生效。
-      // 见上面那个用 addEventListener(passive:false) 的 useEffect。
-    />
-  )
+  // WS 模式渲染 <canvas>(解码器画上去);WebRTC 模式渲染 <video>(srcObject 来自 PC)。
+  // 两者都 id="screen" 共用同一套 CSS 缩放;触摸走上面的原生绑定(见 mediaEl)。
+  // 触摸事件【不在元素上绑】:React 合成事件是 passive 的,preventDefault 不生效 ——
+  // 见上面那个用 addEventListener(passive:false) 的 useEffect。
+  // 软解回退(WebRTC 且浏览器不支持 insertable streams)才渲染 <video>;
+  // 其余(WS / WebRTC 硬解)都渲染 canvas(useH264 解码器画上去)。
+  const screenEl =
+    mode === 'webrtc' && !rtcVid.codecMode ? (
+      <video
+        id="screen"
+        ref={rtcVid.videoRef}
+        autoPlay
+        muted
+        playsInline
+        onMouseDown={(e) => { pressing.current = true; mouse(0, e) }}
+        onMouseMove={(e) => { if (pressing.current) mouse(2, e) }}
+      />
+    ) : (
+      <canvas
+        id="screen"
+        ref={screenRef}
+        width={300}
+        height={640}
+        onMouseDown={(e) => { pressing.current = true; mouse(0, e) }}
+        onMouseMove={(e) => { if (pressing.current) mouse(2, e) }}
+      />
+    )
+
+  // 渲染侧帧率角标(仅 WebRTC):显示浏览器【真正画到屏幕】的帧率 + 累计丢帧。
+  // 关掉 F12 看这个才是真实性能(F12 开着会拖慢渲染)。<60 或丢帧涨 = 客户端渲染瓶颈。
+  // 角标诊断:解=解码器输出帧率,画=真正画到屏幕帧率。
+  // 解就低(~34)→ 解码是瓶颈(软解/太重);解高画低 → 绘制/节拍是瓶颈。
+  // WebRTC 传输侧富叠层(OBS 风格):连接类型/码率/RTT/抖动/丢包/分辨率。
+  // 【连接类型是重点】relay=走 TURN 中继(琥珀色)、direct=直连(绿色),一眼看出投屏走的哪条路。
+  // 下半截保留解/画/绘(渲染侧瓶颈)。rtcStats 还没采到时先退回旧角标(连接中)。
+  const rs = mode === 'webrtc' ? rtcVid.rtcStats : null
+  const perfBadge = rs ? (
+    <div className="rtcstats">
+      <div className="rs-time">{new Date().toLocaleTimeString('zh-CN', { hour12: false })}</div>
+      <div className={'rs-conn ' + (rs.conn.includes('relay') ? 'relay' : 'direct')}>{rs.conn}</div>
+      {/* 硬解(worker)路径下浏览器自己的解码器被旁路,inbound-rtp 帧率读 0 —— 用 worker 的真实帧率替代。 */}
+      <div>{rtcCodec && wsVid.stat ? wsVid.stat.fps : rs.fps} fps</div>
+      <div>{rs.mbps} Mbps</div>
+      <div>{rs.rttMs} ms</div>
+      <div>{rs.jitterMs} ms frm.</div>
+      <div>{rs.lossPct}% loss</div>
+      {rs.w > 0 && <div>{rs.w}×{rs.h}</div>}
+      {rtcCodec && wsVid.stat && (
+        <div className="rs-dim">解{wsVid.stat.dec} 画{wsVid.stat.fps} 绘{wsVid.stat.drawMs}ms</div>
+      )}
+    </div>
+  ) : mode === 'webrtc' && rtcCodec && wsVid.stat ? (
+    <div className="perfbadge">解{wsVid.stat.dec} 画{wsVid.stat.fps} 绘{wsVid.stat.drawMs}ms</div>
+  ) : mode === 'webrtc' && rtcVid.rstat ? (
+    <div className="perfbadge">原生 {rtcVid.rstat.fps}fps · 丢{rtcVid.rstat.dropped}</div>
+  ) : null
 
   // ===================== 手机端:全屏播放器 =====================
   if (isMobile) {
@@ -326,8 +403,9 @@ export function DeviceDetail() {
 
         <div className="pvideo">
           <div className="pfit">
-            {canvasEl}
+            {screenEl}
             <canvas id="yoloOverlay" ref={yoloOverlayRef} />
+            {perfBadge}
           </div>
           {/* 设备从列表里消失了(掉线,或者被"切换连接方式"切到了另一个服务端)。
               【必须明说】否则画面就一直卡在"连接视频…",人会以为是投屏坏了 ——
@@ -449,8 +527,9 @@ export function DeviceDetail() {
             </div>
           )}
           <div className="screenstage">
-            {canvasEl}
+            {screenEl}
             <canvas id="yoloOverlay" ref={yoloOverlayRef} />
+            {perfBadge}
           </div>
         </div>
 

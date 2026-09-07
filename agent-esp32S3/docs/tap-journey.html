@@ -1,0 +1,300 @@
+<title>从命令到真手指</title>
+<meta name="description" content="USB HID 硬件点击的完整链路:一条 HTTP 命令如何在手机上变成一次和真手指无法区分的真实触摸。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --paper: #eef1f4;
+    --surface: #ffffff;
+    --ink: #1b2230;
+    --muted: #5c6675;
+    --faint: #8a94a3;
+    --line: #d3dae1;
+    --line-strong: #b7c1cc;
+    --copper: #b4652a;
+    --copper-soft: #f0e2d3;
+    --copper-ink: #8a4c1e;
+    --shadow: 0 1px 2px rgba(27,34,48,.05), 0 8px 24px rgba(27,34,48,.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --paper: #10141c;
+      --surface: #161c26;
+      --ink: #e7ecf2;
+      --muted: #9aa5b3;
+      --faint: #6b7686;
+      --line: #283140;
+      --line-strong: #384355;
+      --copper: #e0904f;
+      --copper-soft: #2a2016;
+      --copper-ink: #eba869;
+      --shadow: 0 1px 2px rgba(0,0,0,.3), 0 10px 30px rgba(0,0,0,.35);
+    }
+  }
+  :root[data-theme="dark"] {
+    --paper: #10141c;
+    --surface: #161c26;
+    --ink: #e7ecf2;
+    --muted: #9aa5b3;
+    --faint: #6b7686;
+    --line: #283140;
+    --line-strong: #384355;
+    --copper: #e0904f;
+    --copper-soft: #2a2016;
+    --copper-ink: #eba869;
+    --shadow: 0 1px 2px rgba(0,0,0,.3), 0 10px 30px rgba(0,0,0,.35);
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: "Noto Sans SC", system-ui, -apple-system, "Microsoft YaHei", sans-serif;
+    line-height: 1.7;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 56px 24px 72px; }
+
+  .eyebrow {
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
+    font-size: 12px; font-weight: 500;
+    letter-spacing: .22em; text-transform: uppercase;
+    color: var(--copper);
+    margin: 0 0 14px;
+  }
+  h1 {
+    font-size: clamp(30px, 5vw, 44px);
+    font-weight: 700; line-height: 1.12;
+    letter-spacing: -.01em; text-wrap: balance;
+    margin: 0 0 16px;
+  }
+  .dek {
+    font-size: 17px; color: var(--muted);
+    max-width: 60ch; margin: 0 0 8px;
+  }
+  .dek b { color: var(--ink); font-weight: 500; }
+
+  figure { margin: 40px 0 0; }
+  .board {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    box-shadow: var(--shadow);
+    padding: 26px 24px 20px;
+  }
+  svg { display: block; width: 100%; height: auto; color: var(--ink); }
+  figcaption {
+    font-size: 13.5px; color: var(--faint);
+    margin-top: 14px; text-align: center;
+  }
+
+  .section { margin-top: 52px; }
+  h2 {
+    font-size: 13px; font-weight: 600;
+    letter-spacing: .04em;
+    color: var(--muted);
+    text-transform: none;
+    margin: 0 0 18px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--line);
+    display: flex; align-items: baseline; gap: 10px;
+  }
+  h2 .n {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 12px; color: var(--copper); font-weight: 600;
+  }
+
+  .callout {
+    display: flex; gap: 16px;
+    background: var(--copper-soft);
+    border: 1px solid color-mix(in srgb, var(--copper) 35%, transparent);
+    border-radius: 14px;
+    padding: 20px 22px;
+  }
+  .callout .mark {
+    flex: none; width: 34px; height: 34px; border-radius: 9px;
+    background: var(--copper); color: #fff;
+    display: grid; place-items: center;
+    font-family: "IBM Plex Mono", monospace; font-weight: 600; font-size: 17px;
+  }
+  .callout p { margin: 0; font-size: 15.5px; color: var(--ink); }
+  .callout b { color: var(--copper-ink); }
+
+  .steps { display: grid; gap: 12px; }
+  .step {
+    display: grid; grid-template-columns: 44px 1fr; gap: 14px; align-items: start;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 14px 16px;
+  }
+  .step .k {
+    font-family: "IBM Plex Mono", monospace;
+    font-weight: 600; font-size: 13px;
+    color: var(--copper);
+    padding-top: 2px;
+  }
+  .step .t { font-size: 15px; }
+  .step .t b { font-weight: 500; }
+  .step .t span { color: var(--muted); }
+  code {
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
+    font-size: .88em;
+    background: color-mix(in srgb, var(--ink) 7%, transparent);
+    padding: 1px 6px; border-radius: 5px;
+  }
+
+  .bytes {
+    overflow-x: auto;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+  }
+  table { border-collapse: collapse; width: 100%; min-width: 520px; font-size: 13.5px; }
+  th, td {
+    padding: 11px 12px; text-align: left;
+    border-bottom: 1px solid var(--line);
+    font-variant-numeric: tabular-nums;
+  }
+  th {
+    font-family: "IBM Plex Mono", monospace; font-weight: 500;
+    font-size: 11px; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--faint);
+  }
+  tr:last-child td { border-bottom: 0; }
+  td.hex { font-family: "IBM Plex Mono", monospace; color: var(--copper); font-weight: 500; }
+  td.f { color: var(--muted); }
+
+  .foot {
+    margin-top: 48px; padding-top: 20px;
+    border-top: 1px solid var(--line);
+    font-size: 13.5px; color: var(--faint);
+  }
+  .foot code { color: var(--muted); }
+</style>
+
+<div class="wrap">
+  <p class="eyebrow">ESP32-S3 · USB HID</p>
+  <h1>从命令到真手指</h1>
+  <p class="dek">一条 <code>/tap?x=0.5&amp;y=0.5</code> 的命令,怎么就在手机上变成一次<b>和真手指无法区分</b>的点击。关键不在板子发了什么,而在它<b>汇入了哪条路</b>。</p>
+
+  <figure>
+    <div class="board">
+      <svg viewBox="0 0 920 690" role="img" aria-label="流程图:左边是真手指经电容屏进入手机内核;右边是控制端经 ESP32 板子和 USB 把 HID 报告送进同一个内核 input 子系统;两条路在内核合流后,统一变成 Android 的 MotionEvent 交给前台 App。">
+        <defs>
+          <marker id="ah" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+          </marker>
+          <marker id="ahc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#b4652a"/>
+          </marker>
+        </defs>
+
+        <g font-family="'Noto Sans SC', sans-serif">
+          <!-- ===== 左路:真手指 ===== -->
+          <g>
+            <rect x="70" y="34" width="330" height="62" rx="11" fill="none" stroke="currentColor" stroke-width="1.4"/>
+            <text x="235" y="60" text-anchor="middle" font-size="17" font-weight="700" fill="currentColor">真手指按下屏幕</text>
+            <text x="235" y="81" text-anchor="middle" font-size="13" fill="currentColor" opacity=".62">物理接触</text>
+          </g>
+          <line x1="235" y1="96" x2="235" y2="150" stroke="currentColor" stroke-width="1.5" marker-end="url(#ah)"/>
+
+          <g>
+            <rect x="70" y="150" width="330" height="62" rx="11" fill="none" stroke="currentColor" stroke-width="1.4"/>
+            <text x="235" y="176" text-anchor="middle" font-size="16" font-weight="500" fill="currentColor">电容触摸屏芯片</text>
+            <text x="235" y="197" text-anchor="middle" font-size="12.5" font-family="'IBM Plex Mono', monospace" fill="currentColor" opacity=".55">ft5435_ts</text>
+          </g>
+
+          <!-- ===== 右路:我们的板子 ===== -->
+          <g>
+            <rect x="520" y="34" width="330" height="62" rx="11" fill="none" stroke="currentColor" stroke-width="1.4"/>
+            <text x="685" y="60" text-anchor="middle" font-size="17" font-weight="700" fill="currentColor">控制端  server / curl</text>
+            <text x="685" y="81" text-anchor="middle" font-size="12.5" font-family="'IBM Plex Mono', monospace" fill="currentColor" opacity=".55">GET /tap?x=0.5&amp;y=0.5</text>
+          </g>
+          <line x1="685" y1="96" x2="685" y2="150" stroke="currentColor" stroke-width="1.5" marker-end="url(#ah)"/>
+          <text x="698" y="127" font-size="12" fill="currentColor" opacity=".6">WiFi / 热点</text>
+
+          <g>
+            <rect x="520" y="150" width="330" height="62" rx="11" fill="none" stroke="currentColor" stroke-width="1.4"/>
+            <text x="685" y="176" text-anchor="middle" font-size="16" font-weight="500" fill="currentColor">ESP32 板子</text>
+            <text x="685" y="197" text-anchor="middle" font-size="12.5" fill="currentColor" opacity=".62">解析命令 → 组装 HID 报告</text>
+          </g>
+
+          <!-- 汇流箭头 -->
+          <path d="M235,212 L235,258 Q235,272 249,272 L430,272" fill="none" stroke="currentColor" stroke-width="1.5" marker-end="url(#ah)"/>
+          <text x="250" y="250" font-size="12" fill="currentColor" opacity=".6">I²C 上报坐标</text>
+
+          <path d="M685,212 L685,258 Q685,272 671,272 L490,272" fill="none" stroke="#b4652a" stroke-width="2.2" marker-end="url(#ahc)"/>
+          <text x="672" y="250" text-anchor="end" font-size="12" font-weight="500" fill="#b4652a">USB HID 报告</text>
+
+          <!-- ===== 合流点:内核 ===== -->
+          <rect x="70" y="286" width="780" height="92" rx="14" fill="#b4652a" opacity=".10"/>
+          <rect x="70" y="286" width="780" height="92" rx="14" fill="none" stroke="#b4652a" stroke-width="2"/>
+          <text x="460" y="322" text-anchor="middle" font-size="18" font-weight="700" fill="#b4652a">手机内核 · input 子系统</text>
+          <text x="460" y="345" text-anchor="middle" font-size="13" font-family="'IBM Plex Mono', monospace" fill="#b4652a" opacity=".9">/dev/input/eventX  —  ABS_MT 触摸事件</text>
+          <text x="460" y="366" text-anchor="middle" font-size="12.5" fill="currentColor" opacity=".7">两条路在这里合流:往上,系统再也分不出是手指还是板子</text>
+
+          <line x1="460" y1="378" x2="460" y2="430" stroke="currentColor" stroke-width="1.5" marker-end="url(#ah)"/>
+          <text x="472" y="408" font-size="12" fill="currentColor" opacity=".6">同一种触摸事件</text>
+
+          <!-- ===== Android 框架 ===== -->
+          <rect x="190" y="430" width="540" height="62" rx="11" fill="none" stroke="currentColor" stroke-width="1.4"/>
+          <text x="460" y="456" text-anchor="middle" font-size="16" font-weight="500" fill="currentColor">Android 输入框架</text>
+          <text x="460" y="477" text-anchor="middle" font-size="12.5" font-family="'IBM Plex Mono', monospace" fill="currentColor" opacity=".55">InputReader → InputDispatcher</text>
+
+          <line x1="460" y1="492" x2="460" y2="544" stroke="currentColor" stroke-width="1.5" marker-end="url(#ah)"/>
+          <text x="472" y="522" font-size="12" font-family="'IBM Plex Mono', monospace" fill="currentColor" opacity=".6">MotionEvent</text>
+
+          <!-- ===== App ===== -->
+          <rect x="190" y="544" width="540" height="66" rx="11" fill="none" stroke="currentColor" stroke-width="1.6"/>
+          <text x="460" y="572" text-anchor="middle" font-size="16.5" font-weight="700" fill="currentColor">前台 App 收到点击</text>
+          <text x="460" y="594" text-anchor="middle" font-size="12.5" fill="currentColor" opacity=".62">ACTION_DOWN → ACTION_UP  ·  按钮被按下</text>
+        </g>
+      </svg>
+    </div>
+    <figcaption>左边是真手指,右边是我们的板子。两条路在<span style="color:var(--copper)">内核 input 子系统</span>合流后完全相同 —— 这就是"真触摸"的含义。</figcaption>
+  </figure>
+
+  <div class="section">
+    <h2><span class="n">◆</span> 一句话的关键</h2>
+    <div class="callout">
+      <div class="mark">!</div>
+      <p>板子并不是"模拟点击",它是<b>声明自己是一块触摸屏</b>。手机内核把它的报告和内建触摸屏的报告<b>丢进同一条流水线</b>。所以从内核往上,App、系统、风控看到的都是一次<b>标准触摸事件</b>——没有"这是外接设备"的标记,和手指一模一样。</p>
+    </div>
+  </div>
+
+  <div class="section">
+    <h2><span class="n">01</span> 一次 tap 拆开来发生了什么</h2>
+    <div class="steps">
+      <div class="step"><div class="k">①</div><div class="t"><b>控制端发命令</b> — <span>server / 浏览器 / curl 通过 WiFi 发 <code>/tap?x=0.5&amp;y=0.5</code>(坐标归一化 0~1)。</span></div></div>
+      <div class="step"><div class="k">②</div><div class="t"><b>板子翻译</b> — <span>把 <code>tap(0.5,0.5)</code> 拆成两帧:手指<b>按下</b> + 手指<b>抬起</b>。坐标乘到 0~32767。</span></div></div>
+      <div class="step"><div class="k">③</div><div class="t"><b>组装 HID 报告</b> — <span>按"触摸屏描述符"的格式拼成一串字节 <code>[标志 · 触点号 · X · Y · 触点数]</code>。</span></div></div>
+      <div class="step"><div class="k">④</div><div class="t"><b>USB 送出</b> — <span>经原生 USB 口用 HID 中断传输,把这串字节发给作为 USB 主机的手机(OTG)。</span></div></div>
+      <div class="step"><div class="k">⑤</div><div class="t"><b>内核转事件</b> — <span>手机的 <code>hid-multitouch</code> 驱动认得这格式,生成一个 <code>/dev/input</code> 的 ABS_MT 触摸事件。<b>合流点在这。</b></span></div></div>
+      <div class="step"><div class="k">⑥</div><div class="t"><b>App 收到点击</b> — <span>Android 把它变成 MotionEvent 分给前台窗口,按钮响应 —— 一次点击完成。</span></div></div>
+    </div>
+  </div>
+
+  <div class="section">
+    <h2><span class="n">02</span> 报告里到底是什么(以 <code>tap 0.5 0.5</code> 的"按下"帧为例)</h2>
+    <div class="bytes">
+      <table>
+        <thead>
+          <tr><th>字节</th><th>字段</th><th>值</th><th>含义</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="f">0</td><td>标志位</td><td class="hex">0x03</td><td class="f">Tip Switch(接触)+ In Range(悬停)= 手指按着</td></tr>
+          <tr><td class="f">1</td><td>触点号</td><td class="hex">0x00</td><td class="f">第 0 根手指(多指时区分是哪根)</td></tr>
+          <tr><td class="f">2–3</td><td>X 坐标</td><td class="hex">0x00 0x40</td><td class="f">16384 = 0.5 × 32767(小端)</td></tr>
+          <tr><td class="f">4–5</td><td>Y 坐标</td><td class="hex">0x00 0x40</td><td class="f">同上,屏幕正中</td></tr>
+          <tr><td class="f">6</td><td>触点数</td><td class="hex">0x01</td><td class="f">这一帧有 1 根手指在屏上</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="dek" style="margin-top:14px;font-size:14px">紧接着的"抬起"帧只是把标志位与触点数清零 —— 手指离开。滑动就是按下后连发一串坐标递增的帧,再抬起;双指缩放就是每帧带<b>两</b>组触点。</p>
+  </div>
+
+  <p class="foot">这正是市面成熟 HID 方案的同一套机制:一颗设备声明 HID 描述符 → 发报告 → 目标机内核转成输入事件。我们的实现见 <code>agent-esp32S3/otg/src/main.cpp</code> 的描述符与 <code>tap()/swipe()</code>,命令层在 <code>common/netcmd.h</code>。真手指的可靠底座是 USB;蓝牙那条因为 ROM 不路由 BLE HID 而走不通。</p>
+</div>

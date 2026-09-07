@@ -143,3 +143,46 @@ token.key
 # 要上传到服务器 exeApk/ 的安装包(几百 MB)。不入库、不进部署包。
 /dist/
 /agent/agent-webrtc.bin
+locaAgent/app/src/main/assets/model-cn/
+
+# 发布签名(APK 身份证明,绝不能进仓库)
+keystore.properties
+*.jks
+*.keystore
+
+# ===== WebRTC 调试抓包(H264 裸流 dump,动辄数 GB,绝不入库)=====
+*.h264
+
+# ===== 第三方外部克隆(各自有 .git,属上游仓库,不并入本库)=====
+/tidevice/
+/fbwda/
+
+# ===== SDK 文档站:独立仓库(remote=TuCoke/Gomaton,自我维护),不由主库跟踪 =====
+/agent-sdk/website/
+
+# ===== agov 插件内核构建产物 =====
+/agent-sdk/agov/build/
+
+# ===== Python 虚拟环境 =====
+.venv/
+
+# ===== 签名密钥配置(含口令/路径,严禁入库)=====
+keystore.properties
+
+# ===== Android/Gradle 本机配置与构建产物 =====
+local.properties
+.gradle/
+/locaAgent/build/
+/locaAgent/app/build/
+
+# ===== 运行日志 / 崩溃残留(agent-ios tunneld 等)=====
+/agent-ios/*.log
+*.stackdump
+/locaAgent/sedRdhJok
+
+# ===== 大预编译产物:不入库(可由构建脚本重生成;历史里的 agent/resources 模型不受影响)=====
+*.so.bin
+*.msi
+/local-kernel/kernel-*.bin
+/locaAgent/app/src/main/assets/x86_64/
+/locaAgent/app/src/main/assets/models/

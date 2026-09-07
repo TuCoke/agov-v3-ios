@@ -1,4 +1,7 @@
 // Package https 网络请求(纯 Go 标准库)。timeoutSec<=0 取默认 30 秒。
+//
+// 能力总览:Get / Post 基本请求、PostMultipart 表单上传文件、Download 下载到设备文件。
+// 均返回状态码,便于判成败。
 package https
 
 import (

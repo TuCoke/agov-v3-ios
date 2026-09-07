@@ -1,4 +1,15 @@
-// Package device 设备信息与状态(胶水:shell + 框架桥)。
+// Package device 读写设备信息与状态(胶水:shell + 框架桥)。
+//
+// 能力总览:
+//   - 屏幕/显示:Size / CurrentSize 分辨率、Density DPI、Rotation 朝向、
+//     IsScreenOn / ScreenUnlocked 亮屏与锁屏、Wake / Sleep 常亮开关、SetDisplayPower 亮灭屏。
+//   - 亮度:GetBrightness / SetBrightness(0..255)、GetBrightnessMode / SetBrightnessMode 自动手动。
+//   - 音量/震动:GetVolume / SetVolume 按音量流、Vibrate / CancelVibration 震动(走框架桥,破部分 ROM 的音量拦截)。
+//   - 设备标识:Model 型号、Serial 序列号、AndroidVersion 系统版本、GetAndroidId、GetWifiMac、Imei(A10+ 非 root 取不到)。
+//   - 电量/内存:Battery 电量、BatteryStatus 充电状态、MemInfo 总量/可用。
+//   - 网络:GetIp 局域网 IP、GetWifiMac。
+//   - 前台/通知:Foreground 当前前台窗口、Notifications 读通知栏。
+//   - 电源:Reboot 重启(需 root)。
 package device
 
 // firstIntAfter 在 out 里找含 key 的行,取该行第一个整数。
@@ -15,8 +26,13 @@ func Density() int { var r0 int; return r0 }
 // Rotation 屏幕旋转 0/1/2/3。
 func Rotation() int { var r0 int; return r0 }
 
-func Model() string          { var r0 string; return r0 }
-func Serial() string         { var r0 string; return r0 }
+// Model 设备型号(ro.product.model)。
+func Model() string { var r0 string; return r0 }
+
+// Serial 设备序列号(ro.serialno)。
+func Serial() string { var r0 string; return r0 }
+
+// AndroidVersion 系统版本号(ro.build.version.release,如 "14")。
 func AndroidVersion() string { var r0 string; return r0 }
 
 // Battery 电量百分比。

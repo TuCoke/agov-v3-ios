@@ -27,6 +27,14 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 [ -f "$SRC/autogov-server" ] || { echo "缺 autogov-server 二进制(要和本脚本、web/ 一起 scp 上来)"; exit 1; }
 [ -d "$SRC/web" ]            || { echo "缺 web/ 目录(控制台静态文件)"; exit 1; }
 
+# 从包内 webrtc.env 读 TURN/WebRTC 配置(gitignored,不进 git;打包时随包带上)。
+# set -a 让 . 进来的变量自动 export,后面的 AUTOGO_TURN_* / AUTOGO_WEBRTC_IP 逻辑就能读到。
+# webrtc.env 里是直接赋值,【以文件为准】(会覆盖命令行同名 env);要临时改就编辑这个文件。
+if [ -f "$SRC/webrtc.env" ]; then
+  set -a; . "$SRC/webrtc.env"; set +a
+  echo "[env] 已加载 $SRC/webrtc.env(TURN/WebRTC 配置)"
+fi
+
 mkdir -p "$INSTALL_DIR" "$DATA_DIR"
 
 # 老版本把数据写在程序目录下(WorkingDirectory 的 ./data)。首次升级时搬过去,
@@ -157,6 +165,42 @@ chmod 600 "$ENV_FILE"
 umask 022
 echo "[db] 连接串已存到 $ENV_FILE (600,只有 root 可读)"
 
+# ---- WebRTC 投屏:公网 IP + UDP 端口 ----
+#
+# 【为什么必须配这个】WebRTC 的视频走 UDP。它要在 SDP 里告诉观看端"来这个 IP:端口找我"。
+# 不设 AUTOGO_WEBRTC_IP,server 只会广播本机内网 IP,公网观看端连不上 → 黑屏(踩过)。
+# 设了它 server 用 SetNAT1To1IPs 把候选改写成这个公网 IP,观看端和手机就能直连过来(免 TURN)。
+#
+# IP 优先取环境变量;否则外部服务查真公网 IP(VPS 有公网 IP 时这就是对的那个)。
+if [ -z "${AUTOGO_WEBRTC_IP:-}" ]; then
+  AUTOGO_WEBRTC_IP="$(curl -s --max-time 6 https://api.ipify.org 2>/dev/null || curl -s --max-time 6 https://ifconfig.me 2>/dev/null || true)"
+fi
+AUTOGO_WEBRTC_UDP="${AUTOGO_WEBRTC_UDP:-10000}"
+if [ -n "${AUTOGO_WEBRTC_IP:-}" ]; then
+  echo "[webrtc] 公网 IP=${AUTOGO_WEBRTC_IP}  UDP 端口=${AUTOGO_WEBRTC_UDP}"
+else
+  echo "[webrtc] [注意] 没探到公网 IP,WebRTC 投屏在公网会黑屏。"
+  echo "         手动重装并指定:  AUTOGO_WEBRTC_IP=<你的VPS公网IP> sudo -E bash $0 ${1:-}"
+fi
+
+# ---- WebRTC TURN 中继(封 UDP 的网络靠它兜底) ----
+#
+# 【为什么要它】WebRTC 媒体走 UDP。直连(客户端 → server 的公网 IP:UDP)通就够了;但手机在
+# 4G/公司网/封 UDP 的环境下直连不了,必须靠 TURN 中继兜底。三端(浏览器 /api/rtcconfig、
+# agent video_start、server SFU)都从这组 env 拿 TURN —— 缺了这组,封 UDP 的客户端一律连不上。
+# 从环境变量读(装机时传:AUTOGO_TURN_URL=... AUTOGO_TURN_USER=... AUTOGO_TURN_PASS=... sudo -E bash $0)。
+AUTOGO_TURN_URL="${AUTOGO_TURN_URL:-}"
+AUTOGO_TURN_USER="${AUTOGO_TURN_USER:-}"
+AUTOGO_TURN_PASS="${AUTOGO_TURN_PASS:-}"
+if [ -n "${AUTOGO_TURN_URL}" ] && [ -n "${AUTOGO_TURN_USER}" ] && [ -n "${AUTOGO_TURN_PASS}" ]; then
+  echo "[turn] ✅ 中继已配置: ${AUTOGO_TURN_URL}  (user=${AUTOGO_TURN_USER})"
+  echo "       → 三端(浏览器 / agent / SFU)都会用它;封 UDP 的网络靠它兜底"
+else
+  echo "[turn] ⚠️  未配置 TURN 中继! 只有能【UDP 直达 server】的客户端才有画面。"
+  echo "       手机 4G / 封 UDP 的网络会连不上(发布连接 failed / 观看黑屏)。要配就重装并带上:"
+  echo "       AUTOGO_TURN_URL=turn:<公网IP>:3478 AUTOGO_TURN_USER=<用户> AUTOGO_TURN_PASS=<密码> sudo -E bash $0 ${1:-}"
+fi
+
 cat > /etc/systemd/system/autogo-server.service <<EOF
 [Unit]
 Description=autogo cloud-control server
@@ -167,6 +211,11 @@ Type=simple
 WorkingDirectory=${INSTALL_DIR}
 Environment=AUTOGO_STRICT=${STRICT}
 Environment=AUTOGO_DATA_DIR=${DATA_DIR}
+Environment=AUTOGO_WEBRTC_IP=${AUTOGO_WEBRTC_IP}
+Environment=AUTOGO_WEBRTC_UDP=${AUTOGO_WEBRTC_UDP}
+Environment=AUTOGO_TURN_URL=${AUTOGO_TURN_URL}
+Environment=AUTOGO_TURN_USER=${AUTOGO_TURN_USER}
+Environment=AUTOGO_TURN_PASS=${AUTOGO_TURN_PASS}
 EnvironmentFile=${ENV_FILE}
 ExecStart=${INSTALL_DIR}/autogov-server -addr :${PORT} -web ${INSTALL_DIR}/web
 Restart=always
@@ -186,10 +235,15 @@ systemctl restart autogo-server
 
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
   ufw allow ${PORT}/tcp || true
-  echo "[fw] ufw 已放行 ${PORT}"
+  ufw allow ${AUTOGO_WEBRTC_UDP}/udp || true
+  echo "[fw] ufw 已放行 ${PORT}/tcp(网页/WS)+ ${AUTOGO_WEBRTC_UDP}/udp(WebRTC 视频)"
 else
-  echo "[fw] 未检测到启用的 ufw;若有别的防火墙请放行 ${PORT}"
+  echo "[fw] 未检测到启用的 ufw;若有别的防火墙,请放行 ${PORT}/tcp 和 ${AUTOGO_WEBRTC_UDP}/udp"
 fi
+# 【最容易漏的一层】WebRTC 的 UDP 必须【直达 server】,不能只在 openresty/frp 上放行 ——
+# 那两个只反代 TCP(HTTP/WS),UDP 它们根本不转。云厂商的【安全组/网络ACL】也要单独放行
+# ${AUTOGO_WEBRTC_UDP}/udp 入站,否则本机 ufw 开了、云平台那层还是拦着 → 公网照黑。
+echo "[fw] [必看] 云厂商安全组也要放行 ${AUTOGO_WEBRTC_UDP}/udp 入站;openresty/frp 不转 UDP,别只在那配。"
 
 sleep 1
 

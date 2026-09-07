@@ -428,6 +428,21 @@ interface Store {
   runBrain: (deviceIds: string[], instruction: string, periodic: boolean) => number
   openDetail: (id: string | null) => void
   setVideoSink: (fn: ((d: Uint8Array) => void) | null) => void
+  /// 投屏方式:auto=按安全上下文自动(能 WebRTC 就 WebRTC,否则 WS)/ webrtc / ws。
+  videoMode: VideoMode
+  setVideoMode: (m: VideoMode) => void
+}
+
+/// 投屏方式。auto 会在 DeviceDetail / openDetail 里按能力落成 webrtc/ws。
+export type VideoMode = 'auto' | 'webrtc' | 'ws'
+
+// effectiveVideoMode 把设置落成实际用哪条:非安全上下文一律 ws(WebRTC 的 RTCPeerConnection 不可用)。
+export function effectiveVideoMode(mode: VideoMode): 'webrtc' | 'ws' {
+  if (mode === 'ws') return 'ws'
+  const cap =
+    typeof RTCPeerConnection !== 'undefined' &&
+    (typeof window === 'undefined' || window.isSecureContext)
+  return cap ? 'webrtc' : 'ws'
 }
 
 function pushLog(arr: LogEntry[], e: LogEntry): LogEntry[] {
@@ -457,6 +472,10 @@ export const useStore = create<Store>((set, get) => ({
   filter: '',
   status: 'all',
   onlineFirst: true, // 默认开:进来第一眼就该是能干活的那几台
+  videoMode: (() => {
+    const v = (typeof localStorage !== 'undefined' && localStorage.getItem('autogov.videomode')) || 'auto'
+    return v === 'webrtc' || v === 'ws' ? (v as VideoMode) : 'auto'
+  })(),
   logs: [],
   devLogs: [],
   chats: loadChats(), // 从 localStorage 恢复(每台一条 key)
@@ -633,12 +652,24 @@ export const useStore = create<Store>((set, get) => ({
   },
   openDetail: (id) => {
     const prev = get().openId
-    if (prev && prev !== id) get().send({ type: 'unsubscribe', deviceId: prev })
+    // 按当前投屏方式选起停命令:webrtc → webrtc_start/stop;ws → subscribe/unsubscribe。
+    const mode = effectiveVideoMode(get().videoMode)
+    const startT = mode === 'webrtc' ? 'webrtc_start' : 'subscribe'
+    const stopT = mode === 'webrtc' ? 'webrtc_stop' : 'unsubscribe'
+    if (prev && prev !== id) get().send({ type: stopT, deviceId: prev })
     set({ openId: id, devLogs: [] })
-    if (id) get().send({ type: 'subscribe', deviceId: id })
+    if (id) get().send({ type: startT, deviceId: id })
   },
   setVideoSink: (fn) => {
     videoSink = fn
+  },
+  setVideoMode: (m) => {
+    try {
+      localStorage.setItem('autogov.videomode', m)
+    } catch {
+      /* ignore */
+    }
+    set({ videoMode: m })
   },
 }))
 

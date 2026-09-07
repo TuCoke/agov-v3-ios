@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 悬浮窗 —— 屏幕底部正中的一颗胶囊,屏幕上没有第二个悬浮件。
+     待命:● 待命 🎤(很小,不碍事)
+     执行:[停止] ● 在干什么 [第几步] 🎤
+     点一下在"展开/缩起"之间切换。【固定底部居中,不再可拖】——
+     位置飘忽的悬浮件每次都要找,而底部正中是拇指最容易够到的地方。 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/bRoot"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:gravity="center_horizontal">
+
+    <!-- 说话时的大字气泡:浮在胶囊上方,手指按着麦克风也挡不住 -->
+    <TextView
+        android:id="@+id/bVoice"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="10dp"
+        android:background="@drawable/voice_bg"
+        android:paddingLeft="18dp"
+        android:paddingRight="18dp"
+        android:paddingTop="12dp"
+        android:paddingBottom="12dp"
+        android:maxLines="3"
+        android:ellipsize="start"
+        android:gravity="center"
+        android:lineSpacingExtra="2dp"
+        android:textColor="@color/textMain"
+        android:textSize="17sp"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:id="@+id/bPill"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:background="@drawable/bar_bg"
+        android:paddingLeft="18dp"
+        android:paddingRight="18dp"
+        android:paddingTop="12dp"
+        android:paddingBottom="12dp">
+
+    <!-- 停止:【放最左边,和麦克风隔着整个文字区】。
+         原来它俩紧挨在右侧,而麦克风是"按住说话"—— 手指按住时稍微一滑就点到停止,
+         把正在跑的任务掐了(用户真机上反馈的第一个误触)。
+         这两个按钮一个是"开始说话"、一个是"立刻停手",物理上必须分开。 -->
+    <TextView
+        android:id="@+id/bStop"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:background="@drawable/stop_bg"
+        android:gravity="center"
+        android:paddingLeft="16dp"
+        android:paddingRight="16dp"
+        android:paddingTop="9dp"
+        android:paddingBottom="9dp"
+        android:layout_marginEnd="10dp"
+        android:text="停止"
+        android:textColor="#FFFF8B8B"
+        android:textSize="12sp" />
+
+    <TextView
+        android:id="@+id/bDot"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="●"
+        android:textColor="@color/accent"
+        android:textSize="10sp"
+        android:paddingEnd="9dp" />
+
+    <!-- 单行 + 省略号:动作文案再长也不许把这一行顶成两行,
+         否则条的高度会随每一步跳动,视觉上一直在抖。 -->
+    <TextView
+        android:id="@+id/bText"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:singleLine="true"
+        android:ellipsize="end"
+        android:text="待命"
+        android:textColor="@color/textMain"
+        android:textSize="13sp" />
+
+    <TextView
+        android:id="@+id/bStep"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:background="@drawable/chip_bg"
+        android:paddingLeft="10dp"
+        android:paddingRight="10dp"
+        android:paddingTop="4dp"
+        android:paddingBottom="4dp"
+        android:layout_marginStart="8dp"
+        android:text="第 1 步"
+        android:textColor="@color/muted"
+        android:textSize="11sp" />
+
+    <!-- 麦克风:按住说话、松手发送。
+         【为什么是"按住"而不是"点一下开始/再点结束"】微信语音的肌肉记忆,人人都会;
+         而且不用做静音检测(VAD)—— 松手就是说完了,最省事也最准。
+         待命时也在:没有电脑的用户在手机上打字很痛苦,说一句话是最顺的入口。 -->
+    <TextView
+        android:id="@+id/bMic"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:background="@drawable/chip_bg"
+        android:gravity="center"
+        android:paddingLeft="14dp"
+        android:paddingRight="14dp"
+        android:paddingTop="9dp"
+        android:paddingBottom="9dp"
+        android:layout_marginStart="10dp"
+        android:text="🎤"
+        android:textColor="@color/textMain"
+        android:textSize="13sp" />
+
+    </LinearLayout>
+</LinearLayout>

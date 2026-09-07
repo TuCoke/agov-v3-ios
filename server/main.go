@@ -36,6 +36,7 @@ import (
 	"autogov1/server/proto"
 	"autogov1/server/router"
 	"autogov1/server/store"
+	"autogov1/server/webrtc"
 )
 
 var (
@@ -461,6 +462,38 @@ func main() {
 		}
 	}
 
+	// WebRTC SFU 网关(方案 A2:agent 发布 → server 转发 → 观看端)。
+	// 公网 IP(AUTOGO_WEBRTC_IP)+ 单 UDP 端口(AUTOGO_WEBRTC_UDP)从 env 读:
+	// VPS 部署时填公网 IP + 放行这个 UDP 端口,免 STUN/TURN;不填则只出本地/局域网 host 候选。
+	{
+		wcfg := webrtc.Config{PublicIP: strings.TrimSpace(os.Getenv("AUTOGO_WEBRTC_IP"))}
+		if p := strings.TrimSpace(os.Getenv("AUTOGO_WEBRTC_UDP")); p != "" {
+			if n, e := strconv.Atoi(p); e == nil {
+				wcfg.UDPPort = n
+			}
+		}
+		// SFU 自己也用 TURN(和浏览器 /api/rtcconfig、agent video_start 同一套来源 ICEServersFromEnv)。
+		// 【必须给服务端也配】frp/NAT 后端只会广播内网 host 候选,远端 agent 够不到 → 发布腿超时失败;
+		// 给 SFU 配 TURN 后它在 coturn 上也拿一个 relay 候选,两条腿都经中继就能接上。
+		wcfg.ICEServers = hub.ICEServersFromEnv()
+		if gw, err := webrtc.NewGateway(wcfg, h); err != nil {
+			log.Printf("  WebRTC 网关未启用: %v(投屏退化为纯 WS)", err)
+		} else {
+			h.SetRTC(gw)
+			if len(wcfg.ICEServers) > 0 {
+				urls := make([]string, 0, len(wcfg.ICEServers))
+				for _, s := range wcfg.ICEServers {
+					urls = append(urls, strings.Join(s.URLs, ","))
+				}
+				log.Printf("  WebRTC SFU: 公网IP=%q UDP=%d  ✅TURN中继=%d个 [%s](浏览器/agent/SFU 三端可用)",
+					wcfg.PublicIP, wcfg.UDPPort, len(wcfg.ICEServers), strings.Join(urls, " | "))
+			} else {
+				log.Printf("  WebRTC SFU: 公网IP=%q UDP=%d  ⚠️未配 TURN 中继!封 UDP 的客户端会连不上(设 AUTOGO_TURN_URL/USER/PASS)",
+					wcfg.PublicIP, wcfg.UDPPort)
+			}
+		}
+	}
+
 	// 运行时数据目录(脚本模板 / 设备档案 / 素材 + 图片 + 发布记录)。
 	//
 	// 必须能独立于程序目录:线上更新是"覆盖二进制和 web/",数据要是也躺在同一个目录里,
@@ -683,6 +716,9 @@ func main() {
 	// /api/me 只报"我是谁",任何登录身份都该看得到自己,所以只认证不鉴权。
 	http.HandleFunc("/api/me", withAuth(handleMe))
 	http.HandleFunc("/api/menus", withAuth(handleMenus)) // 按角色返回可见菜单,同上
+	// WebRTC 的 STUN/TURN 配置(浏览器建 PeerConnection 前拉一次)。只认证不鉴权:
+	// 任何登录身份都要看画面,而这就是看画面的前置。凭证来自 env(见 hub.ICEServersFromEnv)。
+	http.HandleFunc("/api/rtcconfig", withAuth(handleRTCConfig))
 
 	// 以下全部经 route/routeRW 注册 —— 权限点是必填参数,漏了写不出来。
 	routeRW("/api/tokens", perm.TokenView, perm.TokenIssue, perm.TokenRevoke, handleTokens)
@@ -918,6 +954,7 @@ func handleAgent(w http.ResponseWriter, r *http.Request) {
 			// /api/me 会带上这张卡的名额,安装器在写配置前就把"还剩几个"摆出来。
 			used, max, _ := db.TokenQuota(r.Context(), th)
 			log.Printf("[拒绝] %s 名额已满(%d/%d),这张卡不能再接入新设备", reg.DeviceID, used, max)
+			conn.CloseReason(4002, fmt.Sprintf("名额已满(%d/%d):这张卡不能再接入新设备,去控制台换有空位的卡或释放名额", used, max))
 			return
 		case err == store.ErrRemoved:
 			// 【移除必须挡在这里才算数】。少了这条,移除就只是"消失几秒钟":
@@ -926,9 +963,11 @@ func handleAgent(w http.ResponseWriter, r *http.Request) {
 			// 拒绝的话说清楚是哪一种拒绝 —— 这台机器的日志会一直刷这条,
 			// 而"已被移除"和"名额满了""是别人的机器"的处理方式完全不同。
 			log.Printf("[拒绝] %s 已被主人移除,不允许自己连回来(去控制台点「恢复接入」,或重新装机)", reg.DeviceID)
+			conn.CloseReason(4001, "已被主人移除:去控制台点「恢复接入」,或重新装机")
 			return
 		case err == store.ErrForbidden:
 			log.Printf("[拒绝] %s 已登记在另一个账号下,不能用这张卡接入", reg.DeviceID)
+			conn.CloseReason(4003, "这台设备已登记在另一个账号下:换回原账号的卡,或先在原账号里移除它")
 			return
 		case err != nil:
 			// 其它错误(库写不进去之类)不阻断连接:设备还能被操作,只是暂时没档案。
@@ -1004,6 +1043,13 @@ func handleAgent(w http.ResponseWriter, r *http.Request) {
 			case "op_result":
 				// 先看是不是某个查询往返(Query)在等的回执(按 id 配对);是则交付,不再落日志。
 				if !h.OnOpResult(dev.ID, m.ID, m.OK, m.Msg, m.Data) {
+					// video_key 是【系统自愈】命令(新观众加入/硬解丢帧后催关键帧,fire-and-forget,
+					// 服务端不带 id 下发)。它的回执不是用户动作,不该进日志 ——
+					// 尤其 screenrecord 源出不了按需关键帧,会每丢一帧就回一次"不支持",把日志刷爆
+					// (多设备时:一台走桥支持→安静,一台走 screenrecord→狂刷)。这里直接吞掉。
+					if m.Msg == "当前视频源不支持按需关键帧" || m.Msg == "已请求关键帧" {
+						continue
+					}
 					lvl := "ok"
 					if !m.OK {
 						lvl = "warn"
@@ -1020,6 +1066,11 @@ func handleAgent(w http.ResponseWriter, r *http.Request) {
 				if !h.OnUITree(dev.ID, m.ID, m.Nodes) {
 					h.ForwardUI(dev.ID, &m)
 				}
+			case "webrtc_offer":
+				// WebRTC 发布腿:agent 出 offer,server 建发布 PC 并回 answer。
+				h.WebRTCAgentOffer(dev.ID, m.SDP)
+			case "webrtc_ice":
+				h.WebRTCAgentICE(dev.ID, m.ICE)
 			}
 		}
 	}
@@ -1045,12 +1096,14 @@ func handleClient(w http.ResponseWriter, r *http.Request) {
 	// (身份在 cookie 里),钉空串的后果是 AI 任务 401 而界面其它一切正常。见 credOf。
 	c := hub.NewClient(conn, identityOf(r.Context()), credOf(r))
 	h.AddClient(c)
+	log.Printf("[client诊断] WS 上线 remote=%s", r.RemoteAddr)
 	defer h.RemoveClient(c)
 	pushTasksTo(c) // 新控制端接上先补一份任务快照,不然要等下次状态变化才看得到
 
 	for {
 		mt, data, err := conn.ReadMessage()
 		if err != nil {
+			log.Printf("[client诊断] WS 断开 remote=%s: %v", r.RemoteAddr, err)
 			return
 		}
 		if mt != websocket.TextMessage {
@@ -2173,6 +2226,13 @@ func handleDispatchStatus(w http.ResponseWriter, r *http.Request) {
 //
 // 匿名标记要如实告诉前端 —— 本地开发不填 token 也能进,界面上得能看出来
 // "现在是没有鉴权的状态",否则公网忘了开 STRICT 也没人察觉。
+// handleRTCConfig 返回 WebRTC 的 STUN/TURN 配置(浏览器建 PeerConnection 用)。
+// 凭证来自 env(AUTOGO_TURN_*);未配置时 iceServers 为空,浏览器只走直连。
+func handleRTCConfig(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"iceServers": hub.ICEServersFromEnv()})
+}
+
 func handleMe(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	tid := tenantOf(r.Context())

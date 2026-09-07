@@ -20,8 +20,8 @@ import (
 	"time"
 	"unsafe"
 
-	"autogov.dev/sdk/files"
-	"autogov.dev/sdk/internal/dev"
+	"gomaton.dev/sdk/files"
+	"gomaton.dev/sdk/internal/dev"
 )
 
 var (

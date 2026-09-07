@@ -145,6 +145,12 @@ var DangerousCmd = map[string]Point{
 var WSCommand = map[string]Point{
 	"subscribe":   DeviceView, // 订阅视频流 = 看画面
 	"unsubscribe": DeviceView,
+	// WebRTC 投屏信令 = 看画面,同 subscribe(租户闸在 SFU 建订阅 PC 前还会再把一次)。
+	"webrtc_start":  DeviceView,
+	"webrtc_stop":   DeviceView,
+	"webrtc_answer": DeviceView,
+	"webrtc_ice":    DeviceView,
+	"webrtc_keyframe": DeviceView, // 催关键帧 = 看画面自愈,不改任何设备状态,同 view
 	// 改投屏码率/分辨率。【算控制不算查看】:一台设备只有一条编码流,
 	// 改了影响【所有正在观看的人】—— 只读角色不该有把别人画质拉低的能力。
 	"video_cfg": DeviceControl,

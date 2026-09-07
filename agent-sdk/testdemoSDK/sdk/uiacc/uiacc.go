@@ -41,18 +41,25 @@ func (o *UiObject) LongClick() bool { var r0 bool; return r0 }
 // SetText 往输入框写文字。
 func (o *UiObject) SetText(text string) bool { var r0 bool; return r0 }
 
-// ScrollForward / ScrollBackward 对控件滚一页。
-func (o *UiObject) ScrollForward() bool  { var r0 bool; return r0 }
+// ScrollForward 对控件向前(向下/向右)滚一页。
+func (o *UiObject) ScrollForward() bool { var r0 bool; return r0 }
+
+// ScrollBackward 对控件向后(向上/向左)滚一页。
 func (o *UiObject) ScrollBackward() bool { var r0 bool; return r0 }
 
-// Collapse / Expand 折叠 / 展开。
+// Collapse 折叠控件(如可展开的列表项)。
 func (o *UiObject) Collapse() bool { var r0 bool; return r0 }
 
+// Expand 展开控件(如可展开的列表项)。
 func (o *UiObject) Expand() bool { var r0 bool; return r0 }
 
-// Copy / Cut / Paste 对当前焦点输入框做复制/剪切/粘贴。
-func Copy() bool  { var r0 bool; return r0 }
-func Cut() bool   { var r0 bool; return r0 }
+// Copy 对当前焦点输入框执行复制。
+func Copy() bool { var r0 bool; return r0 }
+
+// Cut 对当前焦点输入框执行剪切。
+func Cut() bool { var r0 bool; return r0 }
+
+// Paste 对当前焦点输入框执行粘贴。
 func Paste() bool { var r0 bool; return r0 }
 
 // SetSelection 设置当前焦点输入框选区 [start, end)。

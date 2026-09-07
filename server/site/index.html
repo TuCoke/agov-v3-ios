@@ -235,6 +235,32 @@
     border-radius:9px;white-space:nowrap;border:0;cursor:pointer;text-decoration:none}
   .dl-btn:hover{opacity:.9}
   .dl-btn.soon{background:transparent;color:var(--dim);border:1px solid var(--line);cursor:default}
+  /* 架构选择。【默认那个必须是对的】—— 绝大多数人不会去动它,
+     所以第一项放"手机(arm64)":2019 年后的安卓手机全是它。 */
+  .dl-sel{width:100%;margin-bottom:8px;padding:10px 12px;border-radius:9px;
+    background:var(--card2);color:var(--tx);border:1px solid var(--line);
+    font-size:13.5px;font-family:inherit;cursor:pointer;appearance:none;
+    background-image:linear-gradient(45deg,transparent 50%,var(--mut) 50%),
+                     linear-gradient(135deg,var(--mut) 50%,transparent 50%);
+    background-position:calc(100% - 17px) 50%,calc(100% - 12px) 50%;
+    background-size:5px 5px,5px 5px;background-repeat:no-repeat}
+  .dl-sel:hover{border-color:var(--line2)}
+  .dl-sel option{background:var(--card2);color:var(--tx)}
+  /* 选中项的说明:装错架构安卓只会说「应用未安装」,所以这句话要一直在 */
+  .dl-note{color:var(--dim);font-size:12px;line-height:1.55;margin:-2px 0 10px}
+
+  /* 扫码下载。【它是给"在电脑上看这一页的人"用的】—— 拿手机扫电脑屏幕,
+     省掉"把链接发到手机上"那一步(而这个产品的用户多半正想把它装到手机上)。
+     所以窄屏(本来就是在手机上看)直接隐藏:没人扫自己的屏幕。 */
+  .dl-qr{display:flex;align-items:center;gap:12px;margin-top:12px;padding:10px;
+    border:1px solid var(--line);border-radius:11px;background:var(--card2)}
+  .dl-qr canvas,.dl-qr img{width:88px;height:88px;border-radius:7px;display:block;flex:none;background:#fff;object-fit:contain}
+  /* 【必须有】上一行的 display:block 优先级高于 [hidden] 的浏览器默认 display:none,
+     不加这条的话 JS 里的 img.hidden/cv.hidden 全失效 —— img(空 src=碎图"扫码下载")和
+     canvas 会【同时显示成两个二维码】。属性选择器把 [hidden] 的优先级抬到高于上一行,隐藏才生效。 */
+  .dl-qr img[hidden],.dl-qr canvas[hidden]{display:none}
+  .dl-qr span{color:var(--mut);font-size:12.5px;line-height:1.6}
+  @media (max-width:720px){ .dl-qr{display:none} }
   .dl-empty{color:var(--mut);font-size:14px;padding:26px 4px}
   .dl-foot{color:var(--dim);font-size:12.5px;margin-top:18px;display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
 
@@ -656,6 +682,294 @@ function render(){
 }
 render();
 
+// 最小 QR 码生成器(Model 2 / byte 模式 / 纠错级别 M / 版本 1-6)。
+//
+// 【为什么自己写而不是引一个库】官网是零外部依赖的单个 HTML —— 没有任何 CDN、
+// 没有任何外部 script。而这张二维码的读者多半正拿着手机准备扫它:为了它把首页的
+// 可用性绑在别人的 CDN 上,是这一页最不该做的交换。
+//
+// 【为什么只到版本 6】版本 7 起要额外写 18 位版本信息块,而版本 6 在 M 级纠错下
+// 已经能装 106 字节 —— 下载链接再长也用不完。超了就不画(调用方回退成只显示按钮),
+// 而不是画一个扫不出来的图。
+
+(function (global) {
+  'use strict';
+
+  // ---- GF(256) ----
+  // QR 的纠错是 Reed-Solomon,全部运算在 GF(256) 上,本原多项式 0x11D。
+  var EXP = new Uint8Array(512), LOG = new Uint8Array(256);
+  (function () {
+    for (var x = 1, i = 0; i < 255; i++) {
+      EXP[i] = x;
+      LOG[x] = i;
+      x <<= 1;
+      if (x & 0x100) x ^= 0x11D;
+    }
+    for (var j = 255; j < 512; j++) EXP[j] = EXP[j - 255];
+  })();
+
+  function mul(a, b) { return (a === 0 || b === 0) ? 0 : EXP[LOG[a] + LOG[b]]; }
+
+  // 生成多项式 g(x) = (x-a^0)(x-a^1)...(x-a^(n-1))
+  function genPoly(n) {
+    var g = [1];
+    for (var i = 0; i < n; i++) {
+      var ng = new Array(g.length + 1).fill(0);
+      for (var j = 0; j < g.length; j++) {
+        ng[j] ^= g[j];
+        ng[j + 1] ^= mul(g[j], EXP[i]);
+      }
+      g = ng;
+    }
+    return g;
+  }
+
+  // 对一块数据算 n 个纠错码字
+  function ecc(data, n) {
+    var g = genPoly(n), res = data.concat(new Array(n).fill(0));
+    for (var i = 0; i < data.length; i++) {
+      var c = res[i];
+      if (c === 0) continue;
+      for (var j = 0; j < g.length; j++) res[i + j] ^= mul(g[j], c);
+    }
+    return res.slice(data.length);
+  }
+
+  // ---- 版本参数(纠错级别 M)----
+  // [每块纠错码字数, [第一组块数, 每块数据码字], [第二组块数, 每块数据码字]]
+  var VER = {
+    1: [10, [1, 16], null],
+    2: [16, [1, 28], null],
+    3: [26, [1, 44], null],
+    4: [18, [2, 32], null],
+    5: [24, [2, 43], null],
+    6: [16, [4, 27], null]
+  };
+  // 对齐图案中心坐标(版本 1 没有)
+  var ALIGN = { 1: [], 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34] };
+
+  function dataCap(v) {
+    var p = VER[v], n = p[1][0] * p[1][1] + (p[2] ? p[2][0] * p[2][1] : 0);
+    return n - 2 - (v >= 10 ? 1 : 0); // 减去 mode(4b) + 长度(8b) = 1.5 字节,保守取 2
+  }
+
+  // ---- 位流 ----
+  function BitBuf() { this.bits = []; }
+  BitBuf.prototype.put = function (val, len) {
+    for (var i = len - 1; i >= 0; i--) this.bits.push((val >>> i) & 1);
+  };
+
+  // ---- 主流程 ----
+  function encode(text) {
+    // UTF-8 字节(中文链接也能编)
+    var bytes = [];
+    for (var i = 0; i < text.length; i++) {
+      var c = text.charCodeAt(i);
+      if (c < 0x80) bytes.push(c);
+      else if (c < 0x800) bytes.push(0xC0 | (c >> 6), 0x80 | (c & 63));
+      else bytes.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    }
+
+    var ver = 0;
+    for (var v = 1; v <= 6; v++) if (bytes.length <= dataCap(v)) { ver = v; break; }
+    if (!ver) return null;   // 太长了,画不了 —— 调用方据此回退
+
+    var p = VER[ver], ecLen = p[0];
+    var groups = [p[1]].concat(p[2] ? [p[2]] : []);
+    var totalData = 0;
+    groups.forEach(function (g) { totalData += g[0] * g[1]; });
+
+    // 数据段:mode(0100) + 长度(8 位,版本 1-9) + 内容
+    var bb = new BitBuf();
+    bb.put(4, 4);
+    bb.put(bytes.length, 8);
+    for (var k = 0; k < bytes.length; k++) bb.put(bytes[k], 8);
+    // 结束符 + 补到整字节
+    var cap = totalData * 8;
+    for (var t = 0; t < 4 && bb.bits.length < cap; t++) bb.bits.push(0);
+    while (bb.bits.length % 8) bb.bits.push(0);
+    // 交替填充字节 0xEC / 0x11(标准规定)
+    var padA = true;
+    while (bb.bits.length < cap) { bb.put(padA ? 0xEC : 0x11, 8); padA = !padA; }
+
+    var dw = [];
+    for (var b = 0; b < bb.bits.length; b += 8) {
+      var byteVal = 0;
+      for (var q = 0; q < 8; q++) byteVal = (byteVal << 1) | bb.bits[b + q];
+      dw.push(byteVal);
+    }
+
+    // 分块 + 各自算纠错
+    var blocks = [], pos = 0;
+    groups.forEach(function (g) {
+      for (var i2 = 0; i2 < g[0]; i2++) {
+        var d = dw.slice(pos, pos + g[1]); pos += g[1];
+        blocks.push({ d: d, e: ecc(d, ecLen) });
+      }
+    });
+
+    // 交织:先按列取所有块的数据,再取所有块的纠错
+    var out = [], maxD = 0;
+    blocks.forEach(function (bk) { maxD = Math.max(maxD, bk.d.length); });
+    for (var i3 = 0; i3 < maxD; i3++)
+      blocks.forEach(function (bk) { if (i3 < bk.d.length) out.push(bk.d[i3]); });
+    for (var i4 = 0; i4 < ecLen; i4++)
+      blocks.forEach(function (bk) { out.push(bk.e[i4]); });
+
+    return { ver: ver, codewords: out };
+  }
+
+  // ---- 矩阵 ----
+  function build(ver, codewords) {
+    var n = 17 + 4 * ver;
+    var m = [], fixed = [];
+    for (var i = 0; i < n; i++) {
+      m.push(new Array(n).fill(0));
+      fixed.push(new Array(n).fill(false));
+    }
+    function set(x, y, v) { m[y][x] = v ? 1 : 0; fixed[y][x] = true; }
+
+    // 三个定位图案 + 分隔白边
+    [[0, 0], [n - 7, 0], [0, n - 7]].forEach(function (o) {
+      for (var y = -1; y <= 7; y++) for (var x = -1; x <= 7; x++) {
+        var px = o[0] + x, py = o[1] + y;
+        if (px < 0 || py < 0 || px >= n || py >= n) continue;
+        var on = (x >= 0 && x <= 6 && (y === 0 || y === 6)) ||
+                 (y >= 0 && y <= 6 && (x === 0 || x === 6)) ||
+                 (x >= 2 && x <= 4 && y >= 2 && y <= 4);
+        set(px, py, on);
+      }
+    });
+
+    // 定位线
+    for (var t = 8; t < n - 8; t++) { set(t, 6, t % 2 === 0); set(6, t, t % 2 === 0); }
+
+    // 对齐图案(不能压在定位图案上)
+    var al = ALIGN[ver];
+    for (var a = 0; a < al.length; a++) for (var b = 0; b < al.length; b++) {
+      var cx = al[a], cy = al[b];
+      if ((cx <= 8 && cy <= 8) || (cx <= 8 && cy >= n - 9) || (cx >= n - 9 && cy <= 8)) continue;
+      for (var dy = -2; dy <= 2; dy++) for (var dx = -2; dx <= 2; dx++)
+        set(cx + dx, cy + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+    }
+
+    // 固定的黑点
+    set(8, n - 8, true);
+    // 格式信息占位(先占住,选完掩码再写真值)
+    for (var f = 0; f < 9; f++) { if (f !== 6) { set(8, f, false); set(f, 8, false); } }
+    for (var f2 = 0; f2 < 8; f2++) { set(n - 1 - f2, 8, false); set(8, n - 1 - f2, false); }
+
+    // 数据按 zigzag 从右下往上填
+    var bitIdx = 0;
+    function nextBit() {
+      if (bitIdx >= codewords.length * 8) return 0;
+      var v = (codewords[bitIdx >> 3] >>> (7 - (bitIdx & 7))) & 1;
+      bitIdx++;
+      return v;
+    }
+    var up = true;
+    for (var col = n - 1; col > 0; col -= 2) {
+      if (col === 6) col--;                       // 第 6 列是定位线,跳过
+      for (var r = 0; r < n; r++) {
+        var y = up ? n - 1 - r : r;
+        for (var c2 = 0; c2 < 2; c2++) {
+          var x = col - c2;
+          if (fixed[y][x]) continue;
+          m[y][x] = nextBit();
+        }
+      }
+      up = !up;
+    }
+    return { m: m, fixed: fixed, n: n };
+  }
+
+  function maskFn(k, x, y) {
+    switch (k) {
+      case 0: return (x + y) % 2 === 0;
+      case 1: return y % 2 === 0;
+      case 2: return x % 3 === 0;
+      case 3: return (x + y) % 3 === 0;
+      case 4: return (Math.floor(y / 2) + Math.floor(x / 3)) % 2 === 0;
+      case 5: return (x * y) % 2 + (x * y) % 3 === 0;
+      case 6: return ((x * y) % 2 + (x * y) % 3) % 2 === 0;
+      default: return ((x + y) % 2 + (x * y) % 3) % 2 === 0;
+    }
+  }
+
+  // 罚分(标准的四条规则)—— 选罚分最低的掩码,扫码器才最容易认
+  function penalty(m, n) {
+    var p = 0, i, j, run, dark = 0;
+    for (i = 0; i < n; i++) {
+      run = 1;
+      for (j = 1; j < n; j++) {
+        if (m[i][j] === m[i][j - 1]) { run++; } else { if (run >= 5) p += run - 2; run = 1; }
+      }
+      if (run >= 5) p += run - 2;
+      run = 1;
+      for (j = 1; j < n; j++) {
+        if (m[j][i] === m[j - 1][i]) { run++; } else { if (run >= 5) p += run - 2; run = 1; }
+      }
+      if (run >= 5) p += run - 2;
+    }
+    for (i = 0; i < n - 1; i++) for (j = 0; j < n - 1; j++) {
+      var s = m[i][j] + m[i][j + 1] + m[i + 1][j] + m[i + 1][j + 1];
+      if (s === 0 || s === 4) p += 3;
+    }
+    var pat = [1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0];
+    function hit(get) {
+      for (i = 0; i < n; i++) for (j = 0; j + 11 <= n; j++) {
+        var ok = true;
+        for (var k = 0; k < 11; k++) if (get(i, j + k) !== pat[k]) { ok = false; break; }
+        if (ok) p += 40;
+      }
+    }
+    hit(function (a, b) { return m[a][b]; });
+    hit(function (a, b) { return m[b][a]; });
+    for (i = 0; i < n; i++) for (j = 0; j < n; j++) dark += m[i][j];
+    p += Math.floor(Math.abs(dark * 100 / (n * n) - 50) / 5) * 10;
+    return p;
+  }
+
+  // 格式信息:5 位(纠错级别 + 掩码)经 BCH(15,5) 扩成 15 位,再和固定掩码异或
+  function formatBits(mask) {
+    var data = (0x00 << 3) | mask;      // M 级的两位标识是 00
+    var v = data << 10;
+    for (var i = 4; i >= 0; i--) if ((v >>> (i + 10)) & 1) v ^= 0x537 << i;
+    return ((data << 10) | v) ^ 0x5412;
+  }
+
+  function place(text) {
+    var enc = encode(text);
+    if (!enc) return null;
+    var built = build(enc.ver, enc.codewords);
+    var n = built.n, fixed = built.fixed, base = built.m;
+
+    var best = null, bestP = Infinity, bestK = 0;
+    for (var k = 0; k < 8; k++) {
+      var mm = base.map(function (row) { return row.slice(); });
+      for (var y = 0; y < n; y++) for (var x = 0; x < n; x++)
+        if (!fixed[y][x] && maskFn(k, x, y)) mm[y][x] ^= 1;
+      var pp = penalty(mm, n);
+      if (pp < bestP) { bestP = pp; best = mm; bestK = k; }
+    }
+
+    // 写格式信息(两处,冗余)
+    var fb = formatBits(bestK);
+    for (var i = 0; i <= 5; i++) best[i][8] = (fb >>> i) & 1;
+    best[7][8] = (fb >>> 6) & 1;
+    best[8][8] = (fb >>> 7) & 1;
+    best[8][7] = (fb >>> 8) & 1;
+    for (var j = 9; j <= 14; j++) best[8][14 - j] = (fb >>> j) & 1;
+    for (var i2 = 0; i2 <= 7; i2++) best[8][n - 1 - i2] = (fb >>> i2) & 1;
+    for (var j2 = 8; j2 <= 14; j2++) best[n - 15 + j2][8] = (fb >>> j2) & 1;
+    best[n - 8][8] = 1;   // 固定黑点
+
+    return { size: n, modules: best, version: enc.ver, mask: bestK };
+  }
+
+  global.QRMini = { make: place };
+})(typeof window !== 'undefined' ? window : globalThis);
+
 // 下载中心 —— 数据来自 downloads.json,不写死在 HTML 里。
 //
 // 【为什么不把 7 行 tr 写在 HTML 里】链接、体积、版本号每次发版都变,写死就得改 HTML
@@ -668,32 +982,149 @@ render();
   function esc(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){
     return ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' })[c]; }); }
 
-  function actionCell(it){
-    // 【任一成立就置灰,免得点下去 404】:url 空 = 链接还没配;state=soon = 文件还没上传。
-    if (!it.url || it.state === 'soon') return '<button class="dl-btn soon" disabled>即将上线</button>';
-    // 文件类(/exeApk/ 开头,或以 .zip/.apk/.exe/.dmg 结尾)= 下载;其余(如 /console)= 打开页面。
-    // 不能只看是不是 "/" 开头 —— 下载文件本身也走站内 /exeApk/,那样会被误判成"打开"。
-    var isFile = it.url.indexOf('/exeApk/') === 0 || /\.(zip|apk|exe|dmg)$/i.test(it.url);
-    if (isFile) {
-      return '<a class="dl-btn" href="' + esc(it.url) + '" download>⬇ 下载</a>' +
-             // 提取码跟着按钮走 —— 分开放用户会漏掉,然后以为链接坏了
-             (it.pwd ? '<div class="dl-size" style="margin-top:8px;text-align:center">提取码 <b>' + esc(it.pwd) + '</b></div>' : '');
-    }
-    return '<a class="dl-btn" href="' + esc(it.url) + '">↗ 打开</a>';
+  /**
+   * 一个条目可能有多个下载(同一个应用的不同 CPU 架构)。
+   *
+   * 【为什么做成一张卡 + 下拉,而不是并排两张卡】两张卡除了架构那几个字几乎一模一样,
+   * 用户要先读完两段几乎相同的描述才能分辨该点哪个 —— 而他其实只想下载。
+   * 一张卡 + 一个下拉:默认就是对的那个(手机),需要的人才去动它。
+   *
+   * 没有 variants 的老条目(比如 Windows 控制台)照旧走单个 url,这里统一成一种形状。
+   */
+  function variantsOf(it){
+    if (it.variants && it.variants.length) return it.variants;
+    return it.url ? [{ label:'', note:'', size: it.size, url: it.url }] : [];
   }
 
-  function card(it){
-    return '<div class="dl-card">' +
+  function isFileUrl(u){
+    // 文件类(/exeApk/ 开头,或以 .zip/.apk/.exe/.dmg 结尾)= 下载;其余(如 /console)= 打开页面。
+    // 不能只看是不是 "/" 开头 —— 下载文件本身也走站内 /exeApk/,那样会被误判成"打开"。
+    return u.indexOf('/exeApk/') === 0 || /\.(zip|apk|exe|dmg)$/i.test(u);
+  }
+
+  function actionCell(it){
+    var vs = variantsOf(it);
+    // 【任一成立就置灰,免得点下去 404】:没有可下载项 = 链接还没配;state=soon = 文件还没上传。
+    if (!vs.length || it.state === 'soon') return '<button class="dl-btn soon" disabled>即将上线</button>';
+
+    var first = vs[0];
+    var sel = '';
+    if (vs.length > 1) {
+      sel = '<select class="dl-sel" data-sel>' +
+        vs.map(function(v, i){
+          return '<option value="' + i + '">' + esc(v.label || ('下载 ' + (i+1))) + '</option>';
+        }).join('') + '</select>' +
+        '<div class="dl-note" data-note>' + esc(first.note || '') + '</div>';
+    }
+
+    var btn = isFileUrl(first.url)
+      ? '<a class="dl-btn" data-dl href="' + esc(first.url) + '" download>⬇ 下载</a>'
+      : '<a class="dl-btn" data-dl href="' + esc(first.url) + '">↗ 打开</a>';
+
+    return sel + btn +
+      // 提取码跟着按钮走 —— 分开放用户会漏掉,然后以为链接坏了
+      (it.pwd ? '<div class="dl-size" style="margin-top:8px;text-align:center">提取码 <b>' + esc(it.pwd) + '</b></div>' : '');
+  }
+
+  function card(it, idx){
+    var vs = variantsOf(it), first = vs[0] || {};
+    return '<div class="dl-card" data-card="' + idx + '">' +
       '<div class="top">' +
         '<span class="pic">' + esc(it.icon) + '</span>' +
         '<span class="nm"><b>' + esc(it.name) + '</b><small>' + esc(it.ver || '') + '</small></span>' +
         (it.cat ? '<span class="pill2 ' + esc(it.cat) + '">' + esc(CATS[it.cat] || '') + '</span>' : '') +
       '</div>' +
       '<p class="desc">' + esc(it.desc) + '</p>' +
+      // 体积跟着下拉走(不同架构的包不一样大),所以标上 data-size 由 apply() 更新
       '<div class="meta"><span class="fmt">' + esc(it.fmt) + '</span>' +
-        (it.size ? '<span class="dl-size">' + esc(it.size) + '</span>' : '') + '</div>' +
+        '<span class="dl-size" data-size>' + esc(first.size || it.size || '') + '</span></div>' +
       actionCell(it) +
+      // 能装到手机上的包给一张二维码。图和 canvas 都放着,由 apply() 决定用哪个:
+      //   variants 里填了 qr → 用你填的那张图
+      //   留空          → 按 url 当场画一张
+      // 【为什么留一条当场画的兜底】填 qr 是个人工步骤,而漏填的代价是"有下载没二维码"
+      // 且不报任何错。兜底之后,漏填最多是少一次自定义,不会变成一块空白。
+      (isApk(it) ? '<div class="dl-qr"><img data-qrimg alt="扫码下载" hidden><canvas data-qr></canvas>' +
+                   '<span>手机<b>扫码直接下载</b><br>不用先把文件传到手机上</span></div>' : '') +
       '</div>';
+  }
+
+  /**
+   * 把下拉和卡片里其它部分接起来:换一个架构,下载链接、体积、说明、二维码一起变。
+   *
+   * 【为什么必须一起变】只换链接不换二维码,是这类界面最容易出的错 ——
+   * 用户选了模拟器版,扫到的却还是手机版,而且他扫完就走了、根本不会发现。
+   */
+  function bindCard(el, it){
+    var vs = variantsOf(it);
+    if (!vs.length) return;
+    var sel  = el.querySelector('[data-sel]');
+    var dl   = el.querySelector('[data-dl]');
+    var size = el.querySelector('[data-size]');
+    var note = el.querySelector('[data-note]');
+    var cv   = el.querySelector('[data-qr]');
+    var img  = el.querySelector('[data-qrimg]');
+
+    function apply(i){
+      var v = vs[i] || vs[0];
+      if (dl) { dl.href = v.url; dl.textContent = isFileUrl(v.url) ? '⬇ 下载' : '↗ 打开'; }
+      if (size) size.textContent = v.size || '';
+      if (note) note.textContent = v.note || '';
+
+      // 二维码:填了 qr 就用那张图,没填就按 url 当场画。
+      // 【两条路都要能失败得体面】图片 404 时自动退回当场画(而不是留一个碎图标);
+      // 当场画也画不了(链接太长)时才把整块藏掉。
+      if (cv || img) {
+        if (v.qr && img) {
+          if (cv) cv.hidden = true; // 先藏 canvas:图加载有延迟,不先藏会瞬间两个都在
+          img.onerror = function(){ img.hidden = true; fallbackDraw(v); };
+          img.onload  = function(){ img.hidden = false; };
+          img.src = v.qr;
+        } else {
+          if (img) img.hidden = true;
+          fallbackDraw(v);
+        }
+      }
+    }
+
+    function fallbackDraw(v){
+      if (!cv) return;
+      try { drawQR(cv, v.url); cv.hidden = false; }
+      catch (e) { if (cv.parentNode) cv.parentNode.style.display = 'none'; }
+    }
+    if (sel) sel.addEventListener('change', function(){ apply(sel.selectedIndex); });
+    apply(0);
+  }
+
+  // 只给能装到手机上的包画二维码 —— 给 Windows 的 zip 画一张二维码没有意义。
+  function isApk(it){
+    if (it.state === 'soon') return false;
+    // 【看 variants,不是顶层 url】合成一张卡之后,链接都在 variants 里 ——
+    // 还按老写法读 it.url 的话,二维码会整个消失(而且不报错,最难查的那种)。
+    return variantsOf(it).some(function(v){ return /\.apk$/i.test(v.url || ''); });
+  }
+
+  /**
+   * 把二维码画到 canvas 上。
+   *
+   * 【为什么是白底黑码】标准配色。深底浅码虽然多数扫码器也认(会自动反色),
+   * 但总有认不出的;而这张图的全部意义就是"一扫就中"。白色静区压在深色页面上
+   * 反而更像一张贴纸,也更清楚。
+   *
+   * 【为什么画 4 倍再用 CSS 缩到 88px】高分屏上 1:1 画会糊,糊了就扫不出来。
+   */
+  function drawQR(cv, url){
+    var full = /^https?:\/\//i.test(url) ? url : (location.origin + url);
+    var r = window.QRMini && window.QRMini.make(full);
+    if (!r) { if (cv.parentNode) cv.parentNode.style.display = 'none'; return; }
+    var S = 4, quiet = 3, px = (r.size + quiet * 2) * S;
+    cv.width = px; cv.height = px;
+    var g = cv.getContext('2d');
+    g.fillStyle = '#FFFFFF'; g.fillRect(0, 0, px, px);
+    g.fillStyle = '#0B0E14';
+    for (var y = 0; y < r.size; y++) for (var x = 0; x < r.size; x++)
+      if (r.modules[y][x]) g.fillRect((x + quiet) * S, (y + quiet) * S, S, S);
+    cv.title = full;
   }
 
   fetch('downloads.json', { cache: 'no-store' })
@@ -705,6 +1136,11 @@ render();
       body.innerHTML = items.length
         ? items.map(card).join('')
         : '<div class="dl-empty">暂无可下载的安装包。</div>';
+      // 卡片进 DOM 之后再接线:下拉、下载按钮、体积、二维码都得先有宿主元素
+      items.forEach(function(it, i){
+        var el = body.querySelector('[data-card="' + i + '"]');
+        if (el) { try { bindCard(el, it); } catch (err) {} }
+      });
     })
     .catch(function(e){
       // 读不到就说清楚,别留一个空位让人以为"没东西可下"
@@ -713,3 +1149,5 @@ render();
 })();</script>
 </body>
 </html>
+
+

@@ -74,6 +74,15 @@ public final class Utils {
     private static Object imInstance;
     private static Method injectMethod;
 
+    // 触摸设备指纹:让注入事件冒充【真触摸屏】而非虚拟来源(闲鱼等风控读 deviceId/pressure/size 判人机)。
+    //   touchDeviceId  真触摸屏的 InputDevice id;找不到退回 0(= 旧行为:虚拟来源)。
+    //   hasPressureAxis/hasSizeAxis  该屏是否上报压力/尺寸轴 —— 仅在上报时才逐帧仿真,
+    //     否则保持恒定(无压感屏上真手指本来也恒定,乱加方差反而是新破绽)。
+    private static int touchDeviceId = 0;
+    private static boolean hasPressureAxis = false, hasSizeAxis = false;
+    private static float pressureMin = 0f, pressureMax = 1f, sizeMin = 0f, sizeMax = 1f;
+    private static final java.util.Random rng = new java.util.Random();
+
     private static UiAutomation ua; // 懒连接
     private static String uaErr = ""; // ua() 失败原因(随错误回执带出,见 ua())
 
@@ -195,6 +204,9 @@ public final class Utils {
             case "k":  return b(key(i(p[1]), true) & key(i(p[1]), false));
             case "kd": return b(key(i(p[1]), true));
             case "ku": return b(key(i(p[1]), false));
+            case "inj.diag": return "ok devId=" + touchDeviceId // 验证探针:确认找到真触摸屏 + 压力/尺寸轴
+                    + " pressure=" + hasPressureAxis + "[" + pressureMin + ".." + pressureMax + "]"
+                    + " size=" + hasSizeAxis + "[" + sizeMin + ".." + sizeMax + "]";
             // 控件树
             case "ui.dump":    return uiDump();
             case "ui.click":   return b(uiAct(p[1], d64(p[2]), null));
@@ -256,6 +268,51 @@ public final class Utils {
         }
         injectMethod = imInstance.getClass().getMethod("injectInputEvent", InputEvent.class, int.class);
         injectMethod.setAccessible(true);
+        probeTouchDevice(); // 探真触摸屏 id + 压力/尺寸轴(非致命,失败退回 deviceId=0 旧行为)
+    }
+
+    // probeTouchDevice 找【真触摸屏】的 InputDevice id 与它是否上报压力/尺寸轴。
+    // 失败静默(退回 touchDeviceId=0):shell 身份查 InputDevice 是普通 API,一般可用。
+    private static void probeTouchDevice() {
+        try {
+            int best = 0;
+            for (int id : InputDevice.getDeviceIds()) {
+                InputDevice dev = InputDevice.getDevice(id);
+                if (dev == null) continue;
+                if ((dev.getSources() & InputDevice.SOURCE_TOUCHSCREEN) != InputDevice.SOURCE_TOUCHSCREEN) continue;
+                best = id;
+                InputDevice.MotionRange pr = dev.getMotionRange(MotionEvent.AXIS_PRESSURE);
+                if (pr != null && pr.getMax() > pr.getMin()) { hasPressureAxis = true; pressureMin = pr.getMin(); pressureMax = pr.getMax(); }
+                InputDevice.MotionRange sz = dev.getMotionRange(MotionEvent.AXIS_SIZE);
+                if (sz != null && sz.getMax() > sz.getMin()) { hasSizeAxis = true; sizeMin = sz.getMin(); sizeMax = sz.getMax(); }
+                break; // 取首个触摸屏即可(手机通常只有一块)
+            }
+            touchDeviceId = best;
+        } catch (Throwable ignored) {}
+    }
+
+    // —— 触摸压力/尺寸逐帧仿真 ——
+    // 真手指的 pressure/size 每帧都在飘(接触面积随按压深浅变),我们原来写死 1f =【方差为 0】,
+    // 一条 SQL(所有值都相等?)即判机器。这里只在【设备确实上报该轴】时给一条会变的曲线:
+    // 落下略轻 → 稳态偏重 → 抬起前变轻,叠帧间小噪声,并夹在设备声明的 [min,max] 内(不越界=不制造新破绽)。
+    private static float modelPressure(long now, boolean releasing) {
+        if (!hasPressureAxis) return 1f; // 无压感屏:真手指也恒定,保持 1
+        float base;
+        if (releasing) base = 0.30f + rng.nextFloat() * 0.10f;               // 抬起前变轻
+        else if (now - downTime < 40) base = 0.40f + rng.nextFloat() * 0.15f; // 刚落下
+        else base = 0.55f + rng.nextFloat() * 0.20f;                          // 稳态,略重且飘
+        float p = base + (rng.nextFloat() - 0.5f) * 0.06f;                    // ±0.03 帧间噪声
+        return clampF(p, Math.max(pressureMin, 0.05f), pressureMax);
+    }
+    private static float modelSize(long now, boolean releasing) {
+        if (!hasSizeAxis) return 1f; // 无尺寸轴:不猜,保持旧值
+        float base = releasing ? 0.06f : (0.08f + rng.nextFloat() * 0.06f); // 指腹接触面积,归一化小值
+        float s = base + (rng.nextFloat() - 0.5f) * 0.02f;
+        return clampF(s, Math.max(sizeMin, 0.02f), sizeMax);
+    }
+    private static float clampF(float v, float lo, float hi) {
+        if (hi < lo) hi = lo;
+        return v < lo ? lo : (v > hi ? hi : v);
     }
 
     private static final List<Integer> ids = new ArrayList<>();
@@ -314,13 +371,24 @@ public final class Utils {
         int n = ids.size();
         MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[n];
         MotionEvent.PointerCoords[] cs = new MotionEvent.PointerCoords[n];
+        // POINTER_UP/DOWN 的动作码高位带着指头下标;单指 UP 就是 0 号。取出来是为了
+        // 只让【正在抬起的那根手指】压力变轻,别的手指还按着不能跟着变。
+        int masked = action & MotionEvent.ACTION_MASK;
+        int actIdx = (masked == MotionEvent.ACTION_POINTER_UP || masked == MotionEvent.ACTION_POINTER_DOWN)
+                ? (action >> MotionEvent.ACTION_POINTER_INDEX_SHIFT) : 0;
         for (int k = 0; k < n; k++) {
             MotionEvent.PointerProperties pp = new MotionEvent.PointerProperties();
             pp.id = ids.get(k); pp.toolType = MotionEvent.TOOL_TYPE_FINGER;
-            props[k] = pp; cs[k] = ptsC.get(k);
+            MotionEvent.PointerCoords c = ptsC.get(k);
+            boolean releasing = (masked == MotionEvent.ACTION_UP)
+                    || (masked == MotionEvent.ACTION_POINTER_UP && k == actIdx);
+            c.pressure = modelPressure(now, releasing); // 逐帧仿真,打破"恒定 1.0 直线"
+            c.size = modelSize(now, releasing);
+            props[k] = pp; cs[k] = c;
         }
+        // 第 11 参 deviceId:从写死的 0(虚拟来源)换成真触摸屏 id —— app 反查 InputDevice 也是真的。
         return MotionEvent.obtain(downTime, now, action, n, props, cs,
-                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+                0, 0, 1f, 1f, touchDeviceId, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
     }
     private static boolean inject(InputEvent ev) {
         try {

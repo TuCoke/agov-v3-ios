@@ -12,9 +12,9 @@ import (
 	"image"
 	"time"
 
-	"autogov.dev/sdk/internal/bridge"
-	"autogov.dev/sdk/internal/dev"
-	"autogov.dev/sdk/internal/kit"
+	"gomaton.dev/sdk/internal/bridge"
+	"gomaton.dev/sdk/internal/dev"
+	"gomaton.dev/sdk/internal/kit"
 )
 
 // grabRGB 取一帧紧凑 RGB:优先桥 in-process(快),回退 screencap。

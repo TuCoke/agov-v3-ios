@@ -1,5 +1,6 @@
 // Package yolo 目标检测(YOLO,ncnn 推理)。cgo 薄封装,真身在 libyolo.so(二进制)。
-// API 形态对标 AutoGo:New(version,cpuThreadNum,param,bin,labels) → Detect(区域)/DetectFromImage/Close。
+// 用法:New(param, bin, labelsPath, targetSize, conf, nms) → Detect(区域)/DetectFromImage/Close。
+// 模型为 ncnn 的 .param/.bin;放项目 resources/models/yolo/,用 files.Path 取路径。
 package yolo
 
 /*
@@ -12,11 +13,14 @@ void yolo_close();
 import "C"
 
 import (
+	"bufio"
+	"fmt"
 	"image"
+	"os"
 	"strings"
 	"unsafe"
 
-	"autogov.dev/sdk/internal/dev"
+	"gomaton.dev/sdk/internal/dev"
 )
 
 // Yolo 一个已加载的检测器。
@@ -26,30 +30,50 @@ type Yolo struct {
 	loaded    bool
 }
 
-// New 加载模型(对标 AutoGo:version 目前仅 v5/v8、cpuThreadNum 暂由底层自定;labels 为逗号分隔的类别名,可空用 COCO80)。
-// 加载失败返回 nil。
-func New(version string, cpuThreadNum int, paramPath, binPath, labels string) *Yolo {
-	_ = version
-	_ = cpuThreadNum
+// New 加载一个 ncnn YOLO 模型(param + bin)——用自己的模型就把这两个路径指到自己的文件。
+//
+//   - labelsPath:类别文件,每行一个类名;传空用内置 COCO80(yolov8n 预训练顺序)。
+//   - targetSize:模型输入边长,yolov8 默认 640;按你的模型给。
+//   - conf / nms:置信度阈值与 NMS 阈值,默认 0.25 / 0.45。
+//
+// 加载失败返回 error(带底层 rc 与 param 路径)。
+//
+//	y, err := yolo.New(
+//		files.Path("models/yolo/best.param"),
+//		files.Path("models/yolo/best.bin"),
+//		files.Path("models/yolo/labels.txt"), // 空则用 COCO80
+//		640, 0.25, 0.45)
+func New(paramPath, binPath, labelsPath string, targetSize int, conf, nms float32) (*Yolo, error) {
 	cp, cb := C.CString(paramPath), C.CString(binPath)
 	defer C.free(unsafe.Pointer(cp))
 	defer C.free(unsafe.Pointer(cb))
-	if rc := C.yolo_load(cp, cb, 640); rc != 0 {
-		return nil
+	if rc := C.yolo_load(cp, cb, C.int(targetSize)); rc != 0 {
+		return nil, fmt.Errorf("加载 ncnn 模型失败 rc=%d (param=%s)", int(rc), paramPath)
 	}
-	y := &Yolo{conf: 0.25, nms: 0.45, loaded: true, labels: cocoLabels}
-	if s := strings.TrimSpace(labels); s != "" {
-		var ls []string
-		for _, p := range strings.Split(s, ",") {
-			if p = strings.TrimSpace(p); p != "" {
-				ls = append(ls, p)
-			}
-		}
-		if len(ls) > 0 {
+	y := &Yolo{conf: conf, nms: nms, loaded: true, labels: cocoLabels}
+	if labelsPath != "" {
+		if ls := loadLabels(labelsPath); len(ls) > 0 {
 			y.labels = ls
 		}
 	}
-	return y
+	return y, nil
+}
+
+// loadLabels 从文件按行读类别名(每行一个,忽略空行);读不到返回 nil。
+func loadLabels(path string) []string {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var out []string
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		if s := strings.TrimSpace(sc.Text()); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func (y *Yolo) detectRGB(rgb []byte, w, h int) []Result {

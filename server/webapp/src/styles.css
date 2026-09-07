@@ -366,6 +366,24 @@ footer .traffic b { color: var(--warn); }
 .screenstage { position: relative; display: inline-block; line-height: 0; }
 #screen { background: #000; border-radius: 6px; max-height: 78vh; max-width: 100%; touch-action: none; cursor: crosshair; display: block; }
 #yoloOverlay { position: absolute; left: 0; top: 0; pointer-events: none; }
+/* 渲染帧率角标(WebRTC 调试用):浏览器真正画出的帧率 + 累计丢帧。 */
+.perfbadge { position: absolute; top: 6px; right: 6px; z-index: 3;
+  background: rgba(0,0,0,.62); color: #6ee7b7; font-size: 11px;
+  padding: 2px 7px; border-radius: 6px; pointer-events: none;
+  font-variant-numeric: tabular-nums; }
+/* WebRTC 传输侧富叠层(OBS 风格,多行右对齐) */
+.rtcstats { position: absolute; top: 6px; right: 6px; z-index: 3;
+  background: rgba(0,0,0,.32); color: #d7f5e6; font-size: 11px; line-height: 1.35;
+  padding: 4px 8px; border-radius: 6px; pointer-events: none;
+  font-variant-numeric: tabular-nums; text-align: right; min-width: 64px;
+  /* 背景更透后靠文字描边保清晰,叠在亮画面上也看得清 */
+  text-shadow: 0 1px 2px rgba(0,0,0,.85), 0 0 1px rgba(0,0,0,.9); }
+.rtcstats .rs-time { color: #9fb0ad; font-size: 10px; }
+.rtcstats .rs-conn { font-weight: 700; letter-spacing: .3px; }
+.rtcstats .rs-conn.relay { color: #fbbf24; }   /* 走 TURN 中继:琥珀 */
+.rtcstats .rs-conn.direct { color: #6ee7b7; }   /* 直连:绿 */
+.rtcstats .rs-dim { color: #9ec8b8; margin-top: 3px; padding-top: 3px;
+  border-top: 1px solid rgba(255,255,255,.15); }
 /* 【画面列不要被标题栏/设备信息撑宽】。设备信息那一长串(地址/电量/型号/前台/ID)+ 标题栏
    会把整列拉得比手机画面宽出一大块,画面右边空出一条大黑边(实测踩到:画面和右侧之间一大条黑)。
    修法:让这两行的【固有宽度】按 0 算(width:0),渲染时再撑满画面宽(min-width:100%)并换行 ——
