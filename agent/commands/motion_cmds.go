@@ -193,5 +193,40 @@ func verifyInput(want string) (bool, string) {
 		}
 		return false, "焦点输入框当前内容是 " + strconv.Quote(n.Text)
 	}
-	return false, "屏幕上没有获得焦点的输入框 —— 需要先点中目标输入框再输入"
+
+	// 【没有"获得焦点的可编辑节点"≠ 输入失败】
+	//
+	// 自绘 / WebView 的输入框在无障碍树里常常就不是 editable 节点(闲鱼发布页的
+	// 描述框是个 FrameLayout,editable=false),对它们这条判据永远不成立 ——
+	// 真机上 commitText 明明已经把字打进去了、屏幕上看得见,却一路报
+	// "屏幕上没有获得焦点的输入框",引擎判失败、重试三次、整条流程中止。
+	//
+	// 所以退一步:整棵树里只要有节点【显示着】这段文字,就认成功。
+	// 这比"有没有焦点框"更贴近我们真正想确认的事 —— 字到底进没进去。
+	// 仍然拦得住真失败:压根没输进去时,树里不会凭空出现这段文字。
+	if shown := textShownAnywhere(nodes, want); shown {
+		return true, ""
+	}
+	return false, "屏幕上没有获得焦点的输入框,页面上也找不到这段文字 —— 多半是上一步没点中输入框"
+}
+
+// textShownAnywhere 整棵控件树里有没有节点显示着 want(text 或 desc)。
+//
+// 只在"找不到焦点输入框"时当兜底判据用。截断比较:输入框常有字数上限或
+// 自动折行,长文本可能只显示前一截,拿整段去 Contains 会误判成失败。
+func textShownAnywhere(nodes []uiacc.Node, want string) bool {
+	r := []rune(want)
+	if len(r) > 12 {
+		r = r[:12] // 取开头一小段做指纹,够区分"输进去了"和"压根没输"
+	}
+	probe := string(r)
+	if strings.TrimSpace(probe) == "" {
+		return false
+	}
+	for _, n := range nodes {
+		if strings.Contains(n.Text, probe) || strings.Contains(n.Desc, probe) {
+			return true
+		}
+	}
+	return false
 }

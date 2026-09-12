@@ -314,7 +314,11 @@ int PPOCRv5::detect(const cv::Mat& rgb, std::vector<Object>& objects)
 
 int PPOCRv5::recognize(const cv::Mat& rgb, Object& object)
 {
-    cv::setNumThreads(1);
+    // 【这里【不能】调 cv::setNumThreads】—— 它改的是 OpenCV 的全局线程池,
+    // 而本函数是在 detect_and_recognize 的 OpenMP 并行区里被多个线程同时调用的。
+    // 多线程同时改全局线程池 = 竞态,真机上表现为 OCR 概率性段错误
+    // (实测密集调用下约每 7 次崩 1 次,崩在 TBB task_arena 里)。
+    // 关 OpenCV 内部并行这件事已经挪到并行区【之前】做,见 detect_and_recognize。
 
     cv::Mat roi = get_rotate_crop_image(rgb, object);
 
@@ -371,7 +375,19 @@ int PPOCRv5::recognize(const cv::Mat& rgb, Object& object)
 
 int PPOCRv5::detect_and_recognize(const cv::Mat& rgb, std::vector<Object>& objects)
 {
-    detect(rgb, objects);
+    detect(rgb, objects); // 它内部把 OpenCV 线程数开到大核数,用于预处理
+
+    // 【进 OpenMP 并行区之前】把 OpenCV 内部并行关掉,而且只在这里(单线程)关一次。
+    //
+    // 两件事一起解决:
+    //  ① 原来这行写在 recognize() 里 —— 那是并行区【内部】,多个线程同时改
+    //     OpenCV 的全局线程池,是纯粹的竞态。真机实测密集 OCR 下约每 7 次崩 1 次,
+    //     崩在 TBB 的 task_arena 里,而且崩得很安静(agent 进程直接没了、设备掉线,
+    //     看着像网络断了)。
+    //  ② OpenMP 线程里再调用会自己开线程池的 OpenCV 函数(warpAffine/resize)
+    //     属于嵌套并行,线程数会翻倍、还容易踩到各后端(TBB/OpenMP)的初始化时序。
+    //     关成 1 之后 recognize 里的 OpenCV 调用都在本线程内完成。
+    cv::setNumThreads(1);
 
     #pragma omp parallel for num_threads(ncnn::get_big_cpu_count()) schedule(dynamic)
     for (size_t i = 0; i < objects.size(); i++)

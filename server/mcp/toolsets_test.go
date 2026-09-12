@@ -33,8 +33,12 @@ func TestAgentPresetContents(t *testing.T) {
 	// act 组 = 编排器执行动作时会用到的工具全集。
 	// 注意模型【看不到】这些:决策走文本动作协议,模型给的是动作名(Tap/Launch/…),
 	// 由 brain 的 actproto 映射过来。这里守的是"映射目标一个都不能缺"。
-	if got := len(toolGroups["act"]); got != 10 {
-		t.Errorf("act 组有 %d 个工具,期望 10 个 —— 动作协议的映射目标变了就要同步这里", got)
+	// 12 = 人类粒度的 10 个动作 + ime_on/ime_off。
+	// 后两个不是模型选的,是编排器在任务首尾自己调的会话开关,但【必须在组里】——
+	// 不在的话 brain 走 ?tools=agent 调它会 tool not found,输入就退回粘贴,
+	// 而自绘/WebView 输入框根本不接受粘贴(闲鱼描述框实测被 refused)。
+	if got := len(toolGroups["act"]); got != 12 {
+		t.Errorf("act 组有 %d 个工具,期望 12 个 —— 动作协议的映射目标变了就要同步这里", got)
 	}
 	// 两套协议的点击落点都必须在组里:通用模型点编号(tap_element),
 	// autoglm-phone 点坐标(tap)。少任何一个,对应模型跑到第一次点击就死。
