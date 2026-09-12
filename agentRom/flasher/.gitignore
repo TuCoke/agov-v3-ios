@@ -1,0 +1,9 @@
+# 构建产物 + 运行时,别进库
+*.exe
+run.log
+tools/
+# Rust/Tauri 构建产物(GB 级)
+src-tauri/target/
+src-tauri/gen/
+# 测试用的镜像目录(自己放,别提交几 GB 的 img)
+_test_rom/

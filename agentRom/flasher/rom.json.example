@@ -1,0 +1,7 @@
+{
+  "name": "小米5X (tiffany)",
+  "product": "tiffany",
+  "android": "8.1",
+  "verity": false,
+  "_说明": "把这个文件改名为 rom.json,和 system_agov.img/boot_agov.img 放同一个目录。product 用于刷前机型校验(fastboot getvar product 要和它一致,否则跳过防变砖);verity=true 的机型(如小米13/14)还要在同目录放 vbmeta.img,刷机会自动 --disable-verity。system/boot/vbmeta 由工具在目录里自动找,不用写路径。"
+}

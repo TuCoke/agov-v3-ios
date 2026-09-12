@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>制作系统包 · 草图</title>
+<style>
+  :root{--bg:#0d1117;--panel:#161b22;--panel2:#1c2230;--bd:#30363d;--tx:#e6edf3;--mut:#8b949e;
+    --grn:#3fb950;--grn2:#2ea043;--amber:#d29922;--red:#f85149;--blue:#58a6ff}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.5 -apple-system,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif}
+  .app{max-width:1080px;margin:0 auto;padding:16px 22px 60px}
+  h1{font-size:18px;margin:0}.sub{color:var(--mut);font-size:12px}
+  .titlebar{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+  .logo{display:flex;align-items:center;gap:10px}
+  .logo .dot{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,var(--grn),#1a7f37);display:grid;place-items:center;font-weight:700;color:#04120a}
+  /* tabs */
+  .tabs{display:flex;gap:4px;border-bottom:1px solid var(--bd);margin-bottom:16px}
+  .tab{padding:9px 18px;font-size:14px;color:var(--mut);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px}
+  .tab.on{color:var(--tx);border-bottom-color:var(--grn);font-weight:600}
+  .card{background:var(--panel);border:1px solid var(--bd);border-radius:10px;padding:14px 16px;margin-bottom:14px}
+  .card h2{font-size:13px;margin:0 0 10px;color:var(--mut);font-weight:600;letter-spacing:.3px;text-transform:uppercase}
+  .row{display:flex;align-items:center;gap:10px}
+  input.f{font-family:ui-monospace,Consolas,monospace;background:var(--bg);border:1px solid var(--bd);border-radius:6px;padding:7px 10px;color:#c9d1d9;font-size:12.5px;flex:1}
+  input.s{background:var(--bg);border:1px solid var(--bd);border-radius:6px;padding:7px 10px;color:var(--tx);font-size:13px;flex:1}
+  .btn{background:var(--panel2);border:1px solid var(--bd);color:var(--tx);border-radius:7px;padding:7px 13px;font-size:13px;cursor:pointer}
+  .btn:hover{border-color:#484f58}
+  .btn.g{background:var(--grn2);border-color:var(--grn2);color:#04120a;font-weight:600}.btn.g:hover{background:var(--grn)}
+  .btn.lg{padding:11px 22px;font-size:14px}
+  .badges{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
+  .bdg{font-size:11.5px;padding:3px 9px;border-radius:20px;border:1px solid var(--bd);color:var(--mut);background:var(--bg)}
+  .bdg.ok{color:var(--grn);border-color:#1f6f36}.bdg.warn{color:var(--amber);border-color:#6b5417}.bdg.info{color:var(--blue);border-color:#1f4b7a}
+  .muted{color:var(--mut)}.mono{font-family:ui-monospace,Consolas,monospace}.hint{font-size:12px;color:var(--mut);margin-top:8px}
+  .lab{font-size:12px;color:var(--mut);width:92px;flex:none}
+  .field{display:flex;align-items:center;gap:10px;margin-bottom:9px}
+  /* env strip */
+  .env{display:flex;gap:16px;align-items:center;font-size:12.5px;background:#0f1620;border:1px solid var(--bd);border-radius:8px;padding:8px 12px;margin-bottom:14px}
+  .env .ok{color:var(--grn)}.env .bad{color:var(--red)}
+  /* steps */
+  .steps{display:flex;flex-direction:column;gap:2px}
+  .step{display:flex;align-items:center;gap:11px;padding:8px 4px}
+  .dot2{width:20px;height:20px;border-radius:50%;flex:none;display:grid;place-items:center;font-size:11px;border:1px solid var(--bd);background:var(--bg);color:var(--mut)}
+  .dot2.done{background:var(--grn2);border-color:var(--grn2);color:#04120a}
+  .dot2.run{border-color:var(--grn);color:var(--grn);animation:pulse 1.2s infinite}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+  .step .t{font-size:13px}.step.pending .t{color:var(--mut)}
+  .step .meta{margin-left:auto;font-size:11.5px;color:var(--mut);font-family:ui-monospace,monospace}
+  .step .sbar{height:5px;width:160px;border-radius:20px;background:#0d1117;border:1px solid #21262d;overflow:hidden;margin-left:auto}
+  .step .sbar>i{display:block;height:100%;background:linear-gradient(90deg,var(--grn2),var(--grn))}
+  .out{display:flex;gap:14px;flex-wrap:wrap}
+  .of{flex:1;min-width:220px;background:var(--panel2);border:1px solid var(--bd);border-radius:8px;padding:11px 13px}
+  .of .n{font-family:ui-monospace,monospace;font-size:12.5px}.of .st{font-size:11.5px;color:var(--mut);margin-top:3px}
+  .note{border-left:3px solid var(--amber);background:#1c1708;padding:8px 12px;border-radius:0 6px 6px 0;font-size:12px;color:#e3c88a;margin-top:6px}
+  .log{background:#010409;border:1px solid var(--bd);border-radius:8px;padding:10px 12px;font-family:ui-monospace,Consolas,monospace;font-size:12px;color:#9fb0c0;height:110px;overflow:auto;margin-top:10px}
+  .log .g{color:var(--grn)}.log .m{color:var(--mut)}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="titlebar">
+    <div class="logo"><div class="dot">G</div>
+      <div><h1>Gomaton Flasher <span class="sub">定制 ROM · 制作 + 刷入</span></h1></div>
+    </div>
+    <div class="sub" style="color:var(--grn)">● 原生模式</div>
+  </div>
+
+  <div class="tabs">
+    <div class="tab on">① 制作系统包</div>
+    <div class="tab">② 刷入设备</div>
+  </div>
+
+  <!-- 环境 -->
+  <div class="env">
+    <span>制作环境</span>
+    <span class="ok">✓ WSL(agov)就绪</span>
+    <span class="ok">✓ 工具齐(simg2img/debugfs/magiskpolicy)</span>
+    <span class="ok">✓ 内置 agent payload</span>
+    <span class="muted" style="margin-left:auto">制作只需一台装了 WSL 的电脑,不用手机</span>
+  </div>
+
+  <!-- 输入 -->
+  <div class="card">
+    <h2>① 官方线刷包(含 system.img + boot.img)</h2>
+    <div class="row">
+      <input class="f" value="F:\ROMs\tiffany_images_V11.0.3.0.ODBCNXM_..._8.1_cn\images\">
+      <button class="btn">选目录…</button>
+    </div>
+    <div class="badges">
+      <span class="bdg info">机型 小米5X · tiffany</span>
+      <span class="bdg info">Android 8.1</span>
+      <span class="bdg ok">system.img ✓</span>
+      <span class="bdg ok">boot.img ✓</span>
+      <span class="bdg ok">verity 关(可焊)</span>
+      <span class="bdg ok">档案 profiles/tiffany.conf</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>② 连接配置(烧进 ROM,决定 agent 连回哪)</h2>
+    <div class="field"><span class="lab">服务器地址</span><input class="s" value="ws://1.2.3.4:9091/agent"></div>
+    <div class="field"><span class="lab">Token</span><input class="s" placeholder="可留空(本地/匿名)"></div>
+    <div class="field"><span class="lab">输出目录</span><input class="f" value="F:\ROMs\tiffany\_agov_build\"></div>
+    <div class="hint">内置 agent(arm64-v8a)+ 库 + 模型会焊进 /system;开机 init 以 root 起,连回上面这个地址。</div>
+  </div>
+
+  <div class="row" style="justify-content:flex-end;margin-bottom:14px">
+    <button class="btn g lg">▶ 开始制作</button>
+  </div>
+
+  <!-- 进度(制作进行中)-->
+  <div class="card">
+    <h2>制作进度</h2>
+    <div class="steps">
+      <div class="step"><span class="dot2 done">✓</span><span class="t">抽取 system.img → raw</span><span class="meta">简化 3.0GB · 12s</span></div>
+      <div class="step"><span class="dot2 done">✓</span><span class="t">注入 payload(agent + 库 + 模型 + 开机脚本)</span><span class="meta">7 项 · 免挂载写入</span></div>
+      <div class="step"><span class="dot2 done">✓</span><span class="t">注入 init 服务(agov.rc,root/agov 域)</span><span class="meta">/etc/init/agov.rc</span></div>
+      <div class="step"><span class="dot2 done">✓</span><span class="t">打包 → system_agov.img</span><span class="meta">2.9GB · 2m01s</span></div>
+      <div class="step"><span class="dot2 done">✓</span><span class="t">抽取 boot.img 的 ramdisk</span><span class="meta">abootimg + cpio</span></div>
+      <div class="step"><span class="dot2 run">5</span><span class="t">注入 agov 域到 sepolicy(permissive,root 授权)</span><div class="sbar"><i style="width:60%"></i></div></div>
+      <div class="step pending"><span class="dot2">6</span><span class="t">打包 → boot_agov.img</span></div>
+    </div>
+    <div class="log">
+<span class="m">17:58:01</span> <span class="g">[3/6] init 服务已注:seclabel u:r:agov:s0</span>
+<span class="m">17:58:03</span> [4/6] img2simg → system_agov.img …
+<span class="m">18:00:04</span> <span class="g">[4/6] system_agov.img 2.9GB ✓</span>
+<span class="m">18:00:05</span> [5/6] magiskpolicy(工具)注 agov permissive 域 …
+    </div>
+  </div>
+
+  <!-- 产出 -->
+  <div class="card">
+    <h2>产出(制作完自动可用于「刷入」tab)</h2>
+    <div class="out">
+      <div class="of"><div class="n">system_agov.img</div><div class="st" style="color:var(--grn)">✓ 2.9GB</div></div>
+      <div class="of"><div class="n">boot_agov.img</div><div class="st">⏳ 生成中…</div></div>
+      <div class="of" style="flex:none;display:grid;place-items:center"><button class="btn g" disabled>去刷入 →</button></div>
+    </div>
+    <div class="note">制作需要 WSL(装 simg2img/debugfs/magiskpolicy 那套),是<b>操作员这端一次性环境</b>;做出来的 img 拿去「刷入」tab 谁都能刷,不需要 WSL。</div>
+  </div>
+
+  <p class="sub" style="text-align:center;margin-top:20px">草图 · 仅示意「制作」tab · agentRom/docs/make-tab-mockup.html</p>
+</div>
+</body>
+</html>

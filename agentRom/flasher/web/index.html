@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gomaton Flasher</title>
+<style>
+  :root{--bg:#0d1117;--panel:#161b22;--panel2:#1c2230;--bd:#30363d;--tx:#e6edf3;--mut:#8b949e;
+    --grn:#3fb950;--grn2:#2ea043;--amber:#d29922;--red:#f85149;--blue:#58a6ff}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.5 -apple-system,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif}
+  .app{max-width:1080px;margin:0 auto;padding:16px 22px 80px}
+  h1{font-size:18px;margin:0}.sub{color:var(--mut);font-size:12px}
+  .titlebar{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+  .logo{display:flex;align-items:center;gap:10px}
+  .logo .dot{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,var(--grn),#1a7f37);display:grid;place-items:center;font-weight:700;color:#04120a}
+  .tabs{display:flex;gap:4px;border-bottom:1px solid var(--bd);margin-bottom:16px}
+  .tab{padding:9px 18px;font-size:14px;color:var(--mut);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px}
+  .tab.on{color:var(--tx);border-bottom-color:var(--grn);font-weight:600}
+  .card{background:var(--panel);border:1px solid var(--bd);border-radius:10px;padding:14px 16px;margin-bottom:14px}
+  .card h2{font-size:13px;margin:0 0 10px;color:var(--mut);font-weight:600;letter-spacing:.3px;text-transform:uppercase}
+  .row{display:flex;align-items:center;gap:10px}
+  input.f{font-family:ui-monospace,Consolas,monospace;background:var(--bg);border:1px solid var(--bd);border-radius:6px;padding:7px 10px;color:#c9d1d9;font-size:12.5px;flex:1;min-width:0}
+  input.s{background:var(--bg);border:1px solid var(--bd);border-radius:6px;padding:7px 10px;color:var(--tx);font-size:13px;flex:1;min-width:0}
+  .btn{background:var(--panel2);border:1px solid var(--bd);color:var(--tx);border-radius:7px;padding:7px 13px;font-size:13px;cursor:pointer}
+  .btn:hover{border-color:#484f58}.btn:disabled{opacity:.5;cursor:not-allowed}
+  .btn.g{background:var(--grn2);border-color:var(--grn2);color:#04120a;font-weight:600}.btn.g:hover:not(:disabled){background:var(--grn)}
+  .btn.lg{padding:11px 22px;font-size:14px}
+  .badges{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
+  .bdg{font-size:11.5px;padding:3px 9px;border-radius:20px;border:1px solid var(--bd);color:var(--mut);background:var(--bg)}
+  .bdg.ok{color:var(--grn);border-color:#1f6f36}.bdg.warn{color:var(--amber);border-color:#6b5417}.bdg.info{color:var(--blue);border-color:#1f4b7a}
+  .muted{color:var(--mut)}.mono{font-family:ui-monospace,Consolas,monospace}.hint{font-size:12px;color:var(--mut);margin-top:8px}
+  .field{display:flex;align-items:center;gap:10px;margin-bottom:9px}
+  .lab{font-size:12px;color:var(--mut);width:96px;flex:none}
+  .env{display:flex;gap:16px;align-items:center;flex-wrap:wrap;font-size:12.5px;background:#0f1620;border:1px solid var(--bd);border-radius:8px;padding:8px 12px;margin-bottom:14px}
+  .env .ok{color:var(--grn)}.env .bad{color:var(--red)}
+  /* devices grid (刷入) */
+  .devhead{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+  .grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+  @media(max-width:720px){.grid{grid-template-columns:1fr}}
+  .dev{background:var(--panel2);border:1px solid var(--bd);border-radius:9px;padding:12px 13px}
+  .dev .top{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+  .dev .name{font-weight:600}.dev .serial{font-size:11px;color:var(--mut);font-family:ui-monospace,monospace}
+  .st{font-size:11.5px;padding:2px 8px;border-radius:20px;white-space:nowrap}
+  .st.wait{background:#21262d;color:var(--mut)}.st.run{background:#132a1a;color:var(--grn)}
+  .st.done{background:#0f2a17;color:var(--grn);border:1px solid #1f6f36}.st.fail{background:#2a1416;color:var(--red);border:1px solid #6b2320}
+  .bar{height:7px;border-radius:20px;background:#0d1117;margin-top:11px;overflow:hidden;border:1px solid #21262d}
+  .bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--grn2),var(--grn));transition:width .3s}
+  .bar.fail>i{background:var(--red)}
+  .dev .step{font-size:11.5px;color:var(--mut);margin-top:7px;font-family:ui-monospace,monospace;min-height:16px}
+  .cbx{width:15px;height:15px;border:1px solid var(--bd);border-radius:3px;display:inline-grid;place-items:center;background:var(--bg);cursor:pointer;vertical-align:-2px}
+  .cbx.on{background:var(--grn2);border-color:var(--grn2);color:#04120a}
+  .opts{display:flex;gap:18px;flex-wrap:wrap;align-items:center;font-size:12.5px;color:var(--mut)}
+  .chk{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+  .flashbar{position:sticky;bottom:0;background:linear-gradient(180deg,rgba(13,17,23,0),var(--bg) 45%);padding-top:14px;margin-top:6px;display:flex;justify-content:space-between;align-items:center}
+  .log{background:#010409;border:1px solid var(--bd);border-radius:8px;padding:10px 12px;font-family:ui-monospace,Consolas,monospace;font-size:12px;color:#9fb0c0;height:140px;overflow:auto}
+  .log .g{color:var(--grn)}.log .a{color:var(--amber)}.log .r{color:var(--red)}.log .m{color:var(--mut)}
+  .note{border-left:3px solid var(--amber);background:#1c1708;padding:8px 12px;border-radius:0 6px 6px 0;font-size:12px;color:#e3c88a;margin-top:6px}
+  .empty{color:var(--mut);font-size:13px;padding:16px;text-align:center;border:1px dashed var(--bd);border-radius:8px}
+  /* make steps */
+  .msteps{display:flex;flex-direction:column;gap:2px}
+  .mstep{display:flex;align-items:center;gap:11px;padding:7px 4px}
+  .dot2{width:20px;height:20px;border-radius:50%;flex:none;display:grid;place-items:center;font-size:11px;border:1px solid var(--bd);background:var(--bg);color:var(--mut)}
+  .dot2.done{background:var(--grn2);border-color:var(--grn2);color:#04120a}
+  .dot2.run{border-color:var(--grn);color:var(--grn);animation:pulse 1.2s infinite}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+  .mstep .t{font-size:13px}.mstep.pending .t{color:var(--mut)}
+  .of{flex:1;min-width:220px;background:var(--panel2);border:1px solid var(--bd);border-radius:8px;padding:11px 13px}
+  .of .n{font-family:ui-monospace,monospace;font-size:12.5px}.of .stt{font-size:11.5px;color:var(--mut);margin-top:3px}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="titlebar">
+    <div class="logo"><div class="dot">G</div>
+      <div><h1>Gomaton Flasher <span class="sub">定制 ROM · 制作 + 刷入</span></h1></div>
+    </div>
+    <div class="sub" id="conn">● 连接中…</div>
+  </div>
+
+  <div class="tabs">
+    <div class="tab on" data-tab="make">① 制作系统包</div>
+    <div class="tab" data-tab="flash">② 刷入设备</div>
+  </div>
+
+  <!-- ================= 制作 ================= -->
+  <div id="tab-make">
+    <div class="env" id="makeenv"><span class="muted">检查制作环境…</span></div>
+
+    <div class="card">
+      <h2>① 官方线刷包目录(含 system.img + boot.img)</h2>
+      <div class="row"><input class="f" id="mk-rom" placeholder="F:\ROMs\tiffany_..._8.1_cn\images\"><button class="btn" data-pick="mk-rom">选目录…</button></div>
+      <div class="hint">选或粘贴解压后的官方线刷包 images 目录路径。</div>
+    </div>
+
+    <div class="card">
+      <h2>② 连接配置 + 输出</h2>
+      <div class="field"><span class="lab">服务器地址</span><input class="s" id="mk-server" placeholder="ws://1.2.3.4:9091/agent(留空=开机脚本内置默认)"></div>
+      <div class="field"><span class="lab">Token</span><input class="s" id="mk-token" placeholder="可留空(本地/匿名)"></div>
+      <div class="field"><span class="lab">payload 目录</span><input class="f" id="mk-payload" placeholder="含 server/(agent.bin+库+模型)+ init/ 的目录"><button class="btn" data-pick="mk-payload">选目录…</button></div>
+      <div class="field"><span class="lab">输出目录</span><input class="f" id="mk-out" placeholder="system_agov.img / boot_agov.img 落这"><button class="btn" data-pick="mk-out">选目录…</button></div>
+    </div>
+
+    <div class="row" style="justify-content:flex-end;margin-bottom:14px">
+      <button class="btn g lg" id="mk-start">▶ 开始制作</button>
+    </div>
+
+    <div class="card">
+      <h2>制作进度</h2>
+      <div class="msteps" id="mk-steps"></div>
+      <div class="log" id="mk-log" style="margin-top:10px"></div>
+    </div>
+
+    <div class="card">
+      <h2>产出</h2>
+      <div class="row" style="gap:14px;flex-wrap:wrap" id="mk-out-box">
+        <div class="of"><div class="n">system_agov.img</div><div class="stt" id="mk-out-sys">待生成</div></div>
+        <div class="of"><div class="n">boot_agov.img</div><div class="stt" id="mk-out-boot">待生成</div></div>
+        <div class="of" style="flex:none;display:grid;place-items:center"><button class="btn g" id="mk-toflash" disabled>去刷入 →</button></div>
+      </div>
+      <div class="note">制作需要 WSL(simg2img/debugfs/magiskpolicy),是<b>操作员这端一次性环境</b>;做出来的 img 拿去「刷入」谁都能刷,不需要 WSL。</div>
+    </div>
+  </div>
+
+  <!-- ================= 刷入 ================= -->
+  <div id="tab-flash" hidden>
+    <div class="card">
+      <h2>① 定制镜像包(制作好的目录)</h2>
+      <div class="row">
+        <input class="f" id="romdir" placeholder="含 system_agov.img + boot_agov.img 的目录">
+        <button class="btn" data-pick="romdir">选目录…</button>
+        <button class="btn" id="loadrom">加载</button>
+      </div>
+      <div class="badges" id="rombadges"></div>
+      <div class="hint">目录里要有 <b>system_agov.img</b> + <b>boot_agov.img</b>(可选 vbmeta.img、rom.json 做机型校验)。</div>
+    </div>
+    <div class="card">
+      <div class="devhead">
+        <h2 style="margin:0">② 已连接设备(fastboot 模式) · <span id="devcount">0</span> 台</h2>
+        <div class="row" style="gap:8px">
+          <button class="btn" id="rescan">重新扫描</button>
+          <span class="chk" id="selall"><span class="cbx"></span>全选</span>
+        </div>
+      </div>
+      <div class="grid" id="devgrid"></div>
+      <div class="empty" id="devempty">没有设备。把手机进入 fastboot(bootloader)模式并插上,再点「重新扫描」。</div>
+      <div class="note">刷入前逐台硬校验:<b>机型是否与镜像包一致 + BL 是否解锁</b>。不一致/未解锁自动跳过(刷错包=变砖)。</div>
+    </div>
+    <div class="card">
+      <div class="opts">
+        <span class="chk" data-opt="reboot"><span class="cbx on"></span>刷完自动重启</span>
+        <span class="chk" data-opt="disableVbmeta"><span class="cbx on"></span>verity 开时自动关 vbmeta</span>
+        <span class="muted">并发上限 <input id="conc" class="mono" style="width:42px;background:var(--bg);border:1px solid var(--bd);color:var(--tx);border-radius:5px;padding:2px 6px" value="3"> 台</span>
+      </div>
+    </div>
+    <div class="flashbar">
+      <div class="muted" id="flashstat" style="font-size:12.5px">选中 <b style="color:var(--tx)">0</b> 台</div>
+      <div class="row" style="gap:10px">
+        <button class="btn lg" id="stop" disabled>全部停止</button>
+        <button class="btn g lg" id="flash" disabled>▶ 批量刷入</button>
+      </div>
+    </div>
+    <div class="card" style="margin-top:14px"><h2>日志</h2><div class="log" id="log"></div></div>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s)
+const T = window.__TAURI__
+const invoke = T ? T.core.invoke : null
+function escapeHtml(s){ return (s+'').replace(/[&<>]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])) }
+function stripSlash(p){ return (p||'').trim().replace(/[\\/]+$/,'') }
+
+// 原生选目录(dialog 插件)。非原生(HTTP)版没有 T.dialog,按钮静默无效,仍可手动粘贴路径。
+async function pickDir(id){
+  if(!T || !T.dialog) return
+  try{ const p = await T.dialog.open({ directory:true, multiple:false }); if(p) $('#'+id).value = p }
+  catch(e){}
+}
+document.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => pickDir(b.dataset.pick))
+
+// ---- tab 切换 ----
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
+  document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on', x===t))
+  const k = t.dataset.tab
+  $('#tab-make').hidden = k!=='make'
+  $('#tab-flash').hidden = k!=='flash'
+})
+
+/* ===================== 制作 tab ===================== */
+const makeSteps = [
+  {key:'prep',    t:'准备 payload(写 server/token、同步 agov 配置)'},
+  {key:'extract', t:'抽取 system.img → raw'},
+  {key:'system',  t:'注入 payload + 打包 system_agov.img'},
+  {key:'boot',    t:'注入 agov 域 + 打包 boot_agov.img'},
+]
+let mkIdx = -1, mkBusy = false, made = {}
+function renderMkSteps(){
+  $('#mk-steps').innerHTML = makeSteps.map((s,i)=>{
+    let cls='pending', dot=String(i+1)
+    if(i<mkIdx || mkIdx>=makeSteps.length){ cls='done'; dot='✓' }
+    else if(i===mkIdx && mkBusy){ cls='run' }
+    const dc = cls==='done'?'done':cls==='run'?'run':''
+    return `<div class="mstep ${cls==='pending'?'pending':''}"><span class="dot2 ${dc}">${dot}</span><span class="t">${s.t}</span></div>`
+  }).join('')
+}
+function mkLog(e){
+  const box=$('#mk-log'), cls=e.level==='ok'?'g':e.level==='warn'?'a':e.level==='err'?'r':'m'
+  const d=document.createElement('div'); d.innerHTML=`<span class="m">${e.at||''}</span> <span class="${cls}">${escapeHtml(e.text||'')}</span>`
+  box.appendChild(d); box.scrollTop=box.scrollHeight
+}
+function onMakeEvent(e){
+  if(e.type==='phase'){
+    if(e.phase==='done'){ mkIdx=makeSteps.length; mkBusy=false; setMkBusy(false); mkLog({level:'ok',text:'制作完成 ✅',at:e.at}); $('#mk-toflash').disabled=false }
+    else { const i=makeSteps.findIndex(s=>s.key===e.phase); if(i>=0) mkIdx=i }
+    renderMkSteps()
+  } else if(e.type==='out'){
+    const idx=e.text.indexOf('='); const k=e.text.slice(0,idx), v=e.text.slice(idx+1); made[k]=v
+    if(k==='system'){ $('#mk-out-sys').textContent='✓ '+v; $('#mk-out-sys').style.color='var(--grn)' }
+    if(k==='boot'){ $('#mk-out-boot').textContent='✓ '+v; $('#mk-out-boot').style.color='var(--grn)' }
+  } else if(e.type==='error'){ mkBusy=false; setMkBusy(false); mkLog({level:'err',text:e.text,at:e.at}); renderMkSteps() }
+  else mkLog(e)
+}
+function setMkBusy(b){ mkBusy=b; $('#mk-start').disabled=b; ['mk-rom','mk-server','mk-token','mk-payload','mk-out'].forEach(id=>$('#'+id).disabled=b)
+  $('#mk-start').textContent = b?'制作中…':'▶ 开始制作' }
+async function refreshMakeEnv(){
+  if(!T){ $('#makeenv').innerHTML='<span class="bad">制作需要原生桌面版(HTTP 原型版不支持,请用 exe)</span>'; $('#mk-start').disabled=true; return }
+  $('#makeenv').innerHTML='<span class="muted">检查制作环境…</span>'
+  let r={}; try{ r=await invoke('make_env') }catch(e){ r={} }
+  const chip=(ok,txt)=>`<span class="${ok?'ok':'bad'}">${ok?'✓':'✗'} ${txt}</span>`
+  const ready = r.distro && r.tools && r.scripts
+  $('#makeenv').innerHTML = '<span>制作环境</span>'+chip(r.distro,'WSL(agov)')+chip(r.tools,'工具齐')+chip(r.scripts,'脚本')
+    + `<span class="muted" style="margin-left:auto">${ready?'就绪 · 制作只需这台电脑,不用手机':'环境未就绪 —— 装好 WSL(agov)那套再来'}</span>`
+  $('#mk-start').disabled = !ready || mkBusy
+}
+$('#mk-start').onclick = async () => {
+  const romDir=stripSlash($('#mk-rom').value), payloadDir=stripSlash($('#mk-payload').value), outDir=stripSlash($('#mk-out').value)
+  if(!romDir||!payloadDir||!outDir){ mkLog({level:'err',text:'ROM 目录 / payload 目录 / 输出目录 都要填'}); return }
+  made={}; mkIdx=0; $('#mk-out-sys').textContent='生成中…'; $('#mk-out-boot').textContent='待生成'; $('#mk-toflash').disabled=true
+  setMkBusy(true); renderMkSteps()
+  try{ await invoke('make_rom',{romDir, payloadDir, outDir, server:$('#mk-server').value.trim(), token:$('#mk-token').value.trim()}) }
+  catch(e){ setMkBusy(false); mkLog({level:'err',text:''+(e&&e.message||e)}) }
+}
+$('#mk-toflash').onclick = () => {
+  // 切到刷入 tab,把输出目录填进去自动加载
+  document.querySelector('.tab[data-tab="flash"]').click()
+  $('#romdir').value = stripSlash($('#mk-out').value)
+  $('#loadrom').click()
+}
+if(T){ T.event.listen('make-event', ev=>onMakeEvent(ev.payload)); renderMkSteps(); refreshMakeEnv() }
+else { refreshMakeEnv() }
+
+/* ===================== 刷入 tab ===================== */
+const api = {
+  async devices(){ return T ? await invoke('list_devices') : await (await fetch('/api/devices')).json() },
+  async rom(dir){ return T ? await invoke('load_rom',{dir}) : await (await fetch('/api/rom',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dir})})).json() },
+  async flash(serials,opts){ if(T) return await invoke('flash',{serials,opts}); const r=await fetch('/api/flash',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({serials,opts})}); const j=await r.json(); if(!j.ok) throw new Error(j.err||'启动失败'); return j.count },
+  async stop(){ if(T) return await invoke('stop'); await fetch('/api/stop',{method:'POST'}) },
+}
+const opts={reboot:true,disableVbmeta:true}
+let devices=[], rom=null, busy=false
+const sel=new Set(), stt={}
+function onEvent(e){
+  if(e.type==='progress'){ stt[e.serial]=e; renderDev(e.serial) }
+  else if(e.type==='log'){ addLog(e) }
+  else if(e.type==='alldone'){ setBusy(false); addLog({level:'ok',text:'全部完成',at:''}) }
+}
+if(T){ T.event.listen('flash-event', ev=>onEvent(ev.payload)); $('#conn').textContent='● 原生模式'; $('#conn').style.color='var(--grn)' }
+else { const es=new EventSource('/api/events'); es.onopen=()=>{$('#conn').textContent='● 已连接(HTTP)';$('#conn').style.color='var(--grn)'}; es.onerror=()=>{$('#conn').textContent='● 断开(重连中)';$('#conn').style.color='var(--amber)'}; es.onmessage=ev=>{let e;try{e=JSON.parse(ev.data)}catch{return} onEvent(e)} }
+function addLog(e){ const box=$('#log'),cls=e.level==='ok'?'g':e.level==='warn'?'a':e.level==='err'?'r':'m',who=e.serial?`[${e.serial.slice(0,8)}] `:''
+  const d=document.createElement('div'); d.innerHTML=`<span class="m">${e.at||''}</span> <span class="${cls}">${who}${escapeHtml(e.text||'')}</span>`; box.appendChild(d); box.scrollTop=box.scrollHeight }
+$('#loadrom').onclick = async () => { const dir=stripSlash($('#romdir').value); if(!dir) return; rom=await api.rom(dir); renderRom(); refreshFlashBtn() }
+function renderRom(){ const b=$('#rombadges'); b.innerHTML=''; if(!rom) return
+  const add=(t,c)=>{const s=document.createElement('span');s.className='bdg '+(c||'');s.textContent=t;b.appendChild(s)}
+  if(rom.name) add('机型 '+rom.name,'info'); if(rom.android) add('Android '+rom.android,'info')
+  if(rom.ok) add('镜像齐','ok'); if(rom.product) add('校验 product='+rom.product,'ok')
+  if(rom.system!==undefined) add('verity '+(rom.verity?'开(关vbmeta)':'关'), rom.verity?'warn':'ok')
+  if(rom.warn) add('⚠ '+rom.warn,'warn') }
+async function loadDevices(){ const j=await api.devices(); devices=j.devices||[]; if(j.rom&&j.rom.dir) rom=j.rom
+  for(const s of [...sel]) if(!devices.find(d=>d.serial===s)) sel.delete(s); renderRom(); renderAllDevs(); refreshFlashBtn() }
+function renderAllDevs(){ $('#devcount').textContent=devices.length; $('#devempty').style.display=devices.length?'none':'block'
+  const g=$('#devgrid'); g.innerHTML=''; devices.forEach(d=>{const el=document.createElement('div');el.className='dev';el.id='dev-'+cssid(d.serial);g.appendChild(el);renderDev(d.serial)}) }
+function cssid(s){ return s.replace(/[^a-zA-Z0-9]/g,'_') }
+function renderDev(serial){ const d=devices.find(x=>x.serial===serial); if(!d) return; const el=$('#dev-'+cssid(serial)); if(!el) return
+  const s=stt[serial]||{state:'wait',pct:0,text:'等待',phase:''}, on=sel.has(serial)
+  const unlock=d.unlocked?'BL 已解锁':'<span style="color:var(--amber)">BL 未解锁</span>'
+  const stTxt=s.state==='run'?(s.text||'刷入中')+(s.pct?` ${s.pct}%`:''):s.state==='done'?'✓ '+(s.text||'完成'):s.state==='fail'?(s.text||'失败'):'等待'
+  el.innerHTML=`<div class="top"><div><div class="name">${escapeHtml(d.model||d.product||'未知机型')} <span class="cbx ${on?'on':''}" data-sel="${escapeHtml(serial)}">${on?'✓':''}</span></div><div class="serial">${escapeHtml(d.serial)} · ${unlock}</div></div><span class="st ${s.state||'wait'}">${escapeHtml(stTxt)}</span></div><div class="bar ${s.state==='fail'?'fail':''}"><i style="width:${s.state==='done'?100:(s.pct||0)}%"></i></div><div class="step">${escapeHtml(phaseText(s))}</div>`
+  el.querySelector('[data-sel]').onclick=()=>{on?sel.delete(serial):sel.add(serial);renderDev(serial);refreshFlashBtn()} }
+function phaseText(s){ if(s.state==='fail') return s.text||''; const m={check:'校验设备…',vbmeta:'关 vbmeta 校验…',system:s.text||'刷 system…',boot:'刷 boot…',reboot:'重启…',done:'system ✓ · boot ✓ — 等待上线'}; return m[s.phase]||'' }
+$('#rescan').onclick=loadDevices
+$('#selall').onclick=()=>{const allOn=devices.length&&devices.every(d=>sel.has(d.serial));devices.forEach(d=>allOn?sel.delete(d.serial):sel.add(d.serial));$('#selall .cbx').classList.toggle('on',!allOn);devices.forEach(d=>renderDev(d.serial));refreshFlashBtn()}
+document.querySelectorAll('[data-opt]').forEach(el=>el.onclick=()=>{const k=el.dataset.opt;opts[k]=!opts[k];el.querySelector('.cbx').classList.toggle('on',opts[k])})
+function refreshFlashBtn(){ const n=sel.size; $('#flashstat').innerHTML=`选中 <b style="color:var(--tx)">${n}</b> 台`+(rom&&rom.name?` · 包:${escapeHtml(rom.name)}`:'')
+  $('#flash').disabled=busy||!(n>0&&rom&&rom.ok); $('#flash').textContent=`▶ 批量刷入${n?'（'+n+' 台）':''}` }
+function setBusy(b){ busy=b; $('#stop').disabled=!b; $('#rescan').disabled=b; refreshFlashBtn() }
+$('#flash').onclick=async()=>{ if(!confirm(`确认给选中的 ${sel.size} 台刷入?\n刷机会改写分区,机型不符/未解锁的会自动跳过。`)) return
+  const conc=Math.max(1,parseInt($('#conc').value)||3); setBusy(true)
+  try{ await api.flash([...sel],{...opts,concurrency:conc}) }catch(e){ setBusy(false); addLog({level:'err',text:''+(e&&e.message||e),at:''}) } }
+$('#stop').onclick=async()=>{ await api.stop(); addLog({level:'warn',text:'已请求停止(当前分区刷完后停)',at:''}) }
+loadDevices(); setInterval(()=>{ if(!busy && !$('#tab-flash').hidden) loadDevices() }, 4000)
+</script>
+</body>
+</html>

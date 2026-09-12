@@ -11,6 +11,9 @@
 		},
 		{
 			"path": "../CbtMercado"
+		},
+		{
+			"path": "../Net/DyAttributeBuilders/MeliBuilder"
 		}
 	],
 	"settings": {

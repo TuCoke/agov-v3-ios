@@ -75,7 +75,7 @@
   fastboot reboot
 ```
 
-**agov.rc 的 seclabel 名要和注进 sepolicy 的域名一致**(现暂用 `u:r:magisk:s0` 对应 magiskpolicy --magisk;若改 sepolicy-inject 自建 su 域,则改回 `u:r:su:s0`)。
+**agov.rc 的 seclabel 名要和注进 sepolicy 的域名一致**。**已定案:用中性域名 `agov`(`u:r:agov:s0`)**,不用 `magiskpolicy --magisk`(那个 flag 会造出名叫 `magisk` 的域,看着像依赖 Magisk 运行时——其实我们只借 magiskpolicy 这个【工具】改 sepolicy)。改为手注:`type agov` + `typeattribute agov domain` + `typeattribute agov mlstrustedsubject`(permissive 不豁免 MLS,漏这条会被 mlsconstrain 拦)+ `permissive agov` + `allow init agov process {transition …}` + `allow agov * * *`。见 2-patch-boot.sh。
 
 ## 七、工具链(WSL1 Ubuntu 当手术台)
 

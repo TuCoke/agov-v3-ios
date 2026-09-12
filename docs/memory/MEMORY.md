@@ -109,7 +109,8 @@
 - [原生库瘦身待办](libs-slimming-todo.md) — OpenCV只编三模块(-13MB/ABI)+ncnn抽独立so共享(-4MB)+x86系未裁;对比AutoGo三ABI libs得出;独立任务随时可做
 - [烧录单例锁root-pkill-bug](flash-pkill-root-bug.md) — 装了不显示≠卡密错;真因=旧root-agent占抽象socket锁、烧录pkill是shell身份杀不掉→新卡密agent起不来挂旧租户;修法su -c pkill(改了mod.rs待重打包);附诊断躲自我匹配技巧+只推内核勾选
 - [ROM注入AutoGo实证配方](rom-inject-autogo-recipe.md) — 灰产群控ROM=B方案焊进/system纯ROM不用Magisk:payload进etc/server+init.rc追加mysh服务(seclabel u:r:su:s0)+编译后sepolicy注permissive su域(唯一难点)+boot原厂+首开cp到/data自愈;verity天然关;复刻用WSL(simg2img+debugfs+magiskpolicy)
-- [小米5X(tiffany)ROM注入进度](rom-inject-tiffany-progress.md) — B方案焊agent进官方tiffany;verity天然关;构建套件已备F:\_agov_build(payload+agov-boot+agov.rc+build.sh);WSL两功能已启用待重启生效;重启后=装Ubuntu+apt simg2img/e2fsprogs+定稿sepolicy注域+跑build.sh出img+fastboot刷测
+- [小米5X(tiffany)ROM注入进度](rom-inject-tiffany-progress.md) — B方案焊agent进官方tiffany;verity天然关;构建套件已备F:\_agov_build(payload+agov-boot+agov.rc+build.sh);WSL两功能已启用待重启生效;重启后=装Ubuntu+apt simg2img/e2fsprogs+定稿sepolicy注域+跑build.sh出img+fastboot刷测;末尾含多机型接入定向(A方案+profiles档案化+13/14的super/vbmeta/split-sepolicy待真机)
+- [定制ROM批量刷机工具](rom-flasher-tool.md) — agentRom/flasher:原生桌面版(Tauri,5.7MB,真窗口WebView2)+ Go/HTTP原型,双版共用web/index.html靠window.__TAURI__切通道;只刷不注入;逐台校验机型/解锁自动跳过;真机刷入待验;别删Go版(用户要求)
 - [SDK文档站](sdk-docs-site.md) — agent-sdk/website(VuePress);API页由tools/genapi从SDK真源码自动生成别手改;Go要手动加PATH、npm用.cmd;已加能力速查页+deploy.yml;对外前待拍板开源/命名/放哪
 - [SDK逐能力测试台](sdk-capability-test-harness.md) — testdemoSDK/demo/每能力一个testXxx子包+参数分发;雷电x86_64真机11包全绿;两bug=yolo缺cocoLabels(已修COCO80)/ocr detect段错误(TBB task_arena空指针未修)
 - [agov插件打包+环境供给](agov-plugin-packaging.md) — 插件零逻辑壳转调agov.exe;改SDK要同步仓库/~/.autogov/插件资源三处;打包=bundle.ps1 -WithHome+缓存gradle8.11.1(无gradlew);agov setup一键补齐NDK/adb(Go只检查不下GoLand自带)
