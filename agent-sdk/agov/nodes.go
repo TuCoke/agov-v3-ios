@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os/exec"
 	"runtime"
+	"strings"
 )
 
 // ---- 节点助手(对标 AutoGo):本地起 HTTP server,浏览器里看设备控件树 + 截图,点击定位节点。
@@ -63,7 +64,7 @@ func cmdNodes(e env, args []string) error {
 		dev := devOr(r, o.serial)
 		const p = "/sdcard/agov_ui.xml"
 		if _, err := adbBytes(adb, dev, "shell", "uiautomator", "dump", p); err != nil {
-			http.Error(w, "uiautomator dump 失败: "+err.Error(), 500)
+			http.Error(w, "uiautomator dump 失败: "+err.Error()+hintUiAutomation(err.Error()), 500)
 			return
 		}
 		xmlData, err := adbBytes(adb, dev, "exec-out", "cat", p)
@@ -165,4 +166,28 @@ func openBrowser(url string) {
 		cmd = exec.Command("xdg-open", url)
 	}
 	_ = cmd.Start()
+}
+
+// hintUiAutomation 认出"槽位被别人占着"这一类失败,补一句能照做的下一步。
+//
+// UiAutomation 全系统【只有一个连接槽】。设备上只要有东西连着它 —— 我们自己的
+// agent(它的 utils 桥常驻持有)、scrcpy、另一个 uiautomator、某些录屏工具 ——
+// 这里的 `uiautomator dump` 就拿不到,报的还是一句不知所云的 Java 异常。
+//
+// 不补这句的话,用户看到的是 "ERROR: could not get idle state" 之类的原文,
+// 完全猜不到该去停掉什么。空字符串表示"这不是槽位冲突",不乱加提示。
+func hintUiAutomation(msg string) string {
+	for _, k := range []string{
+		"UiAutomation", "uiautomation",
+		"could not get idle", "Could not get idle",
+		"already registered", "AccessibilityService",
+	} {
+		if strings.Contains(msg, k) {
+			return "\n\n多半是设备上已经有程序占着 UiAutomation(全系统只有一个槽位),常见是:\n" +
+				"  · 正在运行的 agent(它的桥会一直持有)—— 先停掉再看控件树\n" +
+				"  · scrcpy / 另一个 uiautomator / 录屏工具\n" +
+				"停掉之后重新点一次即可;要确认是谁占着,可以跑 adb shell dumpsys accessibility。"
+		}
+	}
+	return ""
 }

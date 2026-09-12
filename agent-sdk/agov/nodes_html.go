@@ -95,11 +95,16 @@ function loadScreen(){shot.src='/screen.png'+q+(q?'&':'?')+'t='+Date.now();}
 async function loadTree(){
   document.getElementById('status').textContent='取控件树…';
   try{
-    const root=await(await fetch('/tree.json'+q)).json();
+    // 【先看状态码再解析】出错时服务端回的是纯文本(说明了到底哪一步失败、下一步该做什么),
+    // 直接 .json() 会炸成 "Unexpected token 'u', \"uiautomato\"... is not valid JSON" ——
+    // 把真正的原因整个吞掉,只剩一句看不懂的解析错误。
+    const res=await fetch('/tree.json'+q);
+    if(!res.ok){throw new Error((await res.text()).trim()||('HTTP '+res.status));}
+    const root=await res.json();
     flat=[];const t=document.getElementById('tree');t.innerHTML='<h3>控件树</h3>';
     t.appendChild(renderTree(root.children||[],true));
     document.getElementById('status').textContent=flat.length+' 个控件';
-  }catch(e){document.getElementById('status').textContent='控件树失败:'+e;}
+  }catch(e){document.getElementById('status').textContent='控件树失败:'+(e&&e.message?e.message:e);}
 }
 function label(a){return (a['class']||'node').split('.').pop()+(a['resource-id']?(' #'+a['resource-id'].split('/').pop()):'')+((a['text']||a['content-desc'])?(' "'+(a['text']||a['content-desc']).slice(0,14)+'"'):'');}
 function renderTree(nodes,root){
