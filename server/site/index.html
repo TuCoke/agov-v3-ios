@@ -324,10 +324,14 @@
       <a href="#cap">核心能力</a>
       <a href="#how">工作原理</a>
       <a href="#dev">开发者</a>
+      <a href="#sdk">Go SDK</a>
       <a href="#download">下载</a>
       <a href="#faq">常见问题</a>
     </nav>
     <div class="right">
+      <!-- 文档站是独立部署的 VuePress(GitHub Pages),所以是外链而不是本站路由。
+           target=_blank:开发者查 API 时通常和产品页对照着看,别把人从官网带走。 -->
+      <a class="ghostbtn" href="https://tucoke.github.io/Gomaton/" target="_blank" rel="noopener">开发文档 ↗</a>
       <a class="ghostbtn" href="/console">登录后台</a>
       <a class="btn primary" href="#download">立即体验</a>
     </div>
@@ -538,6 +542,10 @@
         <li>只暴露工具边界,核心实现不落地、不开源</li>
         <li>合作方可并置自己的 MCP,或注册工具扩进来</li>
       </ul>
+      <!-- MCP 是「让别的 Agent 调我们的设备」;SDK 是「自己写代码控设备」。
+           两条路面对的人不同,所以并列成两段,并在这里给一条互相导流的线索。 -->
+      <p class="lead" style="margin-top:20px">想自己写代码控制设备,而不是让模型来调?
+        往下看 <a class="acc" href="#sdk" style="border-bottom:1px solid var(--acc)">Gomaton Go SDK</a>。</p>
     </div>
     <div class="code">
       <div class="bar"><i style="background:#ff5f56"></i><i style="background:#ffbd2e"></i><i style="background:#27c93f"></i><span class="fn">mcp.json</span></div>
@@ -550,6 +558,54 @@
   <span class="p">}</span>
 <span class="p">}</span>
 <span class="c"># 接上后,Agent 就能调用真机:截图 / 点按 / 找图 / 发布…</span></pre>
+    </div>
+  </div>
+</section>
+
+<!-- ============ Go SDK(Gomaton)============
+     这一段和上面的 MCP 是两条不同的路,面对的也是两种人:
+       #dev  = 把设备能力交给别人的 Agent(写 mcp.json,不写代码)
+       #sdk  = 自己写代码控设备(写 Go,不依赖模型)
+     文档站独立部署在 GitHub Pages(VuePress,base=/Gomaton/),所以全是外链。
+     背景用 bg2 + 上下边框,和相邻的 dev / download 交替开,免得三段连在一起糊成一片。 -->
+<section id="sdk" class="dev" style="background:var(--bg2);border-top:1px solid var(--line);border-bottom:1px solid var(--line)">
+  <div class="wrap dev-grid" style="grid-template-columns:1.1fr 1fr">
+    <div class="code">
+      <div class="bar"><i style="background:#ff5f56"></i><i style="background:#ffbd2e"></i><i style="background:#27c93f"></i><span class="fn">main.go</span></div>
+<pre><span class="k">package</span> main
+
+<span class="k">import</span> <span class="p">(</span>
+    <span class="s">"gomaton.dev/sdk/app"</span>
+    <span class="s">"gomaton.dev/sdk/motion"</span>
+    <span class="s">"gomaton.dev/sdk/uiacc"</span>
+<span class="p">)</span>
+
+<span class="k">func</span> main<span class="p">() {</span>
+    motion<span class="p">.</span>Init<span class="p">()</span>
+    app<span class="p">.</span>Launch<span class="p">(</span><span class="s">"com.taobao.idlefish"</span><span class="p">)</span>   <span class="c">// 打开任意 App</span>
+
+    <span class="c">// 等控件出现再点,不写死坐标</span>
+    <span class="k">if</span> o <span class="p">:=</span> uiacc<span class="p">.</span>New<span class="p">().</span>Text<span class="p">(</span><span class="s">"发布"</span><span class="p">).</span>WaitFor<span class="p">(</span><span class="s">3000</span><span class="p">);</span> o <span class="p">!=</span> <span class="k">nil</span> <span class="p">{</span>
+        o<span class="p">.</span>Click<span class="p">()</span>
+    <span class="p">}</span>
+    motion<span class="p">.</span>Swipe<span class="p">(</span><span class="s">0.5</span><span class="p">,</span> <span class="s">0.8</span><span class="p">,</span> <span class="s">0.5</span><span class="p">,</span> <span class="s">0.3</span><span class="p">,</span> <span class="s">300</span><span class="p">)</span>  <span class="c">// 拟人滑动</span>
+<span class="p">}</span>
+<span class="c"># 在 GoLand 里按 F7:编译 → 部署 → 在真机上跑起来</span></pre>
+    </div>
+    <div>
+      <div class="kicker">开发者 · Go SDK</div>
+      <h2>不想被流程编辑器框住?<br/>直接用 Go 写</h2>
+      <p class="lead" style="margin-top:16px"><b class="acc">Gomaton</b> 是我们把整套设备能力封装成的 Go SDK。在 GoLand 里就是写普通 Go —— 标准库、第三方库随便混写,F7 一键编译、部署、运行到安卓真机;Go / NDK 等工具链首次编译时自动下载,不用自己折腾环境。</p>
+      <ul>
+        <li>14 个模块:触控输入、找图找色、控件树、OCR、YOLO、文件、网络、媒体…</li>
+        <li>OCR 与 YOLO 都是端上推理,识别在设备本地完成,不上传截图、不依赖网络</li>
+        <li>编译成单个原生二进制、单运行时,泛型 / 反射 / cgo 随你用</li>
+        <li>你拿到的是 SDK 空壳,编译时才换真身,核心实现不落地</li>
+      </ul>
+      <div class="cta-row" style="margin-top:26px">
+        <a class="btn primary" href="https://tucoke.github.io/Gomaton/guide/getting-started.html" target="_blank" rel="noopener">阅读文档 →</a>
+        <a class="btn ghost" href="https://tucoke.github.io/Gomaton/api/motion.html" target="_blank" rel="noopener">API 参考 ↗</a>
+      </div>
     </div>
   </div>
 </section>
@@ -597,6 +653,13 @@
         <div class="ans">主流安卓机型与 ROM,免 root 可用;部分高级能力需 adb 或 Shizuku 激活一次。云真机与本地设备均可接入。</div>
       </details>
       <details class="qa">
+        <summary>能自己写脚本和代码吗?<span class="pm">+</span></summary>
+        <div class="ans">可以,而且有两条路。<b>不写代码</b>:在后台录制或编辑流程,存成模板反复回放,固定的部分留插槽、内容每次换。
+          <b>写代码</b>:用 <a class="acc" href="#sdk">Gomaton Go SDK</a> 在 GoLand 里写普通 Go,一键编译部署到真机 ——
+          循环、条件判断、读屏取值这些流程编辑器表达不了的逻辑,写代码最直接。
+          <a class="acc" href="https://tucoke.github.io/Gomaton/" target="_blank" rel="noopener">查看开发文档 ↗</a></div>
+      </details>
+      <details class="qa">
         <summary>怎么计费?<span class="pm">+</span></summary>
         <div class="ans">token 制,按设备名额 + 模型用量计费。支持多租户 / 权限管理,适合团队与代运营。</div>
       </details>
@@ -641,7 +704,7 @@
   <div class="wrap foot">
     <div class="brand" style="font-size:16px"><span class="logo" style="width:26px;height:26px;font-size:13px">A</span>AutoAgent</div>
     <div class="fl">
-      <a href="#cap">核心能力</a><a href="#dev">开发者</a><a href="#download">下载</a><a href="#faq">常见问题</a>
+      <a href="#cap">核心能力</a><a href="#dev">开发者</a><a href="#sdk">Go SDK</a><a href="#download">下载</a><a href="#faq">常见问题</a><a href="https://tucoke.github.io/Gomaton/" target="_blank" rel="noopener">开发文档 ↗</a>
     </div>
     <!-- 备案号先不放。占位的假号("浙ICP备 XXXXXXXX 号")比不放更糟:
          访客点不动、也查不到,而且展示不存在的备案号本身就是违规。
