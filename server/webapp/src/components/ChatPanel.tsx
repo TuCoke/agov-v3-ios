@@ -3,9 +3,7 @@ import { useStore } from '../store'
 import { ChatComposer } from './ChatComposer'
 import { MaterialPicker, type PickMaterial, type PubType, type PubFinish } from './MaterialPicker'
 
-// 发布类型 → 走哪条流程。用户在挑素材时选定类型,这里查表得到对应的【已知走对】的流程,
-// AI 不用在岔路口猜(图文≠写想法)。视频流程暂未就绪。
-const TYPE_FLOW: Record<PubType, string> = { 图文: '小红书图文', 文字: '小红书发文字', 视频: '小红书视频' }
+import { labelOf } from '../platforms'
 import type { BrainState } from '../types'
 
 // 设备详情右侧的 AI 会话面板 —— 原来的「🤖 AI 执行(MCP·多步)」textarea 变成对话。
@@ -106,25 +104,37 @@ export function ChatPanel({ deviceId }: { deviceId: string }) {
     if (runBrain([deviceId], input, periodic) > 0) setInput('')
   }
 
-  // 发布:素材 + 类型 → 对应的【已知走对】流程 → /api/dispatch(确定性回放 + 卡住自愈)。
-  // 类型在挑素材时已选定(图文/文字/视频),所以入口路径是定死的,AI 不在岔路口猜。
-  // 跑到发布页停住(流程里「发笔记」默认禁用),不真发。
+  // 发布:素材 + 平台 + 类型 → 服务端查出对应流程 → /api/dispatch(确定性回放 + 卡住自愈)。
+  // 类型在挑素材时已选定,入口路径定死,AI 不在岔路口猜。
+  // 跑到发布页停住(流程里的提交步默认禁用),不真发。
   const doDispatch = async () => {
     if (!attached.length || dispatching) return
-    const flow = TYPE_FLOW[pubType]
     const n = attached.length
+    // 平台取自素材自己标的(挑素材那步已按平台限定了可选类型,所以这里必然对得上)。
+    const platform = attached[0].platforms?.[0] ?? ''
+    const platLabel = platform ? labelOf(platform) : '未知平台'
     // 发布是公开、不可逆的,确认语要重一些;存草稿只是存草稿箱(可删)。
     const warn =
       pubFinish === '发布'
-        ? `确认【直接发布】${n} 条素材(${pubType})到账号?笔记会公开,只能手动删。`
-        : `把 ${n} 条素材(${pubType})存成草稿?(存草稿箱,可删,不公开)`
+        ? `确认【直接发布】${n} 条素材(${platLabel}·${pubType})到账号?内容会公开,只能手动删。`
+        : `把 ${n} 条素材(${platLabel}·${pubType})存成草稿?(存草稿箱,可删,不公开)`
     if (!confirm(warn)) return
     setDispatching(true)
     try {
+      // 【不再传 flow 名】原来这里查一张写死在前端的 类型→流程名 表,
+      // 三条全是小红书 —— 挑一条闲鱼素材点发布,照样去开小红书。
+      // 现在只报"什么平台、发什么",由服务端在流程库里查(dispatch.resolveFlow)。
       const r = await fetch('/api/dispatch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
-        body: JSON.stringify({ materialIds: attached.map((m) => m.id), deviceIds: [deviceId], flow, finish: pubFinish, pair: 'each' }),
+        body: JSON.stringify({
+          materialIds: attached.map((m) => m.id),
+          deviceIds: [deviceId],
+          platform,
+          type: pubType,
+          finish: pubFinish,
+          pair: 'each',
+        }),
       })
       if (!r.ok) throw new Error((await r.text()).trim() || 'HTTP ' + r.status)
       noteChat(deviceId, `▶ 已派发 ${n} 条素材(${pubType}·${pubFinish})→ 进度看下方「本机日志」`, 'done')

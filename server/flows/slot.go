@@ -79,6 +79,7 @@ func fillStep(tpl Step, item SlotItem, idx int) Step {
 	s.Path = subst(tpl.Path, vals)
 	s.Class = subst(tpl.Class, vals)
 	s.By = subst(tpl.By, vals)
+	s.Nth = subst(tpl.Nth, vals) // 「第 N 个」正是插槽最常用的占位符:第 N 张图勾第 N 个圈
 	s.Each = nil // 展开后的步骤不该再带模板
 	s.Slot = ""
 	return s

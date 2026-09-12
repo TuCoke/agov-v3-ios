@@ -220,3 +220,40 @@ func TestFlowHandlesDraftDialog(t *testing.T) {
 		t.Errorf("关草稿弹窗(第 %d 步)必须排在点发布(第 %d 步)【之前】,否则弹窗挡着根本点不到+号", draftAt+1, publishAt+1)
 	}
 }
+
+// 每条内置模板都必须带【平台 + 意图】。
+//
+// 这两个字段是派发时挑流程的唯一查询键(dispatch.resolveFlow)。少了它们,
+// 模板照样能入库、能在列表里看见、手动指定名字也能跑 —— 只有"挑素材点发布"
+// 这条路会静默失败,报"流程库里没有【xhs · 图文】这条流程"。
+// 加模板时最容易漏的就是这两个字段,让测试来管。
+func TestBuiltinTemplatesHavePlatformAndIntent(t *testing.T) {
+	entries, err := os.ReadDir("templates")
+	if err != nil {
+		t.Fatalf("模板目录读不到: %v", err)
+	}
+	seen := 0
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		b, err := os.ReadFile("templates/" + e.Name())
+		if err != nil {
+			t.Errorf("%s 读不到: %v", e.Name(), err)
+			continue
+		}
+		var f Flow
+		if err := json.Unmarshal(b, &f); err != nil {
+			t.Errorf("%s 解析失败: %v", e.Name(), err)
+			continue
+		}
+		seen++
+		if f.Platform == "" || f.Intent == "" {
+			t.Errorf("%s 缺少平台/意图(平台=%q 意图=%q)—— 挑素材发布时按这两个键查不到它",
+				e.Name(), f.Platform, f.Intent)
+		}
+	}
+	if seen == 0 {
+		t.Fatal("一条模板都没读到 —— 目录空了还是后缀变了?")
+	}
+}

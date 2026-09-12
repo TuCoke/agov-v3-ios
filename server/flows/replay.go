@@ -193,87 +193,132 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		if strings.TrimSpace(txt) == "" {
 			return nil // 空内容(如未填标题)→ 跳过,不粘空
 		}
+		// ① 剪贴板 + 粘贴。最快,而且【不动系统输入法】——
+		// 切输入法这件事对真人是有感的(切走之后他自己打字就没键盘了),能不切就不切。
 		h.SendCmd(id, &proto.Cmd{Cmd: "set_clipboard", Text: txt})
 		sleep(0.4)
-		h.SendCmd(id, &proto.Cmd{Cmd: "ui_paste"})
+		rep, err := h.Query(id, &proto.Cmd{Cmd: "ui_paste"}, 15*time.Second)
+		if err == nil && rep.OK {
+			sleep(0.5)
+			return nil
+		}
+		// ② 粘贴不成 → 走键入(agent 侧按 IME → 桥 → shell 依次兜底)。
+		//
+		// 粘贴走的是无障碍 ACTION_PASTE,而【自绘 / WebView 输入框根本不实现它】:
+		// 闲鱼的描述框是 FrameLayout、editable=false,粘贴当场被 refused
+		// (真机日志:"焦点控件拒绝了这个动作")。commitText 和真人打字同一条路径,
+		// 这类框都吃得下。
+		//
+		// 【这里【不】自己切输入法】—— 切过一次才知道:切 IME 会让当前输入框
+		// 失去焦点(系统 restart input),于是键入立刻报"屏幕上没有获得焦点的输入框",
+		// 重试三次全一样。正确顺序是【先切好输入法,再点输入框】,
+		// 那是流程的编排问题,得用「开输入法」/「关输入法」两个动作显式表达,
+		// 不能藏在这一步里事后补救。
+		h.Logf(id, "info", "  粘贴不被接受(多半是自绘/WebView 输入框),改走键入")
+		rep2, err2 := h.Query(id, &proto.Cmd{Cmd: "text", Text: txt}, 20*time.Second)
+		if err2 != nil {
+			return fmt.Errorf("键入失败: %w", err2)
+		}
+		if !rep2.OK {
+			return fmt.Errorf("键入失败: %s —— 若这是自绘/WebView 输入框,在【点它之前】加一步「开输入法」"+
+				"(切输入法会让已聚焦的框丢焦点,所以必须先切后点),输完再「关输入法」", rep2.Msg)
+		}
 		sleep(0.5)
 	case "找字点", "找字并点":
 		// OCR 找字同样要轮询:文字要等页面渲染出来才认得到,
 		// 慢机上首次 OCR 往往扫到的还是上一屏。
-		if err := waitFor(stepTimeout(s), func() error {
-			rep, err := h.Query(id, &proto.Cmd{Cmd: "find_text", Val: value(s, params), Tap: true}, 15*time.Second)
-			if err != nil {
-				return err
-			}
-			if !rep.OK {
-				// 用 %s 包一层:rep.Msg 是设备回传的内容,里面若带 % 会被当成格式动词
-				return fmt.Errorf("%s", rep.Msg)
-			}
-			// data: {found,cx,cy,text}
-			var r struct {
-				Found bool `json:"found"`
-			}
-			_ = json.Unmarshal(rep.Data, &r)
-			if !r.Found {
-				return fmt.Errorf("未找到文字 %q", value(s, params))
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		sleep(0.5)
-	case "控件点":
-		// 按无障碍选择器点击,比 OCR 找字稳:认的是控件属性(text/desc/id),
-		// 不受字体、渲染、遮挡影响。选图这类"网格里挑第 N 个"必须用它 ——
-		// 相册缩略图没有文字可认,OCR 无从下手。
-		by := s.By
-		if by == "" {
-			by = "text"
-		}
-		// 轮询等控件出现,而不是查一次就判失败。低配机上页面慢半拍是常态,
-		// 查一次的做法等于拿运气赌"这会儿刚好加载完了"。
-		// 找不到(改版挪位/被弹窗挡)才叫 AI 兜底,见 withAIFallback。
-		click := func() error {
+		//
+		// 【这一步同样挂 AI 兜底】原来只有控件类动作有,而以 OCR 为主的流程
+		// (闲鱼那条几乎全是找字点)等于整条路没有兜底 —— 一个没预料到的弹窗
+		// 就把整条流程判死。找不到文字的原因和找不到控件是同一批:
+		// 改版把字改了、插屏挡住了、页面还停在上一屏。AI 能处理的正是这些。
+		find := func() error {
 			return waitFor(stepTimeout(s), func() error {
-				rep, err := h.Query(id, &proto.Cmd{Cmd: "ui_click", By: by, Val: value(s, params)}, 15*time.Second)
+				rep, err := h.Query(id, &proto.Cmd{Cmd: "find_text", Val: value(s, params), Tap: true}, 15*time.Second)
 				if err != nil {
 					return err
 				}
 				if !rep.OK {
+					// 用 %s 包一层:rep.Msg 是设备回传的内容,里面若带 % 会被当成格式动词
 					return fmt.Errorf("%s", rep.Msg)
+				}
+				// data: {found,cx,cy,text}
+				var r struct {
+					Found bool `json:"found"`
+				}
+				_ = json.Unmarshal(rep.Data, &r)
+				if !r.Found {
+					return fmt.Errorf("未找到文字 %q", value(s, params))
 				}
 				return nil
 			})
 		}
-		if err := withAIFallback(h, id, s, click); err != nil {
+		if err := withAIFallback(h, id, s, find); err != nil {
 			return err
 		}
 		sleep(0.5)
-
-	case "控件点坐标":
-		// 找到控件,点它的中心【坐标】,而不是 performAction。
+	case "控件点", "控件点坐标":
+		// 按选择器定位控件(认 text/desc/id 而不是屏幕像素,不受字体、渲染、缩放影响),
+		// 然后【点它中心的坐标】。两个动作名是同一件事 —— "控件点坐标"是老模板的写法,
+		// 留着当别名,库里存的流程不用迁。
 		//
-		// 为什么要有这个动作:ui_click 走 performAction,遇到自身不可点的节点会
-		// 一路向上找可点祖先(Utils.java uiAct),在列表/下拉这类结构里往往爬到整个
-		// 容器 —— performAction 返回 true,引擎报成功,界面却纹丝不动。
-		// 小红书相册切文件夹就栽在这:文件夹名节点 clickable=false,爬到 RecyclerView,
-		// 一路 ok,结果没切文件夹,按位置点选中了别人的截图。
+		// 【为什么默认是坐标点,不是 performAction】
 		//
-		// 坐标点由触摸分发决定命中谁,不存在"点到容器上"这回事。test.js 里选图同样
-		// 走 bounds().centerX() —— 成熟脚本对这类场景的一致选择。
+		// ① 坐标点(默认):tap → 桥构造 MotionEvent → injectInputEvent。事件带真触摸屏
+		//    deviceId、TOOL_TYPE_FINGER、逐帧 pressure/size(见 Utils.java 的 build),
+		//    App 侧读到的就是一次真手指触摸。
+		// ② performAction:无障碍动作,【根本不构造 MotionEvent】(Utils.java uiAct 末尾
+		//    那行 ACTION_CLICK)。我们那套触摸指纹在这条路上没有载体 —— 一次点击零触摸
+		//    事件,对读物理指纹的风控反而是更明显的信号。
+		//
+		// 坐标点还顺手修掉一个老坑:uiAct 遇到自身不可点的节点会一路向上找可点祖先,
+		// 在列表/下拉这类结构里往往爬到整个容器 —— performAction 返回 true、引擎报成功、
+		// 界面却纹丝不动。小红书相册切文件夹就栽在这:文件夹名节点 clickable=false,
+		// 爬到 RecyclerView,一路 ok,结果没切文件夹,按位置勾中了别人的截图。
+		// 坐标点由触摸分发决定命中谁,不存在"点到容器上"这回事。
+		//
+		// 代价是每步要把整棵控件树拉回服务端匹配(nodeCenter),而 performAction 是
+		// 桥内找+点、零传输。真机实测控件树恒在 104~126 个节点(RecyclerView 会回收),
+		// 一次几十 KB,这个代价换完整指纹 + 不再假成功是划算的。
+		//
+		// 点法="动作" 退回 performAction —— 留给坐标点不到的控件:被遮挡、尺寸为 0
+		// 但可点、在滚动容器可视区之外。这些 performAction 照样能点,因为它不经过触摸分发。
 		by := s.By
 		if by == "" {
 			by = "text"
 		}
 		val := value(s, params)
-		// 老办法整个作为一个闭包(找到坐标 + 点),这样 AI 兜底成功与否都以
-		// "点没点成"为准,不会出现"AI 已经点过了、这里又拿旧坐标点一次"。
-		// 同样轮询等待:控件树里还没有这个控件,多半是页面没渲染完而不是它不存在。
+		// 定位 + 点整个作为一个闭包,这样 AI 兜底成功与否都以"点没点成"为准,
+		// 不会出现"AI 已经点过了、这里又拿旧坐标点一次"。
+		// 轮询等待:控件树里还没有这个控件,多半是页面没渲染完而不是它不存在。
 		click := func() error {
+			if IsActionHit(s.Hit) {
+				return waitFor(stepTimeout(s), func() error {
+					rep, err := h.Query(id, &proto.Cmd{Cmd: "ui_click", By: by, Val: val}, 15*time.Second)
+					if err != nil {
+						return err
+					}
+					if !rep.OK {
+						return fmt.Errorf("%s", rep.Msg)
+					}
+					return nil
+				})
+			}
+			// 序号在 JSON 里是字符串(要能写 "{{序号}}" 让插槽填),这里转成数字。
+			// 转不动就当场报错:留着它按"第 1 个"处理的话,多图发布会一直勾同一张,
+			// 而流程从头到尾都报成功 —— 那种错最难查。
+			nth := 1
+			if v := strings.TrimSpace(s.Nth); v != "" {
+				n, err := strconv.Atoi(v)
+				if err != nil {
+					return fmt.Errorf("序号 %q 不是数字(插槽占位符没被替换?)", s.Nth)
+				}
+				nth = n
+			}
 			var x, y float64
 			if err := waitFor(stepTimeout(s), func() error {
 				var e error
-				x, y, e = nodeCenter(h, id, by, val, s.Class)
+				x, y, e = nodeCenter(h, id, by, val, s.Class, nth)
 				return e
 			}); err != nil {
 				return err
@@ -347,6 +392,104 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 			return fmt.Errorf("点了第 %d 张但已选中 %d 张(点击落空,布局可能刚变过)", idx+1, got)
 		}); err != nil {
 			return err
+		}
+
+	case "开输入法", "关输入法":
+		// 会话式 IME:切到 ADBKeyBoard(开)/ 切回原来的输入法(关)。
+		//
+		// 【为什么要在流程里显式写,而不是让「输入中文」自己临时切】
+		// 切输入法会让当前已聚焦的输入框【丢掉焦点】(系统 restart input)。
+		// 所以顺序必须是:开输入法 → 点输入框 → 输入 → 关输入法。
+		// 反过来(点完框再切)必然报"屏幕上没有获得焦点的输入框",真机上重试三次全一样。
+		//
+		// 【关一定要写】留着 ADBKeyBoard 不切回去,机主拿起手机会对着一个
+		// 没有可见键盘的输入法,自己一个字都打不了。流程中途失败时它可能来不及执行,
+		// 所以这一步也标「可选」比较稳 —— 关不上不该让整条流程失败。
+		cmd := "ime_on"
+		if s.Do == "关输入法" {
+			cmd = "ime_off"
+		}
+		rep, err := h.Query(id, &proto.Cmd{Cmd: cmd}, 15*time.Second)
+		if err != nil {
+			return err
+		}
+		if !rep.OK {
+			return fmt.Errorf("%s", rep.Msg)
+		}
+		sleep(0.4) // 切换有动画/重建输入连接,给它一点时间再往下点
+
+	case "等文字":
+		// 等某段文字出现,【只等不点】。
+		//
+		// 【为什么必须单独一个动作】「找字点」的 tap 是写死 true 的,拿它当
+		// "等页面就绪"的判据会真的把那个字点下去。闲鱼流程里就这么栽过:
+		// 用「找字点 存草稿」等图片上传完(上传完顶部才从「草稿箱·N」变成「存草稿」),
+		// 结果它把存草稿点了 —— 发布页关闭、后面十几步全在首页上找不到东西,
+		// 还给账号留了一条垃圾草稿。加一个 back 也退不掉,因为草稿【已经存了】。
+		//
+		// 等待某个状态出现,和点击某个东西,是两种意图。共用一个动作迟早出这种事。
+		if err := waitFor(stepTimeout(s), func() error {
+			rep, err := h.Query(id, &proto.Cmd{Cmd: "find_text", Val: value(s, params), Tap: false}, 15*time.Second)
+			if err != nil {
+				return err
+			}
+			if !rep.OK {
+				return fmt.Errorf("%s", rep.Msg)
+			}
+			var r struct {
+				Found bool `json:"found"`
+			}
+			_ = json.Unmarshal(rep.Data, &r)
+			if !r.Found {
+				return fmt.Errorf("还没出现 %q", value(s, params))
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+
+	case "按位输入":
+		// 【自定义数字键盘】:一位一位点数字按钮,而不是往输入框塞文本。
+		//
+		// 闲鱼的价格面板就是这样 —— 它自带一个九宫格数字键盘,不走系统输入法,
+		// 所以 input_text / 剪贴板 / commitText 全都塞不进去,只能点。
+		// (test.js 当年在「价格设置」这步退回找图,根因就是这个,不是页面定位不了。)
+		//
+		// 为什么做成一个动作而不是让派发层把价格拆成插槽数据:价格在素材里
+		// 就是一个值,拆成 ['9','9'] 是【这个键盘】的实现细节,不该泄漏到素材和派发层。
+		// 换个不用自定义键盘的平台,同一条素材、同一个「价格」变量,改流程就行。
+		//
+		// 每一位走 OCR 找字点:数字键在屏幕上就是写着的数字,认字最直接;
+		// 页面每点一位都可能重排(输入区变宽把键盘挤动),所以每位都重新找一次,
+		// 不缓存坐标。
+		digits := value(s, params)
+		if strings.TrimSpace(digits) == "" {
+			return fmt.Errorf("按位输入没给内容(变量 %q 是空的?)", s.Var)
+		}
+		for i, ch := range digits {
+			key := string(ch)
+			if err := waitFor(stepTimeout(s), func() error {
+				rep, err := h.Query(id, &proto.Cmd{Cmd: "find_text", Val: key, Tap: true}, 15*time.Second)
+				if err != nil {
+					return err
+				}
+				if !rep.OK {
+					return fmt.Errorf("%s", rep.Msg)
+				}
+				var r struct {
+					Found bool `json:"found"`
+				}
+				_ = json.Unmarshal(rep.Data, &r)
+				if !r.Found {
+					return fmt.Errorf("键盘上没找到 %q", key)
+				}
+				return nil
+			}); err != nil {
+				// 报第几位:输了一半失败时,屏幕上已经有前几位了,
+				// 直接重试整步会把它们再输一遍(变成 9999)。错误里说清楚到哪一位断的。
+				return fmt.Errorf("按位输入 %q 的第 %d 位(%q)失败: %w", digits, i+1, key, err)
+			}
+			sleep(0.25) // 键与键之间留一点间隔,连点太快真机上会吞键
 		}
 
 	case "清空目录":
@@ -496,7 +639,7 @@ func argF(m map[string]any, k string) float64 {
 // 也就没法退化成坐标点。这里直接读控件树自己算,顺带把"到底匹配上了几个"
 // 这个信息留在错误里 —— 之前查相册切文件夹,就是因为 ui_click 只说 ok
 // 而不说点中了谁,白白多跑了三轮真机。
-func nodeCenter(h *hub.Hub, id, by, val, class string) (float64, float64, error) {
+func nodeCenter(h *hub.Hub, id, by, val, class string, nth int) (float64, float64, error) {
 	if !KnownBy(by) {
 		return 0, 0, fmt.Errorf("不支持的选择器 by=%q(可用:%v)", by, SupportedBy())
 	}
@@ -511,10 +654,13 @@ func nodeCenter(h *hub.Hub, id, by, val, class string) (float64, float64, error)
 	if err := json.Unmarshal(data, &nodes); err != nil {
 		return 0, 0, fmt.Errorf("控件树解析失败: %w", err)
 	}
-	for _, n := range nodes {
-		if MatchNode(n, by, val, class) {
-			return n.CX, n.CY, nil
-		}
+	if n, hits, ok := PickNth(nodes, by, val, class, nth); ok {
+		return n.CX, n.CY, nil
+	} else if hits > 0 {
+		// 【命中了但不够数】和"一个都没命中"是两回事,错误信息必须分开:
+		// 前者多半是页面只渲染出了前几项(网格还没滚到/还没加载完),重试有意义;
+		// 后者是选择器本身不对,重试多少次都一样。
+		return 0, 0, fmt.Errorf("要第 %d 个 [%s=%q] 但只匹配到 %d 个(页面可能没加载完)", nth, by, val, hits)
 	}
 	// 报出总数:控件树只有二三十个节点时基本是页面还没加载完(冷启动常见),
 	// 和"页面对了但没这个控件"是两回事,值得一眼分清。

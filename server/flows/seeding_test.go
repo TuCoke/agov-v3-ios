@@ -100,18 +100,23 @@ func TestSeedingWaitsAreRandomized(t *testing.T) {
 	}
 }
 
-// 评论入口必须用「控件点坐标」而不是「控件点」:
-// 那个 TextView 自身 clickable=false,performAction 会一路爬到底部整条栏,
-// 返回 true 但根本没打开评论框 —— 又一次"报成功却没生效"。
-func TestSeedingCommentUsesCoordTap(t *testing.T) {
+// 评论入口不能退回 performAction:那个 TextView 自身 clickable=false,
+// performAction 会一路爬到底部整条栏,返回 true 但根本没打开评论框 ——
+// 又一次"报成功却没生效"。
+//
+// 【这条测试的理由变过一次】原来查的是"动作名必须是控件点坐标",因为当时
+// 「控件点」走 performAction、「控件点坐标」走坐标点,两者是两种行为。
+// 现在两个动作名等价(都默认坐标点,见 replay.go),真正要防的就只剩
+// 显式写 点法="动作" 把它退回去。
+func TestSeedingCommentDoesNotUseActionHit(t *testing.T) {
 	b, _ := os.ReadFile(seedTpl)
 	var f Flow
 	if json.Unmarshal(b, &f) != nil {
 		t.Skip("模板读不到")
 	}
 	for _, s := range f.Steps {
-		if s.Val == "说点什么..." && s.Do != "控件点坐标" {
-			t.Errorf("评论入口用了 %q,应为「控件点坐标」—— 该 TextView 不可点,performAction 会爬到父容器并假装成功", s.Do)
+		if s.Val == "说点什么..." && IsActionHit(s.Hit) {
+			t.Errorf("评论入口写了 点法=%q —— 该 TextView 不可点,performAction 会爬到父容器并假装成功", s.Hit)
 		}
 	}
 }

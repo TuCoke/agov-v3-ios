@@ -7,9 +7,11 @@
 package flows
 
 import (
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -50,11 +52,56 @@ type Step struct {
 	// 之前这一处是用硬编码坐标绕过去的,换分辨率/字号就偏 —— 有跨机型硬性要求,不能留。
 	Class string `json:"class,omitempty"`
 
-	// Note 是步骤备注(流程 JSON 里的「备注」)。原来只是给人看的注释,
-	// 现在还当【AI 兜底的目标描述】用:控件步卡住时把"值 + 备注"喂给视觉模型,
-	// 备注里常带消歧信息(如"页面有两个『全部』,这个是顶部文件夹下拉 class=TextView"),
-	// 正好帮模型点对。见 replay.go 的 withAIFallback / assist.go。
+	// Nth 取第几个命中(从 1 开始;留空和 "1" 都是第一个)。
+	//
+	// 为什么需要它:相册网格里每张图的勾选圈,选择器【完全一样】——
+	// 闲鱼是 desc="选择",小红书那边干脆什么都没有。而多图发布恰恰要
+	// "第 1 张、第 2 张、第 3 张"按顺序勾。光有选择器分不出第几个。
+	//
+	// 命中的节点按【阅读顺序】(先行后列)排,所以「第 N 个」就是人眼看到的第 N 个,
+	// 而不是控件树的遍历顺序 —— 后者取决于视图层级,跟屏幕位置没有必然关系。
+	//
+	// 【为什么是字符串不是 int】它要能写成 "{{序号}}" 让插槽展开时填 ——
+	// 插槽的占位符替换只作用于字符串字段,int 字段塞占位符连 JSON 都解析不过去。
+	// 同样的取舍在「点网格图」的序号上已经做过一次(见 slot.go 末尾)。
+	Nth string `json:"序号,omitempty"`
+
+	// Submit 标记这一步是【提交步】—— 按下去内容就公开出去的那一步。
+	//
+	// 派发的「收尾方式」按这个标记找它(见 dispatch.applyFinish),而不是按按钮文字:
+	// 小红书叫「发笔记」、闲鱼叫「发布」、抖音又是别的,每加一个平台就去 Go 里
+	// 补一个字符串,迟早漏掉一个 —— 漏掉的后果不是报错,是那条流程的安全开关【静默失效】,
+	// 默认就把东西发出去了。
+	//
+	// 提交步在模板里必须同时写 "禁用": true:标记只是让收尾逻辑找得到它,
+	// 拦住它的是禁用。
+	Submit bool `json:"提交,omitempty"`
+
+	// Hit 是「控件点」的【点法】。留空 = 坐标点(默认),见 replay.go 那一段的说明。
+	//
+	// 只有一种情况该显式写 "动作":坐标点不到的控件 —— 被别的视图遮挡、
+	// 尺寸为 0 但可点、或者在滚动容器的可视区之外。这些 performAction 照样能点,
+	// 因为它压根不经过触摸分发。代价是那一步没有触摸事件(见下)。
+	Hit string `json:"点法,omitempty"`
+
+	// Note 是步骤备注(流程 JSON 里的「备注」)—— 【只给人看】。
+	//
+	// 它曾经兼任"喂给视觉模型的目标描述",真机上翻车了:闲鱼模板的备注写的是
+	// "★ 屏幕上写的是「+添加优质」,而控件描述是「添加图片」—— 两者对不上,
+	// 这就是为什么这条流程以 OCR 为准" —— 这是讲给维护者听的设计理由。
+	// 模型收到后以为在跟人讨论方案,回了一整段"我需要更多信息才能帮助完成这个任务"
+	// 的独白,一个 JSON 都没有,兜底直接失效(日志:🛟 AI 兜底不可用: 视觉输出无 JSON)。
+	//
+	// 注释解释"为什么这么写",指令描述"要点哪个东西",两者天然不是一句话。
+	// 要给模型消歧信息,写下面的 Hint。
 	Note string `json:"备注,omitempty"`
+
+	// Hint 是【专门写给视觉模型】的目标描述,AI 兜底时用它(没写才退回 Val)。
+	//
+	// 只写"长什么样、在哪、和谁容易混",别写设计理由。比如:
+	//   "页面上有两个「全部」,要顶部那个文件夹下拉,不是标签栏那个"
+	//   "底部中间的黄色相机按钮"
+	Hint string `json:"AI提示,omitempty"`
 
 	// ---- 下载文件(素材图下发到设备相册)----
 	URL  string `json:"url,omitempty"`
@@ -103,6 +150,16 @@ type Step struct {
 	Slot string `json:"插槽,omitempty"` // 插槽名,如 "图片下载" / "图片勾选"
 	Each []Step `json:"每项,omitempty"` // 每一项要展开成的步骤(内含占位符)
 }
+
+// 点法取值。写中文是跟着这份 JSON 的其它字段走(动作名/值都是中文);
+// 同时认英文 "action",免得从别处抄配置的人卡在一个字上。
+const (
+	HitCoord  = "坐标" // 默认:找到控件 → 取中心 → tap(带完整触摸指纹)
+	HitAction = "动作" // performAction:无障碍动作,不产生 MotionEvent
+)
+
+// IsActionHit 判断这一步是否显式要求走 performAction。
+func IsActionHit(hit string) bool { return hit == HitAction || hit == "action" }
 
 // Flow 一个流程模板。
 type Flow struct {
@@ -225,24 +282,37 @@ func Get(name string) (*Flow, error) {
 	return &f, nil
 }
 
-// FindByIntent 按 平台+意图 找一条【已验证】流程(B:"这条意图学过没")。
-// 磁盘模式没有意图索引,直接返回 ErrFlowNotFound(视作没学过,走现学)。
+// FindByIntent 按 平台+意图 找一条流程 —— "小红书的图文发布"、"闲鱼的发闲置"
+// 各是一条,派发时据此挑流程,不用在前端写死一张 类型→流程名 的表。
+//
+// 库模式走 Store 的意图索引;磁盘模式(测试/无库)退回扫全表 ——
+// 两种模式【行为必须一致】,否则加一条流程在真机上能派、在测试里查不到,
+// 这种差异排查起来比功能本身还费时间。流程总共几十条,扫一遍不值得优化。
 func FindByIntent(platform, intent string) (*Flow, error) {
 	mu.RLock()
 	s := flowStore
 	mu.RUnlock()
-	if s == nil {
-		return nil, ErrFlowNotFound
+	if s != nil {
+		body, err := s.FindFlowByIntent(platform, intent)
+		if err != nil {
+			return nil, err
+		}
+		var f Flow
+		if err := json.Unmarshal([]byte(body), &f); err != nil {
+			return nil, err
+		}
+		return &f, nil
 	}
-	body, err := s.FindFlowByIntent(platform, intent)
+	list, err := List()
 	if err != nil {
 		return nil, err
 	}
-	var f Flow
-	if err := json.Unmarshal([]byte(body), &f); err != nil {
-		return nil, err
+	for _, f := range list {
+		if f.Platform == platform && f.Intent == intent {
+			return f, nil
+		}
 	}
-	return &f, nil
+	return nil, ErrFlowNotFound
 }
 
 // Save 写一个流程(名称为主键)。
@@ -281,23 +351,69 @@ func Delete(name string) error {
 	return os.Remove(path(name))
 }
 
-// SeedDefaults 首次启动时,若库为空则写入内置示例模板(小红书发文)。
+//go:embed templates/*.json
+var builtinTemplates embed.FS
+
+// SeedDefaults 把内置模板补进流程库:【缺哪条补哪条,已有的一律不动】。
+//
+// 原来是"库空才写,写一条示例",于是 templates/ 目录里那几条真机跑通的模板
+// 从来没有被任何代码读过 —— 它们只服务于测试和手工导入,新装一台服务端
+// 根本看不到闲鱼流程。而只要库里有过任意一条流程,后续版本新增的模板也永远进不来。
+//
+// 不覆盖已有的同名流程,是因为用户很可能改过它(调过等待、加过步骤)。
+// 版本升级顺手把人家的改动冲掉,比少一条模板糟得多。要强制刷新就先删掉那条。
 func SeedDefaults() {
-	list, _ := List()
-	if len(list) > 0 {
+	entries, err := builtinTemplates.ReadDir("templates")
+	if err != nil {
+		log.Printf("[flows] 内置模板读不出来: %v", err)
 		return
 	}
-	_ = Save(xhsTextFlow())
+	existing := map[string]bool{}
+	if list, err := List(); err == nil {
+		for _, f := range list {
+			existing[f.Name] = true
+		}
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		b, err := builtinTemplates.ReadFile("templates/" + e.Name())
+		if err != nil {
+			continue
+		}
+		var f Flow
+		if json.Unmarshal(b, &f) != nil || f.Name == "" {
+			log.Printf("[flows] 内置模板 %s 解析失败,跳过", e.Name())
+			continue
+		}
+		if existing[f.Name] {
+			continue
+		}
+		if err := Save(&f); err != nil {
+			log.Printf("[flows] 内置模板「%s」入库失败: %v", f.Name, err)
+			continue
+		}
+		log.Printf("[flows] 已装入内置模板「%s」(%s·%s)", f.Name, f.Platform, f.Intent)
+	}
+	// 代码里那条纯文字示例:模板目录没有对应文件,单独补。
+	if !existing["小红书发文字"] {
+		_ = Save(xhsTextFlow())
+	}
 }
 
 // xhsTextFlow 小红书"写想法"纯文字帖模板(正文/标题为变量槽)。
 // 步骤实机验证过;导航步固定,输入步用变量。发布步默认带上(供真跑)。
 func xhsTextFlow() *Flow {
 	return &Flow{
-		Name:  "小红书发文字",
-		App:   "com.xingin.xhs",
-		Owner: "default",
-		Vars:  []string{"正文", "标题"},
+		Name:     "小红书发文字",
+		App:      "com.xingin.xhs",
+		Owner:    "default",
+		Platform: "xhs",
+		Intent:   "文字", // 和 平台 一起当派发查询键(见 dispatch.resolveFlow)
+		Status:   "verified",
+		Source:   "human",
+		Vars:     []string{"正文", "标题"},
 		Steps: []Step{
 			{Do: "亮屏"}, // 先点亮(否则黑屏上跑、OCR 全黑)
 			{Do: "等", Sec: 1},

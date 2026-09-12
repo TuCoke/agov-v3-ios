@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Button, Checkbox, Modal, Radio, Select, TagsInput, Textarea, TextInput } from '@mantine/core'
 import { useStore, assetURL } from '../store'
-import { PLATFORMS, labelOf, platformOf } from '../platforms'
+import { PLATFORMS, fieldsOf, labelOf, platformOf } from '../platforms'
 
 // 内容管理 —— 素材库。
 //
@@ -22,6 +22,8 @@ interface Material {
   platforms: string[] // 适用平台(可多选)—— 素材本身平台无关,这只是标记它能发到哪
   images: string[] // 图片 URL(/materials/img/xxx.jpg)
   cover?: number // 主图下标(默认 0)。小红书取第一张当封面,所以要能指定
+  // extras 商品属性(价格/成色…)。键用平台无关的语义名,派发时摊平成变量槽 —— 见 platforms.ts 的 fields
+  extras?: Record<string, string>
   created?: number
   updated?: number
 }
@@ -533,6 +535,35 @@ export function Materials() {
                 素材本身与平台无关。这里只标记它能投哪些平台;各平台的图片比例、文案长度等差异由「流程」处理
               </div>
             </div>
+
+            {/* 商品属性 —— 只在勾了需要它的平台时出现。
+                内容(标题/正文/图)是平台无关的,但闲鱼这类要发「商品」的平台还得填价格、成色。
+                字段定义在 platforms.ts 的 fields 里,加平台不用改这段。 */}
+            {fieldsOf(draft.platforms).length > 0 && (
+              <div className="mat-field">
+                <label>商品属性</label>
+                {fieldsOf(draft.platforms).map((f) => (
+                  <div key={f.key} style={{ marginBottom: 8 }}>
+                    <input
+                      value={draft.extras?.[f.key] ?? ''}
+                      placeholder={f.label + (f.placeholder ? ' · ' + f.placeholder : '')}
+                      inputMode={f.numeric ? 'decimal' : undefined}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          extras: { ...(draft.extras ?? {}), [f.key]: e.currentTarget.value },
+                        })
+                      }
+                    />
+                    {f.hint && <div className="hint" style={{ marginTop: 4 }}>{f.hint}</div>}
+                  </div>
+                ))}
+                <div className="hint" style={{ marginTop: 6 }}>
+                  这些是<b>发布时要填进 App 的字段</b>,派发时直接送进流程(流程里写「变量」取用)。
+                  字段名用通用叫法(价格 / 成色),换个电商平台同一条素材能直接复用
+                </div>
+              </div>
+            )}
 
             <div className="mat-field">
               <label>标签</label>

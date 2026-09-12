@@ -34,7 +34,21 @@ type Material struct {
 	Images    []string `json:"images,omitempty"` // 相对 URL,如 /materials/img/xxx.jpg
 	// Cover 主图在 Images 里的下标(默认 0 = 第一张)。小红书拿第一张当封面,
 	// 用户要能直接指定哪张是封面,而不是靠反复调整上传顺序去凑。
-	Cover   int    `json:"cover,omitempty"`
+	Cover int `json:"cover,omitempty"`
+
+	// Extras 商品属性 —— 内容之外、发布时还得填的那些字段(价格/成色/库存/发货方式…)。
+	//
+	// 【为什么不是给闲鱼加一组专用字段】小红书发的是「内容」,闲鱼发的是「商品」,
+	// 而商品属性不是闲鱼独有的:抖音小店、拼多多、转转都要价格和成色。
+	// 所以键一律用【平台无关的语义名】(价格、成色、库存),不要写成 xianyu_price ——
+	// 同一条素材换个电商平台就能直接复用,加平台不用动数据结构。
+	//
+	// 值一律字符串:它们最终都是要填进输入框(或按位点数字键盘)的,
+	// 存成数字反而要在派发时再转回字符串,还得处理"99.00"和"99"的差别。
+	//
+	// 派发时整个摊平进变量槽(见 dispatch.paramsOf),流程里写「变量」: "价格" 就能取到。
+	Extras map[string]string `json:"extras,omitempty"`
+
 	Owner   string `json:"owner,omitempty"` // 多租户预留;现恒 default
 	Created int64  `json:"created"`
 	Updated int64  `json:"updated"`

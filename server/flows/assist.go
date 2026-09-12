@@ -25,15 +25,19 @@ type AIAssist interface {
 	Recover(deviceID, goal string) (action string, err error)
 }
 
-// aiGoal 把一步组织成给视觉模型的目标描述:值 + 备注。
-// 备注常带消歧/定位线索(哪个"全部"、按钮此刻叫什么),对模型点对很关键。
+// aiGoal 把一步组织成给视觉模型的目标描述:值 +(可选)AI 提示。
+//
+// 【为什么不带「备注」】备注是写给维护者的设计说明。真机上把它一起喂过去,
+// 模型读到"…这就是为什么这条流程以 OCR 为准"这种话,以为在跟人讨论方案,
+// 回了一整段独白、一个 JSON 都没有,兜底当场失效。
+// 要给模型的消歧信息请写「AI提示」(Hint)——它是专门为此存在的字段。
 func aiGoal(s Step) string {
 	g := strings.TrimSpace(s.Val)
-	if n := strings.TrimSpace(s.Note); n != "" {
+	if h := strings.TrimSpace(s.Hint); h != "" {
 		if g != "" {
-			g += "。" + n
+			g += "。" + h
 		} else {
-			g = n
+			g = h
 		}
 	}
 	return g

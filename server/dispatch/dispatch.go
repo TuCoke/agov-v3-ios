@@ -32,7 +32,15 @@ const (
 // Request 一次派发请求。
 type Request struct {
 	MaterialIDs []string `json:"materialIds"`
-	Flow        string   `json:"flow"`
+
+	// Flow 直接点名流程。留空则按【平台 + 类型】查(见 resolveFlow)——
+	// 挑素材发布走后者:素材标着平台,用户选了类型,不用记流程叫什么名字。
+	Flow string `json:"flow"`
+
+	// Type 发布类型:图文 | 文字 | 视频 | 闲置 …… 就是流程的「意图」。
+	// 和 Platform 一起当查询键;Flow 非空时忽略。
+	Type string `json:"type,omitempty"`
+
 	DeviceIDs   []string `json:"deviceIds"`
 	Pair        string   `json:"pair"`    // one=一对一(素材依次配设备) | all=每台都发全部
 	Preview     bool     `json:"preview"` // true=只展开不下发,给界面看最终步骤
@@ -46,6 +54,51 @@ type Request struct {
 	// Finish 末尾怎么收:"发布"=真点发笔记(公开)| "草稿"=点存草稿(存草稿箱,可删,不公开)
 	// | 空/其它="停"(停在发布页,最安全,默认)。流程里「发笔记」默认禁用,这里按需改。
 	Finish string `json:"finish,omitempty"`
+}
+
+// resolveFlow 决定这次派发跑哪条流程。两种给法:
+//
+//   - 显式 flow 名 —— 界面上直接挑流程时用,行为跟以前完全一样
+//   - 平台 + 类型 —— 挑素材发布时用:素材自己标着发哪个平台,类型是用户选的
+//     (图文/文字/视频/闲置),两个一查就定了流程
+//
+// 【为什么不继续在前端写那张 类型→流程名 的表】原来就是那么干的
+// (ChatPanel 的 TYPE_FLOW),三条小红书流程名写死在前端 —— 挑一条【闲鱼】素材
+// 点发布,照样派发「小红书图文」去打开小红书。流程库是数据,不该有一份副本
+// 躺在前端;加一个平台也不该去改前端常量。
+func resolveFlow(req Request) (*flows.Flow, error) {
+	if req.Flow != "" {
+		f, err := flows.Get(req.Flow)
+		if err != nil {
+			return nil, fmt.Errorf("流程「%s」读取失败: %w", req.Flow, err)
+		}
+		return f, nil
+	}
+	if req.Type == "" {
+		return nil, fmt.Errorf("没选流程,也没给发布类型 —— 两者至少给一个")
+	}
+	platform := req.Platform
+	if platform == "" {
+		// 平台没显式给,就问素材自己 —— 它上面本来就标着适用平台。
+		//
+		// 多个平台时取第一个。这是个【默认】不是规则:一条素材同时标了小红书和闲鱼、
+		// 又要批量发到一堆设备时,该发哪个其实取决于设备上登录的是什么账号,
+		// 那件事得等设备档案里有"这台机是什么号"才谈得上。在那之前,
+		// 要发另一个平台就在派发时显式传 platform,别让它猜。
+		m, err := materials.Get(req.MaterialIDs[0])
+		if err != nil {
+			return nil, fmt.Errorf("素材 %s 读取失败: %w", req.MaterialIDs[0], err)
+		}
+		if len(m.Platforms) == 0 {
+			return nil, fmt.Errorf("素材「%s」没标适用平台,不知道该发到哪 —— 去素材里勾一个平台", m.Title)
+		}
+		platform = m.Platforms[0]
+	}
+	f, err := flows.FindByIntent(platform, req.Type)
+	if err != nil {
+		return nil, fmt.Errorf("流程库里没有【%s · %s】这条流程(平台=%s 意图=%s)", platform, req.Type, platform, req.Type)
+	}
+	return f, nil
 }
 
 // Job 一台设备要跑的一份活。
@@ -71,18 +124,15 @@ type Plan struct {
 // token 是设备下载素材图要带的凭证:/materials/img 走了鉴权,而设备端 download_file
 // 发的是裸 GET(带不了 Authorization 头),不带凭证必被 401。见 absURL。
 func BuildPlan(req Request, baseURL, token string) (*Plan, error) {
-	if req.Flow == "" {
-		return nil, fmt.Errorf("没选流程")
-	}
 	if len(req.MaterialIDs) == 0 {
 		return nil, fmt.Errorf("没选素材")
 	}
 	if len(req.DeviceIDs) == 0 {
 		return nil, fmt.Errorf("没选设备")
 	}
-	f, err := flows.Get(req.Flow)
+	f, err := resolveFlow(req)
 	if err != nil {
-		return nil, fmt.Errorf("流程「%s」读取失败: %w", req.Flow, err)
+		return nil, err
 	}
 
 	pairs, err := pairUp(req.MaterialIDs, req.DeviceIDs, req.Pair)
@@ -90,7 +140,7 @@ func BuildPlan(req Request, baseURL, token string) (*Plan, error) {
 		return nil, err
 	}
 
-	plan := &Plan{Flow: req.Flow}
+	plan := &Plan{Flow: f.Name}
 	for _, p := range pairs {
 		m, err := materials.Get(p.material)
 		if err != nil {
@@ -221,7 +271,7 @@ func absURL(src, base, token string) string {
 // 在种草流程里是搜索词。加字段等于把用途焊进数据结构,
 // 以后每来一个业务就要加一对字段,而它们存的其实是同一个东西。
 func paramsOf(m *materials.Material) map[string]string {
-	return map[string]string{
+	p := map[string]string{
 		// 发布流程用
 		"标题": m.Title,
 		"正文": m.Body,
@@ -229,6 +279,17 @@ func paramsOf(m *materials.Material) map[string]string {
 		"关键词": m.Title,
 		"话术":  m.Body,
 	}
+	// 商品属性(价格/成色/库存…)按【原名】进变量槽:流程里写 "变量":"价格" 就能取到。
+	//
+	// 放在内置别名【之后】是有意的 —— 同名时以素材自己填的为准。
+	// 上面那几个是我们替用户猜的映射(标题→关键词),extras 是用户明确填的,
+	// 猜的不该盖过明确写的。
+	for k, v := range m.Extras {
+		if k != "" {
+			p[k] = v
+		}
+	}
+	return p
 }
 
 // coverFirst 返回把主图挪到首位后的图片列表。
@@ -241,11 +302,15 @@ func paramsOf(m *materials.Material) map[string]string {
 //	"草稿" → 改成点「存草稿」(存进草稿箱,可删,不公开)
 //	其它   → 保持禁用(停在发布页,最安全)
 //
-// 「发笔记/存草稿」是小红书的按钮名 —— 现阶段流程都是小红书,keyed 在这两个值上;
-// 以后多平台再抽象成"提交步"的标记。找不到该步就什么都不做(纯文字流程可能没有它)。
+// 【怎么找到那一步】按 Step.Submit 标记找,不按按钮文字找。
+// 按文字找的老写法只认「发笔记」,而闲鱼的提交按钮叫「发布」—— 加一个平台
+// 就得回来补一个字符串,漏了不会报错,只会让那条流程的安全开关静默失效。
+// 老模板没有标记,所以「发笔记」仍然认,不用回头改数据。
+//
+// 找不到提交步就什么都不做(纯浏览类流程本来就没有)。
 func applyFinish(steps []flows.Step, finish string) []flows.Step {
 	for i := range steps {
-		if steps[i].Val != "发笔记" {
+		if !steps[i].Submit && steps[i].Val != "发笔记" {
 			continue
 		}
 		switch finish {
@@ -255,6 +320,10 @@ func applyFinish(steps []flows.Step, finish string) []flows.Step {
 		case "草稿":
 			// 点「存草稿」会弹「确认保存笔记至草稿箱吗?」→ 必须再点【确定】才真存(真机实测)。
 			// 所以把这一步换成两步:存草稿 → 确定。确定标可选,个别版本不弹时不至于卡死。
+			//
+			// 【这两步是照小红书实测写的,闲鱼没验过】闲鱼的「存草稿」在顶栏,
+			// 点下去弹不弹确认框未知。确定那步标了可选,所以不弹也不会卡住;
+			// 真要把闲鱼的草稿路径做扎实,得像发布流程那样上真机走一遍。
 			draft := []flows.Step{
 				{Do: "控件点", Val: "存草稿", By: "text"},
 				{Do: "等", Sec: 1},

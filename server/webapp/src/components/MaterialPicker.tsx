@@ -1,14 +1,22 @@
 import { useEffect, useState } from 'react'
 import { Button, Modal, SegmentedControl, TextInput } from '@mantine/core'
 import { assetURL } from '../store'
-import { platformOf } from '../platforms'
+import { platformOf, typesOf } from '../platforms'
 
-// 发布类型 —— 【在挑素材时就让用户定死】发文字 / 图文 / 视频。这样入口路径由用户选定,
-// AI 不用在岔路口猜(之前 AI 把"发图文"点成了"写想法")。每种类型对应一条已知走对的流程。
-export type PubType = '图文' | '文字' | '视频'
+// 发布类型 —— 【在挑素材时就让用户定死】发图文 / 文字 / 闲置…… 这样入口路径由用户选定,
+// AI 不用在岔路口猜(之前 AI 把"发图文"点成了"写想法")。
+//
+// 【为什么从固定的联合类型改成 string】类型是【随平台变】的:小红书有图文/文字/视频,
+// 闲鱼只有「闲置」。写死成联合类型就意味着加一个平台要回来改类型定义,
+// 而选项本身已经在平台注册表里了(platforms.ts 的 types)。
+// 它同时也是流程的「意图」—— 派发时 平台 + 类型 一起查流程库。
+export type PubType = string
 
 // 末尾动作 —— 存草稿(存草稿箱,可删,不公开)/ 直接发布(公开到账号,不可逆)。默认存草稿更稳。
 export type PubFinish = '草稿' | '发布'
+
+// 类型的小图标。纯装饰,查不到就不显示 —— 不能因为加了个新类型没配图标就显示成空白。
+const TYPE_ICON: Record<string, string> = { 图文: '📷 ', 文字: '📝 ', 视频: '🎬 ', 闲置: '🐟 ' }
 
 // 对话里「从素材库挑内容」的选择器。缩略图网格 + 多选 + 选流程,
 // 照 ChatGPT/Claude 挂附件那套:选完关掉,选中的素材以缩略图小卡挂回输入框。
@@ -61,6 +69,20 @@ export function MaterialPicker({
       return n
     })
 
+  // 可选的发布类型由【选中素材的平台】决定,不是一张写死的表。
+  // 一条素材都没选时给出全部类型,免得那一栏空着看着像坏了。
+  const picked = items.filter((m) => sel.has(m.id))
+  const platformKeys = [...new Set(picked.flatMap((m) => m.platforms || []))]
+  const availTypes = typesOf(platformKeys)
+  const typeOptions = availTypes.length ? availTypes : typesOf(['xhs'])
+
+  // 选中的素材换了平台,原来选的类型可能已经不在选项里(小红书的「图文」换到闲鱼就没有)。
+  // 【必须跟着切】—— 留着一个不在选项里的值,SegmentedControl 会显示成没选中任何项,
+  // 而派发时照样把那个值发出去,服务端报"流程库里没有这条流程",看着像后端的问题。
+  useEffect(() => {
+    if (typeOptions.length && !typeOptions.includes(pub)) setPub(typeOptions[0])
+  }, [typeOptions.join(','), pub])
+
   const confirm = () => {
     if (!sel.size) return
     onConfirm(items.filter((m) => sel.has(m.id)), pub, finish)
@@ -72,16 +94,12 @@ export function MaterialPicker({
     <Modal opened={opened} onClose={onClose} title="从素材库挑内容" size="lg" centered>
       <div className="mpick">
         <div className="mpick-top">
-          {/* 发布类型:开头就定死走哪条路,不让 AI 猜。图文=从相册选图那条;文字=写想法那条 */}
+          {/* 发布类型:开头就定死走哪条路,不让 AI 猜。选项跟着选中素材的平台走 */}
           <SegmentedControl
             size="xs"
             value={pub}
             onChange={(v) => setPub(v as PubType)}
-            data={[
-              { label: '📷 图文', value: '图文' },
-              { label: '📝 文字', value: '文字' },
-              { label: '🎬 视频', value: '视频' },
-            ]}
+            data={typeOptions.map((t) => ({ label: (TYPE_ICON[t] ?? '') + t, value: t }))}
           />
           {/* 末尾动作:默认存草稿(可删、不公开),更稳;要真发才选发布 */}
           <SegmentedControl
