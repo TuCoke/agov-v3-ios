@@ -1,0 +1,317 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:focusable="true"
+    android:focusableInTouchMode="true">
+
+    <!-- 顶栏:标题 + 运行状态药丸 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:background="@color/accent"
+        android:paddingLeft="20dp"
+        android:paddingRight="16dp"
+        android:paddingTop="16dp"
+        android:paddingBottom="16dp">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="AutoAgent"
+            android:textColor="#FFFFFFFF"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvPill"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/pill_bg"
+            android:paddingLeft="14dp"
+            android:paddingRight="14dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
+            android:text="…"
+            android:textColor="#FFFFFFFF"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <!-- 状态卡 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:background="@drawable/card_bg"
+                android:padding="16dp"
+                android:layout_marginBottom="14dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="状态"
+                    android:textColor="@color/muted"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
+                    android:paddingBottom="10dp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <TextView
+                        android:id="@+id/dotAgent"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="●"
+                        android:textSize="14sp"
+                        android:textColor="@color/off"
+                        android:paddingRight="8dp" />
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="agent"
+                        android:textColor="@color/textMain"
+                        android:textSize="15sp" />
+                    <TextView
+                        android:id="@+id/tvAgent"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="—"
+                        android:textColor="@color/off"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvMeta"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="—"
+                    android:textColor="@color/muted"
+                    android:textSize="13sp"
+                    android:paddingTop="8dp" />
+
+                <TextView
+                    android:id="@+id/tvConn"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="—"
+                    android:textColor="@color/textMain"
+                    android:textSize="13sp"
+                    android:paddingTop="4dp" />
+            </LinearLayout>
+
+            <!-- 权限卡 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:background="@drawable/card_bg"
+                android:padding="16dp"
+                android:layout_marginBottom="14dp">
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="权限"
+                    android:textColor="@color/muted"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
+                    android:paddingBottom="8dp" />
+                <LinearLayout
+                    android:id="@+id/permBox"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical" />
+            </LinearLayout>
+
+            <!-- 配置卡 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:background="@drawable/card_bg"
+                android:padding="16dp"
+                android:layout_marginBottom="14dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <TextView android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="服务端地址" android:textColor="@color/muted" android:textSize="12sp" />
+                    <Button
+                        android:id="@+id/btnLocal"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:minWidth="0dp"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/btn_neutral"
+                        android:text="本地"
+                        android:textSize="12sp"
+                        android:textColor="@color/textMain" />
+                    <Button
+                        android:id="@+id/btnPublic"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:minWidth="0dp"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:background="@drawable/btn_primary"
+                        android:text="连公网"
+                        android:textSize="12sp"
+                        android:textColor="#FFFFFFFF" />
+                </LinearLayout>
+                <EditText
+                    android:id="@+id/etServer"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:hint="ws://127.0.0.1:9091/agent"
+                    android:textSize="14sp"
+                    android:inputType="textUri" />
+
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="鉴权 token(无鉴权可空)" android:textColor="@color/muted" android:textSize="12sp" android:paddingTop="10dp" />
+                <EditText
+                    android:id="@+id/etToken"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:hint="与服务端 AUTOGO_TOKEN 一致"
+                    android:textSize="14sp" />
+
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="设备名(可空,默认序列号)" android:textColor="@color/muted" android:textSize="12sp" android:paddingTop="10dp" />
+                <EditText
+                    android:id="@+id/etDevice"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:hint="如 phone-01"
+                    android:textSize="14sp" />
+
+                <CheckBox
+                    android:id="@+id/cbKeep"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="8dp"
+                    android:text="息屏保活(屏幕常亮,需 root)" />
+
+                <CheckBox
+                    android:id="@+id/cbAuto"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="开机自启" />
+
+                <!-- 【停止做成勾选,不是按钮】。
+                     按钮表达一次动作,而用户要的是"保持停着" —— 原来那个「停止」按钮
+                     只掐掉了三处拉起来源里的一处(看护循环),剩下 START_STICKY 重建服务、
+                     开机自启这两处照样把内核拉回来,体感就是"点了停止过一会儿又自己活了"。
+                     勾选框表达状态,配合 Config.paused 那个持久标志,三处每次拉之前都先看它。 -->
+                <CheckBox
+                    android:id="@+id/cbPause"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="4dp"
+                    android:text="停止内核(勾上后不再自动拉起)" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="勾上会停掉内核,并且看护、开机自启都不再把它拉起来;取消勾选立刻恢复。"
+                    android:textColor="@color/muted"
+                    android:textSize="11sp"
+                    android:paddingStart="32dp" />
+            </LinearLayout>
+
+            <!-- 悬浮窗设置(滑块) -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:background="@drawable/card_bg"
+                android:padding="16dp"
+                android:layout_marginBottom="14dp">
+                <TextView
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="悬浮窗" android:textColor="@color/muted" android:textSize="12sp"
+                    android:textStyle="bold" android:paddingBottom="4dp" />
+
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="窗口大小" android:textColor="@color/muted" android:textSize="12sp" android:paddingTop="6dp" />
+                <SeekBar android:id="@+id/sbSize" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="100" />
+
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="日志字号" android:textColor="@color/muted" android:textSize="12sp" android:paddingTop="6dp" />
+                <SeekBar android:id="@+id/sbFont" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="11" />
+
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="透明度(越大越不透)" android:textColor="@color/muted" android:textSize="12sp" android:paddingTop="6dp" />
+                <SeekBar android:id="@+id/sbAlpha" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="100" />
+            </LinearLayout>
+
+            <!-- 按钮 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+                <!-- 「停止」挪到上面变成勾选框了(见 cbPause)。启动独占一行 ——
+                     它是这一页的主动作,原来和停止五五分,反而不像主按钮。 -->
+                <Button
+                    android:id="@+id/btnStart"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:background="@drawable/btn_primary"
+                    android:text="启动"
+                    android:textColor="#FFFFFFFF"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:paddingTop="10dp">
+                <Button
+                    android:id="@+id/btnOverlay"
+                    android:layout_width="0dp"
+                    android:layout_height="52dp"
+                    android:layout_weight="1"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/btn_neutral"
+                    android:text="悬浮窗"
+                    android:textColor="@color/textMain" />
+                <Button
+                    android:id="@+id/btnRefresh"
+                    android:layout_width="0dp"
+                    android:layout_height="52dp"
+                    android:layout_weight="1"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/btn_neutral"
+                    android:text="刷新状态"
+                    android:textColor="@color/textMain" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/btnActivate"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/btn_neutral"
+                android:text="无线配对(仅无root新机首次;平时开机自动激活)"
+                android:textColor="@color/textMain" />
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

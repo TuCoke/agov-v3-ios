@@ -1,0 +1,4 @@
+// 顶层构建文件。版本与 AutoAgent 保持一致,复用同一份 gradle 缓存。
+plugins {
+    id 'com.android.application' version '8.8.1' apply false
+}

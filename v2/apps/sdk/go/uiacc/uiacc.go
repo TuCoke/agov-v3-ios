@@ -1,0 +1,279 @@
+// Package uiacc 控件树(UiAutomation,不需要开无障碍)。API 形态对标 AutoGo:
+//
+//	if o := uiacc.New().TextContains("蓝牙").WaitFor(5000); o != nil { o.Click() }
+//	uiacc.New().ClassName("android.widget.EditText").FindOnce().SetText("你好")
+//	for _, o := range uiacc.New().Clickable(true).Find() { … }
+//
+// 实现是【胶水】:控件树、注入、performAction 的真身在 utils.dex(二进制);
+// Go 发桥命令(单条件直接 performAction)或取树后本地匹配再点中心。
+package uiacc
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"gomaton.dev/sdk/internal/bridge"
+)
+
+func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+// Dump 取当前整棵控件树(原始扁平数组)。失败返回 nil。
+func Dump() []Node {
+	reply, ok := bridge.Exec("ui.dump")
+	if !ok {
+		return nil
+	}
+	i := strings.IndexByte(reply, ' ') // "ok <json>"
+	if i < 0 {
+		return nil
+	}
+	var nodes []Node
+	if json.Unmarshal([]byte(reply[i+1:]), &nodes) != nil {
+		return nil
+	}
+	for k := range nodes {
+		nodes[k].Self = k
+	}
+	return nodes
+}
+
+func matchStr(v, eq, contains, starts, ends, matches string) bool {
+	if eq != "" && v != eq {
+		return false
+	}
+	if contains != "" && !strings.Contains(v, contains) {
+		return false
+	}
+	if starts != "" && !strings.HasPrefix(v, starts) {
+		return false
+	}
+	if ends != "" && !strings.HasSuffix(v, ends) {
+		return false
+	}
+	if matches != "" {
+		if ok, _ := regexp.MatchString(matches, v); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func matchBool(want *bool, got bool) bool { return want == nil || *want == got }
+
+func (a *Uiacc) match(n Node) bool {
+	if !matchStr(n.Text, a.text, a.textContains, a.textStartsWith, a.textEndsWith, a.textMatches) {
+		return false
+	}
+	if !matchStr(n.Desc, a.desc, a.descContains, "", a.descEndsWith, a.descMatches) {
+		return false
+	}
+	if !matchStr(n.ID, a.id, a.idContains, "", a.idEndsWith, a.idMatches) {
+		return false
+	}
+	if !matchStr(n.Class, a.class, "", "", a.classEndsWith, a.classMatches) {
+		return false
+	}
+	if a.pkg != "" && n.Pkg != a.pkg {
+		return false
+	}
+	if !matchBool(a.clickable, n.Clickable) || !matchBool(a.longClickable, n.LongClickable) ||
+		!matchBool(a.checkable, n.Checkable) || !matchBool(a.checked, n.Checked) ||
+		!matchBool(a.scrollable, n.Scrollable) || !matchBool(a.editable, n.Editable) ||
+		!matchBool(a.enabled, n.Enabled) || !matchBool(a.selected, n.Selected) ||
+		!matchBool(a.focusable, n.Focusable) || !matchBool(a.focused, n.Focused) ||
+		!matchBool(a.password, n.Password) {
+		return false
+	}
+	if a.index != nil && n.Index != *a.index {
+		return false
+	}
+	if len(a.bounds) == 4 && (n.X1 != a.bounds[0] || n.Y1 != a.bounds[1] || n.X2 != a.bounds[2] || n.Y2 != a.bounds[3]) {
+		return false
+	}
+	if len(a.boundsInside) == 4 {
+		b := a.boundsInside
+		if n.X1 < b[0] || n.Y1 < b[1] || n.X2 > b[2] || n.Y2 > b[3] {
+			return false
+		}
+	}
+	if len(a.boundsContains) == 4 {
+		b := a.boundsContains
+		if n.X1 > b[0] || n.Y1 > b[1] || n.X2 < b[2] || n.Y2 < b[3] {
+			return false
+		}
+	}
+	return true
+}
+
+// FindOnce 取树后返回第一个命中控件句柄;无则 nil(对标 AutoGo FindOnce)。
+func (a *Uiacc) FindOnce() *UiObject {
+	nodes := Dump()
+	for _, n := range nodes {
+		if a.match(n) {
+			return &UiObject{n: n, all: nodes}
+		}
+	}
+	return nil
+}
+
+// Find 取树后返回全部命中控件句柄(对标 AutoGo Find)。
+func (a *Uiacc) Find() []*UiObject {
+	nodes := Dump()
+	var out []*UiObject
+	for _, n := range nodes {
+		if a.match(n) {
+			out = append(out, &UiObject{n: n, all: nodes})
+		}
+	}
+	return out
+}
+
+// WaitFor 反复取树直到命中或超时(timeoutMs),返回句柄;超时 nil(对标 AutoGo WaitFor)。
+func (a *Uiacc) WaitFor(timeoutMs int) *UiObject {
+	deadline := time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
+	for {
+		if o := a.FindOnce(); o != nil {
+			return o
+		}
+		if !time.Now().Before(deadline) {
+			return nil
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// Exists 当前界面是否存在命中控件。
+func (a *Uiacc) Exists() bool { return a.FindOnce() != nil }
+
+// Click 找到并点击第一个命中控件(便捷;等价 FindOnce().Click())。
+func (a *Uiacc) Click() bool {
+	if by, val, ok := a.bridgeBy(); ok {
+		if _, ok := bridge.Exec("ui.click " + by + " " + b64(val)); ok {
+			return true
+		}
+	}
+	o := a.FindOnce()
+	return o != nil && o.Click()
+}
+
+// bridgeBy 选择器能否用桥单条件表达(恰一个简单条件)→ 走 dex performAction。
+func (a *Uiacc) bridgeBy() (by, val string, ok bool) {
+	cands := []struct{ by, v string }{
+		{"text", a.text}, {"textContains", a.textContains}, {"textStartsWith", a.textStartsWith},
+		{"textMatches", a.textMatches}, {"desc", a.desc}, {"descContains", a.descContains},
+		{"id", a.id}, {"idContains", a.idContains}, {"class", a.class},
+	}
+	n := 0
+	for _, c := range cands {
+		if c.v != "" {
+			n++
+			by, val = c.by, c.v
+		}
+	}
+	return by, val, n == 1
+}
+
+// ---- UiObject 动作(优先 dex performAction,退到坐标注入)----
+
+func nodeBy(n Node) (by, val string, ok bool) {
+	switch {
+	case n.ID != "":
+		return "id", n.ID, true
+	case n.Text != "":
+		return "text", n.Text, true
+	case n.Desc != "":
+		return "desc", n.Desc, true
+	}
+	return "", "", false
+}
+
+func dirOf(forward bool) int {
+	if forward {
+		return 0
+	}
+	return 1
+}
+
+// Click 点击控件(优先 performAction,退到点中心)。
+func (o *UiObject) Click() bool {
+	if by, val, ok := nodeBy(o.n); ok {
+		if _, ok := bridge.Exec("ui.click " + by + " " + b64(val)); ok {
+			return true
+		}
+	}
+	if o.n.X2 <= o.n.X1 || o.n.Y2 <= o.n.Y1 {
+		return false
+	}
+	_, ok := bridge.Exec(fmt.Sprintf("t %d %d", o.n.CenterX(), o.n.CenterY()))
+	return ok
+}
+
+// LongClick 长按控件。
+func (o *UiObject) LongClick() bool {
+	if by, val, ok := nodeBy(o.n); ok {
+		_, ok := bridge.Exec("ui.longclick " + by + " " + b64(val))
+		return ok
+	}
+	return false
+}
+
+// SetText 往输入框写文字。
+func (o *UiObject) SetText(text string) bool {
+	if by, val, ok := nodeBy(o.n); ok {
+		_, ok := bridge.Exec("ui.settext " + by + " " + b64(val) + " " + b64(text))
+		return ok
+	}
+	return false
+}
+
+// ScrollForward 对控件向前(向下/向右)滚一页。
+func (o *UiObject) ScrollForward() bool { return o.scroll(true) }
+
+// ScrollBackward 对控件向后(向上/向左)滚一页。
+func (o *UiObject) ScrollBackward() bool { return o.scroll(false) }
+func (o *UiObject) scroll(forward bool) bool {
+	if by, val, ok := nodeBy(o.n); ok {
+		_, ok := bridge.Exec(fmt.Sprintf("ui.scroll %s %s %d", by, b64(val), dirOf(forward)))
+		return ok
+	}
+	return false
+}
+
+// Collapse 折叠控件(如可展开的列表项)。
+func (o *UiObject) Collapse() bool {
+	by, val, ok := nodeBy(o.n)
+	if !ok {
+		return false
+	}
+	_, r := bridge.Exec("ui.collapse " + by + " " + b64(val))
+	return r
+}
+
+// Expand 展开控件(如可展开的列表项)。
+func (o *UiObject) Expand() bool {
+	by, val, ok := nodeBy(o.n)
+	if !ok {
+		return false
+	}
+	_, r := bridge.Exec("ui.expand " + by + " " + b64(val))
+	return r
+}
+
+// Copy 对当前焦点输入框执行复制。
+func Copy() bool { _, ok := bridge.Exec("ui.copy"); return ok }
+
+// Cut 对当前焦点输入框执行剪切。
+func Cut() bool { _, ok := bridge.Exec("ui.cut"); return ok }
+
+// Paste 对当前焦点输入框执行粘贴。
+func Paste() bool { _, ok := bridge.Exec("ui.paste"); return ok }
+
+// SetSelection 设置当前焦点输入框选区 [start, end)。
+func SetSelection(start, end int) bool {
+	_, ok := bridge.Exec(fmt.Sprintf("ui.setsel -  %d %d", start, end))
+	return ok
+}

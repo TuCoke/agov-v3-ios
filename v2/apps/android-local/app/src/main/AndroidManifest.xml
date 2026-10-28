@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- 直连模型厂商要联网;环回访问本机内核也走这条 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 悬浮执行面板 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 离线语音输入。
+         【FOREGROUND_SERVICE_MICROPHONE 必须有】用户在别的 App 里对着悬浮条说话时,
+         我们的 App 是后台 —— 而安卓 11+ 禁止后台应用访问麦克风,录出来是一片静音、
+         不报错也不崩。只有"带麦克风类型的前台服务"能录。 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+
+    <!-- 免电脑激活:无线调试要 mDNS 发现配对服务 -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- 装随包带的 Shizuku。【安卓 8 起这个权限是按来源应用给的】,
+         没有它安装器根本不出现,用户看到的是"点了没反应"。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 录屏读配对码(见 shot/ShotService 的注释:那个码只能在系统配对框还在屏幕上时提交,
+         而录屏是唯一不抢焦点、不打断它的读法)。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- 【激活成功后由那条 shell 用 pm grant 授给我们】普通安装授不到。
+         拿到它 App 才能自己打开无线调试 → 重启后零操作恢复(见 Activator.selfGrantAfterActivate)。 -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Gomaton">
+
+        <!-- 锁竖屏:这是个"写一句话 + 看步骤"的界面,横屏没有意义,
+             而不锁的话手机横放在桌上会来回转,执行中的面板跟着重建。 -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- 内核看护:把内核弄起来并让它一直活着(用户点了激活就会切走,
+             Activity 一走普通线程就保不住,而内核被 LMK 杀掉之后没人重拉)。 -->
+        <service
+            android:name=".KernelService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- 无线调试配对:系统那个"配对码"框是最顶层窗口,独立 Activity 顶不上去,
+             只有通知栏能浮在它上面内联填码(和 Shizuku/AutoGo 同一个做法)。 -->
+        <receiver
+            android:name=".activator.WirelessPairingReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.gomaton.local.action.SUBMIT_PAIRING_CODE" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Shizuku 要靠这个 provider 才能找到我们(它会通过它把 binder 递进来)。
+             【少了它 Shizuku.pingBinder() 永远是 false】——表现是"明明 Shizuku 在跑,
+             我们却说它没运行",而且不报任何错。authorities 必须是 包名.shizuku。 -->
+        <!-- 录屏抓帧:自己读系统配对框里的 6 位码。
+             【类型必须是 mediaProjection】安卓 10 起,不是这个类型的前台服务
+             调 getMediaProjection 会直接抛 SecurityException。 -->
+        <service
+            android:name=".shot.ShotService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <!-- 把随包带的 Shizuku 安装包递给系统安装器。
+             【不能给 file:// 】安卓 7 起那样会当场 FileUriExposedException 崩掉,
+             必须走 content:// + 临时读权限(见 ApkProvider 的注释)。 -->
+        <provider
+            android:name=".shizuku.ApkProvider"
+            android:authorities="com.gomaton.local.apk"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <!-- 悬浮提示条。任务跑起来后用户会切走,这个服务是唯一还看得见的界面;
+             它同时负责录音(按住条上的麦克风说话)——
+             【类型里必须带 microphone】否则后台录音拿到的是一片静音,不报错也不崩。 -->
+        <service
+            android:name=".overlay.OverlayService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync|microphone" />
+    </application>
+</manifest>

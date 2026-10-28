@@ -1,0 +1,13 @@
+# v2 文档入口
+
+当前事实以[实际目录](directory-structure.md)与[实施清单](implementation-status.md)为准。原评审文档和原目标树保留作为历史设计输入，不代表全部已经实现。
+
+- [当前架构](architecture/overview.md)
+- [源码隔离决策](decisions/0001-isolated-v2.md)
+- [新增运行接口](contracts/runtime-additions.md)
+- [扩展开发](development/extensions.md)
+- [构建与隔离](deployment/build-and-isolation.md)
+- [故障核对](operations/recovery.md)
+- [用户可见记录](product/records.md)
+
+旧批次的设计与接口记录继续保留在本目录。新版运行配置以 `AUTOGO_V2_` 为前缀；历史文档中的旧目录和环境变量不能直接当作新版启动方式。

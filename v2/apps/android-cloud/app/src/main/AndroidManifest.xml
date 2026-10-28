@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 下面这些普通 app 装不上,靠壳拿到 shell/root 后用 appops/pm grant 自授(见 Shell.selfGrant) -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
+    <application
+        android:allowBackup="true"
+        android:icon="@android:drawable/sym_def_app_icon"
+        android:label="AutoAgent"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.AutoAgent">
+
+        <!-- 锁竖屏。这是个状态展示界面,没有横屏需求,而不声明方向的后果是实打实的:
+             它是我们唯一走 unspecified(跟随传感器)的界面,手机横放在桌上、又恰好接近
+             临界角时,系统会在竖/横之间反复判定 —— 屏幕自己抖起来,投屏跟着反复重开编码流。
+             configChanges 顺带避免转屏时 Activity 重建(状态刷新会闪一下)。 -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 无线调试免电脑配对:收通知 RemoteInput 内联填的配对码(对标 AutoGo/Shizuku)。
+             独立 Activity 会被系统「与设备配对」框遮挡、填不了码,故改用通知栏内联输入。 -->
+        <receiver
+            android:name=".activator.WirelessPairingReceiver"
+            android:exported="false" />
+
+        <!-- 前台服务:常驻,负责拉起/看护 agent + (以后)本地 socket 桥。
+             exported=true:允许 adb `am start-foreground-service` 带参一键激活(免进 App 手点,
+             无 root 机也能起);代价是同机其它 app 也能拉起它,对本自动化工具可接受。 -->
+        <service
+            android:name=".AgentService"
+            android:exported="true"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- 悬浮窗服务:悬浮球 + 日志窗 -->
+        <service
+            android:name=".overlay.OverlayService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- 开机自启 -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

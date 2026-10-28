@@ -1,0 +1,63 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.autoagent'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.autoagent"
+        minSdk 24            // Android 7.0+(覆盖我们的测试机)
+        targetSdk 33         // 避开 34 的前台服务类型强校验
+        // versionCode 是【内核部署的开关】,不只是版本号:Assets.java 把它写进
+        // slot_x/kernel.apkver,只有和上次记录的不一致才把 assets 里的 agent.bin
+        // 铺到槽里。
+        //
+        // 【所以它绝不能靠人手动 +1】原来是写死的 3,注释里还专门提醒"改 agent 就 +1"——
+        // 结果就是真实事故:一天里重编了 6 次 agent、一次都没 +1,于是每次装完 APK
+        // 手机上跑的还是几天前那个内核。现象是"明明重装了,改动没生效",
+        // 而日志一切正常,极难往版本号上联想(真机上按这条查了很久)。
+        //
+        // 改成【构建时间戳(秒)】:
+        //   · 每次构建必然变 → assets 里的内核一定会被铺进槽,不存在"忘了改"
+        //   · 单调递增 → 不会触发 Android 的"不允许降级安装"(用文件大小当版本号就会踩这个)
+        //   · 2038 年前都在 int32 范围内(约 1.8e9 < 2.1e9)
+        // 人看的版本仍然是 versionName。
+        // 注意写成【赋值】:Groovy 里 `versionCode (int)(expr)` 会被当成方法调用解析,报 "Value is null"
+        versionCode = (int) (System.currentTimeMillis() / 1000)
+        versionName "0.1.3"
+    }
+
+    buildTypes {
+        release {
+            // minify 不开:150MB 全是 native assets,R8 只压 Java(这里 dex 才几 MB),
+            // 省不了多少,却要给 libadb/bouncycastle/libsu 这些反射重的库写一堆 keep 规则,
+            // 漏一条就运行时崩。体积靠"去 x86 + 开 assets 压缩"来减,不靠 minify。
+            minifyEnabled false
+            // 侧载分发(adb install),不上应用商店 → 沿用 debug 签名:同一把 key,
+            // 老设备能直接覆盖升级、无需卸载。换新 key 反而要所有已装用户先卸载。
+            signingConfig signingConfigs.debug
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    // 【assets 交给 APK 压缩】—— 这里原来是 noCompress 'bin','so','param',把 agent.bin/so/模型
+    // 原样存进 APK。那句注释的理由"免得取出来还要解压"是【误解】:getAssets().open() 读时
+    // 安卓会自动解压,Assets.copy 照读不误(全项目无 openFd 直读的地方)。关掉压缩白白让 APK
+    // 大一倍 —— 实测 arm64+模型 62MB 能压到 33MB(so 压到 ~40%,nn 模型较难压 ~80%)。
+    // 唯一代价是首次部署多几百毫秒解压 CPU,一次性,忽略不计。故不再设 noCompress,走默认压缩。
+    //
+    // x86 内核只给自测(模拟器)用,放在 src/debug/assets/x86(debug 默认源集会合并它),
+    // 于是 release 包天然只含 arm64,体积直接砍掉一半多。见 sync-assets.bat。
+}
+
+dependencies {
+    // 只用系统原生控件/主题,不引 appcompat,少依赖、少下载。
+    // 免电脑激活(activator):内置 adb 客户端 + root + 证书(= AutoGo privshell 同款开源库)
+    implementation 'com.github.MuntashirAkon:libadb-android:3.1.1' // App 内 adb:adb-tcp/无线调试配对/shell
+    implementation 'com.github.topjohnwu.libsu:core:5.2.2'          // root shell
+    implementation 'org.bouncycastle:bcpkix-jdk15to18:1.81'        // X.509 证书构建(与 libadb 传递的 bcprov-jdk15to18:1.81 同线,不冲突)
+}

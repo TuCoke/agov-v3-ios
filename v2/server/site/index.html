@@ -1,0 +1,1214 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AutoAgent · 让 AI 替你操作手机</title>
+<style>
+  :root{
+    --bg:#0a0e14; --bg2:#0d1219; --card:#0f151e; --card2:#121a24;
+    --line:#1e2734; --line2:#2a3648;
+    --tx:#e6edf3; --mut:#8b98a9; --dim:#5c6b7d;
+    --acc:#3ecf8e;           /* 终端绿 */
+    --acc2:#38bdf8;          /* 冷蓝 */
+    --glow:rgba(62,207,142,.35);
+    --mono:ui-monospace,"JetBrains Mono","SF Mono",Consolas,"Cascadia Code",monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    --wrap:1120px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth}
+  body{background:var(--bg);color:var(--tx);font-family:var(--sans);line-height:1.6;
+    -webkit-font-smoothing:antialiased;overflow-x:hidden}
+  a{color:inherit;text-decoration:none}
+  .wrap{max-width:var(--wrap);margin:0 auto;padding:0 24px}
+  .acc{color:var(--acc)}
+  .grad{background:linear-gradient(100deg,var(--acc),var(--acc2));-webkit-background-clip:text;background-clip:text;color:transparent}
+
+  /* ---- 顶栏 ---- */
+  header{position:sticky;top:0;z-index:50;background:rgba(10,14,20,.72);
+    backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+  .nav{display:flex;align-items:center;gap:28px;height:64px}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:19px;letter-spacing:.2px}
+  .logo{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;
+    background:linear-gradient(135deg,var(--acc),var(--acc2));color:#05130d;font-family:var(--mono);font-weight:800}
+  .nav .links{display:flex;gap:26px;margin-left:8px}
+  .nav .links a{color:var(--mut);font-size:14.5px;transition:color .15s}
+  .nav .links a:hover{color:var(--tx)}
+  .nav .right{margin-left:auto;display:flex;align-items:center;gap:14px}
+  .ghostbtn{color:var(--mut);font-size:14.5px}
+  .ghostbtn:hover{color:var(--tx)}
+  .btn{display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:14.5px;
+    padding:9px 18px;border-radius:9px;border:1px solid transparent;cursor:pointer;transition:.18s}
+  .btn.primary{background:linear-gradient(135deg,var(--acc),var(--acc2));color:#05130d;
+    box-shadow:0 6px 24px -8px var(--glow)}
+  .btn.primary:hover{transform:translateY(-1px);box-shadow:0 10px 30px -8px var(--glow)}
+  .btn.ghost{background:transparent;border-color:var(--line2);color:var(--tx)}
+  .btn.ghost:hover{border-color:var(--acc);color:var(--acc)}
+  .btn.lg{padding:13px 26px;font-size:15.5px}
+
+  /* ---- 通用区块 ---- */
+  section{padding:96px 0}
+  .kicker{font-family:var(--mono);font-size:13px;color:var(--acc);letter-spacing:1px;
+    text-transform:uppercase;margin-bottom:14px;display:flex;align-items:center;gap:8px}
+  .kicker::before{content:"";width:22px;height:1px;background:var(--acc);display:inline-block}
+  h2{font-size:clamp(26px,3.4vw,40px);font-weight:750;letter-spacing:-.5px;line-height:1.2}
+  .lead{color:var(--mut);font-size:16.5px;max-width:620px;margin-top:16px}
+  .center{text-align:center}
+  .center .kicker{justify-content:center}
+  .center .lead{margin-left:auto;margin-right:auto}
+
+  /* ---- Hero ---- */
+  .hero{position:relative;padding:84px 0 60px}
+  .hero::before{content:"";position:absolute;inset:0;z-index:-1;
+    background:radial-gradient(900px 420px at 78% 8%,rgba(56,189,248,.13),transparent 60%),
+               radial-gradient(760px 400px at 8% 30%,rgba(62,207,142,.12),transparent 55%)}
+  .hero-grid{display:grid;grid-template-columns:1.05fr .95fr;gap:56px;align-items:center}
+  .badge{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--mut);
+    border:1px solid var(--line2);border-radius:999px;padding:6px 14px;margin-bottom:24px;font-family:var(--mono)}
+  .badge .dot{width:7px;height:7px;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc)}
+  h1{font-size:clamp(34px,5vw,56px);font-weight:800;line-height:1.08;letter-spacing:-1.2px}
+  .hero p.sub{color:var(--mut);font-size:18px;margin:22px 0 32px;max-width:520px}
+  .cta-row{display:flex;gap:14px;flex-wrap:wrap}
+  .metrics{display:flex;gap:34px;margin-top:42px}
+  .metrics .m b{font-size:26px;font-weight:750;font-family:var(--mono)}
+  .metrics .m span{display:block;color:var(--dim);font-size:13px;margin-top:2px}
+
+  /* ---- Hero:产品「对话」面板(仿真机执行流,和控制台里一模一样)---- */
+  .agent{background:linear-gradient(180deg,#0c121b,#0a0f16);border:1px solid var(--line2);
+    border-radius:14px;overflow:hidden;box-shadow:0 40px 80px -30px rgba(0,0,0,.8);position:relative}
+  .agent .bar{display:flex;align-items:center;gap:8px;padding:12px 15px;border-bottom:1px solid var(--line);
+    background:#0b0f16}
+  .agent .bar i{width:11px;height:11px;border-radius:50%;display:inline-block}
+  .agent .bar .r{background:#ff5f56}.agent .bar .y{background:#ffbd2e}.agent .bar .g{background:#27c93f}
+  .agent .bar .title{margin-left:8px;color:var(--mut);font-size:12.5px}
+  .agent .bar .live{margin-left:auto;display:flex;align-items:center;gap:6px;color:var(--acc);
+    font-size:11px;font-family:var(--mono)}
+  .agent .bar .live .dot{width:7px;height:7px;border-radius:50%;background:var(--acc);
+    box-shadow:0 0 8px var(--acc);animation:pulse 1.4s infinite}
+  @keyframes pulse{50%{opacity:.3}}
+  /* 固定高度 + 内部滚动:面板高度钉住(和左栏齐平),步骤在里面自动滚,不再把首屏撑长 */
+  .agent .feed{padding:16px;height:390px;overflow-y:auto;scrollbar-width:thin}
+  .agent .feed::-webkit-scrollbar{width:6px}
+  .agent .feed::-webkit-scrollbar-thumb{background:var(--line2);border-radius:3px}
+  .agent .ubub{max-width:85%;margin:0 0 14px auto;background:rgba(62,207,142,.12);
+    border:1px solid rgba(62,207,142,.4);color:var(--tx);border-radius:11px 11px 4px 11px;
+    padding:9px 13px;font-size:13.5px;line-height:1.5}
+  .agent .step{margin-bottom:11px;opacity:0;transform:translateY(6px);transition:.35s ease}
+  .agent .step.show{opacity:1;transform:none}
+  .agent .step .no{color:var(--acc);font-size:11.5px;font-weight:700;font-family:var(--mono);
+    display:block;margin-bottom:3px}
+  .agent .step .gist{color:var(--mut);font-size:12.5px;line-height:1.55}
+  .agent .step .ret{color:var(--acc);font-family:var(--mono);font-size:11.5px;margin-top:4px}
+  .agent .step .ret .t{color:var(--dim)}
+  .agent .step .ret .k{color:var(--acc2)}
+
+  /* ---- 产品一览:云控台后台(仿真实控制台)---- */
+  .console{border:1px solid var(--line2);border-radius:14px;overflow:hidden;margin-top:44px;
+    box-shadow:0 50px 100px -40px rgba(0,0,0,.85);background:var(--bg2)}
+  .cbrowser{display:flex;align-items:center;gap:8px;padding:11px 15px;background:#0b0f16;border-bottom:1px solid var(--line)}
+  .cbrowser i{width:11px;height:11px;border-radius:50%}
+  .cbrowser .url{margin-left:12px;flex:1;max-width:340px;background:#11161d;border:1px solid var(--line);
+    border-radius:7px;padding:5px 12px;color:var(--dim);font-family:var(--mono);font-size:12px}
+  .capp{display:grid;grid-template-columns:186px 1fr;min-height:452px}
+  .cside{border-right:1px solid var(--line);padding:12px 10px;background:#0c1119}
+  .cside .brand{font-weight:700;font-size:14px;padding:4px 8px 14px;display:flex;align-items:center;gap:7px}
+  .cside .cnav a{display:flex;align-items:center;gap:9px;padding:7px 10px;border-radius:8px;color:var(--mut);
+    font-size:12.5px;margin-bottom:1px}
+  .cside .cnav a.on{background:rgba(62,207,142,.12);color:var(--acc)}
+  .cmain{display:flex;flex-direction:column;min-width:0}
+  .ctop{display:flex;align-items:center;gap:10px;padding:11px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+  .ctop .h{font-weight:700;font-size:14px}
+  .ctop .stat{font-size:11px;color:var(--acc);font-family:var(--mono);border:1px solid rgba(62,207,142,.3);border-radius:6px;padding:2px 8px}
+  .ctop .csearch{flex:1;min-width:100px;max-width:220px;background:#11161d;border:1px solid var(--line);
+    border-radius:7px;padding:5px 11px;color:var(--dim);font-size:12px}
+  .ctop .seg{display:flex;gap:4px}
+  .ctop .seg b{font-size:11.5px;padding:4px 10px;border-radius:6px;color:var(--mut);border:1px solid var(--line);font-weight:500}
+  .ctop .seg b.on{background:var(--acc);color:#05130d;border-color:var(--acc);font-weight:700}
+  .ctop .prim{margin-left:auto;background:linear-gradient(135deg,var(--acc),var(--acc2));color:#05130d;
+    font-weight:700;font-size:12px;padding:6px 13px;border-radius:7px}
+  .cgrid{flex:1;padding:16px;display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:12px;align-content:start}
+  .dcard{border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#0c1119;transition:.15s}
+  .dcard:hover{border-color:var(--acc);transform:translateY(-2px)}
+  .dscreen{aspect-ratio:9/17;position:relative}
+  .dscreen.xhs{background:linear-gradient(160deg,#ff2d55,#ff6b8a 60%,#ffd0dc)}
+  .dscreen.vid{background:linear-gradient(160deg,#1a1f2b,#2b3242)}
+  .dscreen.home{background:linear-gradient(160deg,#132a1c,#0c1119)}
+  .dbadge{position:absolute;top:6px;left:6px;font-size:9.5px;padding:2px 6px;border-radius:5px;font-weight:600;
+    background:rgba(0,0,0,.5);color:var(--acc)}
+  .dbadge::before{content:"● ";animation:pulse 1.4s infinite}
+  .dmeta{display:flex;align-items:center;gap:5px;padding:7px 8px;font-size:10.5px;color:var(--mut);white-space:nowrap;overflow:hidden}
+  .ddot{width:6px;height:6px;border-radius:50%;background:var(--acc);box-shadow:0 0 6px var(--acc);flex:0 0 auto}
+  .dtag{font-size:9px;color:#e6b23e;border:1px solid rgba(230,178,62,.4);border-radius:4px;padding:0 4px;flex:0 0 auto}
+  .dbat{margin-left:auto;flex:0 0 auto}
+  .cbottom{border-top:1px solid var(--line);padding:11px 16px;display:flex;align-items:center;gap:10px;background:#0b0f16}
+  .cbottom .lbl{color:var(--acc2);font-size:12.5px;font-weight:600;flex:0 0 auto}
+  .cbottom .cin{flex:1;background:#11161d;border:1px solid var(--line);border-radius:8px;padding:7px 12px;color:var(--dim);font-size:12px}
+  .cbottom .send{background:linear-gradient(135deg,var(--acc),var(--acc2));color:#05130d;font-weight:700;font-size:12px;padding:7px 16px;border-radius:8px;flex:0 0 auto}
+
+  /* ---- 能力卡片 ---- */
+  .cards{display:grid;grid-template-columns:repeat(2,1fr);gap:18px;margin-top:52px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px;
+    transition:.2s;position:relative;overflow:hidden}
+  .card:hover{border-color:var(--line2);transform:translateY(-3px);background:var(--card2)}
+  .card .ic{width:46px;height:46px;border-radius:12px;display:grid;place-items:center;font-size:22px;
+    background:rgba(62,207,142,.1);border:1px solid rgba(62,207,142,.25);margin-bottom:18px}
+  .card h3{font-size:19px;font-weight:700;margin-bottom:8px}
+  .card p{color:var(--mut);font-size:14.5px}
+  .card .tag{position:absolute;top:20px;right:20px;font-family:var(--mono);font-size:11px;
+    color:var(--dim);border:1px solid var(--line);border-radius:6px;padding:2px 7px}
+
+  /* ---- 工作原理 ---- */
+  .steps{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-top:52px}
+  .step{position:relative;padding:26px 22px;border:1px solid var(--line);border-radius:14px;background:var(--card)}
+  .step .n{font-family:var(--mono);font-size:13px;color:var(--acc);border:1px solid rgba(62,207,142,.3);
+    width:32px;height:32px;border-radius:9px;display:grid;place-items:center;margin-bottom:16px}
+  .step h4{font-size:16.5px;margin-bottom:6px}
+  .step p{color:var(--mut);font-size:13.5px}
+  .step:not(:last-child)::after{content:"→";position:absolute;right:-12px;top:34px;color:var(--line2);
+    font-size:18px;z-index:2}
+
+  /* ---- 产品预览 双栏 ---- */
+  .preview{background:var(--bg2);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+  .pv-grid{display:grid;grid-template-columns:300px 1fr;gap:36px;margin-top:52px;align-items:stretch}
+  .phone{border:8px solid #161d28;border-radius:34px;background:#000;padding:0;overflow:hidden;
+    box-shadow:0 30px 70px -30px rgba(0,0,0,.8);aspect-ratio:9/19;position:relative}
+  .phone .notch{position:absolute;top:0;left:50%;transform:translateX(-50%);width:120px;height:22px;
+    background:#161d28;border-radius:0 0 14px 14px;z-index:3}
+  .phone .screen{height:100%;background:linear-gradient(160deg,#ff2d55,#ff6b8a 55%,#ffd6e0);position:relative}
+  .phone .app{position:absolute;inset:0;padding:34px 14px 14px;color:#fff;font-size:12px}
+  .phone .app .t{font-weight:700;font-size:15px;margin-bottom:4px}
+  .phone .app .imgs{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:44px}
+  .phone .app .imgs div{aspect-ratio:1;border-radius:8px;background:rgba(255,255,255,.28)}
+  .phone .app .imgs div:first-child{outline:2px solid #fff}
+  .phone .tap{position:absolute;width:30px;height:30px;border-radius:50%;border:2px solid #fff;
+    left:32%;top:58%;animation:tap 2.4s ease-in-out infinite}
+  @keyframes tap{0%,100%{transform:scale(.5);opacity:0}40%{transform:scale(1);opacity:.9}70%{opacity:0}}
+  .chatbox{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px;
+    display:flex;flex-direction:column;gap:12px}
+  .chatbox .hd{display:flex;align-items:center;gap:8px;color:var(--mut);font-size:13px;
+    padding-bottom:12px;border-bottom:1px solid var(--line);font-family:var(--mono)}
+  .bub{max-width:82%;padding:11px 15px;border-radius:14px;font-size:14px}
+  .bub.u{align-self:flex-end;background:linear-gradient(135deg,var(--acc),var(--acc2));color:#05130d;
+    border-bottom-right-radius:4px;font-weight:500}
+  .bub.a{align-self:flex-start;background:var(--card2);border:1px solid var(--line);border-bottom-left-radius:4px}
+  .bub.a .step-mini{color:var(--mut);font-family:var(--mono);font-size:12.5px}
+  .bub.a .step-mini b{color:var(--acc)}
+
+  /* ---- 开发者 MCP ---- */
+  .dev-grid{display:grid;grid-template-columns:1fr 1.1fr;gap:48px;align-items:center}
+  .code{background:#0b0f16;border:1px solid var(--line2);border-radius:14px;overflow:hidden;
+    box-shadow:0 30px 70px -35px rgba(0,0,0,.8)}
+  .code .bar{display:flex;align-items:center;gap:7px;padding:11px 15px;border-bottom:1px solid var(--line)}
+  .code .bar i{width:11px;height:11px;border-radius:50%}
+  .code .bar .fn{margin-left:10px;color:var(--dim);font-family:var(--mono);font-size:12.5px}
+  .code pre{padding:20px 22px;font-family:var(--mono);font-size:13.5px;line-height:1.85;overflow-x:auto}
+  .code .k{color:#7ee7c7}.code .s{color:#9bd1ff}.code .p{color:var(--mut)}.code .c{color:var(--dim)}
+  .dev ul{list-style:none;margin-top:22px;display:flex;flex-direction:column;gap:12px}
+  .dev ul li{display:flex;gap:11px;color:var(--mut);font-size:15px}
+  .dev ul li::before{content:"▸";color:var(--acc)}
+
+  /* ---- 下载中心(仿 Ailin 一张表)---- */
+  .dl-head{display:flex;justify-content:space-between;align-items:flex-end;gap:24px;flex-wrap:wrap}
+  .dl-head .lead{margin-top:14px}
+  /* 卡片网格:一项也不空、以后加项自动多卡换行(以前是一张多列表格 + 分类 tab,只剩一项会显空) */
+  .dl-cards{display:grid;gap:18px;margin-top:26px;justify-content:start;
+    grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),360px))}
+  .dl-card{border:1px solid var(--line);border-radius:16px;background:var(--card);
+    padding:22px;display:flex;flex-direction:column;gap:14px;transition:.15s}
+  .dl-card:hover{border-color:var(--line2);background:var(--card2)}
+  .dl-card .top{display:flex;align-items:center;gap:12px}
+  .dl-card .pic{width:44px;height:44px;border-radius:11px;display:grid;place-items:center;font-size:22px;
+    background:var(--card2);border:1px solid var(--line);flex:0 0 auto}
+  .dl-card .nm{min-width:0;flex:1}
+  .dl-card .nm b{font-size:16px;font-weight:600;display:block}
+  .dl-card .nm small{color:var(--dim);font-family:var(--mono);font-size:12px}
+  .pill2{font-size:11px;padding:3px 9px;border-radius:6px;font-weight:600;white-space:nowrap;align-self:flex-start}
+  .pill2.m{color:var(--acc2);background:rgba(56,189,248,.12)}
+  .pill2.c{color:#e6b23e;background:rgba(230,178,62,.12)}
+  .dl-card .desc{color:var(--mut);font-size:13.5px;line-height:1.65;flex:1}
+  .dl-card .meta{display:flex;align-items:center;gap:10px}
+  .fmt{font-family:var(--mono);font-size:11.5px;color:var(--mut);background:var(--card2);border:1px solid var(--line);border-radius:6px;padding:2px 8px;white-space:nowrap}
+  .dl-size{color:var(--dim);font-family:var(--mono);font-size:12.5px;white-space:nowrap}
+  .dl-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;width:100%;
+    background:var(--tx);color:var(--bg);font-weight:600;font-size:14px;padding:11px 16px;
+    border-radius:9px;white-space:nowrap;border:0;cursor:pointer;text-decoration:none}
+  .dl-btn:hover{opacity:.9}
+  .dl-btn.soon{background:transparent;color:var(--dim);border:1px solid var(--line);cursor:default}
+  /* 架构选择。【默认那个必须是对的】—— 绝大多数人不会去动它,
+     所以第一项放"手机(arm64)":2019 年后的安卓手机全是它。 */
+  .dl-sel{width:100%;margin-bottom:8px;padding:10px 12px;border-radius:9px;
+    background:var(--card2);color:var(--tx);border:1px solid var(--line);
+    font-size:13.5px;font-family:inherit;cursor:pointer;appearance:none;
+    background-image:linear-gradient(45deg,transparent 50%,var(--mut) 50%),
+                     linear-gradient(135deg,var(--mut) 50%,transparent 50%);
+    background-position:calc(100% - 17px) 50%,calc(100% - 12px) 50%;
+    background-size:5px 5px,5px 5px;background-repeat:no-repeat}
+  .dl-sel:hover{border-color:var(--line2)}
+  .dl-sel option{background:var(--card2);color:var(--tx)}
+  /* 选中项的说明:装错架构安卓只会说「应用未安装」,所以这句话要一直在 */
+  .dl-note{color:var(--dim);font-size:12px;line-height:1.55;margin:-2px 0 10px}
+
+  /* 扫码下载。【它是给"在电脑上看这一页的人"用的】—— 拿手机扫电脑屏幕,
+     省掉"把链接发到手机上"那一步(而这个产品的用户多半正想把它装到手机上)。
+     所以窄屏(本来就是在手机上看)直接隐藏:没人扫自己的屏幕。 */
+  .dl-qr{display:flex;align-items:center;gap:12px;margin-top:12px;padding:10px;
+    border:1px solid var(--line);border-radius:11px;background:var(--card2)}
+  .dl-qr canvas,.dl-qr img{width:88px;height:88px;border-radius:7px;display:block;flex:none;background:#fff;object-fit:contain}
+  /* 【必须有】上一行的 display:block 优先级高于 [hidden] 的浏览器默认 display:none,
+     不加这条的话 JS 里的 img.hidden/cv.hidden 全失效 —— img(空 src=碎图"扫码下载")和
+     canvas 会【同时显示成两个二维码】。属性选择器把 [hidden] 的优先级抬到高于上一行,隐藏才生效。 */
+  .dl-qr img[hidden],.dl-qr canvas[hidden]{display:none}
+  .dl-qr span{color:var(--mut);font-size:12.5px;line-height:1.6}
+  @media (max-width:720px){ .dl-qr{display:none} }
+  .dl-empty{color:var(--mut);font-size:14px;padding:26px 4px}
+  .dl-foot{color:var(--dim);font-size:12.5px;margin-top:18px;display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+
+  /* ---- FAQ ---- */
+  .faq{max-width:820px;margin:52px auto 0}
+  .qa{border-bottom:1px solid var(--line)}
+  .qa summary{cursor:pointer;list-style:none;padding:22px 4px;font-size:16.5px;font-weight:600;
+    display:flex;align-items:center;justify-content:space-between;gap:16px}
+  .qa summary::-webkit-details-marker{display:none}
+  .qa summary .pm{color:var(--acc);font-family:var(--mono);font-size:20px;transition:.2s;flex:0 0 auto}
+  .qa[open] summary .pm{transform:rotate(45deg)}
+  .qa .ans{color:var(--mut);font-size:14.5px;padding:0 4px 22px;max-width:680px}
+
+  /* ---- CTA 尾 ---- */
+  .final{position:relative;text-align:center;border:1px solid var(--line2);border-radius:24px;
+    padding:64px 32px;background:radial-gradient(600px 300px at 50% 0,rgba(62,207,142,.12),transparent 60%),var(--card);
+    overflow:hidden}
+  .final h2{margin-bottom:14px}
+  .final .cta-row{justify-content:center;margin-top:30px}
+  .contact{display:flex;gap:40px;justify-content:center;margin-top:40px;flex-wrap:wrap}
+  .qr{width:120px;height:120px;border-radius:14px;background:
+    repeating-linear-gradient(45deg,#161d28 0 8px,#0d1219 8px 16px);border:1px solid var(--line2);
+    display:grid;place-items:center;color:var(--dim);font-size:12px;font-family:var(--mono)}
+  /* 二维码用真图时:去掉 .qr 那个斜纹占位底,换白底(二维码必须白底才扫得出来),
+     object-fit:contain 保证不同长宽比的图不被拉变形 —— 变形的二维码扫不出来。 */
+  .qr-img{background:#fff;object-fit:contain;padding:6px}
+  .mail{min-height:120px;padding:0 18px;border-radius:14px;background:
+    repeating-linear-gradient(45deg,#161d28 0 8px,#0d1219 8px 16px);border:1px solid var(--line2);
+    display:grid;place-items:center;color:var(--acc);font-size:13px;font-family:var(--mono);
+    text-decoration:none;white-space:nowrap;transition:border-color .15s,color .15s}
+  .mail:hover{border-color:var(--acc);color:#fff}
+  .contact .c-item{text-align:center;color:var(--mut);font-size:13.5px}
+  .contact .c-item b{display:block;color:var(--tx);margin-bottom:10px;font-size:14.5px}
+
+  /* ---- footer ---- */
+  footer{border-top:1px solid var(--line);padding:40px 0;color:var(--dim);font-size:13.5px}
+  .foot{display:flex;justify-content:space-between;align-items:center;gap:20px;flex-wrap:wrap}
+  .foot .fl{display:flex;gap:22px}
+  .foot .fl a:hover{color:var(--tx)}
+
+  @media(max-width:880px){
+    .hero-grid,.pv-grid,.dev-grid{grid-template-columns:1fr;gap:36px}
+    .cards,.steps{grid-template-columns:1fr}
+    .step:not(:last-child)::after{display:none}
+    .nav .links{display:none}
+    .capp{grid-template-columns:1fr}
+    .cside{display:none}
+    .cgrid{grid-template-columns:repeat(auto-fill,minmax(92px,1fr))}
+    .metrics{gap:24px}
+    section{padding:72px 0}
+  }
+</style>
+</head>
+<body>
+
+<!-- ============ 顶栏 ============ -->
+<header>
+  <div class="wrap nav">
+    <div class="brand"><span class="logo">A</span>AutoAgent</div>
+    <nav class="links">
+      <a href="#cap">核心能力</a>
+      <a href="#how">工作原理</a>
+      <a href="#dev">开发者</a>
+      <a href="#sdk">Go SDK</a>
+      <a href="#download">下载</a>
+      <a href="#faq">常见问题</a>
+    </nav>
+    <div class="right">
+      <!-- 文档站是独立部署的 VuePress(GitHub Pages),所以是外链而不是本站路由。
+           target=_blank:开发者查 API 时通常和产品页对照着看,别把人从官网带走。 -->
+      <a class="ghostbtn" href="https://tucoke.github.io/Gomaton/" target="_blank" rel="noopener">开发文档 ↗</a>
+      <a class="ghostbtn" href="/console">登录后台</a>
+      <a class="btn primary" href="#download">立即体验</a>
+    </div>
+  </div>
+</header>
+
+<!-- ============ Hero ============ -->
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <span class="badge"><span class="dot"></span>AI 数字员工 · 多机群控 · 真机自动化</span>
+      <h1>一句话,<span class="grad">AI 在真机上</span><br/>把活干完</h1>
+      <p class="sub">自然语言下达任务,AI 自己看屏、点按、填字。投屏可见、流程可存、多机可群发 —— 让重复的手机操作彻底自动化。</p>
+      <div class="cta-row">
+        <a class="btn primary lg" href="#download">立即体验 →</a>
+        <a class="btn ghost lg" href="#preview">看完整演示</a>
+      </div>
+      <div class="metrics">
+        <div class="m"><b class="acc">100+</b><span>可编排设备</span></div>
+        <div class="m"><b class="acc">30+</b><span>内置能力工具</span></div>
+        <div class="m"><b class="acc">MCP</b><span>一行接入</span></div>
+      </div>
+    </div>
+
+    <!-- 产品「对话」面板:一句话 → AI 在真机上逐步执行(和控制台里同款) -->
+    <div class="agent">
+      <div class="bar">
+        <i class="r"></i><i class="y"></i><i class="g"></i>
+        <span class="title">🧠 对话 · 设备 63dfa249</span>
+        <span class="live"><span class="dot"></span>执行中</span>
+      </div>
+      <div class="feed" id="feed"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 产品一览:云控台 ============ -->
+<section id="console" style="padding-top:56px">
+  <div class="wrap">
+    <div class="center">
+      <div class="kicker">产品一览</div>
+      <h2>一个后台,管住整支设备矩阵</h2>
+      <p class="lead">投屏墙一眼看清谁在跑;选中一批,底部一句话群发下去 —— 成百上千台像一个团队一样协同。</p>
+    </div>
+
+    <div class="console">
+      <div class="cbrowser">
+        <i style="background:#ff5f56"></i><i style="background:#ffbd2e"></i><i style="background:#27c93f"></i>
+        <span class="url">https://console.autoagent.cn</span>
+      </div>
+      <div class="capp">
+        <!-- 侧栏(照真实云控台) -->
+        <aside class="cside">
+          <div class="brand"><span class="logo" style="width:22px;height:22px;font-size:12px">A</span>云控台</div>
+          <nav class="cnav">
+            <a>➕ 接入 AI 员工</a>
+            <a class="on">🤖 AI 员工</a>
+            <a>🔀 工作流</a>
+            <a>🖼️ 素材库</a>
+            <a>✅ 任务</a>
+            <a>👥 成员</a>
+            <a>🎫 token</a>
+            <a>🧠 模型</a>
+            <a>📋 操作日志</a>
+            <a>⚙️ 系统设置</a>
+          </nav>
+        </aside>
+
+        <!-- 主区 -->
+        <main class="cmain">
+          <div class="ctop">
+            <span class="h">AI 员工</span>
+            <span class="stat">● 8 在线 · 0 离线</span>
+            <span class="csearch">搜索名称 / ID / 型号</span>
+            <span class="seg"><b class="on">全部</b><b>在线优先</b><b>分组</b></span>
+            <span class="prim">＋ 接入新 AI 员工</span>
+          </div>
+
+          <div class="cgrid">
+            <div class="dcard"><div class="dscreen xhs"><span class="dbadge">发布中</span></div><div class="dmeta"><span class="ddot"></span>2206122SC<span class="dtag">公网</span><span class="dbat">100%</span></div></div>
+            <div class="dcard"><div class="dscreen xhs"><span class="dbadge">发布中</span></div><div class="dmeta"><span class="ddot"></span>Redmi K60<span class="dbat">92%</span></div></div>
+            <div class="dcard"><div class="dscreen home"></div><div class="dmeta"><span class="ddot"></span>小米 14<span class="dbat">98%</span></div></div>
+            <div class="dcard"><div class="dscreen vid"><span class="dbadge">发布中</span></div><div class="dmeta"><span class="ddot"></span>OPPO Find<span class="dbat">76%</span></div></div>
+            <div class="dcard"><div class="dscreen xhs"></div><div class="dmeta"><span class="ddot"></span>vivo X100<span class="dbat">88%</span></div></div>
+            <div class="dcard"><div class="dscreen home"></div><div class="dmeta"><span class="ddot"></span>三星 S23<span class="dtag">公网</span><span class="dbat">100%</span></div></div>
+            <div class="dcard"><div class="dscreen vid"><span class="dbadge">发布中</span></div><div class="dmeta"><span class="ddot"></span>一加 12<span class="dbat">54%</span></div></div>
+            <div class="dcard"><div class="dscreen xhs"></div><div class="dmeta"><span class="ddot"></span>Redmi Note<span class="dbat">92%</span></div></div>
+          </div>
+
+          <div class="cbottom">
+            <span class="lbl">📣 群发指令</span>
+            <span class="cin">对选中的 8 台一起下指令 —— 例:把「雪山」发成图文草稿…</span>
+            <span class="send">群发 ➤</span>
+          </div>
+        </main>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 核心能力 ============ -->
+<section id="cap">
+  <div class="wrap">
+    <div class="center">
+      <div class="kicker">核心能力</div>
+      <h2>一台到一千台,都能自动干</h2>
+      <p class="lead">从"看一台画面对话"到"一键群发上千台",AI 操控 + 流程复用 + 企业级管理,一整套把人从重复点按里解放出来。</p>
+    </div>
+    <div class="cards">
+      <div class="card">
+        <div class="ic">🖥️</div>
+        <h3>实时投屏 · AI 对话</h3>
+        <p>浏览器里看真机画面,边看边跟 AI 对话下指令。AI 每一步"想了什么、做了什么"都在对话里摆清楚。</p>
+      </div>
+      <div class="card">
+        <div class="ic">📱</div>
+        <h3>多设备群控</h3>
+        <p>挑素材 → 选类型 → 一键群发到成百上千台。同一台设备排队执行、不同设备并行推进,批量铺量不手忙。</p>
+      </div>
+      <div class="card">
+        <div class="ic">🧩</div>
+        <h3>可视化流程编排</h3>
+        <p>录一遍就自动生成语义化流程,拖拽微调。确定性回放 + AI 自愈,改版了也能兜住,不靠死坐标。</p>
+      </div>
+      <div class="card">
+        <div class="ic">🛒</div>
+        <h3>技能市场 · 流程库</h3>
+        <p>现成流程直接装,自己录的流程一键复用到全部设备。发布、种草、养号,把最佳实践沉淀下来。</p>
+      </div>
+      <div class="card">
+        <div class="ic">☁️</div>
+        <h3>云素材库</h3>
+        <p>图文 / 视频素材云端托管,发布时自动下发到设备。挑素材 → 选类型 → 一键群发,份数再多也不手忙。</p>
+      </div>
+      <div class="card">
+        <div class="ic">🔐</div>
+        <h3>企业级 · 多租户</h3>
+        <p>账号 / 权限 / token 分级管理,适合团队协作与代运营;数据加密、隧道加密,私有化部署可选。</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 工作原理 ============ -->
+<section id="how" style="background:var(--bg2);border-top:1px solid var(--line);border-bottom:1px solid var(--line)">
+  <div class="wrap">
+    <div class="center">
+      <div class="kicker">工作原理</div>
+      <h2>四步接上,开始干活</h2>
+      <p class="lead">免 root 也能上;部分能力用 adb / Shizuku 激活一次即可。</p>
+    </div>
+    <div class="steps">
+      <div class="step"><div class="n">01</div><h4>连接设备</h4><p>USB 或扫码配对,手机加入你的设备列表。</p></div>
+      <div class="step"><div class="n">02</div><h4>加密隧道</h4><p>设备与云端建立加密通道,远程随时可控。</p></div>
+      <div class="step"><div class="n">03</div><h4>选择模型</h4><p>挑一个视觉大模型,当 AI 的"眼睛 + 大脑"。</p></div>
+      <div class="step"><div class="n">04</div><h4>下达任务</h4><p>一句话,AI 自己在真机上一步步执行。</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 产品预览 ============ -->
+<section id="preview" class="preview">
+  <div class="wrap">
+    <div class="center">
+      <div class="kicker">产品预览</div>
+      <h2>左边是真机,右边是 AI</h2>
+      <p class="lead">画面与对话并排 —— 它做的每一步你都盯得住,随时接管。</p>
+    </div>
+    <div class="pv-grid">
+      <div class="phone">
+        <div class="notch"></div>
+        <div class="screen">
+          <div class="app">
+            <div class="t">发布图文</div>
+            <div style="opacity:.85">雪山 · 3 图</div>
+            <div class="imgs"><div></div><div></div><div></div><div></div></div>
+          </div>
+          <div class="tap"></div>
+        </div>
+      </div>
+      <div class="chatbox">
+        <div class="hd">🧠 对话 · 郑婵的设备</div>
+        <div class="bub u">把「雪山」发成图文草稿</div>
+        <div class="bub a">
+          <div style="margin-bottom:8px">好的,走【图文】流程,末尾存草稿 👇</div>
+          <div class="step-mini"><b>▸</b> 启动 小红书 … ok</div>
+          <div class="step-mini"><b>▸</b> 进入发布页 · 从相册选择 … ok</div>
+          <div class="step-mini"><b>▸</b> 勾选 3 张图 · 填标题正文 … ok</div>
+          <div class="step-mini"><b>▸</b> 🛟 检测到弹窗,已关闭 … ok</div>
+          <div class="step-mini"><b>✅</b> 存草稿完成 · 用时 42s</div>
+        </div>
+        <div class="bub u">这条流程存下来,群发给其它 20 台</div>
+        <div class="bub a">已存为流程「小红书图文」,可在流程库一键复用 ✓</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 开发者 MCP ============ -->
+<section id="dev" class="dev">
+  <div class="wrap dev-grid">
+    <div>
+      <div class="kicker">开发者 · MCP</div>
+      <h2>一行接入,<br/>把设备能力给任意 Agent</h2>
+      <p class="lead" style="margin-top:16px">通过 MCP 协议,把投屏、点按、找图、发布等能力当作"工具"暴露出来。Claude、Cursor、你自己的应用,一行配置就能调你的真机。</p>
+      <ul>
+        <li>标准工具集开箱即用,按 token 授权、按需限流</li>
+        <li>只暴露工具边界,核心实现不落地、不开源</li>
+        <li>合作方可并置自己的 MCP,或注册工具扩进来</li>
+      </ul>
+      <!-- MCP 是「让别的 Agent 调我们的设备」;SDK 是「自己写代码控设备」。
+           两条路面对的人不同,所以并列成两段,并在这里给一条互相导流的线索。 -->
+      <p class="lead" style="margin-top:20px">想自己写代码控制设备,而不是让模型来调?
+        往下看 <a class="acc" href="#sdk" style="border-bottom:1px solid var(--acc)">Gomaton Go SDK</a>。</p>
+    </div>
+    <div class="code">
+      <div class="bar"><i style="background:#ff5f56"></i><i style="background:#ffbd2e"></i><i style="background:#27c93f"></i><span class="fn">mcp.json</span></div>
+<pre><span class="p">{</span>
+  <span class="k">"mcpServers"</span><span class="p">:</span> <span class="p">{</span>
+    <span class="k">"autoagent"</span><span class="p">:</span> <span class="p">{</span>
+      <span class="k">"url"</span><span class="p">:</span> <span class="s">"https://{url}/mcp?tools=standard"</span><span class="p">,</span>   <span class="c">// 真实公网 HTTPS 端点</span>
+      <span class="k">"headers"</span><span class="p">:</span> <span class="p">{</span> <span class="k">"Authorization"</span><span class="p">:</span> <span class="s">"Bearer token"</span> <span class="p">}</span>     <span class="c">// 你的 token</span>
+    <span class="p">}</span>
+  <span class="p">}</span>
+<span class="p">}</span>
+<span class="c"># 接上后,Agent 就能调用真机:截图 / 点按 / 找图 / 发布…</span></pre>
+    </div>
+  </div>
+</section>
+
+<!-- ============ Go SDK(Gomaton)============
+     这一段和上面的 MCP 是两条不同的路,面对的也是两种人:
+       #dev  = 把设备能力交给别人的 Agent(写 mcp.json,不写代码)
+       #sdk  = 自己写代码控设备(写 Go,不依赖模型)
+     文档站独立部署在 GitHub Pages(VuePress,base=/Gomaton/),所以全是外链。
+     背景用 bg2 + 上下边框,和相邻的 dev / download 交替开,免得三段连在一起糊成一片。 -->
+<section id="sdk" class="dev" style="background:var(--bg2);border-top:1px solid var(--line);border-bottom:1px solid var(--line)">
+  <div class="wrap dev-grid" style="grid-template-columns:1.1fr 1fr">
+    <div class="code">
+      <div class="bar"><i style="background:#ff5f56"></i><i style="background:#ffbd2e"></i><i style="background:#27c93f"></i><span class="fn">main.go</span></div>
+<pre><span class="k">package</span> main
+
+<span class="k">import</span> <span class="p">(</span>
+    <span class="s">"gomaton.dev/sdk/app"</span>
+    <span class="s">"gomaton.dev/sdk/motion"</span>
+    <span class="s">"gomaton.dev/sdk/uiacc"</span>
+<span class="p">)</span>
+
+<span class="k">func</span> main<span class="p">() {</span>
+    motion<span class="p">.</span>Init<span class="p">()</span>
+    app<span class="p">.</span>Launch<span class="p">(</span><span class="s">"com.taobao.idlefish"</span><span class="p">)</span>   <span class="c">// 打开任意 App</span>
+
+    <span class="c">// 等控件出现再点,不写死坐标</span>
+    <span class="k">if</span> o <span class="p">:=</span> uiacc<span class="p">.</span>New<span class="p">().</span>Text<span class="p">(</span><span class="s">"发布"</span><span class="p">).</span>WaitFor<span class="p">(</span><span class="s">3000</span><span class="p">);</span> o <span class="p">!=</span> <span class="k">nil</span> <span class="p">{</span>
+        o<span class="p">.</span>Click<span class="p">()</span>
+    <span class="p">}</span>
+    motion<span class="p">.</span>Swipe<span class="p">(</span><span class="s">0.5</span><span class="p">,</span> <span class="s">0.8</span><span class="p">,</span> <span class="s">0.5</span><span class="p">,</span> <span class="s">0.3</span><span class="p">,</span> <span class="s">300</span><span class="p">)</span>  <span class="c">// 拟人滑动</span>
+<span class="p">}</span>
+<span class="c"># 在 GoLand 里按 F7:编译 → 部署 → 在真机上跑起来</span></pre>
+    </div>
+    <div>
+      <div class="kicker">开发者 · Go SDK</div>
+      <h2>不想被流程编辑器框住?<br/>直接用 Go 写</h2>
+      <p class="lead" style="margin-top:16px"><b class="acc">Gomaton</b> 是我们把整套设备能力封装成的 Go SDK。在 GoLand 里就是写普通 Go —— 标准库、第三方库随便混写,F7 一键编译、部署、运行到安卓真机;Go / NDK 等工具链首次编译时自动下载,不用自己折腾环境。</p>
+      <ul>
+        <li>14 个模块:触控输入、找图找色、控件树、OCR、YOLO、文件、网络、媒体…</li>
+        <li>OCR 与 YOLO 都是端上推理,识别在设备本地完成,不上传截图、不依赖网络</li>
+        <li>编译成单个原生二进制、单运行时,泛型 / 反射 / cgo 随你用</li>
+        <li>你拿到的是 SDK 空壳,编译时才换真身,核心实现不落地</li>
+      </ul>
+      <div class="cta-row" style="margin-top:26px">
+        <a class="btn primary" href="https://tucoke.github.io/Gomaton/guide/getting-started.html" target="_blank" rel="noopener">阅读文档 →</a>
+        <a class="btn ghost" href="https://tucoke.github.io/Gomaton/api/motion.html" target="_blank" rel="noopener">API 参考 ↗</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 下载中心 ============ -->
+<section id="download">
+  <div class="wrap">
+    <div class="dl-head">
+      <div>
+        <div class="kicker">下载中心</div>
+        <h2>下载安装包</h2>
+        <p class="lead">选择你需要的端,直接下载安装。</p>
+      </div>
+    </div>
+
+    <div class="dl-cards" id="dlBody">
+      <div class="dl-empty">正在读取下载列表…</div>
+    </div>
+
+    <div class="dl-foot">
+      <span>下载即视为同意我们的使用条款和隐私政策。</span>
+      <span>下载有问题?加官方 QQ 群 →</span>
+    </div>
+  </div>
+</section>
+
+<!-- ============ FAQ ============ -->
+<section id="faq" style="background:var(--bg2);border-top:1px solid var(--line);border-bottom:1px solid var(--line)">
+  <div class="wrap">
+    <div class="center">
+      <div class="kicker">常见问题</div>
+      <h2>你可能想问</h2>
+    </div>
+    <div class="faq">
+      <details class="qa" open>
+        <summary>和传统脚本 / 按键精灵有什么不同?<span class="pm">+</span></summary>
+        <div class="ans">传统脚本靠写死坐标,界面一改版就全废。AutoAgent 让 AI 看画面、理解界面语义再操作,配合流程自愈,改版了也能兜住 —— 更接近"一个会用手机的人"。</div>
+      </details>
+      <details class="qa">
+        <summary>会不会导致账号异常?<span class="pm">+</span></summary>
+        <div class="ans">操作模拟真人节奏(随机延时、滑动轨迹),但任何自动化都存在平台风险。建议先用小号验证流程,控制频率,合规使用。</div>
+      </details>
+      <details class="qa">
+        <summary>支持哪些设备?<span class="pm">+</span></summary>
+        <div class="ans">主流安卓机型与 ROM,免 root 可用;部分高级能力需 adb 或 Shizuku 激活一次。云真机与本地设备均可接入。</div>
+      </details>
+      <details class="qa">
+        <summary>能自己写脚本和代码吗?<span class="pm">+</span></summary>
+        <div class="ans">可以,而且有两条路。<b>不写代码</b>:在后台录制或编辑流程,存成模板反复回放,固定的部分留插槽、内容每次换。
+          <b>写代码</b>:用 <a class="acc" href="#sdk">Gomaton Go SDK</a> 在 GoLand 里写普通 Go,一键编译部署到真机 ——
+          循环、条件判断、读屏取值这些流程编辑器表达不了的逻辑,写代码最直接。
+          <a class="acc" href="https://tucoke.github.io/Gomaton/" target="_blank" rel="noopener">查看开发文档 ↗</a></div>
+      </details>
+      <details class="qa">
+        <summary>怎么计费?<span class="pm">+</span></summary>
+        <div class="ans">token 制,按设备名额 + 模型用量计费。支持多租户 / 权限管理,适合团队与代运营。</div>
+      </details>
+      <details class="qa">
+        <summary>我的数据安全吗?<span class="pm">+</span></summary>
+        <div class="ans">素材与密钥加密存储,设备通道全程加密。对数据敏感的团队可选私有化部署,数据不出你的服务器。</div>
+      </details>
+      <details class="qa">
+        <summary>支持哪些 AI 模型?<span class="pm">+</span></summary>
+        <div class="ans">兼容 OpenAI 接口的视觉大模型都可接入,并内置若干推荐模型。可在对话里随时切换,按任务挑最合适的。</div>
+      </details>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 尾部 CTA ============ -->
+<section id="try">
+  <div class="wrap">
+    <div class="final">
+      <div class="kicker" style="justify-content:center">开始使用</div>
+      <h2>把重复的手机操作,交给 AI</h2>
+      <p class="lead" style="margin:14px auto 0">连一台设备,说一句话,看它自己跑起来。</p>
+      <div class="cta-row">
+        <a class="btn primary lg" href="#download">立即体验 →</a>
+        <a class="btn ghost lg" href="#faq">常见问题</a>
+      </div>
+      <div class="contact">
+        <!-- 微信二维码【内联成 data: URI】,不是外部文件。
+             这样就没有"图放哪个目录 / 部署覆盖时被清掉 / nginx 转不转发"这一串问题 ——
+             整个官网只有 index.html 一个文件,拷到哪都是完整的。
+             图做过三步处理:裁掉微信截图的头像和底部说明只留码、补白边(静默区,
+             二维码四周没白边扫描率明显下降)、转 1 位色(源图其实是 JPEG,噪点让 PNG
+             压不动;二值化后 162KB 变 2.8KB)。要换码就重做这三步再替换下面这串。 -->
+        <div class="c-item"><b>商务合作 · 微信</b><img class="qr qr-img" alt="商务微信二维码" src="data:image/png;base64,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"></div>
+        <div class="c-item"><b>企业部署 · 邮箱</b><a class="mail" href="mailto:2764136779@qq.com">2764136779@qq.com</a></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap foot">
+    <div class="brand" style="font-size:16px"><span class="logo" style="width:26px;height:26px;font-size:13px">A</span>AutoAgent</div>
+    <div class="fl">
+      <a href="#cap">核心能力</a><a href="#dev">开发者</a><a href="#sdk">Go SDK</a><a href="#download">下载</a><a href="#faq">常见问题</a><a href="https://tucoke.github.io/Gomaton/" target="_blank" rel="noopener">开发文档 ↗</a>
+    </div>
+    <!-- 备案号先不放。占位的假号("浙ICP备 XXXXXXXX 号")比不放更糟:
+         访客点不动、也查不到,而且展示不存在的备案号本身就是违规。
+         真备案下来了再把它加回这儿。 -->
+    <div>© 2026 AutoAgent</div>
+  </div>
+</footer>
+
+<script>
+// 产品「对话」面板动效:用户一句话 → AI 逐步在真机上执行,每步"一句话 + → 结果",循环重播。
+// 观感刻意和控制台里的对话面板对齐(第 N 步 / 一句话 / → tap → 已点击 (坐标))。
+const TASK = '把「雪山」这条素材发成图文草稿';
+const steps = [
+  {gist:'打开小红书,进入发布流程',        ret:'→ <span class="t">launch_app</span> → 已打开 <span class="k">com.xingin.xhs</span>'},
+  {gist:'进入发布页,点「从相册选择」',      ret:'→ <span class="t">tap</span> → 已点击 (0.50, 0.93)'},
+  {gist:'在相册里按顺序勾选 3 张图',        ret:'→ <span class="t">pick</span> → 已勾选 3 / 3'},
+  {gist:'填入标题「雪山」与正文',           ret:'→ <span class="t">input_text</span> → 输入完成'},
+  {gist:'🛟 检测到弹窗,自动关闭',          ret:'→ <span class="t">tap</span> → 已点击 (0.91, 0.12)'},
+  {gist:'点「存草稿」,保存到草稿箱',        ret:'✅ 完成 · 用时 42s'},
+];
+const feed = document.getElementById('feed');
+function render(){
+  feed.innerHTML = '<div class="ubub">' + TASK + '</div>';
+  let i = 0;
+  (function reveal(){
+    if(i >= steps.length){ setTimeout(render, 3200); return; } // 全跑完停一会儿再从头
+    const s = steps[i];
+    const el = document.createElement('div');
+    el.className = 'step';
+    el.innerHTML = '<b class="no">第 ' + (i+1) + ' 步</b>' +
+                   '<div class="gist">' + s.gist + '</div>' +
+                   '<div class="ret">' + s.ret + '</div>';
+    feed.appendChild(el);
+    requestAnimationFrame(function(){ el.classList.add('show'); feed.scrollTop = feed.scrollHeight; });
+    i++;
+    setTimeout(reveal, 720);
+  })();
+}
+render();
+
+// 最小 QR 码生成器(Model 2 / byte 模式 / 纠错级别 M / 版本 1-6)。
+//
+// 【为什么自己写而不是引一个库】官网是零外部依赖的单个 HTML —— 没有任何 CDN、
+// 没有任何外部 script。而这张二维码的读者多半正拿着手机准备扫它:为了它把首页的
+// 可用性绑在别人的 CDN 上,是这一页最不该做的交换。
+//
+// 【为什么只到版本 6】版本 7 起要额外写 18 位版本信息块,而版本 6 在 M 级纠错下
+// 已经能装 106 字节 —— 下载链接再长也用不完。超了就不画(调用方回退成只显示按钮),
+// 而不是画一个扫不出来的图。
+
+(function (global) {
+  'use strict';
+
+  // ---- GF(256) ----
+  // QR 的纠错是 Reed-Solomon,全部运算在 GF(256) 上,本原多项式 0x11D。
+  var EXP = new Uint8Array(512), LOG = new Uint8Array(256);
+  (function () {
+    for (var x = 1, i = 0; i < 255; i++) {
+      EXP[i] = x;
+      LOG[x] = i;
+      x <<= 1;
+      if (x & 0x100) x ^= 0x11D;
+    }
+    for (var j = 255; j < 512; j++) EXP[j] = EXP[j - 255];
+  })();
+
+  function mul(a, b) { return (a === 0 || b === 0) ? 0 : EXP[LOG[a] + LOG[b]]; }
+
+  // 生成多项式 g(x) = (x-a^0)(x-a^1)...(x-a^(n-1))
+  function genPoly(n) {
+    var g = [1];
+    for (var i = 0; i < n; i++) {
+      var ng = new Array(g.length + 1).fill(0);
+      for (var j = 0; j < g.length; j++) {
+        ng[j] ^= g[j];
+        ng[j + 1] ^= mul(g[j], EXP[i]);
+      }
+      g = ng;
+    }
+    return g;
+  }
+
+  // 对一块数据算 n 个纠错码字
+  function ecc(data, n) {
+    var g = genPoly(n), res = data.concat(new Array(n).fill(0));
+    for (var i = 0; i < data.length; i++) {
+      var c = res[i];
+      if (c === 0) continue;
+      for (var j = 0; j < g.length; j++) res[i + j] ^= mul(g[j], c);
+    }
+    return res.slice(data.length);
+  }
+
+  // ---- 版本参数(纠错级别 M)----
+  // [每块纠错码字数, [第一组块数, 每块数据码字], [第二组块数, 每块数据码字]]
+  var VER = {
+    1: [10, [1, 16], null],
+    2: [16, [1, 28], null],
+    3: [26, [1, 44], null],
+    4: [18, [2, 32], null],
+    5: [24, [2, 43], null],
+    6: [16, [4, 27], null]
+  };
+  // 对齐图案中心坐标(版本 1 没有)
+  var ALIGN = { 1: [], 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34] };
+
+  function dataCap(v) {
+    var p = VER[v], n = p[1][0] * p[1][1] + (p[2] ? p[2][0] * p[2][1] : 0);
+    return n - 2 - (v >= 10 ? 1 : 0); // 减去 mode(4b) + 长度(8b) = 1.5 字节,保守取 2
+  }
+
+  // ---- 位流 ----
+  function BitBuf() { this.bits = []; }
+  BitBuf.prototype.put = function (val, len) {
+    for (var i = len - 1; i >= 0; i--) this.bits.push((val >>> i) & 1);
+  };
+
+  // ---- 主流程 ----
+  function encode(text) {
+    // UTF-8 字节(中文链接也能编)
+    var bytes = [];
+    for (var i = 0; i < text.length; i++) {
+      var c = text.charCodeAt(i);
+      if (c < 0x80) bytes.push(c);
+      else if (c < 0x800) bytes.push(0xC0 | (c >> 6), 0x80 | (c & 63));
+      else bytes.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    }
+
+    var ver = 0;
+    for (var v = 1; v <= 6; v++) if (bytes.length <= dataCap(v)) { ver = v; break; }
+    if (!ver) return null;   // 太长了,画不了 —— 调用方据此回退
+
+    var p = VER[ver], ecLen = p[0];
+    var groups = [p[1]].concat(p[2] ? [p[2]] : []);
+    var totalData = 0;
+    groups.forEach(function (g) { totalData += g[0] * g[1]; });
+
+    // 数据段:mode(0100) + 长度(8 位,版本 1-9) + 内容
+    var bb = new BitBuf();
+    bb.put(4, 4);
+    bb.put(bytes.length, 8);
+    for (var k = 0; k < bytes.length; k++) bb.put(bytes[k], 8);
+    // 结束符 + 补到整字节
+    var cap = totalData * 8;
+    for (var t = 0; t < 4 && bb.bits.length < cap; t++) bb.bits.push(0);
+    while (bb.bits.length % 8) bb.bits.push(0);
+    // 交替填充字节 0xEC / 0x11(标准规定)
+    var padA = true;
+    while (bb.bits.length < cap) { bb.put(padA ? 0xEC : 0x11, 8); padA = !padA; }
+
+    var dw = [];
+    for (var b = 0; b < bb.bits.length; b += 8) {
+      var byteVal = 0;
+      for (var q = 0; q < 8; q++) byteVal = (byteVal << 1) | bb.bits[b + q];
+      dw.push(byteVal);
+    }
+
+    // 分块 + 各自算纠错
+    var blocks = [], pos = 0;
+    groups.forEach(function (g) {
+      for (var i2 = 0; i2 < g[0]; i2++) {
+        var d = dw.slice(pos, pos + g[1]); pos += g[1];
+        blocks.push({ d: d, e: ecc(d, ecLen) });
+      }
+    });
+
+    // 交织:先按列取所有块的数据,再取所有块的纠错
+    var out = [], maxD = 0;
+    blocks.forEach(function (bk) { maxD = Math.max(maxD, bk.d.length); });
+    for (var i3 = 0; i3 < maxD; i3++)
+      blocks.forEach(function (bk) { if (i3 < bk.d.length) out.push(bk.d[i3]); });
+    for (var i4 = 0; i4 < ecLen; i4++)
+      blocks.forEach(function (bk) { out.push(bk.e[i4]); });
+
+    return { ver: ver, codewords: out };
+  }
+
+  // ---- 矩阵 ----
+  function build(ver, codewords) {
+    var n = 17 + 4 * ver;
+    var m = [], fixed = [];
+    for (var i = 0; i < n; i++) {
+      m.push(new Array(n).fill(0));
+      fixed.push(new Array(n).fill(false));
+    }
+    function set(x, y, v) { m[y][x] = v ? 1 : 0; fixed[y][x] = true; }
+
+    // 三个定位图案 + 分隔白边
+    [[0, 0], [n - 7, 0], [0, n - 7]].forEach(function (o) {
+      for (var y = -1; y <= 7; y++) for (var x = -1; x <= 7; x++) {
+        var px = o[0] + x, py = o[1] + y;
+        if (px < 0 || py < 0 || px >= n || py >= n) continue;
+        var on = (x >= 0 && x <= 6 && (y === 0 || y === 6)) ||
+                 (y >= 0 && y <= 6 && (x === 0 || x === 6)) ||
+                 (x >= 2 && x <= 4 && y >= 2 && y <= 4);
+        set(px, py, on);
+      }
+    });
+
+    // 定位线
+    for (var t = 8; t < n - 8; t++) { set(t, 6, t % 2 === 0); set(6, t, t % 2 === 0); }
+
+    // 对齐图案(不能压在定位图案上)
+    var al = ALIGN[ver];
+    for (var a = 0; a < al.length; a++) for (var b = 0; b < al.length; b++) {
+      var cx = al[a], cy = al[b];
+      if ((cx <= 8 && cy <= 8) || (cx <= 8 && cy >= n - 9) || (cx >= n - 9 && cy <= 8)) continue;
+      for (var dy = -2; dy <= 2; dy++) for (var dx = -2; dx <= 2; dx++)
+        set(cx + dx, cy + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+    }
+
+    // 固定的黑点
+    set(8, n - 8, true);
+    // 格式信息占位(先占住,选完掩码再写真值)
+    for (var f = 0; f < 9; f++) { if (f !== 6) { set(8, f, false); set(f, 8, false); } }
+    for (var f2 = 0; f2 < 8; f2++) { set(n - 1 - f2, 8, false); set(8, n - 1 - f2, false); }
+
+    // 数据按 zigzag 从右下往上填
+    var bitIdx = 0;
+    function nextBit() {
+      if (bitIdx >= codewords.length * 8) return 0;
+      var v = (codewords[bitIdx >> 3] >>> (7 - (bitIdx & 7))) & 1;
+      bitIdx++;
+      return v;
+    }
+    var up = true;
+    for (var col = n - 1; col > 0; col -= 2) {
+      if (col === 6) col--;                       // 第 6 列是定位线,跳过
+      for (var r = 0; r < n; r++) {
+        var y = up ? n - 1 - r : r;
+        for (var c2 = 0; c2 < 2; c2++) {
+          var x = col - c2;
+          if (fixed[y][x]) continue;
+          m[y][x] = nextBit();
+        }
+      }
+      up = !up;
+    }
+    return { m: m, fixed: fixed, n: n };
+  }
+
+  function maskFn(k, x, y) {
+    switch (k) {
+      case 0: return (x + y) % 2 === 0;
+      case 1: return y % 2 === 0;
+      case 2: return x % 3 === 0;
+      case 3: return (x + y) % 3 === 0;
+      case 4: return (Math.floor(y / 2) + Math.floor(x / 3)) % 2 === 0;
+      case 5: return (x * y) % 2 + (x * y) % 3 === 0;
+      case 6: return ((x * y) % 2 + (x * y) % 3) % 2 === 0;
+      default: return ((x + y) % 2 + (x * y) % 3) % 2 === 0;
+    }
+  }
+
+  // 罚分(标准的四条规则)—— 选罚分最低的掩码,扫码器才最容易认
+  function penalty(m, n) {
+    var p = 0, i, j, run, dark = 0;
+    for (i = 0; i < n; i++) {
+      run = 1;
+      for (j = 1; j < n; j++) {
+        if (m[i][j] === m[i][j - 1]) { run++; } else { if (run >= 5) p += run - 2; run = 1; }
+      }
+      if (run >= 5) p += run - 2;
+      run = 1;
+      for (j = 1; j < n; j++) {
+        if (m[j][i] === m[j - 1][i]) { run++; } else { if (run >= 5) p += run - 2; run = 1; }
+      }
+      if (run >= 5) p += run - 2;
+    }
+    for (i = 0; i < n - 1; i++) for (j = 0; j < n - 1; j++) {
+      var s = m[i][j] + m[i][j + 1] + m[i + 1][j] + m[i + 1][j + 1];
+      if (s === 0 || s === 4) p += 3;
+    }
+    var pat = [1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0];
+    function hit(get) {
+      for (i = 0; i < n; i++) for (j = 0; j + 11 <= n; j++) {
+        var ok = true;
+        for (var k = 0; k < 11; k++) if (get(i, j + k) !== pat[k]) { ok = false; break; }
+        if (ok) p += 40;
+      }
+    }
+    hit(function (a, b) { return m[a][b]; });
+    hit(function (a, b) { return m[b][a]; });
+    for (i = 0; i < n; i++) for (j = 0; j < n; j++) dark += m[i][j];
+    p += Math.floor(Math.abs(dark * 100 / (n * n) - 50) / 5) * 10;
+    return p;
+  }
+
+  // 格式信息:5 位(纠错级别 + 掩码)经 BCH(15,5) 扩成 15 位,再和固定掩码异或
+  function formatBits(mask) {
+    var data = (0x00 << 3) | mask;      // M 级的两位标识是 00
+    var v = data << 10;
+    for (var i = 4; i >= 0; i--) if ((v >>> (i + 10)) & 1) v ^= 0x537 << i;
+    return ((data << 10) | v) ^ 0x5412;
+  }
+
+  function place(text) {
+    var enc = encode(text);
+    if (!enc) return null;
+    var built = build(enc.ver, enc.codewords);
+    var n = built.n, fixed = built.fixed, base = built.m;
+
+    var best = null, bestP = Infinity, bestK = 0;
+    for (var k = 0; k < 8; k++) {
+      var mm = base.map(function (row) { return row.slice(); });
+      for (var y = 0; y < n; y++) for (var x = 0; x < n; x++)
+        if (!fixed[y][x] && maskFn(k, x, y)) mm[y][x] ^= 1;
+      var pp = penalty(mm, n);
+      if (pp < bestP) { bestP = pp; best = mm; bestK = k; }
+    }
+
+    // 写格式信息(两处,冗余)
+    var fb = formatBits(bestK);
+    for (var i = 0; i <= 5; i++) best[i][8] = (fb >>> i) & 1;
+    best[7][8] = (fb >>> 6) & 1;
+    best[8][8] = (fb >>> 7) & 1;
+    best[8][7] = (fb >>> 8) & 1;
+    for (var j = 9; j <= 14; j++) best[8][14 - j] = (fb >>> j) & 1;
+    for (var i2 = 0; i2 <= 7; i2++) best[8][n - 1 - i2] = (fb >>> i2) & 1;
+    for (var j2 = 8; j2 <= 14; j2++) best[n - 15 + j2][8] = (fb >>> j2) & 1;
+    best[n - 8][8] = 1;   // 固定黑点
+
+    return { size: n, modules: best, version: enc.ver, mask: bestK };
+  }
+
+  global.QRMini = { make: place };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+// 下载中心 —— 数据来自 downloads.json,不写死在 HTML 里。
+//
+// 【为什么不把 7 行 tr 写在 HTML 里】链接、体积、版本号每次发版都变,写死就得改 HTML
+// 再重新部署;而这页是纯静态的,改 JSON 即时生效。url 留空的项自动变灰「即将上线」,
+// 所以可以先把位置占好、链接后补,不会出现点下去 404 的按钮。
+(function(){
+  var CATS = { m:'主控端', c:'被控端' };
+  var body = document.getElementById('dlBody');
+
+  function esc(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){
+    return ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' })[c]; }); }
+
+  /**
+   * 一个条目可能有多个下载(同一个应用的不同 CPU 架构)。
+   *
+   * 【为什么做成一张卡 + 下拉,而不是并排两张卡】两张卡除了架构那几个字几乎一模一样,
+   * 用户要先读完两段几乎相同的描述才能分辨该点哪个 —— 而他其实只想下载。
+   * 一张卡 + 一个下拉:默认就是对的那个(手机),需要的人才去动它。
+   *
+   * 没有 variants 的老条目(比如 Windows 控制台)照旧走单个 url,这里统一成一种形状。
+   */
+  function variantsOf(it){
+    if (it.variants && it.variants.length) return it.variants;
+    return it.url ? [{ label:'', note:'', size: it.size, url: it.url }] : [];
+  }
+
+  function isFileUrl(u){
+    // 文件类(/exeApk/ 开头,或以 .zip/.apk/.exe/.dmg 结尾)= 下载;其余(如 /console)= 打开页面。
+    // 不能只看是不是 "/" 开头 —— 下载文件本身也走站内 /exeApk/,那样会被误判成"打开"。
+    return u.indexOf('/exeApk/') === 0 || /\.(zip|apk|exe|dmg)$/i.test(u);
+  }
+
+  function actionCell(it){
+    var vs = variantsOf(it);
+    // 【任一成立就置灰,免得点下去 404】:没有可下载项 = 链接还没配;state=soon = 文件还没上传。
+    if (!vs.length || it.state === 'soon') return '<button class="dl-btn soon" disabled>即将上线</button>';
+
+    var first = vs[0];
+    var sel = '';
+    if (vs.length > 1) {
+      sel = '<select class="dl-sel" data-sel>' +
+        vs.map(function(v, i){
+          return '<option value="' + i + '">' + esc(v.label || ('下载 ' + (i+1))) + '</option>';
+        }).join('') + '</select>' +
+        '<div class="dl-note" data-note>' + esc(first.note || '') + '</div>';
+    }
+
+    var btn = isFileUrl(first.url)
+      ? '<a class="dl-btn" data-dl href="' + esc(first.url) + '" download>⬇ 下载</a>'
+      : '<a class="dl-btn" data-dl href="' + esc(first.url) + '">↗ 打开</a>';
+
+    return sel + btn +
+      // 提取码跟着按钮走 —— 分开放用户会漏掉,然后以为链接坏了
+      (it.pwd ? '<div class="dl-size" style="margin-top:8px;text-align:center">提取码 <b>' + esc(it.pwd) + '</b></div>' : '');
+  }
+
+  function card(it, idx){
+    var vs = variantsOf(it), first = vs[0] || {};
+    return '<div class="dl-card" data-card="' + idx + '">' +
+      '<div class="top">' +
+        '<span class="pic">' + esc(it.icon) + '</span>' +
+        '<span class="nm"><b>' + esc(it.name) + '</b><small>' + esc(it.ver || '') + '</small></span>' +
+        (it.cat ? '<span class="pill2 ' + esc(it.cat) + '">' + esc(CATS[it.cat] || '') + '</span>' : '') +
+      '</div>' +
+      '<p class="desc">' + esc(it.desc) + '</p>' +
+      // 体积跟着下拉走(不同架构的包不一样大),所以标上 data-size 由 apply() 更新
+      '<div class="meta"><span class="fmt">' + esc(it.fmt) + '</span>' +
+        '<span class="dl-size" data-size>' + esc(first.size || it.size || '') + '</span></div>' +
+      actionCell(it) +
+      // 能装到手机上的包给一张二维码。图和 canvas 都放着,由 apply() 决定用哪个:
+      //   variants 里填了 qr → 用你填的那张图
+      //   留空          → 按 url 当场画一张
+      // 【为什么留一条当场画的兜底】填 qr 是个人工步骤,而漏填的代价是"有下载没二维码"
+      // 且不报任何错。兜底之后,漏填最多是少一次自定义,不会变成一块空白。
+      (isApk(it) ? '<div class="dl-qr"><img data-qrimg alt="扫码下载" hidden><canvas data-qr></canvas>' +
+                   '<span>手机<b>扫码直接下载</b><br>不用先把文件传到手机上</span></div>' : '') +
+      '</div>';
+  }
+
+  /**
+   * 把下拉和卡片里其它部分接起来:换一个架构,下载链接、体积、说明、二维码一起变。
+   *
+   * 【为什么必须一起变】只换链接不换二维码,是这类界面最容易出的错 ——
+   * 用户选了模拟器版,扫到的却还是手机版,而且他扫完就走了、根本不会发现。
+   */
+  function bindCard(el, it){
+    var vs = variantsOf(it);
+    if (!vs.length) return;
+    var sel  = el.querySelector('[data-sel]');
+    var dl   = el.querySelector('[data-dl]');
+    var size = el.querySelector('[data-size]');
+    var note = el.querySelector('[data-note]');
+    var cv   = el.querySelector('[data-qr]');
+    var img  = el.querySelector('[data-qrimg]');
+
+    function apply(i){
+      var v = vs[i] || vs[0];
+      if (dl) { dl.href = v.url; dl.textContent = isFileUrl(v.url) ? '⬇ 下载' : '↗ 打开'; }
+      if (size) size.textContent = v.size || '';
+      if (note) note.textContent = v.note || '';
+
+      // 二维码:填了 qr 就用那张图,没填就按 url 当场画。
+      // 【两条路都要能失败得体面】图片 404 时自动退回当场画(而不是留一个碎图标);
+      // 当场画也画不了(链接太长)时才把整块藏掉。
+      if (cv || img) {
+        if (v.qr && img) {
+          if (cv) cv.hidden = true; // 先藏 canvas:图加载有延迟,不先藏会瞬间两个都在
+          img.onerror = function(){ img.hidden = true; fallbackDraw(v); };
+          img.onload  = function(){ img.hidden = false; };
+          img.src = v.qr;
+        } else {
+          if (img) img.hidden = true;
+          fallbackDraw(v);
+        }
+      }
+    }
+
+    function fallbackDraw(v){
+      if (!cv) return;
+      try { drawQR(cv, v.url); cv.hidden = false; }
+      catch (e) { if (cv.parentNode) cv.parentNode.style.display = 'none'; }
+    }
+    if (sel) sel.addEventListener('change', function(){ apply(sel.selectedIndex); });
+    apply(0);
+  }
+
+  // 只给能装到手机上的包画二维码 —— 给 Windows 的 zip 画一张二维码没有意义。
+  function isApk(it){
+    if (it.state === 'soon') return false;
+    // 【看 variants,不是顶层 url】合成一张卡之后,链接都在 variants 里 ——
+    // 还按老写法读 it.url 的话,二维码会整个消失(而且不报错,最难查的那种)。
+    return variantsOf(it).some(function(v){ return /\.apk$/i.test(v.url || ''); });
+  }
+
+  /**
+   * 把二维码画到 canvas 上。
+   *
+   * 【为什么是白底黑码】标准配色。深底浅码虽然多数扫码器也认(会自动反色),
+   * 但总有认不出的;而这张图的全部意义就是"一扫就中"。白色静区压在深色页面上
+   * 反而更像一张贴纸,也更清楚。
+   *
+   * 【为什么画 4 倍再用 CSS 缩到 88px】高分屏上 1:1 画会糊,糊了就扫不出来。
+   */
+  function drawQR(cv, url){
+    var full = /^https?:\/\//i.test(url) ? url : (location.origin + url);
+    var r = window.QRMini && window.QRMini.make(full);
+    if (!r) { if (cv.parentNode) cv.parentNode.style.display = 'none'; return; }
+    var S = 4, quiet = 3, px = (r.size + quiet * 2) * S;
+    cv.width = px; cv.height = px;
+    var g = cv.getContext('2d');
+    g.fillStyle = '#FFFFFF'; g.fillRect(0, 0, px, px);
+    g.fillStyle = '#0B0E14';
+    for (var y = 0; y < r.size; y++) for (var x = 0; x < r.size; x++)
+      if (r.modules[y][x]) g.fillRect((x + quiet) * S, (y + quiet) * S, S, S);
+    cv.title = full;
+  }
+
+  fetch('downloads.json', { cache: 'no-store' })
+    .then(function(r){ if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(function(d){
+      // 只显示 state=ready 的项:soon(没上线)/hidden(不在下载区展示)都不出卡,免得点了 404。
+      // 以后 APK / 被控端做好,把它那项改成 ready 就会自动多一张卡,不用动这里。
+      var items = (d.items || []).filter(function(x){ return x.state === 'ready'; });
+      body.innerHTML = items.length
+        ? items.map(card).join('')
+        : '<div class="dl-empty">暂无可下载的安装包。</div>';
+      // 卡片进 DOM 之后再接线:下拉、下载按钮、体积、二维码都得先有宿主元素
+      items.forEach(function(it, i){
+        var el = body.querySelector('[data-card="' + i + '"]');
+        if (el) { try { bindCard(el, it); } catch (err) {} }
+      });
+    })
+    .catch(function(e){
+      // 读不到就说清楚,别留一个空位让人以为"没东西可下"
+      body.innerHTML = '<div class="dl-empty">下载列表读取失败(' + esc(e.message) + ')。请刷新重试,或联系我们。</div>';
+    });
+})();</script>
+</body>
+</html>

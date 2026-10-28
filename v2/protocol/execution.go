@@ -1,0 +1,104 @@
+package protocol
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+)
+
+const CommandJournalV1 = "command_journal_v1"
+
+func ValidateRegistration(m AgentMsg) error {
+	if m.DeviceID == "" || len(m.DeviceID) > 64 || strings.ContainsAny(m.DeviceID, "\x00\r\n\t") || len(m.SessionID) > 128 || len(m.Features) > 32 || len(m.Commands) > 256 {
+		return fmt.Errorf("设备注册元数据无效")
+	}
+	for _, feature := range m.Features {
+		if feature == CommandJournalV1 && (m.SessionID == "" || len(m.Commands) == 0) {
+			return fmt.Errorf("执行日志协议需要连接代次和能力清单")
+		}
+	}
+	return nil
+}
+
+// CommandReceipt 区分尚未开始、正在执行、已返回及效果不确定；返回不等于业务验收。
+type CommandReceipt struct {
+	ID        string `json:"id"`
+	State     string `json:"state"`
+	OK        bool   `json:"ok"`
+	Msg       string `json:"msg,omitempty"`
+	Data      any    `json:"data,omitempty"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+// NormalizeCommands 用于能力协商；新端只公布实际注册的命令。
+func NormalizeCommands(values []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, value := range values {
+		if len(out) == 256 {
+			break
+		}
+		if value == "" || len(value) > 64 || strings.ContainsAny(value, "\x00\r\n\t ") || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// IsControlSignal 只允许传输和观察维护信令绕过动作执行队列。
+func IsControlSignal(command string) bool {
+	switch command {
+	case "video_start", "video_stop", "video_key", "webrtc_answer", "webrtc_ice", "server_endpoints", "screenshot", "snap":
+		return true
+	}
+	return false
+}
+
+// IsObservation 的命令只读取现场，允许与动作队列并行；带点击标记的识别不在此列。
+func IsObservation(c Cmd) bool {
+	switch c.Cmd {
+	case "ui_dump", "observe", "ocr", "yolo", "cmp_color", "pixel", "color_count", "app_list", "app_info", "current_app", "device_info", "notifications", "proc_info", "cpu_usage", "kernel_info", "file_list", "file_info", "file_read", "view_file", "kv_get", "kv_list", "get_clipboard", "get_ime_list", "ui_wait":
+		return true
+	case "findtap", "find_text", "find_color", "find_multi_colors":
+		return !c.Tap
+	}
+	return false
+}
+
+// ValidateCommand 在云端和设备端共用，拒绝会造成越界或无界执行的参数。
+func ValidateCommand(c Cmd) error {
+	if c.Cmd == "" || len(c.Cmd) > 64 || len(c.ID) > 128 || len(c.RequestID) > 128 || len(c.SessionID) > 128 {
+		return fmt.Errorf("命令标识无效")
+	}
+	for _, v := range []float64{c.X, c.Y, c.X2, c.Y2, c.Thresh, c.Sim} {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return fmt.Errorf("坐标或阈值不是有限数值")
+		}
+	}
+	coordinate := func(v float64) bool { return v >= 0 && v <= 1 }
+	switch c.Cmd {
+	case "tap", "touch", "swipe", "long_press", "pinch":
+		if !coordinate(c.X) || !coordinate(c.Y) || !coordinate(c.X2) || !coordinate(c.Y2) {
+			return fmt.Errorf("归一化坐标必须在 0 到 1 之间")
+		}
+		if c.Dur < 0 || c.Dur > 120000 {
+			return fmt.Errorf("动作时长超过限制")
+		}
+	}
+	if c.Cmd == "touch" && (c.Action < 0 || c.Action > 2) {
+		return fmt.Errorf("触摸阶段无效")
+	}
+	if len(c.Text) > 1<<20 || len(c.Script) > 1<<20 || len(c.Tpl) > 4<<20 || len(c.Path) > 4096 {
+		return fmt.Errorf("命令内容超过限制")
+	}
+	if c.Cmd == "command_cancel" || c.Cmd == "command_result" {
+		if c.RequestID == "" || c.ID == "" || c.RequestID == c.ID {
+			return fmt.Errorf("原请求标识无效")
+		}
+	}
+	return nil
+}

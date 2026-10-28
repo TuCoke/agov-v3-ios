@@ -1,0 +1,3966 @@
+[
+  {
+    "source": "AutoAgent/.gitignore",
+    "target": "apps/android-cloud/.gitignore"
+  },
+  {
+    "source": "AutoAgent/README.md",
+    "target": "apps/android-cloud/README.md"
+  },
+  {
+    "source": "AutoAgent/app/build.gradle",
+    "target": "apps/android-cloud/app/build.gradle"
+  },
+  {
+    "source": "AutoAgent/app/src/main/AndroidManifest.xml",
+    "target": "apps/android-cloud/app/src/main/AndroidManifest.xml"
+  },
+  {
+    "source": "AutoAgent/app/src/main/java/com/autoagent/AgentDeployer.java",
+    "target": "apps/android-cloud/app/src/main/java/com/autoagent/AgentDeployer.java"
+  },
+  {
+    "source": "AutoAgent/app/src/main/java/com/autoagent/AgentLauncher.java",
+    "target": "apps/android-cloud/app/src/main/java/com/autoagent/AgentLauncher.java"
+  },
+  {
+    "source": "AutoAgent/app/src/main/java/com/autoagent/AgentService.java",
+    "target": "apps/android-cloud/app/src/main/java/com/autoagent/AgentService.java"
+  },
+  {
+    "source": "AutoAgent/app/src/main/java/com/autoagent/BootReceiver.java",
+    "target": "apps/android-cloud/app/src/main/java/com/autoagent/BootReceiver.java"
+  },
+  {
+    "source": "AutoAgent/app/src/main/java/com/autoagent/Config.java",
+    "target": "apps/android-cloud/app/src/main/java/com/autoagent/Config.java"
+  },
+  {
+    "source": "AutoAgent/app/src/main/java/com/autoagent/MainActivity.java",
+    "target": "apps/android-cloud/app/src/main/java/com/autoagent/MainActivity.java"
+  },
+  {
+    "source": "AutoAgent/app/src/main/java/com/autoagent/Shell.java",
+    "target": "apps/android-cloud/app/src/main/java/com/autoagent/Shell.java"
+  },
+  {
+    "source": "AutoAgent/app/src/main/java/com/autoagent/activator/Activator.java",
+    "target": "apps/android-cloud/app/src/main/java/com/autoagent/activator/Activator.java"
+  },
+  {
+    "source": "AutoAgent/app/src/main/java/com/autoagent/activator/AdbConnectionManager.java",
+    "target": "apps/android-cloud/app/src/main/java/com/autoagent/activator/AdbConnectionManager.java"
+  },
+  {
+    "source": "AutoAgent/app/src/main/java/com/autoagent/activator/Assets.java",
+    "target": "apps/android-cloud/app/src/main/java/com/autoagent/activator/Assets.java"
+  },
+  {
+    "source": "AutoAgent/app/src/main/java/com/autoagent/activator/KernelVersion.java",
+    "target": "apps/android-cloud/app/src/main/java/com/autoagent/activator/KernelVersion.java"
+  },
+  {
+    "source": "AutoAgent/app/src/main/java/com/autoagent/activator/WirelessPairing.java",
+    "target": "apps/android-cloud/app/src/main/java/com/autoagent/activator/WirelessPairing.java"
+  },
+  {
+    "source": "AutoAgent/app/src/main/java/com/autoagent/activator/WirelessPairingReceiver.java",
+    "target": "apps/android-cloud/app/src/main/java/com/autoagent/activator/WirelessPairingReceiver.java"
+  },
+  {
+    "source": "AutoAgent/app/src/main/java/com/autoagent/overlay/OverlayService.java",
+    "target": "apps/android-cloud/app/src/main/java/com/autoagent/overlay/OverlayService.java"
+  },
+  {
+    "source": "AutoAgent/app/src/main/res/drawable/btn_neutral.xml",
+    "target": "apps/android-cloud/app/src/main/res/drawable/btn_neutral.xml"
+  },
+  {
+    "source": "AutoAgent/app/src/main/res/drawable/btn_primary.xml",
+    "target": "apps/android-cloud/app/src/main/res/drawable/btn_primary.xml"
+  },
+  {
+    "source": "AutoAgent/app/src/main/res/drawable/card_bg.xml",
+    "target": "apps/android-cloud/app/src/main/res/drawable/card_bg.xml"
+  },
+  {
+    "source": "AutoAgent/app/src/main/res/drawable/pill_bg.xml",
+    "target": "apps/android-cloud/app/src/main/res/drawable/pill_bg.xml"
+  },
+  {
+    "source": "AutoAgent/app/src/main/res/layout/activity_main.xml",
+    "target": "apps/android-cloud/app/src/main/res/layout/activity_main.xml"
+  },
+  {
+    "source": "AutoAgent/app/src/main/res/values/colors.xml",
+    "target": "apps/android-cloud/app/src/main/res/values/colors.xml"
+  },
+  {
+    "source": "AutoAgent/app/src/main/res/values/strings.xml",
+    "target": "apps/android-cloud/app/src/main/res/values/strings.xml"
+  },
+  {
+    "source": "AutoAgent/app/src/main/res/values/themes.xml",
+    "target": "apps/android-cloud/app/src/main/res/values/themes.xml"
+  },
+  {
+    "source": "AutoAgent/build.gradle",
+    "target": "apps/android-cloud/build.gradle"
+  },
+  {
+    "source": "AutoAgent/gradle.properties",
+    "target": "apps/android-cloud/gradle.properties"
+  },
+  {
+    "source": "AutoAgent/gradle/wrapper/gradle-wrapper.jar",
+    "target": "apps/android-cloud/gradle/wrapper/gradle-wrapper.jar"
+  },
+  {
+    "source": "AutoAgent/gradle/wrapper/gradle-wrapper.properties",
+    "target": "apps/android-cloud/gradle/wrapper/gradle-wrapper.properties"
+  },
+  {
+    "source": "AutoAgent/gradlew",
+    "target": "apps/android-cloud/gradlew"
+  },
+  {
+    "source": "AutoAgent/gradlew.bat",
+    "target": "apps/android-cloud/gradlew.bat"
+  },
+  {
+    "source": "AutoAgent/settings.gradle",
+    "target": "apps/android-cloud/settings.gradle"
+  },
+  {
+    "source": "AutoAgent/sync-assets.bat",
+    "target": "apps/android-cloud/sync-assets.bat"
+  },
+  {
+    "source": "agent-ios/README.md",
+    "target": "device/ios/README.md"
+  },
+  {
+    "source": "agent-ios/activator/.gitignore",
+    "target": "device/ios/activator/.gitignore"
+  },
+  {
+    "source": "agent-ios/activator/README.md",
+    "target": "device/ios/activator/README.md"
+  },
+  {
+    "source": "agent-ios/activator/go.mod",
+    "target": "device/ios/activator/go.mod"
+  },
+  {
+    "source": "agent-ios/activator/go.sum",
+    "target": "device/ios/activator/go.sum"
+  },
+  {
+    "source": "agent-ios/activator/main.go",
+    "target": "device/ios/activator/main.go"
+  },
+  {
+    "source": "agent-ios/activator/tunnelconn.go",
+    "target": "device/ios/activator/tunnelconn.go"
+  },
+  {
+    "source": "agent-ios/activator/wdadetach/detach.go",
+    "target": "device/ios/activator/wdadetach/detach.go"
+  },
+  {
+    "source": "agent-ios/activator/wdadetach/proxydispatcher.go",
+    "target": "device/ios/activator/wdadetach/proxydispatcher.go"
+  },
+  {
+    "source": "agent-ios/activator/wdadetach/testlistener.go",
+    "target": "device/ios/activator/wdadetach/testlistener.go"
+  },
+  {
+    "source": "agent-ios/activator/wdadetach/xctestrunutils.go",
+    "target": "device/ios/activator/wdadetach/xctestrunutils.go"
+  },
+  {
+    "source": "agent-ios/activator/wdadetach/xcuitestrunner.go",
+    "target": "device/ios/activator/wdadetach/xcuitestrunner.go"
+  },
+  {
+    "source": "agent-ios/activator/wdadetach/xcuitestrunner_11.go",
+    "target": "device/ios/activator/wdadetach/xcuitestrunner_11.go"
+  },
+  {
+    "source": "agent-ios/activator/wdadetach/xcuitestrunner_12.go",
+    "target": "device/ios/activator/wdadetach/xcuitestrunner_12.go"
+  },
+  {
+    "source": "agent-ios/cmd/wdaflow/main.go",
+    "target": "device/ios/cmd/wdaflow/main.go"
+  },
+  {
+    "source": "agent-ios/coredevice-test.py",
+    "target": "device/ios/coredevice-test.py"
+  },
+  {
+    "source": "agent-ios/coredevice/README.md",
+    "target": "device/ios/coredevice/README.md"
+  },
+  {
+    "source": "agent-ios/coredevice/conn.go",
+    "target": "device/ios/coredevice/conn.go"
+  },
+  {
+    "source": "agent-ios/coredevice/driver.go",
+    "target": "device/ios/coredevice/driver.go"
+  },
+  {
+    "source": "agent-ios/coredevice/hid.go",
+    "target": "device/ios/coredevice/hid.go"
+  },
+  {
+    "source": "agent-ios/coredevice/keymap.go",
+    "target": "device/ios/coredevice/keymap.go"
+  },
+  {
+    "source": "agent-ios/deps/README.md",
+    "target": "device/ios/deps/README.md"
+  },
+  {
+    "source": "agent-ios/deps/WebDriverAgentRunner.ipa",
+    "target": "device/ios/deps/WebDriverAgentRunner.ipa"
+  },
+  {
+    "source": "agent-ios/driver/driver.go",
+    "target": "device/ios/driver/driver.go"
+  },
+  {
+    "source": "agent-ios/ios-test.bat",
+    "target": "device/ios/ios-test.bat"
+  },
+  {
+    "source": "agent-ios/ios-test.ps1",
+    "target": "device/ios/ios-test.ps1"
+  },
+  {
+    "source": "agent-ios/pmd3-win.py",
+    "target": "device/ios/pmd3-win.py"
+  },
+  {
+    "source": "agent-ios/selector.go",
+    "target": "device/ios/selector.go"
+  },
+  {
+    "source": "agent-ios/trollstore/README.md",
+    "target": "device/ios/trollstore/README.md"
+  },
+  {
+    "source": "agent-ios/trollstore/driver.go",
+    "target": "device/ios/trollstore/driver.go"
+  },
+  {
+    "source": "agent-ios/trollstore/onagent/doc.go",
+    "target": "device/ios/trollstore/onagent/doc.go"
+  },
+  {
+    "source": "agent-ios/trollstore/onagent/primitives_ios.go",
+    "target": "device/ios/trollstore/onagent/primitives_ios.go"
+  },
+  {
+    "source": "agent-ios/trollstore/onagent/primitives_stub.go",
+    "target": "device/ios/trollstore/onagent/primitives_stub.go"
+  },
+  {
+    "source": "agent-ios/wda/ACTIVATE.md",
+    "target": "device/ios/wda/ACTIVATE.md"
+  },
+  {
+    "source": "agent-ios/wda/README.md",
+    "target": "device/ios/wda/README.md"
+  },
+  {
+    "source": "agent-ios/wda/activate.bat",
+    "target": "device/ios/wda/activate.bat"
+  },
+  {
+    "source": "agent-ios/wda/activate.go",
+    "target": "device/ios/wda/activate.go"
+  },
+  {
+    "source": "agent-ios/wda/activate.ps1",
+    "target": "device/ios/wda/activate.ps1"
+  },
+  {
+    "source": "agent-ios/wda/ipa/.gitignore",
+    "target": "device/ios/wda/ipa/.gitignore"
+  },
+  {
+    "source": "agent-ios/wda/ipa/README.md",
+    "target": "device/ios/wda/ipa/README.md"
+  },
+  {
+    "source": "agent-ios/wda/wda.go",
+    "target": "device/ios/wda/wda.go"
+  },
+  {
+    "source": "agent/app/app.go",
+    "target": "device/android/app/app.go"
+  },
+  {
+    "source": "agent/assets_apk.go",
+    "target": "agent/internal/app/assets_apk.go"
+  },
+  {
+    "source": "agent/assets_dex.go",
+    "target": "agent/internal/app/assets_dex.go"
+  },
+  {
+    "source": "agent/capture/bridgestream.go",
+    "target": "device/android/capture/bridgestream.go"
+  },
+  {
+    "source": "agent/capture/capture.go",
+    "target": "device/android/capture/capture.go"
+  },
+  {
+    "source": "agent/capture/frame.go",
+    "target": "device/android/capture/frame.go"
+  },
+  {
+    "source": "agent/commands/app_cmds.go",
+    "target": "agent/commands/app_cmds.go"
+  },
+  {
+    "source": "agent/commands/capture_cmds.go",
+    "target": "agent/commands/capture_cmds.go"
+  },
+  {
+    "source": "agent/commands/color_cmds.go",
+    "target": "agent/commands/color_cmds.go"
+  },
+  {
+    "source": "agent/commands/device_cmds.go",
+    "target": "agent/commands/device_cmds.go"
+  },
+  {
+    "source": "agent/commands/endpoints_cmds.go",
+    "target": "agent/commands/endpoints_cmds.go"
+  },
+  {
+    "source": "agent/commands/ext_cmds.go",
+    "target": "agent/commands/ext_cmds.go"
+  },
+  {
+    "source": "agent/commands/findgate.go",
+    "target": "agent/commands/findgate.go"
+  },
+  {
+    "source": "agent/commands/keepalive_cmds.go",
+    "target": "agent/commands/keepalive_cmds.go"
+  },
+  {
+    "source": "agent/commands/misc_cmds.go",
+    "target": "agent/commands/misc_cmds.go"
+  },
+  {
+    "source": "agent/commands/motion_cmds.go",
+    "target": "agent/commands/motion_cmds.go"
+  },
+  {
+    "source": "agent/commands/ocr_cmds.go",
+    "target": "agent/commands/ocr_cmds.go"
+  },
+  {
+    "source": "agent/commands/p2_cmds.go",
+    "target": "agent/commands/p2_cmds.go"
+  },
+  {
+    "source": "agent/commands/pause_cmds.go",
+    "target": "agent/commands/pause_cmds.go"
+  },
+  {
+    "source": "agent/commands/reply.go",
+    "target": "agent/commands/reply.go"
+  },
+  {
+    "source": "agent/commands/switch_cmds.go",
+    "target": "agent/commands/switch_cmds.go"
+  },
+  {
+    "source": "agent/commands/system_cmds.go",
+    "target": "agent/commands/system_cmds.go"
+  },
+  {
+    "source": "agent/commands/uiacc_cmds.go",
+    "target": "agent/commands/uiacc_cmds.go"
+  },
+  {
+    "source": "agent/commands/uninstall_cmds.go",
+    "target": "agent/commands/uninstall_cmds.go"
+  },
+  {
+    "source": "agent/commands/vision_cmds.go",
+    "target": "agent/commands/vision_cmds.go"
+  },
+  {
+    "source": "agent/core/core.go",
+    "target": "agent/core/core.go"
+  },
+  {
+    "source": "agent/core/endpoints.go",
+    "target": "agent/core/endpoints.go"
+  },
+  {
+    "source": "agent/core/protocol.go",
+    "target": "agent/core/protocol.go"
+  },
+  {
+    "source": "agent/core/protocol_test.go",
+    "target": "agent/core/protocol_test.go"
+  },
+  {
+    "source": "agent/device/device.go",
+    "target": "device/android/info/device.go"
+  },
+  {
+    "source": "agent/discovery/discovery.go",
+    "target": "agent/discovery/discovery.go"
+  },
+  {
+    "source": "agent/files/files.go",
+    "target": "device/android/files/files.go"
+  },
+  {
+    "source": "agent/https/https.go",
+    "target": "device/android/network/https.go"
+  },
+  {
+    "source": "agent/images/color.go",
+    "target": "device/android/images/color.go"
+  },
+  {
+    "source": "agent/images/images.go",
+    "target": "device/android/images/images.go"
+  },
+  {
+    "source": "agent/images/match.cpp",
+    "target": "device/android/images/match.cpp"
+  },
+  {
+    "source": "agent/images/process.go",
+    "target": "device/android/images/process.go"
+  },
+  {
+    "source": "agent/images/region.go",
+    "target": "device/android/images/region.go"
+  },
+  {
+    "source": "agent/images/tplcache.go",
+    "target": "device/android/images/tplcache.go"
+  },
+  {
+    "source": "agent/keepalive/keepalive.go",
+    "target": "agent/keepalive/keepalive.go"
+  },
+  {
+    "source": "agent/main.go",
+    "target": "agent/internal/app/main.go"
+  },
+  {
+    "source": "agent/media/media.go",
+    "target": "device/android/media/media.go"
+  },
+  {
+    "source": "agent/motion/curve/curve.go",
+    "target": "device/android/input/curve/curve.go"
+  },
+  {
+    "source": "agent/motion/curve/curve_test.go",
+    "target": "device/android/input/curve/curve_test.go"
+  },
+  {
+    "source": "agent/motion/ime.go",
+    "target": "device/android/input/ime.go"
+  },
+  {
+    "source": "agent/motion/inject.c",
+    "target": "device/android/input/inject.c"
+  },
+  {
+    "source": "agent/motion/injector.go",
+    "target": "device/android/input/injector.go"
+  },
+  {
+    "source": "agent/motion/motion.go",
+    "target": "device/android/input/motion.go"
+  },
+  {
+    "source": "agent/motion/screen/screen.go",
+    "target": "device/android/input/screen/screen.go"
+  },
+  {
+    "source": "agent/motion/screen/screen_test.go",
+    "target": "device/android/input/screen/screen_test.go"
+  },
+  {
+    "source": "agent/motion/uislot.go",
+    "target": "device/android/input/uislot.go"
+  },
+  {
+    "source": "agent/motion/utilsbridge.go",
+    "target": "device/android/input/utilsbridge.go"
+  },
+  {
+    "source": "agent/pausegate/pausegate.go",
+    "target": "agent/pausegate/pausegate.go"
+  },
+  {
+    "source": "agent/ppocr/native/build.bat",
+    "target": "device/android/ocr/native/build.bat"
+  },
+  {
+    "source": "agent/ppocr/native/ppocr_c.cpp",
+    "target": "device/android/ocr/native/ppocr_c.cpp"
+  },
+  {
+    "source": "agent/ppocr/native/ppocrv5.cpp",
+    "target": "device/android/ocr/native/ppocrv5.cpp"
+  },
+  {
+    "source": "agent/ppocr/native/ppocrv5.h",
+    "target": "device/android/ocr/native/ppocrv5.h"
+  },
+  {
+    "source": "agent/ppocr/native/ppocrv5_dict.h",
+    "target": "device/android/ocr/native/ppocrv5_dict.h"
+  },
+  {
+    "source": "agent/ppocr/native/simpleomp.cpp",
+    "target": "device/android/ocr/native/simpleomp.cpp"
+  },
+  {
+    "source": "agent/ppocr/native/simpleomp.h",
+    "target": "device/android/ocr/native/simpleomp.h"
+  },
+  {
+    "source": "agent/ppocr/ppocr.go",
+    "target": "device/android/ocr/ppocr.go"
+  },
+  {
+    "source": "agent/resources/ADBKeyboard.apk",
+    "target": "device/android/resources/ADBKeyboard.apk"
+  },
+  {
+    "source": "agent/resources/models/ocr/det.bin",
+    "target": "device/android/resources/models/ocr/det.bin"
+  },
+  {
+    "source": "agent/resources/models/ocr/det.param",
+    "target": "device/android/resources/models/ocr/det.param"
+  },
+  {
+    "source": "agent/resources/models/ocr/rec.bin",
+    "target": "device/android/resources/models/ocr/rec.bin"
+  },
+  {
+    "source": "agent/resources/models/ocr/rec.param",
+    "target": "device/android/resources/models/ocr/rec.param"
+  },
+  {
+    "source": "agent/resources/models/yolo/yolov8n.bin",
+    "target": "device/android/resources/models/yolo/yolov8n.bin"
+  },
+  {
+    "source": "agent/resources/models/yolo/yolov8n.param",
+    "target": "device/android/resources/models/yolo/yolov8n.param"
+  },
+  {
+    "source": "agent/selfupdate/restart_linux.go",
+    "target": "agent/selfupdate/restart_linux.go"
+  },
+  {
+    "source": "agent/selfupdate/restart_other.go",
+    "target": "agent/selfupdate/restart_other.go"
+  },
+  {
+    "source": "agent/selfupdate/slot.go",
+    "target": "agent/selfupdate/slot.go"
+  },
+  {
+    "source": "agent/selfupdate/slot_test.go",
+    "target": "agent/selfupdate/slot_test.go"
+  },
+  {
+    "source": "agent/selfupdate/update.go",
+    "target": "agent/selfupdate/update.go"
+  },
+  {
+    "source": "agent/selfupdate/update_test.go",
+    "target": "agent/selfupdate/update_test.go"
+  },
+  {
+    "source": "agent/shell/shell.go",
+    "target": "device/android/system/shell/shell.go"
+  },
+  {
+    "source": "agent/storages/storages.go",
+    "target": "device/android/files/kv/storages.go"
+  },
+  {
+    "source": "agent/system/system.go",
+    "target": "device/android/system/system.go"
+  },
+  {
+    "source": "agent/transport/transport.go",
+    "target": "agent/transport/transport.go"
+  },
+  {
+    "source": "agent/uiacc/uiacc.go",
+    "target": "device/android/ui/uiacc.go"
+  },
+  {
+    "source": "agent/utils/Utils.java",
+    "target": "device/android/bridge/java/Utils.java"
+  },
+  {
+    "source": "agent/utils/VideoEncoder.java",
+    "target": "device/android/bridge/java/VideoEncoder.java"
+  },
+  {
+    "source": "agent/utils/build.bat",
+    "target": "device/android/bridge/java/build.bat"
+  },
+  {
+    "source": "agent/webrtc/publisher.go",
+    "target": "agent/webrtc/publisher.go"
+  },
+  {
+    "source": "agent/yolo/native/build.bat",
+    "target": "device/android/yolo/native/build.bat"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/allocator.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/allocator.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/benchmark.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/benchmark.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/blob.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/blob.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/c_api.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/c_api.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/command.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/command.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/cpu.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/cpu.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/datareader.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/datareader.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/expression.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/expression.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/gpu.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/gpu.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/layer.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/layer.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/layer_shader_type.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/layer_shader_type.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/layer_shader_type_enum.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/layer_shader_type_enum.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/layer_type.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/layer_type.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/layer_type_enum.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/layer_type_enum.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/mat.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/mat.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/modelbin.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/modelbin.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/ncnn_export.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/ncnn_export.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/net.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/net.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/option.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/option.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/paramdict.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/paramdict.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/pipeline.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/pipeline.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/pipelinecache.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/pipelinecache.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/platform.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/platform.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/simplemath.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/simplemath.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/simpleocv.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/simpleocv.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/simpleomp.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/simpleomp.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/simplestl.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/simplestl.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/simplevk.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/simplevk.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/arm64-v8a/include/ncnn/vulkan_header_fix.h",
+    "target": "device/android/yolo/native/ncnn/arm64-v8a/include/ncnn/vulkan_header_fix.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/allocator.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/allocator.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/benchmark.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/benchmark.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/blob.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/blob.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/c_api.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/c_api.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/command.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/command.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/cpu.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/cpu.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/datareader.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/datareader.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/expression.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/expression.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/gpu.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/gpu.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/layer.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/layer.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/layer_shader_type.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/layer_shader_type.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/layer_shader_type_enum.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/layer_shader_type_enum.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/layer_type.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/layer_type.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/layer_type_enum.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/layer_type_enum.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/mat.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/mat.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/modelbin.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/modelbin.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/ncnn_export.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/ncnn_export.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/net.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/net.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/option.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/option.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/paramdict.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/paramdict.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/pipeline.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/pipeline.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/pipelinecache.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/pipelinecache.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/platform.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/platform.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/simplemath.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/simplemath.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/simpleocv.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/simpleocv.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/simpleomp.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/simpleomp.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/simplestl.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/simplestl.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/simplevk.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/simplevk.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86/include/ncnn/vulkan_header_fix.h",
+    "target": "device/android/yolo/native/ncnn/x86/include/ncnn/vulkan_header_fix.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/allocator.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/allocator.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/benchmark.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/benchmark.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/blob.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/blob.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/c_api.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/c_api.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/command.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/command.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/cpu.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/cpu.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/datareader.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/datareader.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/expression.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/expression.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/gpu.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/gpu.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/layer.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/layer.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/layer_shader_type.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/layer_shader_type.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/layer_shader_type_enum.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/layer_shader_type_enum.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/layer_type.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/layer_type.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/layer_type_enum.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/layer_type_enum.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/mat.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/mat.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/modelbin.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/modelbin.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/ncnn_export.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/ncnn_export.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/net.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/net.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/option.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/option.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/paramdict.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/paramdict.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/pipeline.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/pipeline.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/pipelinecache.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/pipelinecache.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/platform.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/platform.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/simplemath.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/simplemath.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/simpleocv.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/simpleocv.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/simpleomp.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/simpleomp.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/simplestl.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/simplestl.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/simplevk.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/simplevk.h"
+  },
+  {
+    "source": "agent/yolo/native/ncnn/x86_64/include/ncnn/vulkan_header_fix.h",
+    "target": "device/android/yolo/native/ncnn/x86_64/include/ncnn/vulkan_header_fix.h"
+  },
+  {
+    "source": "agent/yolo/native/yolo.cpp",
+    "target": "device/android/yolo/native/yolo.cpp"
+  },
+  {
+    "source": "agent/yolo/yolo.go",
+    "target": "device/android/yolo/yolo.go"
+  },
+  {
+    "source": "capability/registry.go",
+    "target": "capability/registry.go"
+  },
+  {
+    "source": "core/audit/event.go",
+    "target": "core/audit/event.go"
+  },
+  {
+    "source": "core/devices/control.go",
+    "target": "core/devices/control.go"
+  },
+  {
+    "source": "core/devices/control_test.go",
+    "target": "core/devices/control_test.go"
+  },
+  {
+    "source": "core/devices/hold.go",
+    "target": "core/devices/hold.go"
+  },
+  {
+    "source": "core/devices/manual.go",
+    "target": "core/devices/manual.go"
+  },
+  {
+    "source": "core/execution/context.go",
+    "target": "core/execution/context.go"
+  },
+  {
+    "source": "core/execution/page.go",
+    "target": "core/execution/page.go"
+  },
+  {
+    "source": "core/execution/run.go",
+    "target": "core/execution/run.go"
+  },
+  {
+    "source": "core/execution/run_test.go",
+    "target": "core/execution/run_test.go"
+  },
+  {
+    "source": "core/execution/snapshot.go",
+    "target": "core/execution/snapshot.go"
+  },
+  {
+    "source": "core/identity/scope.go",
+    "target": "core/identity/scope.go"
+  },
+  {
+    "source": "core/identity/scope_test.go",
+    "target": "core/identity/scope_test.go"
+  },
+  {
+    "source": "core/operation/context.go",
+    "target": "core/operation/context.go"
+  },
+  {
+    "source": "core/operation/service.go",
+    "target": "core/operation/service.go"
+  },
+  {
+    "source": "core/operation/target.go",
+    "target": "core/operation/target.go"
+  },
+  {
+    "source": "core/scheduling/schedule.go",
+    "target": "core/scheduling/schedule.go"
+  },
+  {
+    "source": "core/workflow/revision.go",
+    "target": "core/workflow/revision.go"
+  },
+  {
+    "source": "docs/v2/README.md",
+    "target": "docs/README.md"
+  },
+  {
+    "source": "docs/v2/architecture-revision.md",
+    "target": "docs/architecture-revision.md"
+  },
+  {
+    "source": "docs/v2/architecture.md",
+    "target": "docs/architecture.md"
+  },
+  {
+    "source": "docs/v2/device-execution-safety.md",
+    "target": "docs/device-execution-safety.md"
+  },
+  {
+    "source": "docs/v2/directory-structure.md",
+    "target": "docs/directory-structure.md"
+  },
+  {
+    "source": "docs/v2/examples/conditional-tools.json",
+    "target": "docs/examples/conditional-tools.json"
+  },
+  {
+    "source": "docs/v2/implementation-status.md",
+    "target": "docs/implementation-status.md"
+  },
+  {
+    "source": "docs/v2/persistent-schedules.md",
+    "target": "docs/persistent-schedules.md"
+  },
+  {
+    "source": "docs/v2/run-journal.md",
+    "target": "docs/run-journal.md"
+  },
+  {
+    "source": "docs/v2/tenant-migration.md",
+    "target": "docs/tenant-migration.md"
+  },
+  {
+    "source": "docs/v2/tool-execution.md",
+    "target": "docs/tool-execution.md"
+  },
+  {
+    "source": "docs/v2/workflow-revisions.md",
+    "target": "docs/workflow-revisions.md"
+  },
+  {
+    "source": "locaAgent/app/build.gradle",
+    "target": "apps/android-local/app/build.gradle"
+  },
+  {
+    "source": "locaAgent/app/src/main/AndroidManifest.xml",
+    "target": "apps/android-local/app/src/main/AndroidManifest.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/aidl/com/gomaton/local/shizuku/IShellService.aidl",
+    "target": "apps/android-local/app/src/main/aidl/com/gomaton/local/shizuku/IShellService.aidl"
+  },
+  {
+    "source": "locaAgent/app/src/main/assets/models/ocr/det.param",
+    "target": "apps/android-local/app/src/main/assets/models/ocr/det.param"
+  },
+  {
+    "source": "locaAgent/app/src/main/assets/models/ocr/rec.param",
+    "target": "apps/android-local/app/src/main/assets/models/ocr/rec.param"
+  },
+  {
+    "source": "locaAgent/app/src/main/assets/models/yolo/yolov8n.param",
+    "target": "apps/android-local/app/src/main/assets/models/yolo/yolov8n.param"
+  },
+  {
+    "source": "locaAgent/app/src/main/assets/test-cn.wav",
+    "target": "apps/android-local/app/src/main/assets/test-cn.wav"
+  },
+  {
+    "source": "locaAgent/app/src/main/assets/utils.dex",
+    "target": "apps/android-local/app/src/main/assets/utils.dex"
+  },
+  {
+    "source": "locaAgent/app/src/main/cpp/ocr_jni.cpp",
+    "target": "apps/android-local/app/src/main/cpp/ocr_jni.cpp"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/Activation.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/Activation.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/BuildInfo.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/BuildInfo.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/Cfg.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/Cfg.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/Kernel.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/Kernel.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/KernelService.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/KernelService.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/MainActivity.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/MainActivity.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/Runner.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/Runner.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/SettingsActivity.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/SettingsActivity.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/Shell.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/Shell.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/Steps.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/Steps.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/activator/Activator.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/activator/Activator.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/activator/AdbConnectionManager.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/activator/AdbConnectionManager.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/activator/Deploy.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/activator/Deploy.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/activator/WirelessPairing.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/activator/WirelessPairing.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/activator/WirelessPairingReceiver.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/activator/WirelessPairingReceiver.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/asr/Asr.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/asr/Asr.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/overlay/OverlayService.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/overlay/OverlayService.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/overlay/PairPad.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/overlay/PairPad.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/shizuku/ApkProvider.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/shizuku/ApkProvider.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/shizuku/ShellService.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/shizuku/ShellService.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/shizuku/Shz.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/shizuku/Shz.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/shot/Ocr.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/shot/Ocr.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/shot/PairScan.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/shot/PairScan.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/java/com/gomaton/local/shot/ShotService.java",
+    "target": "apps/android-local/app/src/main/java/com/gomaton/local/shot/ShotService.java"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/drawable/ball_bg.xml",
+    "target": "apps/android-local/app/src/main/res/drawable/ball_bg.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/drawable/bar_bg.xml",
+    "target": "apps/android-local/app/src/main/res/drawable/bar_bg.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/drawable/btn_danger.xml",
+    "target": "apps/android-local/app/src/main/res/drawable/btn_danger.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/drawable/btn_neutral.xml",
+    "target": "apps/android-local/app/src/main/res/drawable/btn_neutral.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/drawable/btn_primary.xml",
+    "target": "apps/android-local/app/src/main/res/drawable/btn_primary.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/drawable/btn_warn.xml",
+    "target": "apps/android-local/app/src/main/res/drawable/btn_warn.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/drawable/card_bg.xml",
+    "target": "apps/android-local/app/src/main/res/drawable/card_bg.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/drawable/chip_bg.xml",
+    "target": "apps/android-local/app/src/main/res/drawable/chip_bg.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/drawable/dot_num.xml",
+    "target": "apps/android-local/app/src/main/res/drawable/dot_num.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/drawable/ic_launcher_bg.xml",
+    "target": "apps/android-local/app/src/main/res/drawable/ic_launcher_bg.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/drawable/ic_launcher_fg.xml",
+    "target": "apps/android-local/app/src/main/res/drawable/ic_launcher_fg.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/drawable/input_bg.xml",
+    "target": "apps/android-local/app/src/main/res/drawable/input_bg.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/drawable/pill_bg.xml",
+    "target": "apps/android-local/app/src/main/res/drawable/pill_bg.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/drawable/step_bg.xml",
+    "target": "apps/android-local/app/src/main/res/drawable/step_bg.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/drawable/stop_bg.xml",
+    "target": "apps/android-local/app/src/main/res/drawable/stop_bg.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/drawable/voice_bg.xml",
+    "target": "apps/android-local/app/src/main/res/drawable/voice_bg.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/layout/activity_main.xml",
+    "target": "apps/android-local/app/src/main/res/layout/activity_main.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/layout/activity_settings.xml",
+    "target": "apps/android-local/app/src/main/res/layout/activity_settings.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/layout/overlay_bar.xml",
+    "target": "apps/android-local/app/src/main/res/layout/overlay_bar.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/layout/pair_pad.xml",
+    "target": "apps/android-local/app/src/main/res/layout/pair_pad.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
+    "target": "apps/android-local/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml",
+    "target": "apps/android-local/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/mipmap-anydpi/ic_launcher.xml",
+    "target": "apps/android-local/app/src/main/res/mipmap-anydpi/ic_launcher.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/mipmap-anydpi/ic_launcher_round.xml",
+    "target": "apps/android-local/app/src/main/res/mipmap-anydpi/ic_launcher_round.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/values/colors.xml",
+    "target": "apps/android-local/app/src/main/res/values/colors.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/values/strings.xml",
+    "target": "apps/android-local/app/src/main/res/values/strings.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/values/themes.xml",
+    "target": "apps/android-local/app/src/main/res/values/themes.xml"
+  },
+  {
+    "source": "locaAgent/app/src/main/res/xml/network_security_config.xml",
+    "target": "apps/android-local/app/src/main/res/xml/network_security_config.xml"
+  },
+  {
+    "source": "locaAgent/build-apk.ps1",
+    "target": "apps/android-local/build-apk.ps1"
+  },
+  {
+    "source": "locaAgent/build-ocrjni.ps1",
+    "target": "apps/android-local/build-ocrjni.ps1"
+  },
+  {
+    "source": "locaAgent/build.bat",
+    "target": "apps/android-local/build.bat"
+  },
+  {
+    "source": "locaAgent/build.gradle",
+    "target": "apps/android-local/build.gradle"
+  },
+  {
+    "source": "locaAgent/docs/design.md",
+    "target": "apps/android-local/docs/design.md"
+  },
+  {
+    "source": "locaAgent/docs/overlay-sketch.html",
+    "target": "apps/android-local/docs/overlay-sketch.html"
+  },
+  {
+    "source": "locaAgent/docs/overlay-sketch2.html",
+    "target": "apps/android-local/docs/overlay-sketch2.html"
+  },
+  {
+    "source": "locaAgent/docs/status.md",
+    "target": "apps/android-local/docs/status.md"
+  },
+  {
+    "source": "locaAgent/gradle.properties",
+    "target": "apps/android-local/gradle.properties"
+  },
+  {
+    "source": "locaAgent/gradle/wrapper/gradle-wrapper.jar",
+    "target": "apps/android-local/gradle/wrapper/gradle-wrapper.jar"
+  },
+  {
+    "source": "locaAgent/gradle/wrapper/gradle-wrapper.properties",
+    "target": "apps/android-local/gradle/wrapper/gradle-wrapper.properties"
+  },
+  {
+    "source": "locaAgent/gradlew",
+    "target": "apps/android-local/gradlew"
+  },
+  {
+    "source": "locaAgent/gradlew.bat",
+    "target": "apps/android-local/gradlew.bat"
+  },
+  {
+    "source": "locaAgent/pc-activate.bat",
+    "target": "apps/android-local/pc-activate.bat"
+  },
+  {
+    "source": "locaAgent/pc-activate.ps1",
+    "target": "apps/android-local/pc-activate.ps1"
+  },
+  {
+    "source": "locaAgent/settings.gradle",
+    "target": "apps/android-local/settings.gradle"
+  },
+  {
+    "source": "local-kernel/README.md",
+    "target": "apps/local-kernel/README.md"
+  },
+  {
+    "source": "local-kernel/agentws.go",
+    "target": "apps/local-kernel/internal/app/agentws.go"
+  },
+  {
+    "source": "local-kernel/api.go",
+    "target": "apps/local-kernel/internal/app/api.go"
+  },
+  {
+    "source": "local-kernel/assets_dex.go",
+    "target": "apps/local-kernel/internal/app/assets_dex.go"
+  },
+  {
+    "source": "local-kernel/assets_ime.go",
+    "target": "apps/local-kernel/internal/app/assets_ime.go"
+  },
+  {
+    "source": "local-kernel/build.ps1",
+    "target": "apps/local-kernel/build.ps1"
+  },
+  {
+    "source": "local-kernel/events.go",
+    "target": "apps/local-kernel/internal/app/events.go"
+  },
+  {
+    "source": "local-kernel/ime_fix.go",
+    "target": "apps/local-kernel/internal/app/ime_fix.go"
+  },
+  {
+    "source": "local-kernel/kernel.go",
+    "target": "apps/local-kernel/internal/app/kernel.go"
+  },
+  {
+    "source": "local-kernel/main.go",
+    "target": "apps/local-kernel/internal/app/main.go"
+  },
+  {
+    "source": "local-kernel/phrase.go",
+    "target": "apps/local-kernel/internal/app/phrase.go"
+  },
+  {
+    "source": "local-kernel/resources/README.txt",
+    "target": "apps/local-kernel/internal/app/resources/README.txt"
+  },
+  {
+    "source": "local-kernel/resources/utils.dex",
+    "target": "apps/local-kernel/internal/app/resources/utils.dex"
+  },
+  {
+    "source": "protocol/capabilities.go",
+    "target": "protocol/capabilities.go"
+  },
+  {
+    "source": "protocol/messages.go",
+    "target": "protocol/messages.go"
+  },
+  {
+    "source": "server/CHANGELOG.md",
+    "target": "server/internal/app/CHANGELOG.md"
+  },
+  {
+    "source": "server/agentv2/agent.go",
+    "target": "adapters/legacyagent/agent.go"
+  },
+  {
+    "source": "server/agentv2/llm.go",
+    "target": "adapters/legacyagent/llm.go"
+  },
+  {
+    "source": "server/agentv2/prompts.go",
+    "target": "adapters/legacyagent/prompts.go"
+  },
+  {
+    "source": "server/agentv2/roles.go",
+    "target": "adapters/legacyagent/roles.go"
+  },
+  {
+    "source": "server/agentv2/types.go",
+    "target": "adapters/legacyagent/types.go"
+  },
+  {
+    "source": "server/ai_publish.go",
+    "target": "server/internal/app/ai_publish.go"
+  },
+  {
+    "source": "server/ai_publish_test.go",
+    "target": "server/internal/app/ai_publish_test.go"
+  },
+  {
+    "source": "server/automation/apps.go",
+    "target": "adapters/legacyvision/apps.go"
+  },
+  {
+    "source": "server/automation/recognizer.go",
+    "target": "adapters/legacyvision/recognizer.go"
+  },
+  {
+    "source": "server/automation/task.go",
+    "target": "adapters/legacyvision/task.go"
+  },
+  {
+    "source": "server/brain/bridge.go",
+    "target": "core/ai/bridge.go"
+  },
+  {
+    "source": "server/brain/config.go",
+    "target": "core/ai/config.go"
+  },
+  {
+    "source": "server/brain/config_test.go",
+    "target": "core/ai/config_test.go"
+  },
+  {
+    "source": "server/brain/decider.go",
+    "target": "core/ai/decider.go"
+  },
+  {
+    "source": "server/brain/dialect.go",
+    "target": "core/ai/dialect.go"
+  },
+  {
+    "source": "server/brain/dialect_generic.go",
+    "target": "core/ai/dialect_generic.go"
+  },
+  {
+    "source": "server/brain/dialect_openautoglm.go",
+    "target": "core/ai/dialect_openautoglm.go"
+  },
+  {
+    "source": "server/brain/dialect_openautoglm_test.go",
+    "target": "core/ai/dialect_openautoglm_test.go"
+  },
+  {
+    "source": "server/brain/dialect_phone.go",
+    "target": "core/ai/dialect_phone.go"
+  },
+  {
+    "source": "server/brain/dialect_phone_prompt.go",
+    "target": "core/ai/dialect_phone_prompt.go"
+  },
+  {
+    "source": "server/brain/dialect_phone_test.go",
+    "target": "core/ai/dialect_phone_test.go"
+  },
+  {
+    "source": "server/brain/journal.go",
+    "target": "core/ai/journal.go"
+  },
+  {
+    "source": "server/brain/journal_test.go",
+    "target": "core/ai/journal_test.go"
+  },
+  {
+    "source": "server/brain/manager.go",
+    "target": "core/ai/manager.go"
+  },
+  {
+    "source": "server/brain/model.go",
+    "target": "core/ai/model.go"
+  },
+  {
+    "source": "server/brain/notes_test.go",
+    "target": "core/ai/notes_test.go"
+  },
+  {
+    "source": "server/brain/orchestrator.go",
+    "target": "core/ai/orchestrator.go"
+  },
+  {
+    "source": "server/brain/orchestrator_test.go",
+    "target": "core/ai/orchestrator_test.go"
+  },
+  {
+    "source": "server/brain/probe.go",
+    "target": "core/ai/probe.go"
+  },
+  {
+    "source": "server/brain/result.go",
+    "target": "core/ai/result.go"
+  },
+  {
+    "source": "server/brain/state.go",
+    "target": "core/ai/state.go"
+  },
+  {
+    "source": "server/cmd/brain/main.go",
+    "target": "server/cmd/brain/main.go"
+  },
+  {
+    "source": "server/cmd/dbinit/main.go",
+    "target": "server/cmd/dbinit/main.go"
+  },
+  {
+    "source": "server/cmd/headless/main.go",
+    "target": "server/cmd/headless/main.go"
+  },
+  {
+    "source": "server/cmd/import/main.go",
+    "target": "server/cmd/import/main.go"
+  },
+  {
+    "source": "server/cmd/localserver/README.md",
+    "target": "server/cmd/localserver/README.md"
+  },
+  {
+    "source": "server/cmd/localserver/run-local.ps1",
+    "target": "server/cmd/localserver/run-local.ps1"
+  },
+  {
+    "source": "server/cmd/localserver/本地服务端.bat",
+    "target": "server/cmd/localserver/本地服务端.bat"
+  },
+  {
+    "source": "server/cmd/tenant-import/main.go",
+    "target": "server/cmd/tenant-import/main.go"
+  },
+  {
+    "source": "server/cmd/token/main.go",
+    "target": "server/cmd/token/main.go"
+  },
+  {
+    "source": "server/control_sessions.go",
+    "target": "server/internal/app/control_sessions.go"
+  },
+  {
+    "source": "server/device_holds.go",
+    "target": "server/internal/app/device_holds.go"
+  },
+  {
+    "source": "server/device_operations.go",
+    "target": "server/internal/app/device_operations.go"
+  },
+  {
+    "source": "server/discovery/discovery.go",
+    "target": "adapters/discovery/discovery.go"
+  },
+  {
+    "source": "server/dispatch/access_test.go",
+    "target": "core/execution/dispatch/access_test.go"
+  },
+  {
+    "source": "server/dispatch/dispatch.go",
+    "target": "server/internal/campaign/plan.go"
+  },
+  {
+    "source": "server/dispatch/dispatch_test.go",
+    "target": "server/internal/campaign/plan_test.go"
+  },
+  {
+    "source": "server/dispatch/journal_test.go",
+    "target": "core/execution/dispatch/journal_test.go"
+  },
+  {
+    "source": "server/dispatch/limits.go",
+    "target": "core/execution/dispatch/limits.go"
+  },
+  {
+    "source": "server/dispatch/limits_test.go",
+    "target": "core/execution/dispatch/limits_test.go"
+  },
+  {
+    "source": "server/dispatch/queue.go",
+    "target": "core/execution/dispatch/queue.go"
+  },
+  {
+    "source": "server/dispatch/queue_test.go",
+    "target": "core/execution/dispatch/queue_test.go"
+  },
+  {
+    "source": "server/dispatch/shutdown_test.go",
+    "target": "core/execution/dispatch/shutdown_test.go"
+  },
+  {
+    "source": "server/dispatch/work.go",
+    "target": "core/execution/dispatch/work.go"
+  },
+  {
+    "source": "server/dispatch/work_test.go",
+    "target": "core/execution/dispatch/work_test.go"
+  },
+  {
+    "source": "server/flows/assist.go",
+    "target": "core/workflow/engine/assist.go"
+  },
+  {
+    "source": "server/flows/cancellation_test.go",
+    "target": "core/workflow/engine/cancellation_test.go"
+  },
+  {
+    "source": "server/flows/expand.go",
+    "target": "core/workflow/engine/expand.go"
+  },
+  {
+    "source": "server/flows/expand_test.go",
+    "target": "core/workflow/engine/expand_test.go"
+  },
+  {
+    "source": "server/flows/flows.go",
+    "target": "core/workflow/engine/flows.go"
+  },
+  {
+    "source": "server/flows/fullflow_test.go",
+    "target": "core/workflow/engine/fullflow_test.go"
+  },
+  {
+    "source": "server/flows/grid.go",
+    "target": "core/workflow/engine/grid.go"
+  },
+  {
+    "source": "server/flows/grid_test.go",
+    "target": "core/workflow/engine/grid_test.go"
+  },
+  {
+    "source": "server/flows/library.go",
+    "target": "core/workflow/engine/library.go"
+  },
+  {
+    "source": "server/flows/random.go",
+    "target": "core/workflow/engine/random.go"
+  },
+  {
+    "source": "server/flows/random_test.go",
+    "target": "core/workflow/engine/random_test.go"
+  },
+  {
+    "source": "server/flows/replay.go",
+    "target": "core/workflow/engine/replay.go"
+  },
+  {
+    "source": "server/flows/seeding_test.go",
+    "target": "core/workflow/engine/seeding_test.go"
+  },
+  {
+    "source": "server/flows/selcount.go",
+    "target": "core/workflow/engine/selcount.go"
+  },
+  {
+    "source": "server/flows/selcount_test.go",
+    "target": "core/workflow/engine/selcount_test.go"
+  },
+  {
+    "source": "server/flows/selector.go",
+    "target": "core/workflow/engine/selector.go"
+  },
+  {
+    "source": "server/flows/selector_test.go",
+    "target": "core/workflow/engine/selector_test.go"
+  },
+  {
+    "source": "server/flows/slot.go",
+    "target": "core/workflow/engine/slot.go"
+  },
+  {
+    "source": "server/flows/slot_test.go",
+    "target": "core/workflow/engine/slot_test.go"
+  },
+  {
+    "source": "server/flows/templates/小红书发布-完整.json",
+    "target": "business/workflows/templates/小红书发布-完整.json"
+  },
+  {
+    "source": "server/flows/templates/小红书种草.json",
+    "target": "business/workflows/templates/小红书种草.json"
+  },
+  {
+    "source": "server/flows/templates/闲鱼发闲置.json",
+    "target": "business/workflows/templates/闲鱼发闲置.json"
+  },
+  {
+    "source": "server/flows/tools.go",
+    "target": "core/workflow/engine/tools.go"
+  },
+  {
+    "source": "server/flows/tools_test.go",
+    "target": "core/workflow/engine/tools_test.go"
+  },
+  {
+    "source": "server/flows/wait.go",
+    "target": "core/workflow/engine/wait.go"
+  },
+  {
+    "source": "server/flows/wait_test.go",
+    "target": "core/workflow/engine/wait_test.go"
+  },
+  {
+    "source": "server/flows/xianyu_test.go",
+    "target": "core/workflow/engine/xianyu_test.go"
+  },
+  {
+    "source": "server/hub/access.go",
+    "target": "adapters/agentws/access.go"
+  },
+  {
+    "source": "server/hub/command.go",
+    "target": "adapters/agentws/command.go"
+  },
+  {
+    "source": "server/hub/conn.go",
+    "target": "adapters/agentws/conn.go"
+  },
+  {
+    "source": "server/hub/forward.go",
+    "target": "adapters/agentws/forward.go"
+  },
+  {
+    "source": "server/hub/hub.go",
+    "target": "adapters/agentws/hub.go"
+  },
+  {
+    "source": "server/hub/log.go",
+    "target": "adapters/agentws/log.go"
+  },
+  {
+    "source": "server/hub/log_test.go",
+    "target": "adapters/agentws/log_test.go"
+  },
+  {
+    "source": "server/hub/query.go",
+    "target": "adapters/agentws/query.go"
+  },
+  {
+    "source": "server/hub/query_test.go",
+    "target": "adapters/agentws/query_test.go"
+  },
+  {
+    "source": "server/hub/reaper.go",
+    "target": "adapters/agentws/reaper.go"
+  },
+  {
+    "source": "server/hub/shot.go",
+    "target": "adapters/agentws/shot.go"
+  },
+  {
+    "source": "server/hub/uitree.go",
+    "target": "adapters/agentws/uitree.go"
+  },
+  {
+    "source": "server/hub/video.go",
+    "target": "adapters/agentws/video.go"
+  },
+  {
+    "source": "server/hub/webrtc_bridge.go",
+    "target": "adapters/agentws/webrtc_bridge.go"
+  },
+  {
+    "source": "server/identity_revocation_test.go",
+    "target": "server/internal/app/identity_revocation_test.go"
+  },
+  {
+    "source": "server/integration/tools.go",
+    "target": "adapters/integration/tools.go"
+  },
+  {
+    "source": "server/integration/tools_test.go",
+    "target": "adapters/integration/tools_test.go"
+  },
+  {
+    "source": "server/interaction_audit.go",
+    "target": "server/internal/app/interaction_audit.go"
+  },
+  {
+    "source": "server/kernel/kernel.go",
+    "target": "server/internal/release/kernel.go"
+  },
+  {
+    "source": "server/kernel/kernel_test.go",
+    "target": "server/internal/release/kernel_test.go"
+  },
+  {
+    "source": "server/kernel/version.go",
+    "target": "server/internal/release/version.go"
+  },
+  {
+    "source": "server/kernel_dispatch.go",
+    "target": "server/internal/app/kernel_dispatch.go"
+  },
+  {
+    "source": "server/lifecycle.go",
+    "target": "server/internal/app/lifecycle.go"
+  },
+  {
+    "source": "server/local_ai.go",
+    "target": "server/internal/app/local_ai.go"
+  },
+  {
+    "source": "server/main.go",
+    "target": "server/internal/app/main.go"
+  },
+  {
+    "source": "server/material_image.go",
+    "target": "server/internal/app/material_image.go"
+  },
+  {
+    "source": "server/materials/import.go",
+    "target": "core/artifact/materials/import.go"
+  },
+  {
+    "source": "server/materials/library.go",
+    "target": "core/artifact/materials/library.go"
+  },
+  {
+    "source": "server/materials/materials.go",
+    "target": "core/artifact/materials/materials.go"
+  },
+  {
+    "source": "server/materials/materials_test.go",
+    "target": "core/artifact/materials/materials_test.go"
+  },
+  {
+    "source": "server/mcp/cache_test.go",
+    "target": "adapters/mcp/cache_test.go"
+  },
+  {
+    "source": "server/mcp/control.go",
+    "target": "adapters/mcp/control.go"
+  },
+  {
+    "source": "server/mcp/control_test.go",
+    "target": "adapters/mcp/control_test.go"
+  },
+  {
+    "source": "server/mcp/flowassist.go",
+    "target": "adapters/mcp/flowassist.go"
+  },
+  {
+    "source": "server/mcp/integration.go",
+    "target": "adapters/mcp/integration.go"
+  },
+  {
+    "source": "server/mcp/local.go",
+    "target": "adapters/mcp/local.go"
+  },
+  {
+    "source": "server/mcp/mcp.go",
+    "target": "adapters/mcp/mcp.go"
+  },
+  {
+    "source": "server/mcp/tools.go",
+    "target": "adapters/mcp/tools.go"
+  },
+  {
+    "source": "server/mcp/toolsets.go",
+    "target": "adapters/mcp/toolsets.go"
+  },
+  {
+    "source": "server/mcp/toolsets_test.go",
+    "target": "adapters/mcp/toolsets_test.go"
+  },
+  {
+    "source": "server/mcp/vision.go",
+    "target": "adapters/mcp/vision.go"
+  },
+  {
+    "source": "server/mcp/vision_scope_test.go",
+    "target": "adapters/mcp/vision_scope_test.go"
+  },
+  {
+    "source": "server/mcp/vision_test.go",
+    "target": "adapters/mcp/vision_test.go"
+  },
+  {
+    "source": "server/migration/legacy.go",
+    "target": "tools/migration/tenantimport/legacy.go"
+  },
+  {
+    "source": "server/migration/legacy_test.go",
+    "target": "tools/migration/tenantimport/legacy_test.go"
+  },
+  {
+    "source": "server/operations.go",
+    "target": "server/internal/app/operations.go"
+  },
+  {
+    "source": "server/operations_test.go",
+    "target": "server/internal/app/operations_test.go"
+  },
+  {
+    "source": "server/perm/actions.go",
+    "target": "core/identity/access/actions.go"
+  },
+  {
+    "source": "server/perm/device_commands.go",
+    "target": "core/identity/access/device_commands.go"
+  },
+  {
+    "source": "server/perm/perm.go",
+    "target": "core/identity/access/perm.go"
+  },
+  {
+    "source": "server/proto/proto.go",
+    "target": "protocol/compat/proto.go"
+  },
+  {
+    "source": "server/router/clientcmds.go",
+    "target": "server/internal/consolews/clientcmds.go"
+  },
+  {
+    "source": "server/router/compatibility.go",
+    "target": "server/internal/consolews/compatibility.go"
+  },
+  {
+    "source": "server/router/router.go",
+    "target": "server/internal/consolews/router.go"
+  },
+  {
+    "source": "server/runs.go",
+    "target": "server/internal/app/runs.go"
+  },
+  {
+    "source": "server/runs_test.go",
+    "target": "server/internal/app/runs_test.go"
+  },
+  {
+    "source": "server/schedules.go",
+    "target": "server/internal/app/schedules.go"
+  },
+  {
+    "source": "server/session_guard.go",
+    "target": "server/internal/app/session_guard.go"
+  },
+  {
+    "source": "server/site/downloads.json",
+    "target": "server/site/downloads.json"
+  },
+  {
+    "source": "server/site/index.html",
+    "target": "server/site/index.html"
+  },
+  {
+    "source": "server/site/poster-1.png",
+    "target": "server/site/poster-1.png"
+  },
+  {
+    "source": "server/site/poster-2.png",
+    "target": "server/site/poster-2.png"
+  },
+  {
+    "source": "server/site/poster-3.png",
+    "target": "server/site/poster-3.png"
+  },
+  {
+    "source": "server/site/poster-4.png",
+    "target": "server/site/poster-4.png"
+  },
+  {
+    "source": "server/site/poster-5.png",
+    "target": "server/site/poster-5.png"
+  },
+  {
+    "source": "server/site/poster-6.png",
+    "target": "server/site/poster-6.png"
+  },
+  {
+    "source": "server/store/current_identity.go",
+    "target": "adapters/persistence/sqlstore/current_identity.go"
+  },
+  {
+    "source": "server/store/device.go",
+    "target": "adapters/persistence/sqlstore/device.go"
+  },
+  {
+    "source": "server/store/device_hold.go",
+    "target": "adapters/persistence/sqlstore/device_hold.go"
+  },
+  {
+    "source": "server/store/device_test.go",
+    "target": "adapters/persistence/sqlstore/device_test.go"
+  },
+  {
+    "source": "server/store/flow.go",
+    "target": "adapters/persistence/sqlstore/flow.go"
+  },
+  {
+    "source": "server/store/flow_import.go",
+    "target": "adapters/persistence/sqlstore/flow_import.go"
+  },
+  {
+    "source": "server/store/interaction_audit.go",
+    "target": "adapters/persistence/sqlstore/interaction_audit.go"
+  },
+  {
+    "source": "server/store/llmmodel.go",
+    "target": "adapters/persistence/sqlstore/llmmodel.go"
+  },
+  {
+    "source": "server/store/migrate.go",
+    "target": "adapters/persistence/sqlstore/migrate.go"
+  },
+  {
+    "source": "server/store/operation.go",
+    "target": "adapters/persistence/sqlstore/operation.go"
+  },
+  {
+    "source": "server/store/operation_test.go",
+    "target": "adapters/persistence/sqlstore/operation_test.go"
+  },
+  {
+    "source": "server/store/rbac.go",
+    "target": "adapters/persistence/sqlstore/rbac.go"
+  },
+  {
+    "source": "server/store/run.go",
+    "target": "adapters/persistence/sqlstore/run.go"
+  },
+  {
+    "source": "server/store/run_page.go",
+    "target": "adapters/persistence/sqlstore/run_page.go"
+  },
+  {
+    "source": "server/store/run_snapshot.go",
+    "target": "adapters/persistence/sqlstore/run_snapshot.go"
+  },
+  {
+    "source": "server/store/run_test.go",
+    "target": "adapters/persistence/sqlstore/run_test.go"
+  },
+  {
+    "source": "server/store/schedule.go",
+    "target": "adapters/persistence/sqlstore/schedule.go"
+  },
+  {
+    "source": "server/store/schema_extensions.go",
+    "target": "adapters/persistence/sqlstore/schema_extensions.go"
+  },
+  {
+    "source": "server/store/secret.go",
+    "target": "adapters/persistence/sqlstore/secret.go"
+  },
+  {
+    "source": "server/store/store.go",
+    "target": "adapters/persistence/sqlstore/store.go"
+  },
+  {
+    "source": "server/store/tenant.go",
+    "target": "adapters/persistence/sqlstore/tenant.go"
+  },
+  {
+    "source": "server/store/token_test.go",
+    "target": "adapters/persistence/sqlstore/token_test.go"
+  },
+  {
+    "source": "server/store/trial.go",
+    "target": "adapters/persistence/sqlstore/trial.go"
+  },
+  {
+    "source": "server/store/types.go",
+    "target": "adapters/persistence/sqlstore/types.go"
+  },
+  {
+    "source": "server/store/user.go",
+    "target": "adapters/persistence/sqlstore/user.go"
+  },
+  {
+    "source": "server/store/workflow_versions.go",
+    "target": "adapters/persistence/sqlstore/workflow_versions.go"
+  },
+  {
+    "source": "server/tasks/access.go",
+    "target": "core/execution/tasks/access.go"
+  },
+  {
+    "source": "server/tasks/access_test.go",
+    "target": "core/execution/tasks/access_test.go"
+  },
+  {
+    "source": "server/tasks/journal.go",
+    "target": "core/execution/tasks/journal.go"
+  },
+  {
+    "source": "server/tasks/journal_test.go",
+    "target": "core/execution/tasks/journal_test.go"
+  },
+  {
+    "source": "server/tasks/tasks.go",
+    "target": "core/execution/tasks/tasks.go"
+  },
+  {
+    "source": "server/tenant_resources_test.go",
+    "target": "server/internal/app/tenant_resources_test.go"
+  },
+  {
+    "source": "server/webapp/README.md",
+    "target": "apps/console/README.md"
+  },
+  {
+    "source": "server/webapp/index.html",
+    "target": "apps/console/index.html"
+  },
+  {
+    "source": "server/webapp/package-lock.json",
+    "target": "apps/console/package-lock.json"
+  },
+  {
+    "source": "server/webapp/package.json",
+    "target": "apps/console/package.json"
+  },
+  {
+    "source": "server/webapp/public/index.legacy.html",
+    "target": "apps/console/public/index.legacy.html"
+  },
+  {
+    "source": "server/webapp/public/uptest.html",
+    "target": "apps/console/public/uptest.html"
+  },
+  {
+    "source": "server/webapp/src-tauri/.gitignore",
+    "target": "apps/console/src-tauri/.gitignore"
+  },
+  {
+    "source": "server/webapp/src-tauri/Cargo.lock",
+    "target": "apps/console/src-tauri/Cargo.lock"
+  },
+  {
+    "source": "server/webapp/src-tauri/Cargo.toml",
+    "target": "apps/console/src-tauri/Cargo.toml"
+  },
+  {
+    "source": "server/webapp/src-tauri/README.md",
+    "target": "apps/console/src-tauri/README.md"
+  },
+  {
+    "source": "server/webapp/src-tauri/build.rs",
+    "target": "apps/console/src-tauri/build.rs"
+  },
+  {
+    "source": "server/webapp/src-tauri/capabilities/default.json",
+    "target": "apps/console/src-tauri/capabilities/default.json"
+  },
+  {
+    "source": "server/webapp/src-tauri/icons/128x128.png",
+    "target": "apps/console/src-tauri/icons/128x128.png"
+  },
+  {
+    "source": "server/webapp/src-tauri/icons/128x128@2x.png",
+    "target": "apps/console/src-tauri/icons/128x128@2x.png"
+  },
+  {
+    "source": "server/webapp/src-tauri/icons/32x32.png",
+    "target": "apps/console/src-tauri/icons/32x32.png"
+  },
+  {
+    "source": "server/webapp/src-tauri/icons/Square107x107Logo.png",
+    "target": "apps/console/src-tauri/icons/Square107x107Logo.png"
+  },
+  {
+    "source": "server/webapp/src-tauri/icons/Square142x142Logo.png",
+    "target": "apps/console/src-tauri/icons/Square142x142Logo.png"
+  },
+  {
+    "source": "server/webapp/src-tauri/icons/Square150x150Logo.png",
+    "target": "apps/console/src-tauri/icons/Square150x150Logo.png"
+  },
+  {
+    "source": "server/webapp/src-tauri/icons/Square284x284Logo.png",
+    "target": "apps/console/src-tauri/icons/Square284x284Logo.png"
+  },
+  {
+    "source": "server/webapp/src-tauri/icons/Square30x30Logo.png",
+    "target": "apps/console/src-tauri/icons/Square30x30Logo.png"
+  },
+  {
+    "source": "server/webapp/src-tauri/icons/Square310x310Logo.png",
+    "target": "apps/console/src-tauri/icons/Square310x310Logo.png"
+  },
+  {
+    "source": "server/webapp/src-tauri/icons/Square44x44Logo.png",
+    "target": "apps/console/src-tauri/icons/Square44x44Logo.png"
+  },
+  {
+    "source": "server/webapp/src-tauri/icons/Square71x71Logo.png",
+    "target": "apps/console/src-tauri/icons/Square71x71Logo.png"
+  },
+  {
+    "source": "server/webapp/src-tauri/icons/Square89x89Logo.png",
+    "target": "apps/console/src-tauri/icons/Square89x89Logo.png"
+  },
+  {
+    "source": "server/webapp/src-tauri/icons/StoreLogo.png",
+    "target": "apps/console/src-tauri/icons/StoreLogo.png"
+  },
+  {
+    "source": "server/webapp/src-tauri/icons/icon.icns",
+    "target": "apps/console/src-tauri/icons/icon.icns"
+  },
+  {
+    "source": "server/webapp/src-tauri/icons/icon.ico",
+    "target": "apps/console/src-tauri/icons/icon.ico"
+  },
+  {
+    "source": "server/webapp/src-tauri/icons/icon.png",
+    "target": "apps/console/src-tauri/icons/icon.png"
+  },
+  {
+    "source": "server/webapp/src-tauri/src/flash/adb.rs",
+    "target": "apps/console/src-tauri/src/flash/adb.rs"
+  },
+  {
+    "source": "server/webapp/src-tauri/src/flash/fs.rs",
+    "target": "apps/console/src-tauri/src/flash/fs.rs"
+  },
+  {
+    "source": "server/webapp/src-tauri/src/flash/localsrv.rs",
+    "target": "apps/console/src-tauri/src/flash/localsrv.rs"
+  },
+  {
+    "source": "server/webapp/src-tauri/src/flash/mod.rs",
+    "target": "apps/console/src-tauri/src/flash/mod.rs"
+  },
+  {
+    "source": "server/webapp/src-tauri/src/flash/net.rs",
+    "target": "apps/console/src-tauri/src/flash/net.rs"
+  },
+  {
+    "source": "server/webapp/src-tauri/src/flash/payload.rs",
+    "target": "apps/console/src-tauri/src/flash/payload.rs"
+  },
+  {
+    "source": "server/webapp/src-tauri/src/lib.rs",
+    "target": "apps/console/src-tauri/src/lib.rs"
+  },
+  {
+    "source": "server/webapp/src-tauri/src/main.rs",
+    "target": "apps/console/src-tauri/src/main.rs"
+  },
+  {
+    "source": "server/webapp/src-tauri/tauri.conf.json",
+    "target": "apps/console/src-tauri/tauri.conf.json"
+  },
+  {
+    "source": "server/webapp/src-tauri/tauri.windows.conf.json",
+    "target": "apps/console/src-tauri/tauri.windows.conf.json"
+  },
+  {
+    "source": "server/webapp/src/App.tsx",
+    "target": "apps/console/src/app/App.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/AccountChip.tsx",
+    "target": "apps/console/src/features/admin/AccountChip.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/Audit.tsx",
+    "target": "apps/console/src/features/admin/Audit.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/Automation.tsx",
+    "target": "apps/console/src/features/workflows/Automation.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/BatchBar.tsx",
+    "target": "apps/console/src/features/control/BatchBar.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/ChatComposer.tsx",
+    "target": "apps/console/src/features/ai/ChatComposer.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/ChatPanel.tsx",
+    "target": "apps/console/src/features/ai/ChatPanel.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/Customers.tsx",
+    "target": "apps/console/src/features/admin/Customers.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/DeviceDetail.tsx",
+    "target": "apps/console/src/features/control/DeviceDetail.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/DeviceEdit.tsx",
+    "target": "apps/console/src/features/devices/DeviceEdit.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/DeviceGrid.tsx",
+    "target": "apps/console/src/features/devices/DeviceGrid.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/DeviceRemove.tsx",
+    "target": "apps/console/src/features/devices/DeviceRemove.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/DeviceSafety.tsx",
+    "target": "apps/console/src/features/runs/DeviceSafety.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/FileManager.tsx",
+    "target": "apps/console/src/features/control/FileManager.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/Flash.tsx",
+    "target": "apps/console/src/features/devices/Flash.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/Footer.tsx",
+    "target": "apps/console/src/shared/components/Footer.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/GlobalChat.tsx",
+    "target": "apps/console/src/features/ai/GlobalChat.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/Header.tsx",
+    "target": "apps/console/src/shared/components/Header.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/KernelUpdate.tsx",
+    "target": "apps/console/src/features/devices/KernelUpdate.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/LogLine.tsx",
+    "target": "apps/console/src/shared/components/LogLine.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/LogPanel.tsx",
+    "target": "apps/console/src/shared/components/LogPanel.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/MaterialPicker.tsx",
+    "target": "apps/console/src/features/materials/MaterialPicker.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/Materials.tsx",
+    "target": "apps/console/src/features/materials/Materials.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/Members.tsx",
+    "target": "apps/console/src/features/admin/Members.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/Models.tsx",
+    "target": "apps/console/src/features/ai/Models.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/Nav.tsx",
+    "target": "apps/console/src/shared/components/Nav.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/OpsPanel.tsx",
+    "target": "apps/console/src/features/control/OpsPanel.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/RemovedDevices.tsx",
+    "target": "apps/console/src/features/devices/RemovedDevices.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/Schedules.tsx",
+    "target": "apps/console/src/features/schedules/Schedules.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/Settings.tsx",
+    "target": "apps/console/src/features/admin/Settings.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/ShellRun.tsx",
+    "target": "apps/console/src/features/control/ShellRun.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/Sidebar.tsx",
+    "target": "apps/console/src/shared/components/Sidebar.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/Tasks.tsx",
+    "target": "apps/console/src/features/runs/Tasks.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/TokenGate.tsx",
+    "target": "apps/console/src/features/admin/TokenGate.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/Tokens.tsx",
+    "target": "apps/console/src/features/admin/Tokens.tsx"
+  },
+  {
+    "source": "server/webapp/src/components/VideoSettings.tsx",
+    "target": "apps/console/src/features/screen/VideoSettings.tsx"
+  },
+  {
+    "source": "server/webapp/src/main.tsx",
+    "target": "apps/console/src/app/main.tsx"
+  },
+  {
+    "source": "server/webapp/src/platforms.ts",
+    "target": "apps/console/src/shared/platforms.ts"
+  },
+  {
+    "source": "server/webapp/src/store.ts",
+    "target": "apps/console/src/app/store.ts"
+  },
+  {
+    "source": "server/webapp/src/styles.css",
+    "target": "apps/console/src/shared/styles.css"
+  },
+  {
+    "source": "server/webapp/src/types.ts",
+    "target": "apps/console/src/shared/types.ts"
+  },
+  {
+    "source": "server/webapp/src/useH264.ts",
+    "target": "apps/console/src/features/screen/useH264.ts"
+  },
+  {
+    "source": "server/webapp/src/useWebRTC.ts",
+    "target": "apps/console/src/features/screen/useWebRTC.ts"
+  },
+  {
+    "source": "server/webapp/src/videoWorker.ts",
+    "target": "apps/console/src/features/screen/videoWorker.ts"
+  },
+  {
+    "source": "server/webapp/tsconfig.json",
+    "target": "apps/console/tsconfig.json"
+  },
+  {
+    "source": "server/webapp/vite.config.ts",
+    "target": "apps/console/vite.config.ts"
+  },
+  {
+    "source": "server/webrtc/gateway.go",
+    "target": "adapters/media/gateway.go"
+  },
+  {
+    "source": "server/webrtc/session.go",
+    "target": "adapters/media/session.go"
+  },
+  {
+    "source": "server/workflow_dispatch.go",
+    "target": "server/internal/app/workflow_dispatch.go"
+  },
+  {
+    "source": "third_party/adbkeyboard/ADBKeyboard.apk",
+    "target": "third_party/adbkeyboard/ADBKeyboard.apk"
+  },
+  {
+    "source": "third_party/adbkeyboard/README.md",
+    "target": "third_party/adbkeyboard/README.md"
+  },
+  {
+    "source": "agent/core/execution.go",
+    "target": "agent/core/execution.go"
+  },
+  {
+    "source": "agent/kernel/journal.go",
+    "target": "agent/kernel/journal.go"
+  },
+  {
+    "source": "protocol/execution.go",
+    "target": "protocol/execution.go"
+  },
+  {
+    "source": "server/device_receipts.go",
+    "target": "server/internal/app/device_receipts.go"
+  },
+  {
+    "source": "agent-esp32S3/.gitignore",
+    "target": "device/esp32/.gitignore"
+  },
+  {
+    "source": "agent-esp32S3/README.md",
+    "target": "device/esp32/README.md"
+  },
+  {
+    "source": "agent-esp32S3/ble/README.md",
+    "target": "device/esp32/ble/README.md"
+  },
+  {
+    "source": "agent-esp32S3/ble/platformio.ini",
+    "target": "device/esp32/ble/platformio.ini"
+  },
+  {
+    "source": "agent-esp32S3/ble/src/main.cpp",
+    "target": "device/esp32/ble/src/main.cpp"
+  },
+  {
+    "source": "agent-esp32S3/build-flasher.ps1",
+    "target": "device/esp32/build-flasher.ps1"
+  },
+  {
+    "source": "agent-esp32S3/common/appcfg.h",
+    "target": "device/esp32/common/appcfg.h"
+  },
+  {
+    "source": "agent-esp32S3/common/netcmd.h",
+    "target": "device/esp32/common/netcmd.h"
+  },
+  {
+    "source": "agent-esp32S3/docs/tap-journey.html",
+    "target": "device/esp32/docs/tap-journey.html"
+  },
+  {
+    "source": "agent-esp32S3/flasher/README.txt",
+    "target": "device/esp32/flasher/README.txt"
+  },
+  {
+    "source": "agent-esp32S3/flasher/config.txt",
+    "target": "device/esp32/flasher/config.txt"
+  },
+  {
+    "source": "agent-esp32S3/flasher/flash.ps1",
+    "target": "device/esp32/flasher/flash.ps1"
+  },
+  {
+    "source": "agent-esp32S3/flasher/patch-config.ps1",
+    "target": "device/esp32/flasher/patch-config.ps1"
+  },
+  {
+    "source": "agent-esp32S3/flasher/一键烧录.bat",
+    "target": "device/esp32/flasher/一键烧录.bat"
+  },
+  {
+    "source": "agent-esp32S3/otg/README.md",
+    "target": "device/esp32/otg/README.md"
+  },
+  {
+    "source": "agent-esp32S3/otg/platformio.ini",
+    "target": "device/esp32/otg/platformio.ini"
+  },
+  {
+    "source": "agent-esp32S3/otg/src/main.cpp",
+    "target": "device/esp32/otg/src/main.cpp"
+  },
+  {
+    "source": "agent-sdk/README.md",
+    "target": "apps/sdk/README.md"
+  },
+  {
+    "source": "agent-sdk/agov-jetbrains/.gitignore",
+    "target": "apps/sdk/ide/jetbrains/.gitignore"
+  },
+  {
+    "source": "agent-sdk/agov-jetbrains/README.md",
+    "target": "apps/sdk/ide/jetbrains/README.md"
+  },
+  {
+    "source": "agent-sdk/agov-jetbrains/build.gradle.kts",
+    "target": "apps/sdk/ide/jetbrains/build.gradle.kts"
+  },
+  {
+    "source": "agent-sdk/agov-jetbrains/bundle.ps1",
+    "target": "apps/sdk/ide/jetbrains/bundle.ps1"
+  },
+  {
+    "source": "agent-sdk/agov-jetbrains/gradle.properties",
+    "target": "apps/sdk/ide/jetbrains/gradle.properties"
+  },
+  {
+    "source": "agent-sdk/agov-jetbrains/gradle/wrapper/gradle-wrapper.properties",
+    "target": "apps/sdk/ide/jetbrains/gradle/wrapper/gradle-wrapper.properties"
+  },
+  {
+    "source": "agent-sdk/agov-jetbrains/settings.gradle.kts",
+    "target": "apps/sdk/ide/jetbrains/settings.gradle.kts"
+  },
+  {
+    "source": "agent-sdk/agov-jetbrains/src/main/kotlin/dev/autogov/plugin/AgovBootstrap.kt",
+    "target": "apps/sdk/ide/jetbrains/src/main/kotlin/dev/autogov/plugin/AgovBootstrap.kt"
+  },
+  {
+    "source": "agent-sdk/agov-jetbrains/src/main/kotlin/dev/autogov/plugin/AgovConfigurable.kt",
+    "target": "apps/sdk/ide/jetbrains/src/main/kotlin/dev/autogov/plugin/AgovConfigurable.kt"
+  },
+  {
+    "source": "agent-sdk/agov-jetbrains/src/main/kotlin/dev/autogov/plugin/AgovConsole.kt",
+    "target": "apps/sdk/ide/jetbrains/src/main/kotlin/dev/autogov/plugin/AgovConsole.kt"
+  },
+  {
+    "source": "agent-sdk/agov-jetbrains/src/main/kotlin/dev/autogov/plugin/AgovLogFilter.kt",
+    "target": "apps/sdk/ide/jetbrains/src/main/kotlin/dev/autogov/plugin/AgovLogFilter.kt"
+  },
+  {
+    "source": "agent-sdk/agov-jetbrains/src/main/kotlin/dev/autogov/plugin/AgovRunner.kt",
+    "target": "apps/sdk/ide/jetbrains/src/main/kotlin/dev/autogov/plugin/AgovRunner.kt"
+  },
+  {
+    "source": "agent-sdk/agov-jetbrains/src/main/kotlin/dev/autogov/plugin/AgovSettings.kt",
+    "target": "apps/sdk/ide/jetbrains/src/main/kotlin/dev/autogov/plugin/AgovSettings.kt"
+  },
+  {
+    "source": "agent-sdk/agov-jetbrains/src/main/kotlin/dev/autogov/plugin/AgovSettingsDialog.kt",
+    "target": "apps/sdk/ide/jetbrains/src/main/kotlin/dev/autogov/plugin/AgovSettingsDialog.kt"
+  },
+  {
+    "source": "agent-sdk/agov-jetbrains/src/main/kotlin/dev/autogov/plugin/AgovToolWindow.kt",
+    "target": "apps/sdk/ide/jetbrains/src/main/kotlin/dev/autogov/plugin/AgovToolWindow.kt"
+  },
+  {
+    "source": "agent-sdk/agov-jetbrains/src/main/kotlin/dev/autogov/plugin/actions/Actions.kt",
+    "target": "apps/sdk/ide/jetbrains/src/main/kotlin/dev/autogov/plugin/actions/Actions.kt"
+  },
+  {
+    "source": "agent-sdk/agov-jetbrains/src/main/resources/META-INF/plugin.xml",
+    "target": "apps/sdk/ide/jetbrains/src/main/resources/META-INF/plugin.xml"
+  },
+  {
+    "source": "agent-sdk/agov-jetbrains/src/main/resources/bin/.gitkeep",
+    "target": "apps/sdk/ide/jetbrains/src/main/resources/bin/.gitkeep"
+  },
+  {
+    "source": "agent-sdk/agov-vscode/README.md",
+    "target": "apps/sdk/ide/vscode/README.md"
+  },
+  {
+    "source": "agent-sdk/agov/README.md",
+    "target": "apps/sdk/cli/README.md"
+  },
+  {
+    "source": "agent-sdk/agov/go.mod",
+    "target": "apps/sdk/cli/go.mod"
+  },
+  {
+    "source": "agent-sdk/agov/main.go",
+    "target": "apps/sdk/cli/main.go"
+  },
+  {
+    "source": "agent-sdk/agov/nodes.go",
+    "target": "apps/sdk/cli/nodes.go"
+  },
+  {
+    "source": "agent-sdk/agov/nodes_html.go",
+    "target": "apps/sdk/cli/nodes_html.go"
+  },
+  {
+    "source": "agent-sdk/agov/toolchain.go",
+    "target": "apps/sdk/cli/toolchain.go"
+  },
+  {
+    "source": "agent-sdk/integration/README.md",
+    "target": "apps/sdk/integration/README.md"
+  },
+  {
+    "source": "agent-sdk/integration/server/perm/actions.diff.md",
+    "target": "apps/sdk/integration/server/perm/actions.diff.md"
+  },
+  {
+    "source": "agent-sdk/sdk/app/app.go",
+    "target": "apps/sdk/go/app/app.go"
+  },
+  {
+    "source": "agent-sdk/sdk/app/types.go",
+    "target": "apps/sdk/go/app/types.go"
+  },
+  {
+    "source": "agent-sdk/sdk/device/device.go",
+    "target": "apps/sdk/go/device/device.go"
+  },
+  {
+    "source": "agent-sdk/sdk/device/types.go",
+    "target": "apps/sdk/go/device/types.go"
+  },
+  {
+    "source": "agent-sdk/sdk/doc.go",
+    "target": "apps/sdk/go/doc.go"
+  },
+  {
+    "source": "agent-sdk/sdk/files/files.go",
+    "target": "apps/sdk/go/files/files.go"
+  },
+  {
+    "source": "agent-sdk/sdk/files/path.go",
+    "target": "apps/sdk/go/files/path.go"
+  },
+  {
+    "source": "agent-sdk/sdk/files/types.go",
+    "target": "apps/sdk/go/files/types.go"
+  },
+  {
+    "source": "agent-sdk/sdk/go.mod",
+    "target": "apps/sdk/go/go.mod"
+  },
+  {
+    "source": "agent-sdk/sdk/https/https.go",
+    "target": "apps/sdk/go/https/https.go"
+  },
+  {
+    "source": "agent-sdk/sdk/images/images.go",
+    "target": "apps/sdk/go/images/images.go"
+  },
+  {
+    "source": "agent-sdk/sdk/images/imgutil.go",
+    "target": "apps/sdk/go/images/imgutil.go"
+  },
+  {
+    "source": "agent-sdk/sdk/images/parse.go",
+    "target": "apps/sdk/go/images/parse.go"
+  },
+  {
+    "source": "agent-sdk/sdk/images/types.go",
+    "target": "apps/sdk/go/images/types.go"
+  },
+  {
+    "source": "agent-sdk/sdk/ime/ime.go",
+    "target": "apps/sdk/go/ime/ime.go"
+  },
+  {
+    "source": "agent-sdk/sdk/internal/bridge/bridge.go",
+    "target": "apps/sdk/go/internal/bridge/bridge.go"
+  },
+  {
+    "source": "agent-sdk/sdk/internal/bridge/utils.dex",
+    "target": "apps/sdk/go/internal/bridge/utils.dex"
+  },
+  {
+    "source": "agent-sdk/sdk/internal/dev/dev.go",
+    "target": "apps/sdk/go/internal/dev/dev.go"
+  },
+  {
+    "source": "agent-sdk/sdk/internal/kit/kit.go",
+    "target": "apps/sdk/go/internal/kit/kit.go"
+  },
+  {
+    "source": "agent-sdk/sdk/media/media.go",
+    "target": "apps/sdk/go/media/media.go"
+  },
+  {
+    "source": "agent-sdk/sdk/motion/keys.go",
+    "target": "apps/sdk/go/motion/keys.go"
+  },
+  {
+    "source": "agent-sdk/sdk/motion/motion.go",
+    "target": "apps/sdk/go/motion/motion.go"
+  },
+  {
+    "source": "agent-sdk/sdk/native/agovkit.h",
+    "target": "apps/sdk/go/native/agovkit.h"
+  },
+  {
+    "source": "agent-sdk/sdk/native/build-kit.ps1",
+    "target": "apps/sdk/go/native/build-kit.ps1"
+  },
+  {
+    "source": "agent-sdk/sdk/native/inject.c",
+    "target": "apps/sdk/go/native/inject.c"
+  },
+  {
+    "source": "agent-sdk/sdk/native/kit_color.c",
+    "target": "apps/sdk/go/native/kit_color.c"
+  },
+  {
+    "source": "agent-sdk/sdk/native/match.cpp",
+    "target": "apps/sdk/go/native/match.cpp"
+  },
+  {
+    "source": "agent-sdk/sdk/ocr/ocr.go",
+    "target": "apps/sdk/go/ocr/ocr.go"
+  },
+  {
+    "source": "agent-sdk/sdk/ocr/types.go",
+    "target": "apps/sdk/go/ocr/types.go"
+  },
+  {
+    "source": "agent-sdk/sdk/storages/storages.go",
+    "target": "apps/sdk/go/storages/storages.go"
+  },
+  {
+    "source": "agent-sdk/sdk/system/system.go",
+    "target": "apps/sdk/go/system/system.go"
+  },
+  {
+    "source": "agent-sdk/sdk/uiacc/types.go",
+    "target": "apps/sdk/go/uiacc/types.go"
+  },
+  {
+    "source": "agent-sdk/sdk/uiacc/uiacc.go",
+    "target": "apps/sdk/go/uiacc/uiacc.go"
+  },
+  {
+    "source": "agent-sdk/sdk/utils/utils.go",
+    "target": "apps/sdk/go/utils/utils.go"
+  },
+  {
+    "source": "agent-sdk/sdk/yolo/labels.go",
+    "target": "apps/sdk/go/yolo/labels.go"
+  },
+  {
+    "source": "agent-sdk/sdk/yolo/types.go",
+    "target": "apps/sdk/go/yolo/types.go"
+  },
+  {
+    "source": "agent-sdk/sdk/yolo/yolo.go",
+    "target": "apps/sdk/go/yolo/yolo.go"
+  },
+  {
+    "source": "agent-sdk/stub/app/app.go",
+    "target": "apps/sdk/stub/app/app.go"
+  },
+  {
+    "source": "agent-sdk/stub/app/types.go",
+    "target": "apps/sdk/stub/app/types.go"
+  },
+  {
+    "source": "agent-sdk/stub/device/device.go",
+    "target": "apps/sdk/stub/device/device.go"
+  },
+  {
+    "source": "agent-sdk/stub/device/types.go",
+    "target": "apps/sdk/stub/device/types.go"
+  },
+  {
+    "source": "agent-sdk/stub/doc.go",
+    "target": "apps/sdk/stub/doc.go"
+  },
+  {
+    "source": "agent-sdk/stub/files/files.go",
+    "target": "apps/sdk/stub/files/files.go"
+  },
+  {
+    "source": "agent-sdk/stub/files/path.go",
+    "target": "apps/sdk/stub/files/path.go"
+  },
+  {
+    "source": "agent-sdk/stub/files/types.go",
+    "target": "apps/sdk/stub/files/types.go"
+  },
+  {
+    "source": "agent-sdk/stub/go.mod",
+    "target": "apps/sdk/stub/go.mod"
+  },
+  {
+    "source": "agent-sdk/stub/https/https.go",
+    "target": "apps/sdk/stub/https/https.go"
+  },
+  {
+    "source": "agent-sdk/stub/images/images.go",
+    "target": "apps/sdk/stub/images/images.go"
+  },
+  {
+    "source": "agent-sdk/stub/images/imgutil.go",
+    "target": "apps/sdk/stub/images/imgutil.go"
+  },
+  {
+    "source": "agent-sdk/stub/images/parse.go",
+    "target": "apps/sdk/stub/images/parse.go"
+  },
+  {
+    "source": "agent-sdk/stub/images/types.go",
+    "target": "apps/sdk/stub/images/types.go"
+  },
+  {
+    "source": "agent-sdk/stub/ime/ime.go",
+    "target": "apps/sdk/stub/ime/ime.go"
+  },
+  {
+    "source": "agent-sdk/stub/media/media.go",
+    "target": "apps/sdk/stub/media/media.go"
+  },
+  {
+    "source": "agent-sdk/stub/motion/keys.go",
+    "target": "apps/sdk/stub/motion/keys.go"
+  },
+  {
+    "source": "agent-sdk/stub/motion/motion.go",
+    "target": "apps/sdk/stub/motion/motion.go"
+  },
+  {
+    "source": "agent-sdk/stub/ocr/ocr.go",
+    "target": "apps/sdk/stub/ocr/ocr.go"
+  },
+  {
+    "source": "agent-sdk/stub/ocr/types.go",
+    "target": "apps/sdk/stub/ocr/types.go"
+  },
+  {
+    "source": "agent-sdk/stub/storages/storages.go",
+    "target": "apps/sdk/stub/storages/storages.go"
+  },
+  {
+    "source": "agent-sdk/stub/system/system.go",
+    "target": "apps/sdk/stub/system/system.go"
+  },
+  {
+    "source": "agent-sdk/stub/uiacc/types.go",
+    "target": "apps/sdk/stub/uiacc/types.go"
+  },
+  {
+    "source": "agent-sdk/stub/uiacc/uiacc.go",
+    "target": "apps/sdk/stub/uiacc/uiacc.go"
+  },
+  {
+    "source": "agent-sdk/stub/utils/utils.go",
+    "target": "apps/sdk/stub/utils/utils.go"
+  },
+  {
+    "source": "agent-sdk/stub/yolo/labels.go",
+    "target": "apps/sdk/stub/yolo/labels.go"
+  },
+  {
+    "source": "agent-sdk/stub/yolo/types.go",
+    "target": "apps/sdk/stub/yolo/types.go"
+  },
+  {
+    "source": "agent-sdk/stub/yolo/yolo.go",
+    "target": "apps/sdk/stub/yolo/yolo.go"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/.gitignore",
+    "target": "apps/sdk/examples/.gitignore"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/demo/runner/runner.go",
+    "target": "apps/sdk/examples/demo/runner/runner.go"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/demo/testapp/testapp.go",
+    "target": "apps/sdk/examples/demo/testapp/testapp.go"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/demo/testdevice/testdevice.go",
+    "target": "apps/sdk/examples/demo/testdevice/testdevice.go"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/demo/testfiles/testfiles.go",
+    "target": "apps/sdk/examples/demo/testfiles/testfiles.go"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/demo/testhttps/testhttps.go",
+    "target": "apps/sdk/examples/demo/testhttps/testhttps.go"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/demo/testimages/testimages.go",
+    "target": "apps/sdk/examples/demo/testimages/testimages.go"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/demo/testime/testime.go",
+    "target": "apps/sdk/examples/demo/testime/testime.go"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/demo/testmedia/testmedia.go",
+    "target": "apps/sdk/examples/demo/testmedia/testmedia.go"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/demo/testmotion/testmotion.go",
+    "target": "apps/sdk/examples/demo/testmotion/testmotion.go"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/demo/testocr/testocr.go",
+    "target": "apps/sdk/examples/demo/testocr/testocr.go"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/demo/teststorages/teststorages.go",
+    "target": "apps/sdk/examples/demo/teststorages/teststorages.go"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/demo/testsystem/testsystem.go",
+    "target": "apps/sdk/examples/demo/testsystem/testsystem.go"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/demo/testuiacc/testuiacc.go",
+    "target": "apps/sdk/examples/demo/testuiacc/testuiacc.go"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/demo/testutils/testutils.go",
+    "target": "apps/sdk/examples/demo/testutils/testutils.go"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/demo/testyolo/testyolo.go",
+    "target": "apps/sdk/examples/demo/testyolo/testyolo.go"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/demo/tk/tk.go",
+    "target": "apps/sdk/examples/demo/tk/tk.go"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/go.mod",
+    "target": "apps/sdk/examples/go.mod"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/main.go",
+    "target": "apps/sdk/examples/main.go"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/resources/META-INF/appicon.png",
+    "target": "apps/sdk/examples/resources/META-INF/appicon.png"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/resources/META-INF/autogov.toml",
+    "target": "apps/sdk/examples/resources/META-INF/autogov.toml"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/resources/META-INF/floaticon.png",
+    "target": "apps/sdk/examples/resources/META-INF/floaticon.png"
+  },
+  {
+    "source": "agent-sdk/testdemoSDK/resources/ui/index.html",
+    "target": "apps/sdk/examples/resources/ui/index.html"
+  },
+  {
+    "source": "agent-sdk/tools/agov-build.ps1",
+    "target": "apps/sdk/agov-build.ps1"
+  },
+  {
+    "source": "agent-sdk/tools/stubgen/go.mod",
+    "target": "apps/sdk/generators/stubgen/go.mod"
+  },
+  {
+    "source": "agent-sdk/tools/stubgen/main.go",
+    "target": "apps/sdk/generators/stubgen/main.go"
+  },
+  {
+    "source": "agent-sdk/tools/vendorsync/go.mod",
+    "target": "apps/sdk/generators/vendorsync/go.mod"
+  },
+  {
+    "source": "agent-sdk/tools/vendorsync/main.go",
+    "target": "apps/sdk/generators/vendorsync/main.go"
+  },
+  {
+    "source": "biz/README.md",
+    "target": "business/apps/README.md"
+  },
+  {
+    "source": "biz/dev.go",
+    "target": "business/apps/dev.go"
+  },
+  {
+    "source": "biz/flow.go",
+    "target": "business/apps/flow.go"
+  },
+  {
+    "source": "biz/go.mod",
+    "target": "business/apps/go.mod"
+  },
+  {
+    "source": "biz/go.sum",
+    "target": "business/apps/go.sum"
+  },
+  {
+    "source": "biz/llm.go",
+    "target": "business/apps/llm.go"
+  },
+  {
+    "source": "biz/main.go",
+    "target": "business/apps/main.go"
+  },
+  {
+    "source": "biz/profiles/xiaohongshu.yaml",
+    "target": "business/apps/profiles/xiaohongshu.yaml"
+  },
+  {
+    "source": "biz/xhs.go",
+    "target": "business/apps/xhs.go"
+  },
+  {
+    "source": "biz/快手刷5条.flow.json",
+    "target": "business/apps/快手刷5条.flow.json"
+  },
+  {
+    "source": "docs/API/apkctl.md",
+    "target": "docs/contracts/API/apkctl.md"
+  },
+  {
+    "source": "docs/API/app.md",
+    "target": "docs/contracts/API/app.md"
+  },
+  {
+    "source": "docs/API/console.md",
+    "target": "docs/contracts/API/console.md"
+  },
+  {
+    "source": "docs/API/device.md",
+    "target": "docs/contracts/API/device.md"
+  },
+  {
+    "source": "docs/API/dotocr.md",
+    "target": "docs/contracts/API/dotocr.md"
+  },
+  {
+    "source": "docs/API/files.md",
+    "target": "docs/contracts/API/files.md"
+  },
+  {
+    "source": "docs/API/https.md",
+    "target": "docs/contracts/API/https.md"
+  },
+  {
+    "source": "docs/API/hud.md",
+    "target": "docs/contracts/API/hud.md"
+  },
+  {
+    "source": "docs/API/images.md",
+    "target": "docs/contracts/API/images.md"
+  },
+  {
+    "source": "docs/API/ime.md",
+    "target": "docs/contracts/API/ime.md"
+  },
+  {
+    "source": "docs/API/imgui.md",
+    "target": "docs/contracts/API/imgui.md"
+  },
+  {
+    "source": "docs/API/media.md",
+    "target": "docs/contracts/API/media.md"
+  },
+  {
+    "source": "docs/API/motion.md",
+    "target": "docs/contracts/API/motion.md"
+  },
+  {
+    "source": "docs/API/opencv.md",
+    "target": "docs/contracts/API/opencv.md"
+  },
+  {
+    "source": "docs/API/plugin.md",
+    "target": "docs/contracts/API/plugin.md"
+  },
+  {
+    "source": "docs/API/ppocr.md",
+    "target": "docs/contracts/API/ppocr.md"
+  },
+  {
+    "source": "docs/API/rhino.md",
+    "target": "docs/contracts/API/rhino.md"
+  },
+  {
+    "source": "docs/API/storages.md",
+    "target": "docs/contracts/API/storages.md"
+  },
+  {
+    "source": "docs/API/system.md",
+    "target": "docs/contracts/API/system.md"
+  },
+  {
+    "source": "docs/API/uiacc.md",
+    "target": "docs/contracts/API/uiacc.md"
+  },
+  {
+    "source": "docs/API/utils.md",
+    "target": "docs/contracts/API/utils.md"
+  },
+  {
+    "source": "docs/API/vdisplay.md",
+    "target": "docs/contracts/API/vdisplay.md"
+  },
+  {
+    "source": "docs/API/yolo.md",
+    "target": "docs/contracts/API/yolo.md"
+  },
+  {
+    "source": "docs/BUILD-ARTIFACTS.md",
+    "target": "docs/references/BUILD-ARTIFACTS.md"
+  },
+  {
+    "source": "docs/README.md",
+    "target": "docs/references/README.md"
+  },
+  {
+    "source": "docs/_sidebar.md",
+    "target": "docs/references/_sidebar.md"
+  },
+  {
+    "source": "docs/autoglm/官方prompt_zh.py",
+    "target": "docs/references/autoglm/官方prompt_zh.py"
+  },
+  {
+    "source": "docs/autoglm/官方解析器.py.txt",
+    "target": "docs/references/autoglm/官方解析器.py.txt"
+  },
+  {
+    "source": "docs/autogo-architecture.md",
+    "target": "docs/references/autogo-architecture.md"
+  },
+  {
+    "source": "docs/autogo-device-layer.md",
+    "target": "docs/references/autogo-device-layer.md"
+  },
+  {
+    "source": "docs/changelog.md",
+    "target": "docs/references/changelog.md"
+  },
+  {
+    "source": "docs/cloud-phone-diy-plan.md",
+    "target": "docs/references/cloud-phone-diy-plan.md"
+  },
+  {
+    "source": "docs/ios-plan.md",
+    "target": "docs/references/ios-plan.md"
+  },
+  {
+    "source": "docs/ios/apkctl.md",
+    "target": "docs/references/ios/apkctl.md"
+  },
+  {
+    "source": "docs/ios/app.md",
+    "target": "docs/references/ios/app.md"
+  },
+  {
+    "source": "docs/ios/console.md",
+    "target": "docs/references/ios/console.md"
+  },
+  {
+    "source": "docs/ios/device.md",
+    "target": "docs/references/ios/device.md"
+  },
+  {
+    "source": "docs/ios/dotocr.md",
+    "target": "docs/references/ios/dotocr.md"
+  },
+  {
+    "source": "docs/ios/files.md",
+    "target": "docs/references/ios/files.md"
+  },
+  {
+    "source": "docs/ios/https.md",
+    "target": "docs/references/ios/https.md"
+  },
+  {
+    "source": "docs/ios/hud.md",
+    "target": "docs/references/ios/hud.md"
+  },
+  {
+    "source": "docs/ios/images.md",
+    "target": "docs/references/ios/images.md"
+  },
+  {
+    "source": "docs/ios/ime.md",
+    "target": "docs/references/ios/ime.md"
+  },
+  {
+    "source": "docs/ios/imgui.md",
+    "target": "docs/references/ios/imgui.md"
+  },
+  {
+    "source": "docs/ios/motion.md",
+    "target": "docs/references/ios/motion.md"
+  },
+  {
+    "source": "docs/ios/opencv.md",
+    "target": "docs/references/ios/opencv.md"
+  },
+  {
+    "source": "docs/ios/ppocr.md",
+    "target": "docs/references/ios/ppocr.md"
+  },
+  {
+    "source": "docs/ios/storages.md",
+    "target": "docs/references/ios/storages.md"
+  },
+  {
+    "source": "docs/ios/system.md",
+    "target": "docs/references/ios/system.md"
+  },
+  {
+    "source": "docs/ios/uiacc.md",
+    "target": "docs/references/ios/uiacc.md"
+  },
+  {
+    "source": "docs/ios/utils.md",
+    "target": "docs/references/ios/utils.md"
+  },
+  {
+    "source": "docs/ios/yolo.md",
+    "target": "docs/references/ios/yolo.md"
+  },
+  {
+    "source": "docs/memory/MEMORY.md",
+    "target": "docs/references/memory/MEMORY.md"
+  },
+  {
+    "source": "docs/memory/_README.md",
+    "target": "docs/references/memory/_README.md"
+  },
+  {
+    "source": "docs/memory/_restore-junction.bat",
+    "target": "docs/references/memory/_restore-junction.bat"
+  },
+  {
+    "source": "docs/memory/_restore-junction.ps1",
+    "target": "docs/references/memory/_restore-junction.ps1"
+  },
+  {
+    "source": "docs/memory/act-dont-ask.md",
+    "target": "docs/references/memory/act-dont-ask.md"
+  },
+  {
+    "source": "docs/memory/adb-must-use-nox.md",
+    "target": "docs/references/memory/adb-must-use-nox.md"
+  },
+  {
+    "source": "docs/memory/admin-console-plan.md",
+    "target": "docs/references/memory/admin-console-plan.md"
+  },
+  {
+    "source": "docs/memory/agent-connection-robustness.md",
+    "target": "docs/references/memory/agent-connection-robustness.md"
+  },
+  {
+    "source": "docs/memory/agent-framework.md",
+    "target": "docs/references/memory/agent-framework.md"
+  },
+  {
+    "source": "docs/memory/agent-harness-design.md",
+    "target": "docs/references/memory/agent-harness-design.md"
+  },
+  {
+    "source": "docs/memory/agent-hot-update.md",
+    "target": "docs/references/memory/agent-hot-update.md"
+  },
+  {
+    "source": "docs/memory/agov-plugin-packaging.md",
+    "target": "docs/references/memory/agov-plugin-packaging.md"
+  },
+  {
+    "source": "docs/memory/ailin-apk-teardown.md",
+    "target": "docs/references/memory/ailin-apk-teardown.md"
+  },
+  {
+    "source": "docs/memory/ailin-ios-teardown.md",
+    "target": "docs/references/memory/ailin-ios-teardown.md"
+  },
+  {
+    "source": "docs/memory/align-before-building.md",
+    "target": "docs/references/memory/align-before-building.md"
+  },
+  {
+    "source": "docs/memory/all-platform-packaging.md",
+    "target": "docs/references/memory/all-platform-packaging.md"
+  },
+  {
+    "source": "docs/memory/apk-shell-plan.md",
+    "target": "docs/references/memory/apk-shell-plan.md"
+  },
+  {
+    "source": "docs/memory/apk-size-hotupdate.md",
+    "target": "docs/references/memory/apk-size-hotupdate.md"
+  },
+  {
+    "source": "docs/memory/apkless-mode.md",
+    "target": "docs/references/memory/apkless-mode.md"
+  },
+  {
+    "source": "docs/memory/architecture-scope.md",
+    "target": "docs/references/memory/architecture-scope.md"
+  },
+  {
+    "source": "docs/memory/autoglm-phone-integration.md",
+    "target": "docs/references/memory/autoglm-phone-integration.md"
+  },
+  {
+    "source": "docs/memory/autogo-cc-docs-and-mcp-npm.md",
+    "target": "docs/references/memory/autogo-cc-docs-and-mcp-npm.md"
+  },
+  {
+    "source": "docs/memory/autogo-core-video-disabled.md",
+    "target": "docs/references/memory/autogo-core-video-disabled.md"
+  },
+  {
+    "source": "docs/memory/autogo-reference.md",
+    "target": "docs/references/memory/autogo-reference.md"
+  },
+  {
+    "source": "docs/memory/backend-layering.md",
+    "target": "docs/references/memory/backend-layering.md"
+  },
+  {
+    "source": "docs/memory/bat-call-cmd-wrapper.md",
+    "target": "docs/references/memory/bat-call-cmd-wrapper.md"
+  },
+  {
+    "source": "docs/memory/bat-must-be-ascii.md",
+    "target": "docs/references/memory/bat-must-be-ascii.md"
+  },
+  {
+    "source": "docs/memory/bl-lock-check-before-flash.md",
+    "target": "docs/references/memory/bl-lock-check-before-flash.md"
+  },
+  {
+    "source": "docs/memory/brain-agent-loop.md",
+    "target": "docs/references/memory/brain-agent-loop.md"
+  },
+  {
+    "source": "docs/memory/card-quota-model.md",
+    "target": "docs/references/memory/card-quota-model.md"
+  },
+  {
+    "source": "docs/memory/cbtmercado-listing-agent.md",
+    "target": "docs/references/memory/cbtmercado-listing-agent.md"
+  },
+  {
+    "source": "docs/memory/closed-sdk-stub-model.md",
+    "target": "docs/references/memory/closed-sdk-stub-model.md"
+  },
+  {
+    "source": "docs/memory/cloud-phone-8gen-box.md",
+    "target": "docs/references/memory/cloud-phone-8gen-box.md"
+  },
+  {
+    "source": "docs/memory/cloud-phone-diy-vs-real-devices.md",
+    "target": "docs/references/memory/cloud-phone-diy-vs-real-devices.md"
+  },
+  {
+    "source": "docs/memory/code-naming-english.md",
+    "target": "docs/references/memory/code-naming-english.md"
+  },
+  {
+    "source": "docs/memory/compat-first-requirement.md",
+    "target": "docs/references/memory/compat-first-requirement.md"
+  },
+  {
+    "source": "docs/memory/conn-switch-endpoints.md",
+    "target": "docs/references/memory/conn-switch-endpoints.md"
+  },
+  {
+    "source": "docs/memory/deploy-topology-two-servers.md",
+    "target": "docs/references/memory/deploy-topology-two-servers.md"
+  },
+  {
+    "source": "docs/memory/device-command-batch.md",
+    "target": "docs/references/memory/device-command-batch.md"
+  },
+  {
+    "source": "docs/memory/device-detail-chat.md",
+    "target": "docs/references/memory/device-detail-chat.md"
+  },
+  {
+    "source": "docs/memory/device-framework-scrcpy.md",
+    "target": "docs/references/memory/device-framework-scrcpy.md"
+  },
+  {
+    "source": "docs/memory/device-liveness-offline.md",
+    "target": "docs/references/memory/device-liveness-offline.md"
+  },
+  {
+    "source": "docs/memory/device-remove-lifecycle.md",
+    "target": "docs/references/memory/device-remove-lifecycle.md"
+  },
+  {
+    "source": "docs/memory/diagrams-local-not-artifact.md",
+    "target": "docs/references/memory/diagrams-local-not-artifact.md"
+  },
+  {
+    "source": "docs/memory/emulator-autostart-test-plan.md",
+    "target": "docs/references/memory/emulator-autostart-test-plan.md"
+  },
+  {
+    "source": "docs/memory/error-ux-say-the-next-step.md",
+    "target": "docs/references/memory/error-ux-say-the-next-step.md"
+  },
+  {
+    "source": "docs/memory/esp32-board-bringup.md",
+    "target": "docs/references/memory/esp32-board-bringup.md"
+  },
+  {
+    "source": "docs/memory/esp32-hw-touch-plan.md",
+    "target": "docs/references/memory/esp32-hw-touch-plan.md"
+  },
+  {
+    "source": "docs/memory/explore-dont-conclude.md",
+    "target": "docs/references/memory/explore-dont-conclude.md"
+  },
+  {
+    "source": "docs/memory/flash-pkill-root-bug.md",
+    "target": "docs/references/memory/flash-pkill-root-bug.md"
+  },
+  {
+    "source": "docs/memory/flow-ai-authoring-B.md",
+    "target": "docs/references/memory/flow-ai-authoring-B.md"
+  },
+  {
+    "source": "docs/memory/flow-ai-selfheal.md",
+    "target": "docs/references/memory/flow-ai-selfheal.md"
+  },
+  {
+    "source": "docs/memory/flow-record-replay.md",
+    "target": "docs/references/memory/flow-record-replay.md"
+  },
+  {
+    "source": "docs/memory/flow-template-slots.md",
+    "target": "docs/references/memory/flow-template-slots.md"
+  },
+  {
+    "source": "docs/memory/framework-business-separation.md",
+    "target": "docs/references/memory/framework-business-separation.md"
+  },
+  {
+    "source": "docs/memory/frp-tunnel-todo.md",
+    "target": "docs/references/memory/frp-tunnel-todo.md"
+  },
+  {
+    "source": "docs/memory/gelab-zero-reference.md",
+    "target": "docs/references/memory/gelab-zero-reference.md"
+  },
+  {
+    "source": "docs/memory/goland-no-crawl-by-claude.md",
+    "target": "docs/references/memory/goland-no-crawl-by-claude.md"
+  },
+  {
+    "source": "docs/memory/goland-no-redis-default.md",
+    "target": "docs/references/memory/goland-no-redis-default.md"
+  },
+  {
+    "source": "docs/memory/hyperos-install-mic-traps.md",
+    "target": "docs/references/memory/hyperos-install-mic-traps.md"
+  },
+  {
+    "source": "docs/memory/injection-no-root-needed.md",
+    "target": "docs/references/memory/injection-no-root-needed.md"
+  },
+  {
+    "source": "docs/memory/ios-agent-guide.md",
+    "target": "docs/references/memory/ios-agent-guide.md"
+  },
+  {
+    "source": "docs/memory/ios-agent-plan.md",
+    "target": "docs/references/memory/ios-agent-plan.md"
+  },
+  {
+    "source": "docs/memory/ios-screencast-methods.md",
+    "target": "docs/references/memory/ios-screencast-methods.md"
+  },
+  {
+    "source": "docs/memory/lamda-teardown.md",
+    "target": "docs/references/memory/lamda-teardown.md"
+  },
+  {
+    "source": "docs/memory/landing-site-routing.md",
+    "target": "docs/references/memory/landing-site-routing.md"
+  },
+  {
+    "source": "docs/memory/ldlibrarypath-appprocess-trap.md",
+    "target": "docs/references/memory/ldlibrarypath-appprocess-trap.md"
+  },
+  {
+    "source": "docs/memory/libadb-shell-stream-closed.md",
+    "target": "docs/references/memory/libadb-shell-stream-closed.md"
+  },
+  {
+    "source": "docs/memory/libs-slimming-todo.md",
+    "target": "docs/references/memory/libs-slimming-todo.md"
+  },
+  {
+    "source": "docs/memory/llm-model-management.md",
+    "target": "docs/references/memory/llm-model-management.md"
+  },
+  {
+    "source": "docs/memory/llm-vision-integration.md",
+    "target": "docs/references/memory/llm-vision-integration.md"
+  },
+  {
+    "source": "docs/memory/local-kernel-module.md",
+    "target": "docs/references/memory/local-kernel-module.md"
+  },
+  {
+    "source": "docs/memory/local-offline-apk.md",
+    "target": "docs/references/memory/local-offline-apk.md"
+  },
+  {
+    "source": "docs/memory/local-server-sqlite.md",
+    "target": "docs/references/memory/local-server-sqlite.md"
+  },
+  {
+    "source": "docs/memory/magisk-module-deploy.md",
+    "target": "docs/references/memory/magisk-module-deploy.md"
+  },
+  {
+    "source": "docs/memory/mai-ui-reference.md",
+    "target": "docs/references/memory/mai-ui-reference.md"
+  },
+  {
+    "source": "docs/memory/material-dispatch-chat-design.md",
+    "target": "docs/references/memory/material-dispatch-chat-design.md"
+  },
+  {
+    "source": "docs/memory/mcp-framework-for-users.md",
+    "target": "docs/references/memory/mcp-framework-for-users.md"
+  },
+  {
+    "source": "docs/memory/mcp-partner-extension.md",
+    "target": "docs/references/memory/mcp-partner-extension.md"
+  },
+  {
+    "source": "docs/memory/mcp-server-integration.md",
+    "target": "docs/references/memory/mcp-server-integration.md"
+  },
+  {
+    "source": "docs/memory/mobileworld-reference.md",
+    "target": "docs/references/memory/mobileworld-reference.md"
+  },
+  {
+    "source": "docs/memory/motion-inject-c-32bit.md",
+    "target": "docs/references/memory/motion-inject-c-32bit.md"
+  },
+  {
+    "source": "docs/memory/msys-adb-path-trap.md",
+    "target": "docs/references/memory/msys-adb-path-trap.md"
+  },
+  {
+    "source": "docs/memory/no-go-build-in-goland.md",
+    "target": "docs/references/memory/no-go-build-in-goland.md"
+  },
+  {
+    "source": "docs/memory/nonroot-agent-lmk-oom.md",
+    "target": "docs/references/memory/nonroot-agent-lmk-oom.md"
+  },
+  {
+    "source": "docs/memory/obs-recording-config.md",
+    "target": "docs/references/memory/obs-recording-config.md"
+  },
+  {
+    "source": "docs/memory/offline-voice-input.md",
+    "target": "docs/references/memory/offline-voice-input.md"
+  },
+  {
+    "source": "docs/memory/on-device-log-ui-todo.md",
+    "target": "docs/references/memory/on-device-log-ui-todo.md"
+  },
+  {
+    "source": "docs/memory/open-app-direct.md",
+    "target": "docs/references/memory/open-app-direct.md"
+  },
+  {
+    "source": "docs/memory/open-autoglm-reference.md",
+    "target": "docs/references/memory/open-autoglm-reference.md"
+  },
+  {
+    "source": "docs/memory/open-to-users-means-framework.md",
+    "target": "docs/references/memory/open-to-users-means-framework.md"
+  },
+  {
+    "source": "docs/memory/pairing-input-paths-blocked.md",
+    "target": "docs/references/memory/pairing-input-paths-blocked.md"
+  },
+  {
+    "source": "docs/memory/phone-installer.md",
+    "target": "docs/references/memory/phone-installer.md"
+  },
+  {
+    "source": "docs/memory/prefer-mature-solutions.md",
+    "target": "docs/references/memory/prefer-mature-solutions.md"
+  },
+  {
+    "source": "docs/memory/product-name-gomaton.md",
+    "target": "docs/references/memory/product-name-gomaton.md"
+  },
+  {
+    "source": "docs/memory/promote-multiplatform-not-xhs.md",
+    "target": "docs/references/memory/promote-multiplatform-not-xhs.md"
+  },
+  {
+    "source": "docs/memory/react-console.md",
+    "target": "docs/references/memory/react-console.md"
+  },
+  {
+    "source": "docs/memory/read-autogo-source-first.md",
+    "target": "docs/references/memory/read-autogo-source-first.md"
+  },
+  {
+    "source": "docs/memory/read-official-source-before-changes.md",
+    "target": "docs/references/memory/read-official-source-before-changes.md"
+  },
+  {
+    "source": "docs/memory/remote-clipboard-todo.md",
+    "target": "docs/references/memory/remote-clipboard-todo.md"
+  },
+  {
+    "source": "docs/memory/remote-wake.md",
+    "target": "docs/references/memory/remote-wake.md"
+  },
+  {
+    "source": "docs/memory/reply-in-chinese.md",
+    "target": "docs/references/memory/reply-in-chinese.md"
+  },
+  {
+    "source": "docs/memory/repo-git-setup.md",
+    "target": "docs/references/memory/repo-git-setup.md"
+  },
+  {
+    "source": "docs/memory/rom-command-compat.md",
+    "target": "docs/references/memory/rom-command-compat.md"
+  },
+  {
+    "source": "docs/memory/rom-flasher-tool.md",
+    "target": "docs/references/memory/rom-flasher-tool.md"
+  },
+  {
+    "source": "docs/memory/rom-inject-autogo-recipe.md",
+    "target": "docs/references/memory/rom-inject-autogo-recipe.md"
+  },
+  {
+    "source": "docs/memory/rom-inject-tiffany-progress.md",
+    "target": "docs/references/memory/rom-inject-tiffany-progress.md"
+  },
+  {
+    "source": "docs/memory/say-token-not-kami.md",
+    "target": "docs/references/memory/say-token-not-kami.md"
+  },
+  {
+    "source": "docs/memory/scale-bandwidth-ondevice-llm.md",
+    "target": "docs/references/memory/scale-bandwidth-ondevice-llm.md"
+  },
+  {
+    "source": "docs/memory/screenshot-capability-gap.md",
+    "target": "docs/references/memory/screenshot-capability-gap.md"
+  },
+  {
+    "source": "docs/memory/sdk-capability-test-harness.md",
+    "target": "docs/references/memory/sdk-capability-test-harness.md"
+  },
+  {
+    "source": "docs/memory/sdk-docs-site.md",
+    "target": "docs/references/memory/sdk-docs-site.md"
+  },
+  {
+    "source": "docs/memory/sdk-source-hiding-options.md",
+    "target": "docs/references/memory/sdk-source-hiding-options.md"
+  },
+  {
+    "source": "docs/memory/tauri-client.md",
+    "target": "docs/references/memory/tauri-client.md"
+  },
+  {
+    "source": "docs/memory/test-on-emulator-not-real-phone.md",
+    "target": "docs/references/memory/test-on-emulator-not-real-phone.md"
+  },
+  {
+    "source": "docs/memory/test-scripts-isolation.md",
+    "target": "docs/references/memory/test-scripts-isolation.md"
+  },
+  {
+    "source": "docs/memory/two-product-lock-collision.md",
+    "target": "docs/references/memory/two-product-lock-collision.md"
+  },
+  {
+    "source": "docs/memory/ui-click-false-success.md",
+    "target": "docs/references/memory/ui-click-false-success.md"
+  },
+  {
+    "source": "docs/memory/ui-ux-principles.md",
+    "target": "docs/references/memory/ui-ux-principles.md"
+  },
+  {
+    "source": "docs/memory/uiautomation-single-slot.md",
+    "target": "docs/references/memory/uiautomation-single-slot.md"
+  },
+  {
+    "source": "docs/memory/uitree-scale-plan.md",
+    "target": "docs/references/memory/uitree-scale-plan.md"
+  },
+  {
+    "source": "docs/memory/user-programmability.md",
+    "target": "docs/references/memory/user-programmability.md"
+  },
+  {
+    "source": "docs/memory/utils-bridge-lifecycle.md",
+    "target": "docs/references/memory/utils-bridge-lifecycle.md"
+  },
+  {
+    "source": "docs/memory/video-capture-todo.md",
+    "target": "docs/references/memory/video-capture-todo.md"
+  },
+  {
+    "source": "docs/memory/video-static-idr-hold.md",
+    "target": "docs/references/memory/video-static-idr-hold.md"
+  },
+  {
+    "source": "docs/memory/webrtc-h264-debug.md",
+    "target": "docs/references/memory/webrtc-h264-debug.md"
+  },
+  {
+    "source": "docs/memory/webrtc-p2p-vs-sfu.md",
+    "target": "docs/references/memory/webrtc-p2p-vs-sfu.md"
+  },
+  {
+    "source": "docs/memory/webrtc-tearing-pframe-drop.md",
+    "target": "docs/references/memory/webrtc-tearing-pframe-drop.md"
+  },
+  {
+    "source": "docs/memory/webrtc-turn-config.md",
+    "target": "docs/references/memory/webrtc-turn-config.md"
+  },
+  {
+    "source": "docs/memory/webrtc-video-migration.md",
+    "target": "docs/references/memory/webrtc-video-migration.md"
+  },
+  {
+    "source": "docs/memory/wireless-activation-notif.md",
+    "target": "docs/references/memory/wireless-activation-notif.md"
+  },
+  {
+    "source": "docs/memory/wireless-debug-activation-bugs.md",
+    "target": "docs/references/memory/wireless-debug-activation-bugs.md"
+  },
+  {
+    "source": "docs/memory/workflow-authoring-todo.md",
+    "target": "docs/references/memory/workflow-authoring-todo.md"
+  },
+  {
+    "source": "docs/memory/xhs-image-publish-verified.md",
+    "target": "docs/references/memory/xhs-image-publish-verified.md"
+  },
+  {
+    "source": "docs/memory/xhs-seeding-probe.md",
+    "target": "docs/references/memory/xhs-seeding-probe.md"
+  },
+  {
+    "source": "docs/memory/xhs-video-publish.md",
+    "target": "docs/references/memory/xhs-video-publish.md"
+  },
+  {
+    "source": "docs/memory/xianyu-autojs-pattern.md",
+    "target": "docs/references/memory/xianyu-autojs-pattern.md"
+  },
+  {
+    "source": "docs/memory/xianyu-click-detection.md",
+    "target": "docs/references/memory/xianyu-click-detection.md"
+  },
+  {
+    "source": "docs/memory/xiaomi-gki-ksu-flash-pitfalls.md",
+    "target": "docs/references/memory/xiaomi-gki-ksu-flash-pitfalls.md"
+  },
+  {
+    "source": "docs/memory/yolo-log-project.md",
+    "target": "docs/references/memory/yolo-log-project.md"
+  },
+  {
+    "source": "docs/memory/yolo-ncnn-own-so.md",
+    "target": "docs/references/memory/yolo-ncnn-own-so.md"
+  },
+  {
+    "source": "docs/rom-custom-principle.md",
+    "target": "docs/references/rom-custom-principle.md"
+  },
+  {
+    "source": "tools/adb/AdbWinApi.dll",
+    "target": "tools/adb/AdbWinApi.dll"
+  },
+  {
+    "source": "tools/adb/AdbWinUsbApi.dll",
+    "target": "tools/adb/AdbWinUsbApi.dll"
+  },
+  {
+    "source": "tools/adb/adb.exe",
+    "target": "tools/adb/adb.exe"
+  },
+  {
+    "source": "tools/extract-scheme.ps1",
+    "target": "tools/extract-scheme.ps1"
+  },
+  {
+    "source": "tools/memstress.sh",
+    "target": "tools/memstress.sh"
+  }
+]

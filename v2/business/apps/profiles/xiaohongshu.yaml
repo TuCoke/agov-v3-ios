@@ -1,0 +1,19 @@
+# 小红书平台档案 —— 纯【数据】,不是代码。
+# 将来 biz 里写一个【通用解释器】读它,逐步翻译成 MCP 工具调用(launch_app/ui_tap/input_text/...)。
+# 加一个新平台(抖音/微博)= 再加一个 yaml,框架和解释器都不用改 —— 这就是"业务=数据,不污染框架"。
+platform: 小红书
+package: com.xingin.xhs
+
+# 发帖流程:每步 = 一个通用动作 + 参数(参数里的中文是业务词,只在这份数据里)
+publish:
+  - launch_app: 小红书
+  - tap_text: 下一步          # 底层走 MCP ui_tap / find_text(OCR),跨版本
+  - input_text: "我的第一篇笔记 #好物分享"
+  - tap_text: 发布
+  - verify_text: 发布成功      # 校验:没出现就重试 / LLM 兜底
+
+# 评论策略:也是数据
+comment:
+  match: { ocr_any: [穿搭, 好物], yolo_class: [clothing, product] }
+  reply: { mode: llm }         # 或 template
+  rate: { per_account_per_hour: 8, jitter: true }

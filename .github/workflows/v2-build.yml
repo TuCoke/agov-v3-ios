@@ -1,0 +1,39 @@
+name: v2 build
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  server:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: v2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: v2/go.mod
+          cache-dependency-path: v2/go.sum
+      - name: Build portable packages
+        run: go build -mod=readonly ./server/cmd/... ./core/... ./adapters/... ./protocol/... ./capability/... ./agent/kernel ./agent/transport ./device/ios/...
+      - name: Check architecture imports
+        run: go run ./tools/diagnostics/archcheck -root .
+  console:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: v2/apps/console
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: v2/apps/console/package-lock.json
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm run build

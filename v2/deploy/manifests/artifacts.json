@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "sourceRoot": "v2",
+  "module": "autogov1/v2",
+  "server": {
+    "entry": "server/cmd/server",
+    "console": "server/web",
+    "defaultPort": 9092
+  },
+  "android": {
+    "entry": "agent/cmd/agent",
+    "localEntry": "apps/local-kernel/cmd/kernel",
+    "bridgeSources": "device/android/bridge/java",
+    "bridgeOutput": "device/android/resources/utils.dex",
+    "models": "device/android/resources/models",
+    "nativeLibraries": [
+      "libopencv_java4.so",
+      "libyolo.so",
+      "libppocr.so",
+      "libc++_shared.so"
+    ],
+    "architectures": {
+      "arm64-v8a": "arm64",
+      "x86_64": "amd64",
+      "x86": "386",
+      "armeabi-v7a": "arm"
+    },
+    "protocolFeatures": [
+      "action_ack_v1",
+      "command_journal_v1"
+    ]
+  }
+}

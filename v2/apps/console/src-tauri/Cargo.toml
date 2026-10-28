@@ -1,0 +1,65 @@
+[package]
+name = "app"
+version = "0.1.0"
+description = "A Tauri App"
+authors = ["you"]
+license = ""
+repository = ""
+edition = "2021"
+rust-version = "1.77.2"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+name = "app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+# 【没有这段,打出来的 exe 是空窗口】。
+#
+# custom-protocol 决定 generate_context! 是把前端【打进二进制】,
+# 还是去连 tauri.conf.json 里的 devUrl(http://localhost:5173)。
+# 少了它,release 版一打开就是浏览器的"localhost 拒绝连接"错误页 ——
+# 而开发时因为 vite 正好在跑,完全看不出问题。踩过。
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+# 本地包:把 Go 服务端二进制 include_bytes! 进这个 exe(一个 exe 装下前后端,见 flash/localsrv.rs)。
+# 只有 build-portable.ps1 -Local 才开 —— 在线版不开:不嵌、不增体积、那段代码走不到。
+# build.rs 见 CARGO_FEATURE_LOCAL_SERVER,把 LOCALSERVER_BIN 指向的服务端拷进 OUT_DIR。
+local-server = []
+
+# release 体积优化:客户端 exe 要发给用户装,越小越好。
+#   strip         去符号表(减小最明显,零风险)
+#   lto           链接期优化(更小更快)
+#   opt-level="s" 按体积优化(不用 "z",免影响启动/运行速度)
+#   codegen-units 1 让 LTO 更彻底(代价是编译慢些)
+# 不加 panic="abort":Tauri/部分依赖依赖栈展开,改了可能出问题。
+[profile.release]
+strip = true
+lto = true
+opt-level = "s"
+codegen-units = 1
+
+[build-dependencies]
+tauri-build = { version = "2.6.3", features = [] }
+
+[dependencies]
+serde_json = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+log = "0.4"
+tauri = { version = "2.11.3", features = [] }
+tauri-plugin-log = "2"
+
+# 烧录用:装机时要和服务端说话(登录、发卡、验证设备上线)。
+#
+# 【HTTP 走 Rust 侧,不让前端 fetch】—— webview 的 origin 是 tauri://localhost,
+# 前端直连服务端要么撞 CORS、要么逼着服务端为客户端开跨域,而那个口子一开
+# 就是对所有网页开的。只在桌面端需要,手机端不编。
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = [
+    "blocking",
+    "json",
+    "rustls-tls",
+    # 登录态是 cookie 会话(服务端存库,能被踢下线)
+    "cookies",
+] }

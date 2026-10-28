@@ -1,0 +1,143 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"time"
+
+	"autogov1/v2/core/devices"
+)
+
+func (d *DB) initDeviceHolds(ctx context.Context) error {
+	_, err := d.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS device_execution_holds(device_id VARCHAR(128) PRIMARY KEY,tenant_id VARCHAR(64) NOT NULL,token VARCHAR(64) NOT NULL,version BIGINT NOT NULL,state VARCHAR(24) NOT NULL,command VARCHAR(128) NOT NULL,run_id VARCHAR(96) NOT NULL,operation_id VARCHAR(96) NOT NULL,updated_at BIGINT NOT NULL)`)
+	return err
+}
+
+func scanDeviceHold(row interface{ Scan(...any) error }) (devices.Hold, error) {
+	var hold devices.Hold
+	err := row.Scan(&hold.DeviceID, &hold.TenantID, &hold.Token, &hold.Version, &hold.State, &hold.Command, &hold.RunID, &hold.OperationID, &hold.UpdatedAt)
+	return hold, err
+}
+
+const holdColumns = `device_id,tenant_id,token,version,state,command,run_id,operation_id,updated_at`
+
+// DeviceHold 按物理设备检查，转租不应清除旧执行仍可能影响设备的事实。
+func (d *DB) DeviceHold(ctx context.Context, device string) (devices.Hold, error) {
+	return scanDeviceHold(d.db.QueryRowContext(ctx, `SELECT `+holdColumns+` FROM device_execution_holds WHERE device_id=?`, device))
+}
+
+func (d *DB) CheckDeviceHold(ctx context.Context, device string) error {
+	hold, err := d.DeviceHold(ctx, device)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if hold.State != "released" {
+		return devices.ErrDeviceHeld
+	}
+	return nil
+}
+
+// BeginDeviceCommand 先保存不确定性再发命令。崩溃遗留 pending，禁止按时间自动清理。
+func (d *DB) BeginDeviceCommand(ctx context.Context, tenant, device, command, run, operationID string) (devices.Hold, error) {
+	if tenant == "" || device == "" || len(tenant) > 64 || len(device) > 128 || len(command) > 128 || len(run) > 96 || len(operationID) > 96 {
+		return devices.Hold{}, ErrForbidden
+	}
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return devices.Hold{}, err
+	}
+	defer tx.Rollback()
+	previous, err := scanDeviceHold(tx.QueryRowContext(ctx, `SELECT `+holdColumns+` FROM device_execution_holds WHERE device_id=?`+d.forUpdate(), device))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return devices.Hold{}, err
+	}
+	exists := err == nil
+	if exists && previous.State != "released" {
+		return devices.Hold{}, devices.ErrDeviceHeld
+	}
+	hold := devices.Hold{DeviceID: device, TenantID: tenant, Token: "dc" + rand.Text(), Version: previous.Version + 1, State: "pending", Command: command, RunID: run, OperationID: operationID, UpdatedAt: time.Now().UnixMilli()}
+	if exists {
+		var result sql.Result
+		result, err = tx.ExecContext(ctx, `UPDATE device_execution_holds SET tenant_id=?,token=?,version=?,state=?,command=?,run_id=?,operation_id=?,updated_at=? WHERE device_id=? AND version=? AND state='released'`, hold.TenantID, hold.Token, hold.Version, hold.State, hold.Command, hold.RunID, hold.OperationID, hold.UpdatedAt, device, previous.Version)
+		if err == nil {
+			var n int64
+			n, err = result.RowsAffected()
+			if err == nil && n != 1 {
+				err = devices.ErrDeviceHeld
+			}
+		}
+	} else {
+		_, err = tx.ExecContext(ctx, `INSERT INTO device_execution_holds(`+holdColumns+`) VALUES(?,?,?,?,?,?,?,?,?)`, device, tenant, hold.Token, hold.Version, hold.State, command, run, operationID, hold.UpdatedAt)
+	}
+	if err != nil {
+		return devices.Hold{}, err
+	}
+	return hold, tx.Commit()
+}
+
+// FinishDeviceCommand 只有匹配本次 token 的回执能清除 pending，迟到结果不能解除新隔离。
+func (d *DB) FinishDeviceCommand(ctx context.Context, hold devices.Hold, unknown bool) error {
+	state := "released"
+	if unknown {
+		state = "unknown"
+	}
+	result, err := d.db.ExecContext(ctx, `UPDATE device_execution_holds SET state=?,version=version+1,updated_at=? WHERE device_id=? AND tenant_id=? AND token=? AND version=? AND state='pending'`, state, time.Now().UnixMilli(), hold.DeviceID, hold.TenantID, hold.Token, hold.Version)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n != 1 {
+		return devices.ErrDeviceHeld
+	}
+	return err
+}
+
+// RecoverPendingDeviceCommands 只能在运维保证独占时执行；只转为未知，不重放动作。
+func (d *DB) RecoverPendingDeviceCommands(ctx context.Context) error {
+	_, err := d.db.ExecContext(ctx, `UPDATE device_execution_holds SET state='unknown',version=version+1,updated_at=? WHERE state='pending'`, time.Now().UnixMilli())
+	return err
+}
+
+// ResolveDeviceHold 与解除审计同事务，版本过期或仍在执行的 pending 一律拒绝。
+func (d *DB) ResolveDeviceHold(ctx context.Context, tenant, device, actor string, version int64, memoryOnly bool) error {
+	if tenant == "" || device == "" || actor == "" || version < 0 || (version == 0 && !memoryOnly) {
+		return ErrForbidden
+	}
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if version == 0 {
+		_, err = tx.ExecContext(ctx, `INSERT INTO device_execution_holds(`+holdColumns+`) VALUES(?,?,?,?,?,?,?,?,?)`, device, tenant, "manual"+rand.Text(), 1, "released", "unpersisted_result", "", "", time.Now().UnixMilli())
+		if err != nil {
+			return err
+		}
+	} else {
+		condition := `state='unknown'`
+		if memoryOnly {
+			condition = `state IN ('unknown','released')`
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE device_execution_holds SET state='released',version=version+1,updated_at=? WHERE device_id=? AND tenant_id=? AND version=? AND `+condition, time.Now().UnixMilli(), device, tenant, version)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return devices.ErrDeviceHeld
+		}
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO interaction_events(tenant_id,id,actor_id,source,action,target_kind,target_id,run_id,phase,at_ms) VALUES(?,?,?,?,?,?,?,?,?,?)`, tenant, "ev"+rand.Text(), actor, "admin", "device.hold.resolve", "device", device, "", "confirmed", time.Now().UnixMilli())
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}

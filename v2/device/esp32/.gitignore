@@ -1,0 +1,8 @@
+# PlatformIO 构建产物(可再生,不进库)
+.pio/
+# 各工程的固件产物(在 .pio 里,但保险起见)
+*.elf
+
+# 烧录器构建产物(由 build-flasher.ps1 生成,不进库;保留 bat/ps1/config/readme)
+flasher/firmware/
+flasher/esptool.exe

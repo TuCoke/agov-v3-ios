@@ -1,0 +1,23 @@
+# v2 独立运行产生的数据与制品不得进入源码，也不得使用旧版运行目录。
+/data/
+/dist/
+/work/
+/server/web/
+**/execution-journal/
+**/node_modules/
+/apps/**/build/
+**/target/
+**/.gradle/
+**/local.properties
+**/resources/utils.dex
+**/classes/
+**/libs/
+**/app/src/main/assets/*/*.bin
+**/app/src/main/assets/*.apk
+**/app/src/main/assets/models/
+!device/android/resources/ADBKeyboard.apk
+!agent/internal/app/resources/ADBKeyboard.apk
+!apps/local-kernel/internal/app/resources/ADBKeyboard.apk
+!third_party/adbkeyboard/ADBKeyboard.apk
+!tools/adb/adb.exe
+**/.pio/
