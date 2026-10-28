@@ -68,7 +68,7 @@ set "ISROOT=0"
 if "%ISROOT%"=="1" (echo    [OK] rooted -- on-device agent + OpenCV) else (echo    [!] no root -- adbagent bridge)
 
 echo [2/6] server binary...
-if defined GO (pushd "%ROOT%\server" & "%GO%" build -o server.exe . & popd)
+if defined GO (pushd "%ROOT%\server" & "%GO%" build -trimpath -ldflags "-s -w -checklinkname=0" -o server.exe . & popd)
 if not exist "%ROOT%\server\server.exe" ( echo    [X] no server.exe and no Go to build & pause & exit /b 1 )
 
 echo [3/6] agent binary...
@@ -92,13 +92,13 @@ REM 注意:agent 里 yolo 包用 cgo 调 libyolo.so(yolo_load/detect/close),链�
 REM 否则 ld.lld 报 undefined symbol。libyolo.so 由 agent\yolo\native\build.bat 预编到 resources\libs\<abi>\。
 set "YOLOSL=%ROOT:\=/%/agent/resources/libs/arm64-v8a"
 set "CGO_LDFLAGS=-L%OCVSL%/libs/arm64-v8a -lopencv_java4 -L%YOLOSL% -lyolo -llog"
-pushd "%ROOT%\agent" & "%GO%" build -trimpath -ldflags "-s -w" -o agent.bin . & popd
+pushd "%ROOT%\agent" & "%GO%" build -trimpath -ldflags "-s -w -checklinkname=0" -o agent.bin . & popd
 set "CC=" & set "CXX=" & set "CGO_ENABLED=" & set "GOOS=" & set "GOARCH="
 :check_agent
 if not exist "%ROOT%\agent\agent.bin" ( echo    [X] no prebuilt agent.bin and cannot build & pause & exit /b 1 )
 goto after_build
 :build_adbagent
-if defined GO (pushd "%ROOT%\adbagent" & "%GO%" build -o adbagent.exe . & popd)
+if defined GO (pushd "%ROOT%\adbagent" & "%GO%" build -trimpath -ldflags "-s -w -checklinkname=0" -o adbagent.exe . & popd)
 :after_build
 echo    ok
 

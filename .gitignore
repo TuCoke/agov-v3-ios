@@ -214,3 +214,5 @@ local.properties
 
 # ===== locaAgent: 打包进 APK 的内核与 .so(kernel.bin 等,构建产物) =====
 /locaAgent/app/src/main/assets/*/*.bin
+# localserver 运行时数据(SQLite 库 + token.key + 日志,含真实数据不入库)
+/server/cmd/localserver/data/

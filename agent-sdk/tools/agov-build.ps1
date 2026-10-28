@@ -61,7 +61,7 @@ $env:CGO_LDFLAGS = "-L$libSl -lagovkit -lopencv_java4 -lyolo -lppocr -llog"
 Write-Host "== build $name [$Abi]  (自包含 sdk: $realSl)"
 Push-Location $tmp
 try {
-    & $Go build -trimpath -ldflags "-s -w" -o $bin .
+    & $Go build -trimpath -ldflags "-s -w -checklinkname=0" -o $bin .
     if ($LASTEXITCODE -ne 0) { throw "go build failed" }
 } finally { Pop-Location }
 Write-Host ("   -> {0} ({1:N2} MB)" -f $bin, ((Get-Item $bin).Length / 1MB))

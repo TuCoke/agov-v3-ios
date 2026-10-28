@@ -264,7 +264,8 @@ set "CGO_LDFLAGS=-L%OCV%/libs/%_ABI% -lopencv_java4 -L%YROOT%/%_ABI% -lyolo -lpp
 pushd "%ROOT%\agent"
 REM -trimpath -ldflags "-s -w": strip symbols/DWARF/paths, ~30% smaller (the hot-update
 REM package ships only this bin, so size matters).
-"%GO%" build -trimpath -ldflags "-s -w" -o %_OUT% .
+REM -checklinkname=0: pion/anet uses //go:linkname on net.zoneCache; Go 1.23+ rejects it at link time. Do not remove.
+"%GO%" build -trimpath -ldflags "-s -w -checklinkname=0" -o %_OUT% .
 set "_RC=%ERRORLEVEL%"
 popd
 if not "%_RC%"=="0" (
