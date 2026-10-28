@@ -14,9 +14,12 @@
 		},
 		{
 			"path": "../Net/DyAttributeBuilders/MeliBuilder"
+		},
+		{
+			"path": "../goland/go_luntan"
 		}
 	],
 	"settings": {
-		"liveServer.settings.multiRootWorkspaceName": "autogov1"
+		"liveServer.settings.multiRootWorkspaceName": "go_luntan"
 	}
 }
