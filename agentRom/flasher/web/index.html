@@ -179,6 +179,15 @@ async function pickDir(id){
 }
 document.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => pickDir(b.dataset.pick))
 
+// 启动读 flasher.ini,把默认值填进各框(只填空的,不覆盖已手输的)。
+async function initConfig(){
+  if(!T) return
+  let cfg={}; try{ cfg = await invoke('load_config') }catch(e){}
+  const set=(id,v)=>{ const el=$('#'+id); if(el && v && !el.value) el.value=v }
+  if(cfg.make){ set('mk-rom',cfg.make.rom); set('mk-payload',cfg.make.payload); set('mk-out',cfg.make.out); set('mk-server',cfg.make.server); set('mk-token',cfg.make.token) }
+  if(cfg.flash){ set('romdir',cfg.flash.rom) }
+}
+
 // ---- tab 切换 ----
 document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
   document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on', x===t))
@@ -247,7 +256,7 @@ $('#mk-toflash').onclick = () => {
   $('#romdir').value = stripSlash($('#mk-out').value)
   $('#loadrom').click()
 }
-if(T){ T.event.listen('make-event', ev=>onMakeEvent(ev.payload)); renderMkSteps(); refreshMakeEnv() }
+if(T){ T.event.listen('make-event', ev=>onMakeEvent(ev.payload)); renderMkSteps(); refreshMakeEnv(); initConfig() }
 else { refreshMakeEnv() }
 
 /* ===================== 刷入 tab ===================== */

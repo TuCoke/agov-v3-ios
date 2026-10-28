@@ -31,11 +31,23 @@ mkdir -p "$OUTDIR" "$PAYLOAD/init"
 phase prep
 echo "[prep] payload=$PAYLOAD"
 echo "[prep] out=$OUTDIR"
-if [ -n "$SERVER" ]; then printf '%s' "$SERVER" > "$PAYLOAD/server/server.txt"; echo "[prep] 服务器地址 → $SERVER"; fi
-if [ -n "$TOKEN" ];  then printf '%s' "$TOKEN"  > "$PAYLOAD/server/token.txt";  echo "[prep] token 已写入"; fi
+# 【总是写】server.txt / token.txt(空也写 = 清掉上次残留;token 空 = 本地匿名无需 token)。
+printf '%s' "$SERVER" > "$PAYLOAD/server/server.txt"
+printf '%s' "$TOKEN"  > "$PAYLOAD/server/token.txt"
+echo "[prep] 服务器地址 → ${SERVER:-(空,开机脚本回落 ws://127.0.0.1:9091/agent)}"
+echo "[prep] token       → ${TOKEN:-(空 = 本地匿名,不需要 token)}"
 tr -d '\r' < "$SELF/config/agov.rc"   > "$PAYLOAD/init/agov.rc"
 tr -d '\r' < "$SELF/config/agov-boot" > "$PAYLOAD/server/agov-boot"
 echo "[prep] agov.rc / agov-boot 已同步进 payload"
+
+# 【机型校验:防止刷错机型变砖】从官方包目录名推机型代号(小米包命名 <codename>_images_...),
+# 写进 rom.json。刷入 tab 会拿它和设备 `fastboot getvar product` 比对,不一致就拒刷。
+# 例:tissot 硬件插上、包是 tiffany → 直接拒,不会再出这次的 WiFi坏/bootloop。
+PARENT="$(basename "$(dirname "$ROMDIR")")"
+CODENAME="${PARENT%%_images*}"
+[ -z "$CODENAME" ] && CODENAME="$PARENT"
+printf '{ "name": "%s", "product": "%s", "android": "", "verity": false }\n' "$CODENAME" "$CODENAME" > "$OUTDIR/rom.json"
+echo "[prep] rom.json 机型校验:product=$CODENAME(刷入时设备必须同代号,否则拒刷防砖)"
 
 # ---- 抽 system.img → raw ----
 RAW=/tmp/agov_system.raw

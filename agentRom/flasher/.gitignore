@@ -7,3 +7,7 @@ src-tauri/target/
 src-tauri/gen/
 # 测试用的镜像目录(自己放,别提交几 GB 的 img)
 _test_rom/
+# 默认配置(含 token + 本机路径),别外发
+flasher.ini
+# 下载的 Google USB 驱动(装 fastboot 驱动用),不进库
+usb_driver/
