@@ -66,6 +66,16 @@ Say ("输入法 ADBKeyboard.apk  " + [math]::Round((Get-Item $imeApk).Length/1KB
 if (-not (Test-Path "C:\Users\Public\jdk17")) { throw "缺 JDK17: C:\Users\Public\jdk17" }
 Say "JDK17 OK"
 
+# Shizuku 安装包:免电脑激活唯一的路,必须随包带(见下面铺 assets 那一段的注释)。
+# 不进 git(是别人的二进制),从缓存目录取;没有就说清楚上哪下。
+$shzApk = "C:\Users\Public\shizuku\shizuku-v13.6.0.apk"
+if (-not (Test-Path $shzApk)) {
+  throw ("缺 Shizuku 安装包: $shzApk`n" +
+         "下载(官方发布页,原样不要改):`n" +
+         "  https://github.com/RikkaApps/Shizuku/releases")
+}
+Say ("Shizuku " + [math]::Round((Get-Item $shzApk).Length/1MB, 2) + " MB(随包带,用户不用另外下)")
+
 # 每个架构的料在这儿先点一遍名。
 # 【为什么要提前点】库缺一个 gradle 照样打得出包,装到手机上才崩(dlopen 失败),
 # 那时候文件已经发出去了。而且现在一次打好几个包,让第三轮才炸等于白等十分钟。
@@ -169,6 +179,18 @@ if (Test-Path $mSrc) {
 # utils.dex(Java 框架桥):内核里也内嵌了一份,这里再铺一份是给"内核还没跑起来"
 # 的时候用的(壳自己要用桥点掉安装确认框之类)。两份必须同源,所以都从 agent/resources 拷。
 Copy-Item (Join-Path $root "agent\resources\utils.dex") (Join-Path $assets "utils.dex") -Force
+
+# Shizuku 安装包 —— 随包带,用户不用再自己去 GitHub 找。
+#
+# 【为什么非带不可】免电脑激活只剩 Shizuku 这一条路(安卓 11+ 不借电脑拿 shell,
+# 系统只留了"无线调试 + 一次六位配对码",而那一次让用户在 Shizuku 里做)。
+# 让不懂的用户自己去 GitHub 下 APK,基本等于劝退。
+#
+# 【原样分发,一个字节都不改】Shizuku 是 Apache-2.0,允许原样再分发;不改动它
+# 还有一个好处:签名是 Rikka 本人的,用户以后照常能从商店/GitHub 升级同一个应用。
+# (它的附加限制是"不许拿 Shizuku 的名字/图标/包名当自己的",我们没有。)
+Copy-Item $shzApk (Join-Path $assets "shizuku.apk") -Force
+Say ("shizuku.apk → " + [math]::Round((Get-Item $shzApk).Length / 1MB, 2) + " MB(随包带,免得用户自己去下)")
 
 # ---------- 3. 一个架构打一个 APK ----------
 $env:JAVA_HOME = "C:\Users\Public\jdk17"

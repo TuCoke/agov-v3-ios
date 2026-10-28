@@ -76,10 +76,26 @@ public final class AdbConnectionManager extends AbsAdbConnectionManager {
     protected String getDeviceName() { return "Gomaton"; }
 
     /** 无线调试配对(host/port 来自 mDNS _adb-tls-pairing,code 用户输入)。 */
+    /**
+     * 【失败原因必须留下来】原来这里是 `catch (Throwable e) { return false; }` ——
+     * 把真实异常整个吞掉,上层只能拿到一个 false,于是文案只好猜"码输错了或者框关了",
+     * 而真机上排查时完全无从下手(明明码是对的、框也开着,就是失败)。
+     * 现在把异常记下来,并通过 lastPairError() 交给上层显示。
+     */
+    private static volatile String lastPairError = "";
+
+    public static String lastPairError() { return lastPairError; }
+
     public synchronized boolean pairCode(String host, int port, String code) {
+        lastPairError = "";
         try {
-            return pair(host, port, code);
+            boolean ok = pair(host, port, code);
+            if (!ok) lastPairError = "配对被拒(adbd 没接受这个码)";
+            android.util.Log.i("Gomaton", "pair(" + host + ":" + port + ") = " + ok);
+            return ok;
         } catch (Throwable e) {
+            lastPairError = e.getClass().getSimpleName() + ": " + e.getMessage();
+            android.util.Log.w("Gomaton", "pair 抛异常 " + host + ":" + port, e);
             return false;
         }
     }

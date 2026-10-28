@@ -59,8 +59,28 @@ public final class Activator {
                     + "或者这个安装包里没有适合本机的架构。");
             return null;
         }
-        say(log, "激活开始:root → adb-tcp(端口 " + adbTcpPort() + ")");
+        say(log, "激活开始:Shizuku → root → adb-tcp(端口 " + adbTcpPort() + ")");
         Activation.get().step("正在把内核拉起来…", 72);
+
+        // ⓪ Shizuku —— 没有电脑时的唯一路子,也是最省事的一条。
+        //
+        // 【为什么把它放在最前面】用户在 Shizuku 里已经授过权了,这里就是零操作:
+        // 绑一个跑在 shell 身份下的小服务,把同一份脚本交给它跑完就行。
+        // 我们自己那套"配对码"已经不要了 —— 安卓 11+ 不借电脑就只有这一条(见 Shz 的注释)。
+        if (com.gomaton.local.shizuku.Shz.running()
+                && com.gomaton.local.shizuku.Shz.granted()) {
+            try {
+                Activation.get().step("用 Shizuku 拉起内核…", 80);
+                String out = com.gomaton.local.shizuku.Shz.exec("sh " + script);
+                if (waitKernel(c, 15)) {
+                    say(log, "已用 Shizuku 激活");
+                    return "shizuku";
+                }
+                say(log, "Shizuku 跑了脚本但内核没起来: " + brief(out));
+            } catch (Throwable e) {
+                say(log, "Shizuku 激活失败: " + e.getMessage());
+            }
+        }
 
         // ① root
         try {
@@ -102,6 +122,13 @@ public final class Activator {
         // 还继续提示用户"去配对",而他早就配过了。
         //
         // 无线调试的端口每次开关都会变,所以每次都得用 mDNS 现找。
+        // 【开关没开就自己开】拿到 WRITE_SECURE_SETTINGS 之后这一步不用麻烦用户 ——
+        // 不然每次重启都要他自己翻到开发者选项里去拨一下,而他根本记不住在哪。
+        if (wirelessSupported() && !wirelessOn(c)) {
+            String why = turnWirelessOn(c);
+            say(log, why == null ? "已自己打开「无线调试」" : ("没能自己打开无线调试:" + why));
+        }
+
         if (wirelessSupported() && wirelessOn(c)) {
             try {
                 Activation.get().step("用无线调试拉起内核…", 88);
@@ -142,6 +169,60 @@ public final class Activator {
         return Build.VERSION.SDK_INT >= 30;
     }
 
+    /**
+     * 正在"录屏读码 + 自动配对"中。
+     *
+     * 【看护必须让路】这两条线会同时去铺资源、跑同一个脚本、抢同一个 adb 连接。
+     * 真机日志里就出现过:自动配对这边刚配好、看护那边的 adb-tcp 线同时在跑,
+     * 结果一条报"跑了脚本但内核没起来"(其实是等超时),另一条报"连不上端口",
+     * 而内核几秒后好端端地起来了 —— 两句假错误,全是自己踩自己。
+     */
+    private static final java.util.concurrent.atomic.AtomicBoolean autoPairing =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    public static boolean isAutoPairing() { return autoPairing.get(); }
+    public static void setAutoPairing(boolean b) { autoPairing.set(b); }
+
+    /** 有没有「改系统设置」权限 —— 第一次激活成功时由那条 shell 用 pm grant 授的。 */
+    public static boolean canWriteSecure(Context c) {
+        try {
+            return c.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    /**
+     * 让手机自己把「无线调试」打开。成功(或本来就开着)返回 null,否则返回说得清的原因。
+     *
+     * 【这一步省掉的是什么】无线调试重启就关。没有它,用户每次开机都得自己摸进
+     * 设置 → 开发者选项 → 无线调试 拨一下 —— 那个位置连我们自己都要找两下。
+     * 有了 WRITE_SECURE_SETTINGS 之后这一项就是普通的 Global 设置,写进去即可。
+     *
+     * 【注意:这不能省掉"第一次配对"】配对码是系统用来确认"这把密钥的主人就坐在
+     * 手机前面"的唯一手段,没有任何 API 能让 App 自己把自己的密钥塞进已授权列表 ——
+     * Shizuku 也一样。这里省掉的只是"每次都要手动去拨那个开关"。
+     */
+    public static String turnWirelessOn(Context c) {
+        if (!wirelessSupported()) return "这台手机是安卓 10 或更早,系统里没有「无线调试」";
+        if (wirelessOn(c)) return null;
+        if (!canWriteSecure(c)) return "还没拿到「改系统设置」权限(第一次激活成功后才会有)";
+        try {
+            android.provider.Settings.Global.putInt(c.getContentResolver(), "adb_wifi_enabled", 1);
+        } catch (Throwable e) {
+            return "系统不让改这一项:" + e;
+        }
+        // 【必须读回来确认】写不进去时有的 ROM 不抛异常,只是默默不生效 ——
+        // 不确认的话我们会以为开好了,然后去等一个永远不会出现的 mDNS 服务。
+        // adbd 起 TLS 服务要一两秒,所以给到 4 秒。
+        for (int i = 0; i < 20; i++) {
+            if (wirelessOn(c)) return null;
+            try { Thread.sleep(200); } catch (InterruptedException e) { break; }
+        }
+        return "写进去了但没生效 —— 这个 ROM 拦了";
+    }
+
     /** 当前 adb-tcp 端口(service/persist 任一有值即算已开);没开返回 0。 */
     public static int adbTcpPort() {
         String v = getprop("service.adb.tcp.port");
@@ -172,9 +253,17 @@ public final class Activator {
      * code 是用户从「使用配对码配对设备」那个框里看到的六位数。
      */
     public static boolean wirelessPairAndActivate(Context c, String code, Log2 log) {
-        String hp = discover(c, "_adb-tls-pairing._tcp", 8000);
+        // 先现找(用户还停在配对框上时能找到),找不到就用蹲守时记下来的那个。
+        // 【这一步是这条路能不能走通的关键】见 watchPairing 的注释:离开那一屏之后
+        // 广播就停了,但端口还在听 —— 只现找的话必然报"没发现配对服务"。
+        String hp = discover(c, "_adb-tls-pairing._tcp", 4000);
         if (hp == null) {
-            say(log, "没发现配对服务 —— 请确认「无线调试」开着,并停在「使用配对码配对设备」那个页面");
+            hp = pairedEndpoint();
+            if (hp != null) say(log, "用刚才记下的配对端口: " + hp);
+        }
+        if (hp == null) {
+            say(log, "没发现配对服务 —— 请先在「无线调试」里点一次「使用配对码配对设备」,"
+                    + "让那个 6 位码的框出现过(出现的那一下我们才能记住端口)。");
             return false;
         }
         String[] a = hp.split(":");
@@ -196,8 +285,11 @@ public final class Activator {
             // 【配对结果必须看】原来这里把返回值扔了,配对失败也照样往下走,
             // 最后报的错和真实原因(码输错了/码过期了)完全无关。
             if (!m.pairCode(host, port, code)) {
-                say(log, "配对没成功 —— 配对码输错了,或者那个框已经关掉、码过期了。"
-                        + "重新点一次「使用配对码配对设备」,拿到新码再填。");
+                // 【把真实原因带出来】不带的话这句套话会把"码错了"和"库/协议层出问题"
+                // 混成一件事 —— 真机上排查时最坑的就是这个。
+                String why = AdbConnectionManager.lastPairError();
+                say(log, "配对没成功" + (why.isEmpty() ? "" : "(" + why + ")")
+                        + " —— 如果码是对的,就重新点一次「使用配对码配对设备」拿个新码。");
                 return false;
             }
             say(log, "配对成功,正在找调试端口…");
@@ -245,8 +337,17 @@ public final class Activator {
             m.tcpip(b[0], cport, 5555);
             return out;
         } catch (Exception e) {
-            say(log, "连不上无线调试端口: " + e.getMessage()
-                    + "\n如果手机上弹了「要允许调试吗」,点允许后再试一次。");
+            // 【别把 adbd 的原文甩给用户】它回的是一句英文 "ADB pairing is required."——
+            // 真机上这句直接显示在通知栏里,用户既看不懂,也不知道下一步该干嘛。
+            // 这个错其实是好消息:无线调试开着、端口也找到了,只差配对那一次。
+            String msg = String.valueOf(e.getMessage());
+            if (msg.toLowerCase().contains("pairing")) {
+                say(log, "无线调试开着,但还没和本机配对过 —— "
+                        + "下拉通知栏,展开 Gomaton 的通知,在「填码并激活」里填一次 6 位码(只需一次)。");
+            } else {
+                say(log, "连不上无线调试端口(" + msg + ")。"
+                        + "\n如果手机上弹了「要允许调试吗」,点允许后再试一次。");
+            }
             return null;
         }
     }
@@ -291,6 +392,62 @@ public final class Activator {
         if (s == null) return "";
         s = s.trim().replace('\n', ' ');
         return s.length() > 200 ? s.substring(0, 200) + "…" : s;
+    }
+
+    // ---- 配对端口的"蹲守" ----
+    //
+    // 【为什么要蹲守,而不是用时再找】2026-09-26 真机(小米 12S Pro / HyperOS)实测出来的:
+    //   · 系统那个「与设备配对」框一开,adbd 就开一个配对端口并用 mDNS 广播出来;
+    //   · 用户一旦离开那一屏(去别的 App 填码),**广播就停了** —— 这时候再 discover 必然
+    //     返回 null,报"没发现配对服务",看起来像配对失效了;
+    //   · 但那个 TCP 端口**还在听**(按 HOME 之后从电脑 telnet 过去照样通,实测)。
+    // 所以:在用户去看码之前就开始蹲,抓到就把 host:port 记下来;等他回来填码时直接用
+    // 记下来的那个,不再依赖当时还有没有广播。
+
+    private static volatile String pairEndpoint;
+    private static NsdManager.DiscoveryListener pairWatch;
+    private static NsdManager pairNsd;
+
+    /** 返回蹲到的配对端口("host:port"),没蹲到返回 null。 */
+    public static String pairedEndpoint() { return pairEndpoint; }
+
+    /** 开始蹲配对端口。用户点「开始配对」时调,跳设置页之前。 */
+    public static synchronized void watchPairing(Context c) {
+        stopWatchPairing();
+        pairEndpoint = null;
+        final NsdManager nsd = (NsdManager) c.getSystemService(Context.NSD_SERVICE);
+        if (nsd == null) return;
+        pairNsd = nsd;
+        pairWatch = new NsdManager.DiscoveryListener() {
+            @Override public void onStartDiscoveryFailed(String s, int i) {}
+            @Override public void onStopDiscoveryFailed(String s, int i) {}
+            @Override public void onDiscoveryStarted(String s) {}
+            @Override public void onDiscoveryStopped(String s) {}
+            @Override public void onServiceLost(NsdServiceInfo s) {}
+            @Override public void onServiceFound(NsdServiceInfo s) {
+                nsd.resolveService(s, new NsdManager.ResolveListener() {
+                    @Override public void onResolveFailed(NsdServiceInfo i, int e) {}
+                    @Override public void onServiceResolved(NsdServiceInfo i) {
+                        pairEndpoint = i.getHost().getHostAddress() + ":" + i.getPort();
+                        Log.i(TAG, "蹲到配对端口: " + pairEndpoint);
+                    }
+                });
+            }
+        };
+        try {
+            nsd.discoverServices("_adb-tls-pairing._tcp", NsdManager.PROTOCOL_DNS_SD, pairWatch);
+            Log.i(TAG, "开始蹲配对端口");
+        } catch (Throwable e) {
+            Log.w(TAG, "蹲配对端口失败: " + e);
+            pairWatch = null;
+        }
+    }
+
+    public static synchronized void stopWatchPairing() {
+        if (pairNsd != null && pairWatch != null) {
+            try { pairNsd.stopServiceDiscovery(pairWatch); } catch (Throwable ignored) {}
+        }
+        pairWatch = null;
     }
 
     // ---- mDNS 发现 ----

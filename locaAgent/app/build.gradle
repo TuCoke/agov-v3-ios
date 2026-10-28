@@ -12,7 +12,21 @@ android {
         targetSdk 33         // 避开 34 的前台服务类型强校验
         // 同 AutoAgent:版本号用构建时间戳,免得"改了内核忘了 +1"导致旧内核不被覆盖。
         versionCode = (int) (System.currentTimeMillis() / 1000)
-        versionName "0.1.0"
+        versionName "0.1.2"
+
+        // 【只带本包要的那个架构】Conscrypt 这类依赖会把四套原生库全塞进来(+8MB),
+        // 而我们本来就是一个架构出一个包(见 build-apk.ps1)—— 带别的架构纯属白背。
+        // 架构由 build-apk.ps1 用 -PgomatonAbi= 传进来;单独跑 gradlew 时不过滤,
+        // 免得本地随手编一下就装不上。
+        if (project.hasProperty("gomatonAbi")) {
+            ndk { abiFilters project.gomatonAbi }
+        }
+    }
+
+    // 【AGP 8 起 aidl 默认是关的】不开这个,IShellService.aidl 根本不会被编译,
+    // 报出来的是"找不到 IShellService 这个类",完全看不出是编译开关的事。
+    buildFeatures {
+        aidl true
     }
 
     /**
@@ -93,8 +107,23 @@ android {
 }
 
 dependencies {
+    // 免电脑激活的唯一路子:接已装好的 Shizuku 当后端。
+    // 用户在 Shizuku 里输过的那一次配对码,我们直接复用 —— 我们这边不出现任何输入框。
+    // 【api 和 provider 两个都要】provider 提供 manifest 里那个 ShizukuProvider,
+    // 少了它 Shizuku 找不到我们,pingBinder 永远是 false。
+    implementation "dev.rikka.shizuku:api:13.1.5"
+    implementation "dev.rikka.shizuku:provider:13.1.5"
     // 免电脑激活:App 内置的 adb 客户端(和 AutoGo privshell 同款开源库)+ root shell + 证书
     implementation "com.github.MuntashirAkon:libadb-android:3.1.1"
+    // 【无线调试配对必须带这个】adb 的配对协议(SPAKE2)要用 TLS 导出密钥材料,
+    // libadb 默认反射平台私有类 com.android.org.conscrypt.Conscrypt —— 在安卓 14 上
+    // 被非 SDK 接口限制挡住,getMethod 直接抛 NoSuchMethodException:
+    //   Conscrypt.exportKeyingMaterial [SSLSocket, String, byte[], int]
+    // 2026-09-26 小米 12S Pro/HyperOS 实测:配对必失败,而且错误一直被上层吞掉,
+    // 表面上看像"配对码输错了"。带上独立的 Conscrypt 之后,libadb 的 SslUtils 会认出来
+    // (Class.forName("org.conscrypt.OpenSSLProvider") 成功 → customConscrypt=true),
+    // 转而用公开的 org.conscrypt.Conscrypt,不再碰私有 API。
+    implementation "org.conscrypt:conscrypt-android:2.5.2"
     implementation "com.github.topjohnwu.libsu:core:5.2.2"
     implementation "org.bouncycastle:bcpkix-jdk15to18:1.81"
     // 离线语音(Vosk,Apache-2.0)。模型 42MB 打进 assets,不联网、不要 key。

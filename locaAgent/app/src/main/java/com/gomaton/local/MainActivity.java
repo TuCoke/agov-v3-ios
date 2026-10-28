@@ -58,6 +58,13 @@ public class MainActivity extends Activity implements Runner.Listener, Activatio
         // 探活时 token 还是空的 → 内核回 403 → 界面误报"内核未连接",而内核明明在跑。
         Kernel.setToken(Cfg.apiToken(this));
 
+        // Shizuku 授权结果。【必须在 Activity 上收】那个授权框是 Shizuku 弹的,
+        // 服务里既弹不出来也收不到结果。用户点了允许就直接往下激活,不用他再点一次。
+        rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuResult);
+
+        // 从通知的「填配对码」进来的
+        handleAskCode(getIntent());
+
         pillKernel  = findViewById(R.id.pillKernel);
         pillModel   = findViewById(R.id.pillModel);
         pillOverlay = findViewById(R.id.pillOverlay);
@@ -106,6 +113,15 @@ public class MainActivity extends Activity implements Runner.Listener, Activatio
             // 免电脑激活的配对码就填在通知里(RemoteInput),没有它这条路直接断掉。
             // 真机上正是这个原因导致"开了无线调试也配对不了"—— 那条通知根本发不出来。
             if (!hasNotify()) { askNotify(); return; }
+            // Shizuku 在跑但还没允许我们 → 先把授权框弹出来。
+            // 【只能在这儿弹】那是 Shizuku 的界面,要我们在前台时才出得来;
+            // 放进看护服务里的话用户永远等不到框(点了没反应)。
+            if (com.gomaton.local.shizuku.Shz.running()
+                    && !com.gomaton.local.shizuku.Shz.granted()) {
+                com.gomaton.local.shizuku.Shz.request();
+                toast("在 Shizuku 的框里点「允许」就行");
+                return;
+            }
             KernelService.start(this, true);
             renderActivation();
         });
@@ -214,8 +230,23 @@ public class MainActivity extends Activity implements Runner.Listener, Activatio
     protected void onDestroy() {
         Runner.get().removeListener(this);
         Activation.get().removeListener(this);   // 不摘会把已销毁的 Activity 留在单例里
+        try { rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuResult); }
+        catch (Throwable ignored) {}
         super.onDestroy();
     }
+
+    /** Shizuku 授权框的结果:允许了就接着激活,拒绝了就说清楚下一步在哪改。 */
+    private final rikka.shizuku.Shizuku.OnRequestPermissionResultListener shizukuResult =
+            (requestCode, grantResult) -> {
+                if (requestCode != com.gomaton.local.shizuku.Shz.REQ_CODE) return;
+                if (grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    toast("Shizuku 已授权,开始激活");
+                    KernelService.start(this, true);
+                    renderActivation();
+                } else {
+                    toast("Shizuku 里拒绝了 —— 打开 Shizuku,在「已授权应用」里把 Gomaton 打开");
+                }
+            };
 
     @Override
     public void onRunChanged() { render(); }
@@ -280,11 +311,45 @@ public class MainActivity extends Activity implements Runner.Listener, Activatio
 
         // 「要你做一件事」这一档,按钮直接就是那件事的入口 —— 读完说明点一下就到位,
         // 不用他自己在设置里翻(而在几十个开关的开发者选项里翻,基本等于走不下去)。
-        boolean toWireless = a.state() == Activation.State.NEEDS_USER
-                && com.gomaton.local.activator.Activator.wirelessSupported();
-        if (toWireless) {
-            done.setText("开始配对");
-            done.setOnClickListener(v -> startPairing());
+        //
+        // 【为什么主推自己的小键盘,而不是 Shizuku】那一次配对码躲不掉,区别只在"在哪儿输"。
+        // Shizuku 是让你把码填进通知栏的内联输入框 —— 而 MIUI/HyperOS 上那条路是断的
+        // (新装应用通知默认 importance=NONE,加上通知默认折叠,真机实测填不进去)。
+        // 我们的 PairPad 是个悬浮小键盘,和系统那个配对码框同屏,看着数字点就完了,
+        // 完全不碰通知栏 —— 这正是当初写它的原因。所以在这台 ROM 上它比 Shizuku 更靠谱。
+        //
+        // Shizuku 已经跑起来、只差点个"允许"的话,那是一下就完的事,排在前面。
+        boolean needUser = a.state() == Activation.State.NEEDS_USER;
+        if (needUser && com.gomaton.local.shizuku.Shz.running()
+                && !com.gomaton.local.shizuku.Shz.granted()) {
+            done.setText("向 Shizuku 要权限");
+            done.setOnClickListener(v -> {
+                com.gomaton.local.shizuku.Shz.request();
+                toast("在 Shizuku 的框里点「允许」");
+            });
+        } else if (needUser && !hasNotify()) {
+            // 码只能填在通知里(系统配对框会藏掉悬浮窗),所以通知是这条路的前提。
+            done.setText("打开通知");
+            done.setOnClickListener(v -> askNotify());
+        } else if (needUser && com.gomaton.local.activator.Activator.wirelessSupported()) {
+            // 【分两步,别合成一个按钮】第一次点是"去把无线调试打开、拿到码",
+            // 拿完码回来第二次点才是"填码"。合成一个的话,用户第一次点开设置页,
+            // 回来再点又把他送回设置页,永远进不到输入框。
+            boolean wOn = com.gomaton.local.activator.Activator.wirelessOn(this);
+            done.setText(wOn ? "填配对码" : "开始配对");
+            done.setOnClickListener(v -> {
+                if (wOn) {
+                    // 无线调试已经开着、但还没蹲到配对端口 = 用户还没点过那个 6 位码的框。
+                    // 直接弹输入框只会得到一句"没发现配对服务",不如把他送过去。
+                    if (com.gomaton.local.activator.Activator.pairedEndpoint() == null) {
+                        startPairing();
+                    } else {
+                        showCodeDialog();
+                    }
+                } else {
+                    startPairing();
+                }
+            });
         } else {
             done.setText(a.state() == Activation.State.OK ? "好" : "知道了");
             done.setOnClickListener(v -> {
@@ -370,21 +435,138 @@ public class MainActivity extends Activity implements Runner.Listener, Activatio
      * 顺序很重要:**先把键盘挂上去,再跳设置页**。反过来的话跳过去之后
      * Activity 就不在前台了,有的 ROM 会拦掉这种后台起窗口的动作。
      */
-    private void startPairing() {
-        if (!canOverlay()) {
-            // 没有悬浮窗权限就退回通知栏那条老路(它步骤绕,但至少还在)
-            toast("先给「显示在其他应用上层」的权限,配对键盘要用它");
-            toggleOverlay();
-            return;
+    /**
+     * 我们自己的填码框。
+     *
+     * 【为什么不用通知栏的内联回复】真机实测(小米 12S Pro / HyperOS):点通知上的
+     * 「填码并激活」,广播确实送到了,但 RemoteInput 带过来的是空串 —— 这个 ROM 的
+     * 通知栏没渲染内联输入框,把 action 当普通按钮直接触发了。用户看到的是
+     * "没有能输入的地方"。自己画一个输入框就不用看 ROM 脸色。
+     *
+     * 【离开系统的配对码框会不会让配对会话失效】这是这条路唯一的未知数。真失效的话
+     * 我们会报"没发现配对服务"(和"码填错了"是两句不同的话),一次就能看出来。
+     */
+    private void showCodeDialog() {
+        final android.widget.EditText et = new android.widget.EditText(this);
+        et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        et.setHint("6 位配对码");
+        et.setTextSize(24);
+        et.setGravity(android.view.Gravity.CENTER);
+        int pad = (int) (getResources().getDisplayMetrics().density * 20);
+        android.widget.FrameLayout box = new android.widget.FrameLayout(this);
+        box.setPadding(pad, pad, pad, 0);
+        box.addView(et);
+
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("填配对码")
+                .setMessage("系统那个「与设备配对」的框里显示的 6 位数字。\n"
+                        + "【那个框别关掉】—— 关了配对就失效了,得重新点一次。")
+                .setView(box)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("配对", (d, w) -> {
+                    String code = et.getText().toString().trim();
+                    if (code.length() < 6) { toast("要 6 位数字"); return; }
+                    Activation.get().begin();
+                    Activation.get().step("正在配对…", 30);
+                    new Thread(() -> {
+                        boolean ok = com.gomaton.local.activator.Activator
+                                .wirelessPairAndActivate(this, code, s -> {
+                                    Activation.get().step(s, 60);
+                                    com.gomaton.local.activator.WirelessPairing.post(this, s, false);
+                                });
+                        if (ok) {
+                            Cfg.setPairedOnce(this, true);
+                            Activation.get().ok("wireless");
+                            com.gomaton.local.activator.WirelessPairing.post(this, "✓ 已激活", true);
+                        }
+                        // 失败时 wirelessPairAndActivate 已经把原因 say 出来了,
+                        // 上面那个回调把它写进了激活卡和通知,这里不要再盖一句套话。
+                    }, "pair-code").start();
+                })
+                .show();
+        et.requestFocus();
+    }
+
+    /** 录屏授权的请求码。 */
+    private static final int REQ_SHOT = 21;
+
+    /**
+     * 请求录屏权限 —— 为了自己把系统配对框里的 6 位码读出来。
+     * 【只能从 Activity 弹】这是系统的授权框,服务里既弹不出来也收不到结果。
+     */
+    private void askShot() {
+        try {
+            android.media.projection.MediaProjectionManager mpm =
+                    (android.media.projection.MediaProjectionManager)
+                            getSystemService(MEDIA_PROJECTION_SERVICE);
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_SHOT);
+        } catch (Throwable e) {
+            toast("这台手机不让录屏:" + e);
         }
-        if (!com.gomaton.local.overlay.PairPad.show(this)) {
-            // 挂不上就退回通知栏那条老路,并且【说出来】—— 不然用户面对的是"点了没反应"
-            toast("键盘没能浮出来,改用通知栏填码:下拉通知栏点「填码并激活」");
+    }
+
+    @Override
+    protected void onActivityResult(int req, int result, android.content.Intent data) {
+        super.onActivityResult(req, result, data);
+        if (req != REQ_SHOT) return;
+        if (result != RESULT_OK || data == null) {
+            // 【拒了不能就卡住】退回手动填码那条路,并且说清楚接下来怎么做。
+            toast("没给录屏权限 —— 那就手动填:记下 6 位码,回来点「填配对码」");
+            com.gomaton.local.activator.Activator.watchPairing(this);
             com.gomaton.local.activator.WirelessPairing.start(this);
             return;
         }
-        toast("看下面那个框里的 6 位数字,填到上面的键盘里");
+        android.content.Intent i = new android.content.Intent(this,
+                com.gomaton.local.shot.ShotService.class)
+                .putExtra(com.gomaton.local.shot.ShotService.EXTRA_CODE, result)
+                .putExtra(com.gomaton.local.shot.ShotService.EXTRA_DATA, data);
+        if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
+        Activation.get().begin();
+        Activation.get().step("正在读屏找配对码…", 20);
+        toast("接下来点「使用配对码配对设备」,剩下的我来");
+        // 【先起服务再跳设置页】反过来的话我们已经不在前台,有的 ROM 会拦掉后台起服务。
         com.gomaton.local.activator.WirelessPairing.openWirelessDebugSettings(this);
+    }
+
+    /**
+     * 开始配对 —— **默认走"我们自己读码",用户一个字都不用打**。
+     *
+     * 【为什么非这么做不可】那 6 位码只能在系统配对框还在屏幕上时提交,而真机实测
+     * (小米 12S Pro / HyperOS)三条"让用户输入"的入口全被系统堵死:
+     *   · 悬浮窗 —— 那一屏 mForceHideNonSystemOverlayWindow=true,系统强制隐藏
+     *   · 我们自己的输入框 —— 一打开 Settings 就 onStop,配对会话当场作废(7ms 拒连)
+     *   · 通知栏内联回复 —— 这个 ROM 不渲染输入框,RemoteInput 送过来是空串
+     * 录屏是唯一不抢焦点的读法:抓帧 + OCR 都在服务里,配对框全程不受影响。
+     *
+     * 不给录屏权限就退回"手动填码"(见 onActivityResult)——那条路现在也通了
+     * (Conscrypt 那个配对 bug 已修)。
+     */
+    private void startPairing() {
+        // 【跳走之前先开始蹲配对端口】手动填码那条路要用它:用户点开那个码的框时
+        // 系统才广播配对服务,一离开就停 —— 提前蹲着,才能在它出现的一瞬间记住 host:port。
+        // (自动读码那条不需要,因为端口就印在屏幕上,和码一起读出来。)
+        com.gomaton.local.activator.Activator.watchPairing(this);
+        askShot();
+    }
+
+    /**
+     * 通知里点「填配对码」会带着这个 extra 回到这里。
+     * 【必须同时处理 onCreate 和 onNewIntent】Activity 已经在前台时系统走的是
+     * onNewIntent,只在 onCreate 里认的话,第二次点通知就"没反应"了。
+     */
+    private void handleAskCode(android.content.Intent i) {
+        if (i != null && i.getBooleanExtra(
+                com.gomaton.local.activator.WirelessPairing.EXTRA_ASK_CODE, false)) {
+            i.removeExtra(com.gomaton.local.activator.WirelessPairing.EXTRA_ASK_CODE);
+            showCodeDialog();
+        }
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent i) {
+        super.onNewIntent(i);
+        setIntent(i);
+        handleAskCode(i);
     }
 
     /**

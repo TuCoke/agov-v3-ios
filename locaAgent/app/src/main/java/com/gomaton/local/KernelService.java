@@ -39,6 +39,8 @@ public class KernelService extends Service {
     public static volatile String lastMsg = "";
 
     private Thread watchdog;
+    /** 「无线调试」开关的监听(见 watchWirelessSwitch)。 */
+    private android.database.ContentObserver wifiDbgWatch;
     private volatile boolean stop = false;
     /**
      * 正在激活中。【必须有】看护每 15 秒也会调 activate,而手点激活同时在跑 ——
@@ -89,6 +91,41 @@ public class KernelService extends Service {
         Kernel.setToken(Cfg.apiToken(this)); // 和内核用同一个口令(拉起时传给它)
         notify("正在检查内核…");
         startWatchdog();
+        watchWirelessSwitch();
+    }
+
+    /**
+     * 盯住「无线调试」那个开关 —— 一打开就自己连上去。
+     *
+     * 【为什么必须盯】用户去开发者选项里把无线调试拨开之后,现在还得自己切回我们这边
+     * 再点一次「激活内核」;而他刚在设置里折腾完,根本不知道还要回来点一下,
+     * 于是卡在"我明明开了啊"。盯住这个开关,体感才是"把无线调试打开就好了"。
+     *
+     * 【盯的是设置项不是广播】系统没有"无线调试开了"这种广播,adb_wifi_enabled 这个
+     * Global 设置是唯一能监听到的信号。
+     */
+    private void watchWirelessSwitch() {
+        if (!Activator.wirelessSupported()) return;
+        wifiDbgWatch = new android.database.ContentObserver(
+                new android.os.Handler(android.os.Looper.getMainLooper())) {
+            @Override public void onChange(boolean selfChange) {
+                if (!Activator.wirelessOn(KernelService.this)) return;   // 是关掉的那一次,不管
+                if (Kernel.alive()) return;                              // 已经跑着了
+                if (Cfg.stopped(KernelService.this)) return;             // 用户按过「全部停止」,别自己复活
+                if (activating.get()) return;                            // 已经有一条在激活
+                Log.i(TAG, "「无线调试」刚被打开 —— 自动连上去");
+                // 【走非 manual】这是自动触发的,不该在用户脸上弹进度卡;
+                // 成了他会看到通知变成"内核运行中",没成也不打扰。
+                new Thread(() -> activate(false), "gomaton-wifidbg").start();
+            }
+        };
+        try {
+            getContentResolver().registerContentObserver(
+                    android.provider.Settings.Global.getUriFor("adb_wifi_enabled"),
+                    false, wifiDbgWatch);
+        } catch (Throwable e) {
+            Log.w(TAG, "盯无线调试开关失败: " + e);
+        }
     }
 
     @Override
@@ -121,6 +158,9 @@ public class KernelService extends Service {
         RUNNING = false;
         stop = true;
         if (watchdog != null) watchdog.interrupt();
+        if (wifiDbgWatch != null) {
+            try { getContentResolver().unregisterContentObserver(wifiDbgWatch); } catch (Throwable ignored) {}
+        }
         super.onDestroy();
     }
 
@@ -145,6 +185,10 @@ public class KernelService extends Service {
                     }
                     if (Kernel.alive()) {
                         notify("内核运行中");
+                    } else if (Activator.isAutoPairing()) {
+                        // 正在录屏读码 + 自动配对 —— 让路,别两条线抢同一个 adb 连接
+                        // (见 Activator.autoPairing 的注释:互相踩会报出两句假错误)。
+                        notify("正在读取配对码…");
                     } else {
                         notify("内核未运行 —— 正在尝试拉起");
                         activate(false);
@@ -204,63 +248,66 @@ public class KernelService extends Service {
             notify(lastMsg);
             return;
         }
-        // 自动那两条(root / adb-tcp 已开)都不通 —— 只剩无线调试,而那必须用户参与:
-        // 开发者选项里打开无线调试,再把配对码填进通知栏。
+        // 自动那几条都不通 —— 只剩"用户参与一次"这条路。
+        //
+        // 【那一次配对码躲不掉,能选的只是在哪儿输】安卓 11+ 不借电脑拿 shell,系统只留了
+        // "无线调试 + 一次六位配对码"。真机日志印证过:我们自己的密钥去连无线调试端口,
+        // adbd 直接回 "ADB pairing is required"。
+        //
+        // 【主推我们自己的小键盘,不是 Shizuku】Shizuku 是让用户把码填进**通知栏**的内联
+        // 输入框,而 MIUI/HyperOS 上那条路是断的(新装应用通知默认 importance=NONE,
+        // 通知还默认折叠;真机上实测填不进去)。我们的 PairPad 是个悬浮小键盘,和系统那个
+        // 配对码框同屏,看着数字点就完了,全程不碰通知栏。
+        // Shizuku 仍然留着当捷径:它要是已经跑起来了,点一下"允许"就完事,比配对还省。
         if (manual) {
-            if (Activator.wirelessSupported()) {
-                lastMsg = "需要你开一次「无线调试」:开发者选项 → 无线调试,然后在通知栏填配对码";
-                // 【失败必须说清是哪一步、为什么、接下来做什么】原来只把这句写进
-                // 一个字段和通知栏,主界面从不读 —— 用户点完激活就再没得到任何反馈。
-                // 【三种情况的原因完全不同,不能说同一句话】说错了会把人引去绕远路,
-                // 而"配对过了却还提示我去配对"这件事真机上被用户当成 bug 报了回来。
-                boolean wOn = Activator.wirelessOn(this);
-                int port = Activator.adbTcpPort();
-                String why;
-                if (!canNotify()) {
-                    // 【这条要排在最前面】配对码是填在通知里的,通知发不出来,
-                    // 后面那些"去填配对码"的指引他一步都做不到(真机上就栽在这儿:
-                    // MIUI 把新装应用的通知默认关成 importance=NONE)。
-                    why = "Gomaton 的通知是关着的 —— 免电脑激活要把配对码填在通知里,"
-                            + "没有它就没有填码的地方。\n\n"
-                            + "回主界面再点一次「激活内核」,它会直接把你带到该打开的地方。";
-                } else if (wOn) {
-                    // 无线调试开着,端口也找到了,但连不上 = 我们的密钥没被这台手机认过。
-                    //
-                    // 【"第一次要配对"和"配对失效了"必须分开说】用户从来没配过,
-                    // 却被告知"配对记录失效了",只会更懵 —— 真机上就是这么报回来的。
-                    // 注意不能拿系统那份已配对列表当依据:里面那条可能是旧密钥留下的。
-                    String head = Cfg.pairedOnce(this)
-                            ? "「无线调试」是开着的,但连不上它 —— 配对记录失效了"
-                              + "(手机换过 Wi-Fi、或者清过调试授权)。"
-                            : "「无线调试」已经开了,还差最后一步:**配对一次**。"
-                              + "\n(注意「允许调试」那个框不是配对 —— 配对要填 6 位数字的码。)";
-                    why = head + "\n\n"
-                            + "① 点下面的「开始配对」\n"
-                            + "② 屏幕上会出现一个小键盘,同时自动跳到「无线调试」页\n"
-                            + "③ 点「使用配对码配对设备」,把弹出来的 6 位数字点进那个小键盘 —— 就好了\n\n"
-                            + "手机要连着 Wi-Fi(用数据流量时无线调试不工作)。只需要做这一次。";
-                } else if (port > 0) {
-                    // 端口是 5555 却连不上,几乎总是"弹过「允许USB调试」但没点允许"
-                    why = "调试端口(" + port + ")是开着的,但连不上 —— "
-                            + "通常是手机上弹过「要允许USB调试吗」而没点允许。\n\n"
-                            + "① 如果现在屏幕上有那个框,点「允许」,再点一次「激活内核」;\n"
-                            + "② 没有框的话,开一次「无线调试」也行:设置 → 开发者选项 → 无线调试,"
-                            + "然后把系统给的配对码填进通知栏里 Gomaton 那条通知。";
-                } else {
-                    why = "这台手机没有 root、调试端口也没开,所以自动激活走不通。\n\n"
-                            + "开一次「无线调试」就行:设置 → 开发者选项 → 无线调试(打开),"
-                            + "然后回到通知栏,把系统给的配对码填进 Gomaton 那条通知里。\n\n"
-                            + "只需要做这一次;之后重启手机再点一下「激活内核」即可。";
-                }
-                act.needsUser(why);
-                // 只把通知发出去;【不自动跳设置页】—— 跳过去会把激活卡盖住,
-                // 而用户在开发者选项那一屏并不知道要找哪个开关(真机上实测过)。
-                com.gomaton.local.activator.WirelessPairing.guide(this);
+            int port = Activator.adbTcpPort();
+            String why;
+            if (com.gomaton.local.shizuku.Shz.why(this) == null) {
+                // Shizuku 明明是通的却还没起来 —— 那是脚本/内核的问题,
+                // 别把用户往"去授权"上引,他已经授过了,再引一次只会让他怀疑自己。
+                why = "Shizuku 是通的,但内核没能起来。\n\n" + lastMsg
+                        + "\n\n多半是存储空间不够(需要约 100MB),或者这个安装包里没有适合本机的架构。";
+                lastMsg = "内核没能起来";
+            } else if (com.gomaton.local.shizuku.Shz.running()) {
+                why = "最快的一步:在 Shizuku 里允许 Gomaton。\n\n"
+                        + "点下面的「向 Shizuku 要权限」,在弹出的框里点「允许」就好。\n"
+                        + "如果之前点过拒绝,那个框不会再弹 —— 打开 Shizuku → 已授权应用 → 把 Gomaton 打开。";
+                lastMsg = "差一步:在 Shizuku 里允许 Gomaton";
+            } else if (!canNotify()) {
+                // 【这条必须排在配对前面】码是填在通知里的。通知发不出来,
+                // 后面那些"下拉通知填码"的指引他一步都做不到 —— 而 MIUI/HyperOS
+                // 正是把新装应用的通知默认关成 importance=NONE。
+                why = "Gomaton 的通知是关着的 —— 而配对码只能填在通知里"
+                        + "(系统的配对码框会把悬浮窗藏掉,所以填码没有别的地方)。\n\n"
+                        + "点下面的按钮把通知打开,再回来点「激活内核」。";
+                lastMsg = "通知是关的 —— 配对码没地方填";
+            } else if (Activator.wirelessSupported()) {
+                String head = Cfg.pairedOnce(this)
+                        ? "「无线调试」连不上了 —— 配对记录失效了(手机换过 Wi-Fi、或者清过调试授权)。"
+                        : "还差最后一步:**配对一次**。\n"
+                          + "(「允许调试」那个框不是配对 —— 配对要填 6 位数字的码。)";
+                why = head + "\n\n"
+                        + "① 点下面的「开始配对」(会跳到「无线调试」页,并发一条能填码的通知)\n"
+                        + "② 在那一页点「使用配对码配对设备」,记下弹出来的 6 位数字\n"
+                        + "③ 下拉通知栏,展开 Gomaton 那条通知,点「填码并激活」,把码填进去\n\n"
+                        + "手机要连着 Wi-Fi(用数据流量时无线调试不工作)。只需要做这一次。";
+                lastMsg = "还差一次配对:点「开始配对」,码填进通知栏那条通知";
             } else {
-                lastMsg = "这台手机是安卓 10 或更早,没有无线调试 —— 需要用电脑激活一次(见说明)";
-                act.needsUser("这台手机是安卓 10 或更早,系统里没有「无线调试」,"
+                why = "这台手机是安卓 10 或更早,系统里没有「无线调试」,"
                         + "所以只能借一次电脑:用数据线连上,在电脑上执行一次激活命令(见说明书)。\n\n"
-                        + "同样只需要做这一次。");
+                        + "同样只需要做这一次。";
+                lastMsg = "安卓 10 或更早 —— 需要用电脑激活一次";
+            }
+            if (port > 0) {
+                why += "\n\n(顺带:调试端口 " + port + " 是开着的但连不上 —— "
+                        + "手机上如果有「允许USB调试」的框,点允许后再试一次。)";
+            }
+            act.needsUser(why);
+            // 【把那条能填码的通知发出去】用户可能压根不回 App,直接就去设置里拿码了 ——
+            // 通知得先在那儿等着,他一下拉就能填。
+            // (这一句之前被我连同旧的引导文案一起删掉了,结果新包里根本没有可填码的通知。)
+            if (canNotify() && Activator.wirelessSupported()) {
+                com.gomaton.local.activator.WirelessPairing.guide(this);
             }
         }
         notify(lastMsg);
@@ -286,13 +333,23 @@ public class KernelService extends Service {
                 new Intent(this, MainActivity.class), flag);
         Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, CH) : new Notification.Builder(this);
-        Notification n = b.setContentTitle("Gomaton 内核")
+        b.setContentTitle("Gomaton 内核")
                 .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setSmallIcon(android.R.drawable.ic_menu_manage)
                 .setContentIntent(open)
                 .setOnlyAlertOnce(true)
-                .setOngoing(true)
-                .build();
+                .setOngoing(true);
+        // 还没激活、而且这台机器能走无线调试时,把"填配对码"的入口也挂在这条上。
+        // 【为什么重复挂】真机上我们同时有三条通知,被 HyperOS 收成一组、条条折叠,
+        // 用户展开哪一条是随机的 —— 只挂在专门那条上,他很可能永远找不到输入框。
+        if (!Kernel.alive() && Activator.wirelessSupported() && canNotify()) {
+            try {
+                b.addAction(com.gomaton.local.activator.WirelessPairing.codeAction(this));
+            } catch (Throwable ignored) {
+            }
+        }
+        Notification n = b.build();
         try {
             startForeground(NOTI, n);
         } catch (Exception e) {
