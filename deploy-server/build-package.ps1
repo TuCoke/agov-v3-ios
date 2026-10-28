@@ -115,7 +115,7 @@ function Build-Platform($goos, $dir, $suffix) {
             @{ pkg = './cmd/dbinit'; out = "dbinit$suffix" }
         )
         foreach ($t in $targets) {
-            & go build -C (Join-Path $Root 'server') -trimpath -ldflags '-s -w' `
+            & go build -C (Join-Path $Root 'server') -trimpath -ldflags '-s -w -checklinkname=0' `
                 -o (Join-Path $dir $t.out) $t.pkg
             if ($LASTEXITCODE -ne 0) { return $false }
             $b = Get-Item (Join-Path $dir $t.out)

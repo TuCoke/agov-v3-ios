@@ -18,7 +18,7 @@ $version = Get-Date -Format "yyyyMMdd-HHmmss"
 $binWin = Join-Path $Res "bin\win_x64"
 New-Item -ItemType Directory -Force $binWin | Out-Null
 Push-Location (Join-Path $SdkRoot "agov")
-try { & $Go build -trimpath -ldflags "-s -w" -o (Join-Path $binWin "agov.exe") . ; if ($LASTEXITCODE -ne 0) { throw "go build agov failed" } }
+try { & $Go build -trimpath -ldflags "-s -w -checklinkname=0" -o (Join-Path $binWin "agov.exe") . ; if ($LASTEXITCODE -ne 0) { throw "go build agov failed" } }
 finally { Pop-Location }
 Set-Content -Path (Join-Path $Res "bin\version.txt") -Value $version -NoNewline
 Write-Host "已嵌入 agov.exe + version=$version"
