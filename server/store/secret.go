@@ -39,11 +39,11 @@ var secretAEAD cipher.AEAD
 // 找钥匙的顺序:
 //  1. 环境变量 AUTOGO_TOKEN_KEY(64 位十六进制 = 32 字节)
 //  2. dataDir/token.key
-//  3. 都没有 -> 生成一把,写进 dataDir/token.key,并【大声打出来】
+//  3. 都没有 -> 生成一把并写进 dataDir/token.key，只记录文件位置。
 //
 // 【多台服务端连同一个库时必须用同一把钥匙】。这是最容易踩的坑:
 // 本地和 VPS 各自生成一把,于是 A 发的卡 B 打不开,现象是"这张卡显示不了",
-// 而两边日志都很正常。所以首次生成时把钥匙原样打印出来,让人知道要拷过去。
+// 密钥不进入日志，多实例部署通过受控文件或环境配置共享。
 func InitSecretKey(dataDir string) error {
 	raw, from, err := loadOrCreateKey(dataDir)
 	if err != nil {
@@ -92,10 +92,10 @@ func loadOrCreateKey(dataDir string) (key []byte, from string, err error) {
 		return nil, "", fmt.Errorf("写密钥失败: %w", err)
 	}
 	log.Println()
-	log.Println("  ★ 已生成卡密加密密钥:", hex.EncodeToString(raw))
+	log.Println("  已生成卡密加密密钥，密钥内容不会写入日志。")
 	log.Println("    存放于:", path)
 	log.Println("    【多台服务端连同一个数据库时必须用同一把】—— 否则这台发的卡,")
-	log.Println("    另一台显示不出来。把上面这串设成别的机器的 AUTOGO_TOKEN_KEY 即可。")
+	log.Println("    另一台显示不出来。请通过安全渠道分发密钥文件或配置 AUTOGO_TOKEN_KEY。")
 	log.Println("    丢了这把钥匙 = 已发的卡再也显示不出来(但仍然能用、能吊销)。")
 	log.Println()
 	return raw, path, nil

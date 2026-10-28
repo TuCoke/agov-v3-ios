@@ -33,10 +33,18 @@ func (h *Hub) Touch(id string) {
 
 // StartReaper 后台巡检:超过 ttl 没心跳的设备判离线,关闭连接并移除。
 func (h *Hub) StartReaper(ttl, interval time.Duration) {
+	if ttl <= 0 || interval <= 0 {
+		return
+	}
 	go func() {
 		t := time.NewTicker(interval)
 		defer t.Stop()
-		for range t.C {
+		for {
+			select {
+			case <-h.stopReaper:
+				return
+			case <-t.C:
+			}
 			now := time.Now()
 			var dead []*Device
 			h.mu.RLock()

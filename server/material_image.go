@@ -1,0 +1,48 @@
+package main
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"autogov1/server/materials"
+	"autogov1/server/perm"
+)
+
+// handleMaterialImage 只读取当前身份的图片目录，不公开目录索引或历史全局文件。
+func handleMaterialImage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "请求方法不支持", http.StatusMethodNotAllowed)
+		return
+	}
+	actor := identityOf(r.Context())
+	if !actor.Can(perm.MaterialView) {
+		http.Error(w, "无权读取素材", http.StatusForbidden)
+		return
+	}
+	lib, err := materials.ForTenant(actor.TenantID)
+	if err != nil {
+		http.Error(w, "无权读取素材", http.StatusForbidden)
+		return
+	}
+	name := strings.TrimPrefix(r.URL.Path, "/materials/img/")
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\:") || strings.Contains(name, "\x00") {
+		http.NotFound(w, r)
+		return
+	}
+	f, err := os.Open(filepath.Join(lib.ImageDir(), name))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, name, info.ModTime(), f)
+}

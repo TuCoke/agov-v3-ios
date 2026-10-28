@@ -22,8 +22,24 @@ func NewFlowAssist(h *hub.Hub) *FlowAssist { return &FlowAssist{h: h} }
 // Recover 见 flows.AIAssist:关掉挡路弹窗返回 "dismiss";按语义点了目标返回 "tap";
 // 都没戏返回 ""(纯粹没找到)或 error(模型/网络出问题,让上层记一笔"兜底不可用")。
 func (f *FlowAssist) Recover(deviceID, goal string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+	return f.RecoverContext(context.Background(), deviceID, goal, nil)
+}
+
+func (f *FlowAssist) RecoverContext(parent context.Context, deviceID, goal string, guard func() error) (string, error) {
+	ctx, cancel := context.WithTimeout(parent, 50*time.Second)
 	defer cancel()
+	check := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if guard != nil {
+			return guard()
+		}
+		return nil
+	}
+	if err := check(); err != nil {
+		return "", err
+	}
 	jpeg, err := f.h.CaptureScreenshot(deviceID, 8*time.Second)
 	if err != nil {
 		return "", err
@@ -31,13 +47,23 @@ func (f *FlowAssist) Recover(deviceID, goal string) (string, error) {
 	// ① 有无关弹窗挡路?点它的关闭按钮(关掉后让上层重试老办法,目标可能就在底下)
 	found, x, y, berr := visionBlocker(ctx, jpeg, goal)
 	if berr == nil && found {
-		f.h.SendCmd(deviceID, &proto.Cmd{Cmd: "tap", X: x, Y: y})
+		if err := check(); err != nil {
+			return "", err
+		}
+		if err := f.h.SendCmdResult(deviceID, &proto.Cmd{Cmd: "tap", X: x, Y: y}); err != nil {
+			return "", err
+		}
 		return "dismiss", nil
 	}
 	// ② 没弹窗 → 按语义找目标控件并点(应对改版挪位/改名)
 	found, x, y, lerr := visionLocate(ctx, jpeg, goal)
 	if lerr == nil && found {
-		f.h.SendCmd(deviceID, &proto.Cmd{Cmd: "tap", X: x, Y: y})
+		if err := check(); err != nil {
+			return "", err
+		}
+		if err := f.h.SendCmdResult(deviceID, &proto.Cmd{Cmd: "tap", X: x, Y: y}); err != nil {
+			return "", err
+		}
 		return "tap", nil
 	}
 	// 两步都没定位到:模型/网络错误就上报(上层记"兜底不可用"),

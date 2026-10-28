@@ -21,15 +21,18 @@ import (
 
 // Step 一步动作。JSON tag 用中文,和 biz/flow.go 的「动作」互通;额外加 变量/可选。
 type Step struct {
-	Do  string  `json:"动作"`           // 打开App|点坐标|找字点|控件点|下载文件|输入中文|输入|滑动坐标|按键|等
-	Val string  `json:"值,omitempty"`  // 字面值(导航步)
-	Var string  `json:"变量,omitempty"` // 引用变量名(内容槽);非空时优先取 params[Var]
-	X   float64 `json:"x,omitempty"`
-	Y   float64 `json:"y,omitempty"`
-	X2  float64 `json:"x2,omitempty"`
-	Y2  float64 `json:"y2,omitempty"`
-	Sec float64 `json:"秒,omitempty"`
-	Opt bool    `json:"可选,omitempty"` // true=找不到/失败不中断(如权限框"取消")
+	// 条件只读取运行变量，不执行表达式代码；工具输出可绑定为后续条件的变量。
+	When *Condition `json:"条件,omitempty"`
+	Tool *ToolCall  `json:"工具,omitempty"`
+	Do   string     `json:"动作"`           // 打开App|点坐标|找字点|控件点|下载文件|输入中文|输入|滑动坐标|按键|等
+	Val  string     `json:"值,omitempty"`  // 字面值(导航步)
+	Var  string     `json:"变量,omitempty"` // 引用变量名(内容槽);非空时优先取 params[Var]
+	X    float64    `json:"x,omitempty"`
+	Y    float64    `json:"y,omitempty"`
+	X2   float64    `json:"x2,omitempty"`
+	Y2   float64    `json:"y2,omitempty"`
+	Sec  float64    `json:"秒,omitempty"`
+	Opt  bool       `json:"可选,omitempty"` // true=找不到/失败不中断(如权限框"取消")
 
 	// Off=true 时【整步跳过】,连试都不试。
 	//
@@ -163,11 +166,12 @@ func IsActionHit(hit string) bool { return hit == HitAction || hit == "action" }
 
 // Flow 一个流程模板。
 type Flow struct {
-	Name  string   `json:"名称"`
-	App   string   `json:"应用,omitempty"`
-	Owner string   `json:"owner,omitempty"` // 多租户预留;现恒 "default"
-	Vars  []string `json:"变量,omitempty"`    // 变量槽名(供 UI 生成填写表单)
-	Steps []Step   `json:"步骤"`
+	Revision string   `json:"revision,omitempty"`
+	Name     string   `json:"名称"`
+	App      string   `json:"应用,omitempty"`
+	Owner    string   `json:"owner,omitempty"` // 私有归属由服务端覆盖；内置模板使用 default。
+	Vars     []string `json:"变量,omitempty"`    // 变量槽名(供 UI 生成填写表单)
+	Steps    []Step   `json:"步骤"`
 
 	// ---- 意图键 + 来源(进库后用;见 store/flow.go 与 B 方案)----
 	// Platform+Intent 是"这条意图学过没"的查询键;Source=human|ai|template;
@@ -189,8 +193,8 @@ var ErrFlowNotFound = errors.New("流程不存在")
 
 // Store 是注入的流程持久化后端(main 接到 DB)。
 //
-// 【无 ctx/租户参数】—— 现阶段流程都全局,DB 侧用 tenant_id='' + context.Background()。
-// 这样 Get/Save/List/Delete 的老签名一行不用改,现有调用方(dispatch/replay/handleFlows)零改动。
+// 旧方法由租户仓库工厂绑定范围；VersionedStore 扩展携带上下文和并发版本。
+// 全局 UseStore 仅保留启动模板及本地兼容用途，云端请求使用 ForTenant。
 // body 是整条 flow 的 JSON。GetFlow/FindFlowByIntent 找不到时返回 ErrFlowNotFound。
 type Store interface {
 	SaveFlow(name, platform, intent, body, status, source string) error

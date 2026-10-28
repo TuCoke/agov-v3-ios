@@ -4,7 +4,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -24,6 +26,9 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"autogov1/core/execution"
+	"autogov1/core/operation"
+	"autogov1/core/workflow"
 	"autogov1/server/brain"
 	"autogov1/server/discovery"
 	"autogov1/server/dispatch"
@@ -53,13 +58,12 @@ var (
 
 	// allowAnonymous 允许不带 token 访问,此时落到【首个租户】。
 	//
-	// 这是刻意保留的本地开发后门:本地服务只监听 9091、agent 走 adb reverse 的
-	// 127.0.0.1,外部进不来,而每次调试都要配 token 纯属自找麻烦。
-	// 公网部署必须关掉 —— 设环境变量 AUTOGO_STRICT=1。
+	// 默认关闭。开发时必须显式设置 AUTOGO_ALLOW_ANONYMOUS=1，且仅放行回环地址。
+	// AUTOGO_STRICT=1 始终覆盖匿名开发配置。
 	//
 	// 注意它和旧的 AUTOGO_TOKEN 不是一回事:那个是"全局一把钥匙",
 	// 现在的模型是"token → tokens 表 → 租户",一个 token 对应一个租户。
-	allowAnonymous = os.Getenv("AUTOGO_STRICT") == ""
+	allowAnonymous = os.Getenv("AUTOGO_ALLOW_ANONYMOUS") == "1" && os.Getenv("AUTOGO_STRICT") == ""
 
 	upgrader = websocket.Upgrader{
 		ReadBufferSize:  4096,
@@ -280,7 +284,10 @@ func authTenant(r *http.Request) (perm.Identity, bool) {
 			return id, true
 		}
 	}
-	id, err := db.IdentityByToken(r.Context(), tokenOf(r), allowAnonymous)
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	remoteIP := net.ParseIP(host)
+	localAnonymous := allowAnonymous && remoteIP != nil && remoteIP.IsLoopback()
+	id, err := db.IdentityByToken(r.Context(), tokenOf(r), localAnonymous)
 	if err != nil {
 		return perm.Identity{}, false
 	}
@@ -300,29 +307,35 @@ func withAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// flowStoreAdapter 把 store.DB 适配成 flows.Store —— flows 的接口不带 ctx/租户
-// (现阶段流程全局),这里补上 context.Background() + tenant_id=''(全局),并把
-// store 的 not-found 翻成 flows 侧的 ErrFlowNotFound(免得 flows 依赖 database/sql)。
-type flowStoreAdapter struct{ db *store.DB }
+// flowStoreAdapter 在创建时绑定租户，不通过请求间切换全局变量隔离数据。
+// 空租户视图仅供启动时维护内置模板，云端业务入口必须使用租户视图。
+type flowStoreAdapter struct {
+	db     *store.DB
+	tenant string
+}
 
 func (a flowStoreAdapter) SaveFlow(name, platform, intent, body, status, source string) error {
-	return a.db.SaveFlow(context.Background(), "", name, platform, intent, body, status, source, "", "")
+	return a.db.SaveFlow(context.Background(), a.tenant, name, platform, intent, body, status, source, "", "")
+}
+
+func (a flowStoreAdapter) SaveFlowExpected(ctx context.Context, name, platform, intent, body, status, source, expected string) error {
+	return a.db.SaveFlowExpected(ctx, a.tenant, name, platform, intent, body, status, source, "", "", expected)
 }
 func (a flowStoreAdapter) GetFlow(name string) (string, error) {
-	b, err := a.db.GetFlow(context.Background(), "", name)
+	b, err := a.db.GetFlow(context.Background(), a.tenant, name)
 	if err == store.ErrFlowNotFound {
 		return "", flows.ErrFlowNotFound
 	}
 	return b, err
 }
 func (a flowStoreAdapter) ListFlowBodies() ([]string, error) {
-	return a.db.ListFlowBodies(context.Background(), "")
+	return a.db.ListFlowBodies(context.Background(), a.tenant)
 }
 func (a flowStoreAdapter) DeleteFlow(name string) error {
-	return a.db.DeleteFlow(context.Background(), "", name)
+	return a.db.DeleteFlow(context.Background(), a.tenant, name)
 }
 func (a flowStoreAdapter) FindFlowByIntent(platform, intent string) (string, error) {
-	b, err := a.db.FindFlowByIntent(context.Background(), "", platform, intent)
+	b, err := a.db.FindFlowByIntent(context.Background(), a.tenant, platform, intent)
 	if err == store.ErrFlowNotFound {
 		return "", flows.ErrFlowNotFound
 	}
@@ -402,7 +415,7 @@ func staticCache(next http.Handler) http.Handler {
 var taskPushPending int32
 
 func pushTasksTo(c *hub.Client) {
-	data, err := json.Marshal(rtr.TaskManager().Jobs())
+	data, err := json.Marshal(rtr.TaskManager().JobsFor(c.Identity(), hub.DeviceScopeResolver))
 	if err != nil {
 		return
 	}
@@ -415,11 +428,10 @@ func broadcastTasks() {
 	}
 	time.AfterFunc(100*time.Millisecond, func() {
 		atomic.StoreInt32(&taskPushPending, 0)
-		data, err := json.Marshal(rtr.TaskManager().Jobs())
-		if err != nil {
-			return
-		}
-		h.Broadcast(proto.ServerMsg{Type: "tasks", Jobs: data})
+		h.BroadcastFor(func(c *hub.Client) proto.ServerMsg {
+			data, _ := json.Marshal(rtr.TaskManager().JobsFor(c.Identity(), hub.DeviceScopeResolver))
+			return proto.ServerMsg{Type: "tasks", Jobs: data}
+		})
 	})
 }
 
@@ -433,9 +445,18 @@ func main() {
 	// 派发成功才记发布记录 —— 失败也记的话,那条素材会被当成"已派发",
 	// 界面上标着发过了、再也不会重发,而它其实根本没发出去。
 	dispatchQ.OnDone = func(it *dispatch.Item) {
-		_ = materials.AddPublication(materials.Publication{
+		if it.MaterialID == "" {
+			return
+		}
+		lib, err := materials.ForTenant(it.Tenant())
+		if err != nil {
+			return
+		}
+		if err := lib.AddPublication(materials.Publication{
 			MaterialID: it.MaterialID, DeviceID: it.DeviceID, Status: "done", Note: it.Flow,
-		})
+		}); err != nil {
+			log.Printf("发布记录保存失败: %v", err)
+		}
 	}
 	dispatchQ.OnChange = broadcastDispatch
 
@@ -544,13 +565,30 @@ func main() {
 		log.Fatalf("打开数据库失败: %v", dbErr)
 	}
 	defer db.Close()
+	if err := db.InitRuns(context.Background()); err != nil {
+		log.Fatalf("初始化运行记录失败: %v", err)
+	}
+	// 仅在运维明确保证独占执行时恢复；共享数据库部署不能误伤其他实例。
+	if os.Getenv("AUTOGO_RUN_RECOVERY") == "exclusive" {
+		if err := db.InterruptRuns(context.Background()); err != nil {
+			log.Fatalf("恢复中断运行失败: %v", err)
+		}
+	}
+	dispatchQ.Journal = db
+	rtr.Queue = dispatchQ
+	rtr.TaskManager().Journal = db
+	rtr.BrainManager().Journal = db
+	if err := initOperations(); err != nil {
+		log.Fatalf("初始化工具服务失败: %v", err)
+	}
 	// 打出用的是哪个后端 —— 配错环境变量时最容易出现的误会就是
 	// "数据怎么全没了",而真相是它连到了另一个库。
 	log.Printf("  存储: %s", db.Driver())
 
 	// 流程库进库:注入后 flows 的 Get/Save/List/Delete/FindByIntent 走 DB(见 flows.UseStore)。
 	// 原来每台服务端各自磁盘一份,现在共享+持久——AI 学出的 flow 处处可见、重部署不丢。
-	flows.UseStore(flowStoreAdapter{db})
+	flows.UseStore(flowStoreAdapter{db: db})
+	flows.UseTenantStores(func(tenant string) flows.Store { return flowStoreAdapter{db: db, tenant: tenant} })
 
 	// 模型配置:库优先,llm.env 兜底。
 	//
@@ -575,14 +613,20 @@ func main() {
 		return brain.ModelRef{ID: cred.ID, Name: cred.Name,
 			APIKey: cred.APIKey, BaseURL: cred.BaseURL, Model: cred.Model}, nil
 	}
-	// MCP 的视觉定位工具(tap_by_vision 等)也要模型。
-	//
-	// 【局限,先说清楚】:MCP 工具层拿不到"这次是哪个租户在调",所以这里只能用
-	// 公共/首个模型,而不是每个租户各自的。真要按租户分,得把身份从 MCP 会话
-	// 一路带到工具实现里 —— 那是另一件事。现状至少比只认 llm.env 强:
-	// 在控制台把模型改了,视觉定位跟着变,不用重启。
-	mcp.ResolveVision = func() (base, key, model string, ok bool) {
-		cred, err := db.ResolveLLMCred(context.Background(), "", "")
+	// 视觉工具和流程自愈均使用当前租户身份，不隐式借用其他租户或环境凭据。
+	mcp.ResolveVisionContext = func(ctx context.Context) (base, key, model string, ok bool) {
+		tenant := identityOf(ctx).TenantID
+		if principal, exists := operation.PrincipalFromContext(ctx); exists {
+			actor, err := currentPrincipal(ctx, principal)
+			if err != nil {
+				return "", "", "", false
+			}
+			tenant = actor.TenantID
+		}
+		if tenant == "" {
+			return "", "", "", false
+		}
+		cred, err := db.ResolveLLMCred(ctx, tenant, "")
 		if err != nil {
 			return "", "", "", false
 		}
@@ -593,6 +637,12 @@ func main() {
 	// 或按语义找到目标点它(见 flows/assist.go、mcp/flowassist.go)。没这行则 flows
 	// 退回"控件找不到就报错"的老行为。复用上面同一套视觉模型配置。
 	flows.Assist = mcp.NewFlowAssist(h)
+	installInteractionAudit()
+	installLocalAIBridge()
+	rtr.AuthorizeClient = func(ctx context.Context, c *hub.Client) bool {
+		fresh, ok := freshClientIdentity(ctx, c)
+		return ok && c.SameIdentity(fresh)
+	}
 
 	// 把代码里的权限矩阵(perm.Matrix)同步进库。每次启动都跑,幂等。
 	//
@@ -676,6 +726,7 @@ func main() {
 		return p.TenantID, p.Group
 	}
 	router.DeviceScope = deviceScope
+	hub.DeviceScopeResolver = deviceScope
 
 	// MCP 这条路的授权:工具名 → 权限点 → 判角色,再判数据范围。
 	//
@@ -683,6 +734,11 @@ func main() {
 	// 这里只提供"怎么判"—— mcp 包不该知道 perm 和 store 长什么样。
 	mcp.Authorize = func(ctx context.Context, toolName, deviceID string) (bool, string) {
 		id := identityOf(ctx)
+		current, err := currentPrincipal(ctx, id.OperationPrincipal())
+		if err != nil {
+			return false, "身份已失效或权限已变更"
+		}
+		id = current
 		need, ok := perm.Tool[toolName]
 		if !ok {
 			// 正常到不了这里:注册时就自检过了(见 mcp/tools.go 的 add)。
@@ -715,6 +771,8 @@ func main() {
 	http.HandleFunc("/api/logout", handleLogout)
 	// /api/me 只报"我是谁",任何登录身份都该看得到自己,所以只认证不鉴权。
 	http.HandleFunc("/api/me", withAuth(handleMe))
+	http.HandleFunc("/healthz", handleHealth)
+	http.HandleFunc("/readyz", handleReady)
 	http.HandleFunc("/api/menus", withAuth(handleMenus)) // 按角色返回可见菜单,同上
 	// WebRTC 的 STUN/TURN 配置(浏览器建 PeerConnection 前拉一次)。只认证不鉴权:
 	// 任何登录身份都要看画面,而这就是看画面的前置。凭证来自 env(见 hub.ICEServersFromEnv)。
@@ -750,6 +808,7 @@ func main() {
 	route("/api/agent/wake/", perm.DeviceView, handleAgentWake)
 	routeRW("/api/devices", perm.DeviceView, perm.DeviceEdit, perm.DeviceRemove, handleDevices)
 	routeRW("/api/flows", perm.FlowView, perm.FlowEdit, perm.FlowEdit, handleFlows)
+	route("/api/audit/events", perm.AuditView, handleInteractionAudit)
 	routeRW("/api/materials", perm.MaterialView, perm.MaterialEdit, perm.MaterialEdit, handleMaterials)
 	route("/api/materials/upload", perm.MaterialEdit, handleMaterialUpload)
 	// 模型管理。【读的门槛比写低一档】:能跑 AI 的人都要在对话框里选模型,
@@ -759,9 +818,15 @@ func main() {
 	route("/api/models/default", perm.SettingsEdit, handleModelDefault)
 	route("/api/dispatch", perm.DeviceControl, handleDispatch) // 派发 = 对设备下发操作
 	route("/api/dispatch/status", perm.DeviceView, handleDispatchStatus)
+	route("/api/runs", perm.DeviceView, handleRuns)
+	route("/api/control-sessions", perm.DeviceView, handleControlSessions)
+	route("/api/capabilities", perm.ToolView, handleCapabilities)
+	routeRW("/api/operations", perm.ToolView, perm.ToolInvoke, perm.ToolInvoke, handleOperations)
+	route("/api/operations/reconcile", perm.ToolReconcile, handleOperationReconcile)
+	route("/api/dispatch/stop", perm.DeviceControl, handleDispatchStop)
 	route("/api/kernels", perm.DeviceView, handleKernels)
 	route("/api/kernels/push", perm.DeviceEdit, handleKernelPush)
-	route("/api/shell", perm.DeviceControl, handleShell)
+	route("/api/shell", perm.DeviceAdmin, handleShell)
 	route("/api/members", perm.MemberManage, handleMembers)
 	route("/api/audit", perm.AuditView, handleAudit)
 	// 内核包下载是【设备】来取的,不是人 —— 它带的是卡,给最低要求的读权限。
@@ -782,8 +847,7 @@ func main() {
 	//
 	// 【当前的局限】:素材文件还没按租户分目录,所以这一层只能做到"必须是本站用户",
 	// 做不到"只能看自己租户的图"。真正的隔离要等素材改造(路径带租户 id)。
-	http.Handle("/materials/img/", withAuthH(http.StripPrefix("/materials/img/",
-		http.FileServer(http.Dir(materials.ImageDir())))))
+	http.Handle("/materials/img/", withAuthH(http.HandlerFunc(handleMaterialImage)))
 	http.Handle("/mcp", withAuthH(mcp.Handler(h))) // MCP 工具端点(与 /client 并存,供 LLM 宿主驱动)
 	// 静态控制台页不鉴权(没 token 也只是空壳)。
 	// 缓存策略必须区分对待,否则每次发版用户都会白屏:
@@ -836,7 +900,7 @@ func main() {
 		log.Printf("  模型: 没有公共模型 —— 各租户可在控制台「模型」页自行配置;")
 		log.Printf("        也可以把 llm.env 放到二进制同目录(当前工作目录 %s),启动时会自动导入成公共模型", wd)
 	}
-	if err := http.ListenAndServe(*addr, withCORS(http.DefaultServeMux)); err != nil {
+	if err := serveApplication(*addr, withCORS(http.DefaultServeMux)); err != nil {
 		log.Fatal("服务端启动失败: ", err)
 	}
 }
@@ -1095,6 +1159,9 @@ func handleClient(w http.ResponseWriter, r *http.Request) {
 	// 【用 credOf 而不是 tokenOf】—— 浏览器登录的人 ?token=/Bearer 两处都是空的
 	// (身份在 cookie 里),钉空串的后果是 AI 任务 401 而界面其它一切正常。见 credOf。
 	c := hub.NewClient(conn, identityOf(r.Context()), credOf(r))
+	identityDone := make(chan struct{})
+	defer close(identityDone)
+	go watchClientIdentity(c, identityDone, func() { conn.Close() })
 	h.AddClient(c)
 	log.Printf("[client诊断] WS 上线 remote=%s", r.RemoteAddr)
 	defer h.RemoveClient(c)
@@ -1113,6 +1180,11 @@ func handleClient(w http.ResponseWriter, r *http.Request) {
 		if err := json.Unmarshal(data, &m); err != nil {
 			continue
 		}
+		fresh, ok := freshClientIdentity(r.Context(), c)
+		if !ok || !c.SameIdentity(fresh) {
+			conn.Close()
+			return
+		}
 		rtr.Dispatch(c, &m)
 	}
 }
@@ -1124,19 +1196,45 @@ func handleClient(w http.ResponseWriter, r *http.Request) {
 //	POST /api/flows            保存(body=Flow JSON)
 //	DELETE /api/flows?name=X   删除
 func handleFlows(w http.ResponseWriter, r *http.Request) {
+	lib, libErr := flows.ForTenant(tenantOf(r.Context()))
+	if libErr != nil {
+		http.Error(w, libErr.Error(), http.StatusForbidden)
+		return
+	}
+
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	switch r.Method {
 	case http.MethodGet:
 		if name := r.URL.Query().Get("name"); name != "" {
-			f, err := flows.Get(name)
+			if r.URL.Query().Get("versions") == "1" {
+				versions, err := db.ListFlowRevisions(r.Context(), tenantOf(r.Context()), name, 100)
+				if err != nil {
+					http.Error(w, "版本读取失败", 503)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(versions)
+				return
+			}
+			if revision := r.URL.Query().Get("revision"); revision != "" {
+				version, err := db.GetFlowRevision(r.Context(), tenantOf(r.Context()), name, revision)
+				if err != nil {
+					http.Error(w, "流程版本不存在或无权访问", 404)
+					return
+				}
+				w.Header().Set("Cache-Control", "private, no-store")
+				_ = json.NewEncoder(w).Encode(version)
+				return
+			}
+			f, err := lib.Get(name)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusNotFound)
 				return
 			}
+			w.Header().Set("ETag", strconv.Quote(f.Revision))
 			_ = json.NewEncoder(w).Encode(f)
 			return
 		}
-		list, err := flows.List()
+		list, err := lib.List()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -1144,18 +1242,32 @@ func handleFlows(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(list)
 	case http.MethodPost:
 		var f flows.Flow
+		r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
 		if err := json.NewDecoder(r.Body).Decode(&f); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := flows.Save(&f); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+		expected := strings.Trim(r.Header.Get("If-Match"), "\"")
+		if expected == "" {
+			expected = f.Revision
+		}
+		ctx := operation.WithPrincipal(r.Context(), identityOf(r.Context()).OperationPrincipal())
+		if err := lib.SaveContext(ctx, &f, expected); err != nil {
+			if errors.Is(err, workflow.ErrRevisionConflict) {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			http.Error(w, "流程保存失败", http.StatusInternalServerError)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	case http.MethodDelete:
-		if err := flows.Delete(r.URL.Query().Get("name")); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+		if err := db.DeleteFlowExpected(r.Context(), tenantOf(r.Context()), r.URL.Query().Get("name"), strings.Trim(r.Header.Get("If-Match"), "\"")); err != nil {
+			if errors.Is(err, workflow.ErrRevisionConflict) {
+				http.Error(w, err.Error(), 409)
+				return
+			}
+			http.Error(w, "流程删除失败", http.StatusInternalServerError)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
@@ -1174,11 +1286,17 @@ func handleFlows(w http.ResponseWriter, r *http.Request) {
 // 返回列表时一并带上「已派发」统计,前端要用它显示 N 并在派发面板里灰掉重复组合 ——
 // 分两个请求拿会出现列表和统计不同步的瞬间。
 func handleMaterials(w http.ResponseWriter, r *http.Request) {
+	lib, libErr := materials.ForTenant(tenantOf(r.Context()))
+	if libErr != nil {
+		http.Error(w, libErr.Error(), http.StatusForbidden)
+		return
+	}
+
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	switch r.Method {
 	case http.MethodGet:
 		if id := r.URL.Query().Get("id"); id != "" {
-			m, err := materials.Get(id)
+			m, err := lib.Get(id)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusNotFound)
 				return
@@ -1186,12 +1304,12 @@ func handleMaterials(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(m)
 			return
 		}
-		list, err := materials.List(r.URL.Query().Get("platform"))
+		list, err := lib.List(r.URL.Query().Get("platform"))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		sent, sentTo, err := materials.SentCount()
+		sent, sentTo, err := lib.SentCount()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -1203,7 +1321,7 @@ func handleMaterials(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		saved, err := materials.Save(&m)
+		saved, err := lib.Save(&m)
 		if err != nil {
 			// 标题为空/没选平台属于用户输入问题,给 400 而不是 500,前端才能如实提示
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1211,7 +1329,7 @@ func handleMaterials(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(saved)
 	case http.MethodDelete:
-		if err := materials.Delete(r.URL.Query().Get("id")); err != nil {
+		if err := lib.Delete(r.URL.Query().Get("id")); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -1389,28 +1507,40 @@ func handleModelTest(w http.ResponseWriter, r *http.Request) {
 // handleMaterialUpload 图片上传(multipart,字段名 file,可多选)。
 // 返回 {urls:[...]},前端把它填进素材的 images。
 func handleMaterialUpload(w http.ResponseWriter, r *http.Request) {
+	lib, libErr := materials.ForTenant(tenantOf(r.Context()))
+	if libErr != nil {
+		http.Error(w, libErr.Error(), http.StatusForbidden)
+		return
+	}
+
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	// 32MB 内存上限,超出落临时文件;素材图通常几百 KB,够用
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	defer r.MultipartForm.RemoveAll()
 	var urls []string
 	for _, fh := range r.MultipartForm.File["file"] {
 		f, err := fh.Open()
 		if err != nil {
 			continue
 		}
-		data, err := io.ReadAll(f)
+		data, err := io.ReadAll(io.LimitReader(f, (16<<20)+1))
 		_ = f.Close()
+		if len(data) > 16<<20 {
+			http.Error(w, "单张素材图片不能超过16MB", http.StatusRequestEntityTooLarge)
+			return
+		}
 		if err != nil {
 			continue
 		}
-		url, err := materials.SaveImage(fh.Filename, data)
+		url, err := lib.SaveImage(fh.Filename, data)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -1766,12 +1896,25 @@ func handleDispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req dispatch.Request
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "请求解析失败: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 	if r.URL.Query().Get("preview") == "1" {
 		req.Preview = true
+	}
+	actor := identityOf(r.Context())
+	if actor.TenantID == "" || hub.DeviceScopeResolver == nil {
+		http.Error(w, "无权派发", http.StatusForbidden)
+		return
+	}
+	for _, deviceID := range req.DeviceIDs {
+		tenant, group := hub.DeviceScopeResolver(deviceID)
+		if tenant != actor.TenantID || !actor.CanTouchDevice(tenant, group) {
+			http.Error(w, "设备不存在或无权访问", http.StatusForbidden)
+			return
+		}
 	}
 
 	// AI 学/回放模式(B):挂了意图就不走固定 Flow 派发 —— 按 平台+意图 查库,
@@ -1791,7 +1934,7 @@ func handleDispatch(w http.ResponseWriter, r *http.Request) {
 
 	// credOf 而非 tokenOf:浏览器 cookie 登录的人 tokenOf 是空的,拼不出设备下载图要带的
 	// ?token=,真素材图会 401(见 absURL)。credOf 会退到会话 id,cookie 用户也给得出。
-	plan, err := dispatch.BuildPlan(req, base, credOf(r))
+	plan, err := dispatch.BuildPlanFor(actor.TenantID, req, base, credOf(r))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -1808,128 +1951,57 @@ func handleDispatch(w http.ResponseWriter, r *http.Request) {
 	// 裸 goroutine 的问题:选了 3 条素材发给同一台手机,就是 3 条流程同时操作
 	// 同一块屏幕 —— 一条在勾图、另一条在点发布,状态互相踩,而事后看日志
 	// 每一步都"成功"。队列保证同设备一条接一条,不同设备之间照旧并行。
-	batch := dispatchQ.Submit(plan.Flow, plan.Jobs)
+	idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if len(idempotencyKey) > 96 {
+		http.Error(w, "幂等键过长", http.StatusBadRequest)
+		return
+	}
+	requestBytes, _ := json.Marshal(req)
+	digest := sha256.Sum256(requestBytes)
+	batch, err := dispatchQ.SubmitForKey(actor, hub.DeviceScopeResolver, plan.Flow, plan.Jobs, idempotencyKey, hex.EncodeToString(digest[:]))
+	if err != nil {
+		if errors.Is(err, execution.ErrConflict) {
+			http.Error(w, "幂等键已用于不同请求，请核对原批次", http.StatusConflict)
+		} else if errors.Is(err, dispatch.ErrOverloaded) {
+			w.Header().Set("Retry-After", "3")
+			http.Error(w, "任务队列已满，请稍后重试", http.StatusTooManyRequests)
+		} else {
+			log.Printf("派发持久化失败: %v", err)
+			http.Error(w, "任务提交失败，请先查询任务记录再重试", http.StatusServiceUnavailable)
+		}
+		return
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"ok": true, "jobCount": len(plan.Jobs), "batchId": batch.ID,
 	})
-}
-
-// handleAIPublish 是 B 的总控:素材 + 意图 → AI 学/回放发布。
-//
-// 每个 设备×素材 起一个后台任务(不阻塞请求),进度经 h.Logf 打 🧠 前缀日志 —— 这样
-// 设备详情的「对话」面板(解析 🧠 行)也看得见 AI 在做什么,和普通 brain 任务一致。
-func handleAIPublish(w http.ResponseWriter, r *http.Request, req dispatch.Request) {
-	tenant := identityOf(r.Context()).TenantID
-	// credOf 而非 tokenOf:凭证既要给设备下载素材图用(?token=,否则 /materials/img 401),
-	// 也是 brain 回连 /mcp 的身份 —— cookie 登录的人 tokenOf 为空,两处都会 401。
-	token := credOf(r)
-	base := "http://" + r.Host
-	if r.Header.Get("X-Forwarded-Proto") == "https" {
-		base = "https://" + r.Host
-	}
-	cfg, err := brain.PickConfig(tenant, "")
-	if err != nil {
-		http.Error(w, "取模型失败: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	if len(req.MaterialIDs) == 0 || len(req.DeviceIDs) == 0 {
-		http.Error(w, "需要素材和设备", http.StatusBadRequest)
-		return
-	}
-	n := 0
-	for _, dev := range req.DeviceIDs {
-		for _, mid := range req.MaterialIDs {
-			go aiPublishOne(dev, mid, req.Platform, req.Intent, base, token, cfg)
-			n++
-		}
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "mode": "ai", "jobCount": n})
-}
-
-// aiPublishOne 跑一台设备一条素材:下载图 → 查库命中就回放、没学过就现学并入库。
-func aiPublishOne(deviceID, materialID, platform, intent, baseURL, token string, cfg brain.Config) {
-	logf := func(kind, msg string) {
-		lvl := "info"
-		switch kind {
-		case "err", "takeover":
-			lvl = "warn"
-		case "done", "ok":
-			lvl = "ok"
-		}
-		h.Logf(deviceID, lvl, "🧠[%s] %s", kind, msg) // 🧠 前缀 → 对话面板也解析得到
-	}
-	m, err := materials.Get(materialID)
-	if err != nil {
-		h.Logf(deviceID, "err", "🧠 AI 发布:素材读取失败 %v", err)
-		return
-	}
-	if platform == "" && len(m.Platforms) > 0 {
-		platform = m.Platforms[0]
-	}
-	if intent == "" {
-		intent = "publish"
-	}
-	// 图先下到相册(确定性,不劳驾 AI)—— AI 只管 GUI 导航。
-	if err := aiDownloadImages(deviceID, m.Images, baseURL, token); err != nil {
-		h.Logf(deviceID, "err", "🧠 AI 发布:图片下载失败 %v", err)
-		return
-	}
-	params := map[string]string{"标题": m.Title, "正文": m.Body}
-
-	// 学过这条没?
-	if f, e := flows.FindByIntent(platform, intent); e == nil {
-		h.Logf(deviceID, "info", "🧠 命中已学流程「%s」,直接回放(卡住会自愈)", f.Name)
-		if err := flows.Run(h, f, deviceID, params, nil); err != nil {
-			h.Logf(deviceID, "warn", "🧠 回放失败:%v(可能界面大改,建议删掉重学)", err)
-		} else {
-			h.Logf(deviceID, "ok", "🧠 回放完成(停在发布页)")
-		}
-		return
-	}
-
-	// 没学过 → AI 现学一遍,把走通的路编译成 flow 入库。
-	h.Logf(deviceID, "info", "🧠 这条意图还没学过,AI 现学一遍…")
-	goal := fmt.Sprintf("把这条素材发布成小红书图文笔记。图片已下载到相册的【flowImage】相簿(共 %d 张)。"+
-		"标题:「%s」;正文:「%s」。请打开小红书,进入发布图文,从相册的 flowImage 相簿按顺序选中这 %d 张图,"+
-		"填入标题和正文,一直操作到发布页为止。【不要真的点发布/发笔记】,停在发布页就算完成。",
-		len(m.Images), m.Title, m.Body, len(m.Images))
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
-	defer cancel()
-	trace, rerr := brain.RunOnce(ctx, cfg, token, deviceID, goal, brain.RunOptions{MaxSteps: 45}, logf)
-	if rerr != nil {
-		h.Logf(deviceID, "warn", "🧠 这次没学成(%v);轨迹 %d 步,先不入库", rerr, len(trace))
-		return
-	}
-	steps := flows.Compile(trace, flows.CompileOpts{Title: m.Title, Body: m.Body})
-	if len(steps) == 0 {
-		h.Logf(deviceID, "warn", "🧠 编译出的步骤为空,不入库")
-		return
-	}
-	learned := &flows.Flow{
-		Name:     platform + "·" + intent,
-		Owner:    "default",
-		Vars:     []string{"标题", "正文"},
-		Steps:    steps,
-		Platform: platform,
-		Intent:   intent,
-		Status:   "verified",
-		Source:   "ai",
-	}
-	if err := flows.Save(learned); err != nil {
-		h.Logf(deviceID, "err", "🧠 学会了但入库失败:%v", err)
-		return
-	}
-	h.Logf(deviceID, "ok", "🧠 已学会并入库「%s」(%d 步),下次直接回放", learned.Name, len(steps))
 }
 
 // aiDownloadImages 清空 flowImage 相簿并把素材图下载进去(入库,相册可见)。
 //
 // token 同 dispatch.absURL 的道理:我们自己服务器的图要带 ?token= 才下得动(/materials/img
 // 鉴权、设备裸 GET 带不了 Authorization 头);公网直链不是我们的服务器,原样放行。
-func aiDownloadImages(deviceID string, imgs []string, baseURL, token string) error {
-	_, _ = h.Query(deviceID, &proto.Cmd{Cmd: "clear_dir", Path: "/sdcard/Pictures/flowImage"}, 20*time.Second)
+func aiDownloadImages(ctx context.Context, deviceID string, imgs []string, baseURL, token string) error {
+	if len(imgs) == 0 {
+		return nil
+	}
+	if flows.AuthorizeRun != nil {
+		if err := flows.AuthorizeRun(ctx, deviceID); err != nil {
+			return err
+		}
+	}
+	cleared, err := h.QueryContext(ctx, deviceID, &proto.Cmd{Cmd: "clear_dir", Path: "/sdcard/Pictures/flowImage"}, 20*time.Second)
+	if err != nil {
+		return err
+	}
+	if !cleared.OK {
+		return fmt.Errorf("素材目录清理未成功，停止下载")
+	}
 	for i, src := range imgs {
+		if flows.AuthorizeRun != nil {
+			if err := flows.AuthorizeRun(ctx, deviceID); err != nil {
+				return err
+			}
+		}
 		u := src
 		if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
 			u = strings.TrimSuffix(baseURL, "/") + "/" + strings.TrimPrefix(src, "/")
@@ -1941,7 +2013,7 @@ func aiDownloadImages(deviceID string, imgs []string, baseURL, token string) err
 				u += sep + "token=" + url.QueryEscape(token)
 			}
 		}
-		rep, err := h.Query(deviceID, &proto.Cmd{
+		rep, err := h.QueryContext(ctx, deviceID, &proto.Cmd{
 			Cmd: "download", Val: u, Path: fmt.Sprintf("/sdcard/Pictures/flowImage/p%d.jpg", i+1),
 			On: true, Value: 50,
 		}, 65*time.Second)
@@ -1949,7 +2021,7 @@ func aiDownloadImages(deviceID string, imgs []string, baseURL, token string) err
 			return err
 		}
 		if !rep.OK {
-			return fmt.Errorf("%s", rep.Msg)
+			return fmt.Errorf("第%d张图片下载失败", i+1)
 		}
 	}
 	return nil
@@ -2127,6 +2199,12 @@ func handleShell(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	actor := identityOf(r.Context())
+	if !actor.Can(perm.DeviceAdmin) || hub.DeviceScopeResolver == nil {
+		http.Error(w, "没有设备管理权限", 403)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var req struct {
 		Devices []string `json:"deviceIds"`
 		Script  string   `json:"script"`
@@ -2144,8 +2222,29 @@ func handleShell(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "没选设备", http.StatusBadRequest)
 		return
 	}
+	if len(req.Devices) > 100 {
+		http.Error(w, "单次最多100台设备", 400)
+		return
+	}
+	seen := map[string]bool{}
+	for _, device := range req.Devices {
+		if seen[device] {
+			http.Error(w, "设备不能重复", 400)
+			return
+		}
+		seen[device] = true
+		tenant, group := hub.DeviceScopeResolver(device)
+		if tenant != actor.TenantID || !actor.CanTouchDevice(tenant, group) {
+			http.Error(w, "设备不存在或无权访问", 403)
+			return
+		}
+	}
 	if req.Timeout <= 0 {
 		req.Timeout = 60
+	}
+	if req.Timeout > 600 {
+		http.Error(w, "脚本超时最多600秒", 400)
+		return
 	}
 
 	type result struct {
@@ -2161,9 +2260,39 @@ func handleShell(w http.ResponseWriter, r *http.Request) {
 		go func(i int, id string) {
 			defer wg.Done()
 			out[i] = result{Device: id}
+			ctx := operation.WithPrincipal(r.Context(), actor.OperationPrincipal())
+			controlled, release, controlErr := h.Controls.AcquireWithin(ctx, id, actor.TenantID, "shell:"+actor.UserID, "tool", 5*time.Second)
+			if controlErr != nil {
+				out[i].Err = "设备正在被其他控制会话使用"
+				return
+			}
+			defer release()
+			fresh, authErr := currentPrincipal(controlled, actor.OperationPrincipal())
+			tenant, group := hub.DeviceScopeResolver(id)
+			if authErr != nil || !fresh.Can(perm.DeviceAdmin) || tenant != fresh.TenantID || !fresh.CanTouchDevice(tenant, group) {
+				out[i].Err = "设备权限已变化，未执行脚本"
+				return
+			}
+			if err := recordDeviceInteraction(controlled, id, "shell", "requested"); err != nil {
+				out[i].Err = "操作审计不可写入，未执行脚本"
+				return
+			}
+			fresh, authErr = currentPrincipal(controlled, actor.OperationPrincipal())
+			tenant, group = hub.DeviceScopeResolver(id)
+			if authErr != nil || !fresh.Can(perm.DeviceAdmin) || tenant != fresh.TenantID || !fresh.CanTouchDevice(tenant, group) {
+				out[i].Err = "等待审计期间权限已变化，未执行脚本"
+				return
+			}
+			phase := "unknown"
+			defer func() {
+				if err := recordDeviceInteraction(controlled, id, "shell", phase); err != nil {
+					out[i].OK = false
+					out[i].Err = "脚本结果审计未保存，请核对设备状态"
+				}
+			}()
 			// 等待上限比脚本超时多给 15s:设备侧超时后还要把结果发回来,
 			// 这边卡得一样紧的话,超时脚本的输出永远拿不到。
-			rep, err := h.Query(id, &proto.Cmd{Cmd: "shell", Text: req.Script, Value: req.Timeout},
+			rep, err := h.QueryContext(controlled, id, &proto.Cmd{Cmd: "shell", Text: req.Script, Value: req.Timeout},
 				time.Duration(req.Timeout+15)*time.Second)
 			if err != nil {
 				out[i].Err = err.Error()
@@ -2173,7 +2302,14 @@ func handleShell(w http.ResponseWriter, r *http.Request) {
 				Output string `json:"output"`
 				Error  string `json:"error"`
 			}
-			_ = json.Unmarshal(rep.Data, &d)
+			if err := json.Unmarshal(rep.Data, &d); err != nil && rep.OK {
+				out[i].Err = "设备返回格式不完整，执行结果需核对"
+				return
+			}
+			phase = "returned"
+			if !rep.OK {
+				phase = "failed"
+			}
 			out[i].OK = rep.OK
 			out[i].Output = d.Output
 			if !rep.OK {
@@ -2188,7 +2324,7 @@ func handleShell(w http.ResponseWriter, r *http.Request) {
 	wg.Wait()
 	// shell 是后果最大的一个动作:它能在设备上跑任意命令。必须留痕。
 	db.Audit(r.Context(), identityOf(r.Context()), "shell:run",
-		strings.Join(req.Devices, ","), firstLine(req.Script), clientIP(r))
+		strings.Join(req.Devices, ","), fmt.Sprintf("脚本长度%d字节，正文未记录", len(req.Script)), clientIP(r))
 	_ = json.NewEncoder(w).Encode(map[string]any{"results": out})
 }
 
@@ -2205,18 +2341,37 @@ func broadcastDispatch() {
 	}
 	time.AfterFunc(150*time.Millisecond, func() {
 		atomic.StoreInt32(&dispatchPushPending, 0)
-		data, err := json.Marshal(dispatchQ.Batches())
-		if err != nil {
-			return
-		}
-		h.Broadcast(proto.ServerMsg{Type: "dispatch", Jobs: data})
+		h.BroadcastFor(func(c *hub.Client) proto.ServerMsg {
+			data, _ := json.Marshal(dispatchQ.BatchesFor(c.Identity(), hub.DeviceScopeResolver))
+			return proto.ServerMsg{Type: "dispatch", Jobs: data}
+		})
 	})
 }
 
 // handleDispatchStatus 派发队列快照(任务页轮询/首次加载用;实时更新走 WS 推送)。
 func handleDispatchStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(dispatchQ.Batches())
+	_ = json.NewEncoder(w).Encode(dispatchQ.BatchesFor(identityOf(r.Context()), hub.DeviceScopeResolver))
+}
+
+func handleDispatchStop(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var request struct {
+		BatchID string `json:"batchId"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&request); err != nil || request.BatchID == "" {
+		http.Error(w, "缺少有效批次", http.StatusBadRequest)
+		return
+	}
+	if err := dispatchQ.CancelFor(identityOf(r.Context()), hub.DeviceScopeResolver, request.BatchID); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "cancelRequested": true})
 }
 
 // handleMe 返回当前身份。前端启动时调它:200 → 进主界面;401 → 显示 token 输入页。
@@ -2481,14 +2636,17 @@ func handleTokenRegenerate(w http.ResponseWriter, r *http.Request) {
 // handleCustomers 直接开一个【客户】:独立租户、自己的设备和卡,和你互不可见。
 //
 // 【为什么必须有这个入口】。系统里原来只有两条路,都不对:
-//   加成员   -> 建的是同租户的员工,他一登录就看到你全部设备(误用过)
-//   邀请注册 -> 要把链接发给对方、由他自己填账号密码;而且注册页只在【没登录】时
-//               才出现,你想自己代注册就得先把自己登出去
+//
+//	加成员   -> 建的是同租户的员工,他一登录就看到你全部设备(误用过)
+//	邀请注册 -> 要把链接发给对方、由他自己填账号密码;而且注册页只在【没登录】时
+//	            才出现,你想自己代注册就得先把自己登出去
+//
 // 卖卡这门生意里"给客户开个号"是最高频的动作,不该绕这么大一圈。
 //
 // GET  列出所有客户(租户 + 他的账号 + 卡/设备数)
 // POST {username, password, maxDevices} -> 建账号(自带租户和 owner 角色)
-//      maxDevices > 0 时顺手发一张卡,明文只在这次响应里给一遍。
+//
+//	maxDevices > 0 时顺手发一张卡,明文只在这次响应里给一遍。
 //
 // 权限暂时用 member:manage(能管人的就能开客户)。等真的有了多个客户租户,
 // 这里该收紧成平台管理员 —— 否则客户 A 也能开出客户 B。
@@ -2598,9 +2756,10 @@ func handleCustomers(w http.ResponseWriter, r *http.Request) {
 // handleDeviceClaim 装机前确认这台设备归谁,必要时接管。
 //
 // 装机器在推 agent【之前】调它。三种结果:
-//   没登记过 / 已经是自己的  -> ok,直接装
-//   属于别人 + 没带 force    -> 告诉界面归谁,让人自己决定
-//   属于别人 + 带了 force    -> 从原主人那儿摘掉,记审计,然后就能装了
+//
+//	没登记过 / 已经是自己的  -> ok,直接装
+//	属于别人 + 没带 force    -> 告诉界面归谁,让人自己决定
+//	属于别人 + 带了 force    -> 从原主人那儿摘掉,记审计,然后就能装了
 //
 // 【为什么装机能接管而远程注册不能】:本地装机需要物理接触 + USB 调试,
 // 到那一步拒绝已经拦不住任何人(对方能恢复出厂),只会卡死正当的机器换主人。
@@ -2668,8 +2827,10 @@ func handleDeviceClaim(w http.ResponseWriter, r *http.Request) {
 // handleInvite 给管理员看的邀请注册链接。
 //
 // 【为什么要有这个】:系统里"加人"有两个入口,产出的东西完全不同 ——
-//   成员管理 -> 团队里的同事,和你共享【同一批设备和卡】
-//   邀请注册 -> 一个【独立客户】,自己的租户、自己的设备,互相看不见
+//
+//	成员管理 -> 团队里的同事,和你共享【同一批设备和卡】
+//	邀请注册 -> 一个【独立客户】,自己的租户、自己的设备,互相看不见
+//
 // 而邀请码原来只存在于服务端的环境变量里,管理员在界面上根本无从得知,
 // 于是只剩"加成员"一条看得见的路 —— 想开客户的人就会误用它,
 // 结果是新人一登录就看到别人的全部设备。把码露出来,两条路才都走得通。
@@ -2881,7 +3042,7 @@ func handleMembers(w http.ResponseWriter, r *http.Request) {
 		}
 		// 角色/范围变了,把他的会话踢掉 —— 身份是在登录时解析的,
 		// 不踢的话新权限要等他下次登录才生效,而"改了没生效"最容易被当成 bug。
-		_ = db.KickUser(ctx, in.UserID)
+		invalidateUser(id.TenantID, in.UserID)
 		db.Audit(ctx, id, "member:update", in.UserID, in.Role+"/"+in.Scope, clientIP(r))
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 
@@ -2904,6 +3065,7 @@ func handleMembers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		db.Audit(ctx, id, "member:remove", uid, "", clientIP(r))
+		invalidateUser(id.TenantID, uid)
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 
 	default:

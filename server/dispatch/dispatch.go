@@ -41,9 +41,9 @@ type Request struct {
 	// 和 Platform 一起当查询键;Flow 非空时忽略。
 	Type string `json:"type,omitempty"`
 
-	DeviceIDs   []string `json:"deviceIds"`
-	Pair        string   `json:"pair"`    // one=一对一(素材依次配设备) | all=每台都发全部
-	Preview     bool     `json:"preview"` // true=只展开不下发,给界面看最终步骤
+	DeviceIDs []string `json:"deviceIds"`
+	Pair      string   `json:"pair"`    // one=一对一(素材依次配设备) | all=每台都发全部
+	Preview   bool     `json:"preview"` // true=只展开不下发,给界面看最终步骤
 
 	// Intent 非空 = 走【AI 学/回放】模式(B):不按固定 Flow 派发,而是按 平台+意图 查库,
 	// 命中已学流程就回放(+自愈),没学过就让 AI 现场做一遍、把过程编译成 flow 入库。
@@ -66,9 +66,9 @@ type Request struct {
 // (ChatPanel 的 TYPE_FLOW),三条小红书流程名写死在前端 —— 挑一条【闲鱼】素材
 // 点发布,照样派发「小红书图文」去打开小红书。流程库是数据,不该有一份副本
 // 躺在前端;加一个平台也不该去改前端常量。
-func resolveFlow(req Request) (*flows.Flow, error) {
+func resolveFlow(req Request, source planSource) (*flows.Flow, error) {
 	if req.Flow != "" {
-		f, err := flows.Get(req.Flow)
+		f, err := source.getFlow(req.Flow)
 		if err != nil {
 			return nil, fmt.Errorf("流程「%s」读取失败: %w", req.Flow, err)
 		}
@@ -85,7 +85,7 @@ func resolveFlow(req Request) (*flows.Flow, error) {
 		// 又要批量发到一堆设备时,该发哪个其实取决于设备上登录的是什么账号,
 		// 那件事得等设备档案里有"这台机是什么号"才谈得上。在那之前,
 		// 要发另一个平台就在派发时显式传 platform,别让它猜。
-		m, err := materials.Get(req.MaterialIDs[0])
+		m, err := source.getMaterial(req.MaterialIDs[0])
 		if err != nil {
 			return nil, fmt.Errorf("素材 %s 读取失败: %w", req.MaterialIDs[0], err)
 		}
@@ -94,7 +94,7 @@ func resolveFlow(req Request) (*flows.Flow, error) {
 		}
 		platform = m.Platforms[0]
 	}
-	f, err := flows.FindByIntent(platform, req.Type)
+	f, err := source.findFlow(platform, req.Type)
 	if err != nil {
 		return nil, fmt.Errorf("流程库里没有【%s · %s】这条流程(平台=%s 意图=%s)", platform, req.Type, platform, req.Type)
 	}
@@ -103,6 +103,8 @@ func resolveFlow(req Request) (*flows.Flow, error) {
 
 // Job 一台设备要跑的一份活。
 type Job struct {
+	Revision   string `json:"flowRevision,omitempty"`
+	work       *WorkJob
 	DeviceID   string            `json:"deviceId"`
 	MaterialID string            `json:"materialId"`
 	Title      string            `json:"title"`
@@ -124,13 +126,36 @@ type Plan struct {
 // token 是设备下载素材图要带的凭证:/materials/img 走了鉴权,而设备端 download_file
 // 发的是裸 GET(带不了 Authorization 头),不带凭证必被 401。见 absURL。
 func BuildPlan(req Request, baseURL, token string) (*Plan, error) {
+	return buildPlan(req, baseURL, token, planSource{flows.Get, flows.FindByIntent, materials.Get})
+}
+
+type planSource struct {
+	getFlow     func(string) (*flows.Flow, error)
+	findFlow    func(string, string) (*flows.Flow, error)
+	getMaterial func(string) (*materials.Material, error)
+}
+
+// BuildPlanFor 将流程、素材读取固定到同一租户，不能从请求体读取归属。
+func BuildPlanFor(tenant string, req Request, baseURL, token string) (*Plan, error) {
+	f, err := flows.ForTenant(tenant)
+	if err != nil {
+		return nil, err
+	}
+	m, err := materials.ForTenant(tenant)
+	if err != nil {
+		return nil, err
+	}
+	return buildPlan(req, baseURL, token, planSource{f.Get, f.FindByIntent, m.Get})
+}
+
+func buildPlan(req Request, baseURL, token string, source planSource) (*Plan, error) {
 	if len(req.MaterialIDs) == 0 {
 		return nil, fmt.Errorf("没选素材")
 	}
 	if len(req.DeviceIDs) == 0 {
 		return nil, fmt.Errorf("没选设备")
 	}
-	f, err := resolveFlow(req)
+	f, err := resolveFlow(req, source)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +167,7 @@ func BuildPlan(req Request, baseURL, token string) (*Plan, error) {
 
 	plan := &Plan{Flow: f.Name}
 	for _, p := range pairs {
-		m, err := materials.Get(p.material)
+		m, err := source.getMaterial(p.material)
 		if err != nil {
 			return nil, fmt.Errorf("素材 %s 读取失败: %w", p.material, err)
 		}
@@ -153,6 +178,7 @@ func BuildPlan(req Request, baseURL, token string) (*Plan, error) {
 		}
 		steps = applyFinish(steps, req.Finish) // 按请求把末尾收成 发布 / 草稿 / 停(见下)
 		plan.Jobs = append(plan.Jobs, Job{
+			Revision:   f.Revision,
 			DeviceID:   p.device,
 			MaterialID: m.ID,
 			Title:      m.Title,

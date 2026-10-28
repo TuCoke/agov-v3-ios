@@ -1,7 +1,11 @@
 package flows
 
 import (
+	"autogov1/core/operation"
+	"context"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -31,14 +35,61 @@ const defaultTries = 3
 // 确定性、不调 LLM;经 hub 下发。找字点(OCR)走 Query 等结果;其余即发。
 // 每步进度经 h.Logf 打到「本机日志」(控制台可见)。
 func Run(h *hub.Hub, f *Flow, deviceID string, params map[string]string, gate Gate) error {
+	return RunContext(context.Background(), h, f, deviceID, params, gate)
+}
+
+// RunContext 为整个流程保留可信身份与取消信号，参数使用私有副本保存工具结果。
+func RunContext(ctx context.Context, h *hub.Hub, f *Flow, deviceID string, params map[string]string, gate Gate) error {
+	if f == nil {
+		return fmt.Errorf("流程不能为空")
+	}
+	values := make(map[string]string, len(params))
+	for k, v := range params {
+		values[k] = v
+	}
+	params = values
+	runKey := "f" + rand.Text()
+	if AuthorizeRun != nil {
+		if err := AuthorizeRun(ctx, deviceID); err != nil {
+			return err
+		}
+	}
+	if h.Controls != nil {
+		tenant := ""
+		if principal, ok := operation.PrincipalFromContext(ctx); ok {
+			tenant = principal.TenantID
+		}
+		controlled, release, err := h.Controls.Acquire(ctx, deviceID, tenant, runKey, "flow")
+		if err != nil {
+			return err
+		}
+		defer release()
+		ctx = controlled
+	}
 	// 🧠 前缀 → 对话面板也解析得到(它只认 🧠 行)。关键节点(开始/完成/失败/自愈)进对话,
 	// 39 条逐步细节仍留在「本机日志」,不刷屏。
 	h.Logf(deviceID, "info", "🧠 ▶ 回放「%s」开始(%d 步)", f.Name, len(f.Steps))
 	for i, s := range f.Steps {
+		if AuthorizeRun != nil {
+			if err := AuthorizeRun(ctx, deviceID); err != nil {
+				return err
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		// 禁用的步骤整步跳过,连试都不试。发布这类不可逆动作靠它兜底 ——
 		// 「可选」只是"失败不中断",拦不住任何事。
 		if s.Off {
 			h.Logf(deviceID, "info", "  [%d/%d] %s 已禁用,跳过", i+1, len(f.Steps), s.Do)
+			continue
+		}
+		matches, conditionErr := Evaluate(s.When, params)
+		if conditionErr != nil {
+			return conditionErr
+		}
+		if !matches {
+			h.Logf(deviceID, "info", "  [%d/%d] 条件不满足，跳过", i+1, len(f.Steps))
 			continue
 		}
 		// 概率步:掷一次决定做不做。种草这类互动必须这样 ——
@@ -68,12 +119,70 @@ func Run(h *hub.Hub, f *Flow, deviceID string, params map[string]string, gate Ga
 			}
 		}
 		var err error
+		// 提交和工具调用不能套用设备观察步骤的自动重试。
+		if s.Submit || s.Do == "调用工具" {
+			tries = 1
+		}
 		for attempt := 1; attempt <= tries; attempt++ {
-			if err = runStep(h, deviceID, s, params); err == nil {
+			if AuthorizeRun != nil {
+				if err := AuthorizeRun(ctx, deviceID); err != nil {
+					return err
+				}
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if attempt > 1 && gate != nil {
+				if err := gate(i, len(f.Steps)); err != nil {
+					return err
+				}
+			}
+			if RecordStep != nil {
+				if auditErr := RecordStep(ctx, deviceID, f.Name, i, s.Do, "requested"); auditErr != nil {
+					return fmt.Errorf("步骤审计不可写入，未执行该步骤")
+				}
+			}
+			switch s.Do {
+			case "调用工具":
+				err = runTool(ctx, s, params, fmt.Sprintf("%s-%d", runKey, i))
+			case "等":
+				timer := time.NewTimer(pickSec(s.Sec, s.SecMax))
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return ctx.Err()
+				case <-timer.C:
+				}
+				err = nil
+			default:
+				if !h.IsOnline(deviceID) {
+					return fmt.Errorf("设备不在线，停止执行")
+				}
+				err = runStepContext(ctx, h, deviceID, s, params)
+			}
+			if RecordStep != nil {
+				phase := "returned"
+				if err != nil {
+					phase = "failed"
+				}
+				if errors.Is(err, hub.ErrExecutionUnknown) || errors.Is(err, operation.ErrUncertain) {
+					phase = "unknown"
+				}
+				if auditErr := RecordStep(ctx, deviceID, f.Name, i, s.Do, phase); auditErr != nil {
+					return fmt.Errorf("%w: 步骤结果审计未能保存", hub.ErrExecutionUnknown)
+				}
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err == nil {
 				if attempt > 1 {
 					h.Logf(deviceID, "ok", "  [%d/%d] %s 第 %d 次尝试成功", i+1, len(f.Steps), s.Do, attempt)
 				}
 				break
+			}
+			if errors.Is(err, hub.ErrExecutionUnknown) || errors.Is(err, operation.ErrUncertain) || errors.Is(err, operation.ErrDenied) || ctx.Err() != nil {
+				return err
 			}
 			if attempt < tries {
 				h.Logf(deviceID, "warn", "  [%d/%d] %s 第 %d/%d 次失败,重试: %v",
@@ -88,7 +197,13 @@ func Run(h *hub.Hub, f *Flow, deviceID string, params map[string]string, gate Ga
 				if back > 8*time.Second {
 					back = 8 * time.Second
 				}
-				time.Sleep(back)
+				timer := time.NewTimer(back)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return ctx.Err()
+				case <-timer.C:
+				}
 			}
 		}
 		if err != nil {
@@ -97,6 +212,14 @@ func Run(h *hub.Hub, f *Flow, deviceID string, params map[string]string, gate Ga
 				continue
 			}
 			h.Logf(deviceID, "err", "🧠 ❌ 回放「%s」第 %d 步「%s」失败:%v", f.Name, i+1, s.Do, err)
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if AuthorizeRun != nil {
+		if err := AuthorizeRun(ctx, deviceID); err != nil {
 			return err
 		}
 	}
@@ -120,18 +243,48 @@ func value(s Step, params map[string]string) string {
 // AI 也无能为力时,保留老办法的原始错误,交给外层的按步重试/中止。
 // 【顺的时候一次模型都不调】—— 只有卡住了才花 AI 的钱和时间,这是"确定性为主、AI 兜底"的落点。
 func withAIFallback(h *hub.Hub, id string, s Step, do func() error) error {
+	return withAIFallbackContext(context.Background(), h, id, s, do)
+}
+
+func withAIFallbackContext(ctx context.Context, h *hub.Hub, id string, s Step, do func() error) error {
+	guard := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if AuthorizeRun != nil {
+			return AuthorizeRun(ctx, id)
+		}
+		return nil
+	}
+	if err := guard(); err != nil {
+		return err
+	}
 	err := do()
 	// s.Opt(可选步骤)不兜底:它【本来就可能不存在】(草稿提示、权限框不是每次都出),
 	// 缺席是正常情况。给它兜底等于每次它合法缺席都白跑一次截图+模型 —— 又慢又费钱。
 	// 可选步骤维持老行为:找不到就快速跳过。
-	if err == nil || Assist == nil || s.Opt {
+	if err == nil || Assist == nil || s.Opt || errors.Is(err, hub.ErrExecutionUnknown) || errors.Is(err, operation.ErrDenied) {
+		return err
+	}
+	if err := guard(); err != nil {
 		return err
 	}
 	goal := aiGoal(s)
 	// 最多兜底 3 轮:一个弹窗关掉后可能还叠着下一个
 	for k := 0; k < 3; k++ {
-		act, aerr := Assist.Recover(id, goal)
+		var act string
+		var aerr error
+		if contextual, ok := Assist.(ContextAIAssist); ok {
+			act, aerr = contextual.RecoverContext(ctx, id, goal, guard)
+		} else if AuthorizeRun != nil {
+			return fmt.Errorf("AI兜底器不支持当前授权及取消契约")
+		} else {
+			act, aerr = Assist.Recover(id, goal)
+		}
 		if aerr != nil {
+			if errors.Is(aerr, hub.ErrExecutionUnknown) || errors.Is(aerr, operation.ErrUncertain) || errors.Is(aerr, operation.ErrDenied) || ctx.Err() != nil {
+				return aerr
+			}
 			// 兜底本身出错(没配模型/网络)—— 别掩盖真正的失败原因
 			h.Logf(id, "warn", "  🛟 AI 兜底不可用: %v", aerr)
 			return err
@@ -139,9 +292,21 @@ func withAIFallback(h *hub.Hub, id string, s Step, do func() error) error {
 		switch act {
 		case "dismiss":
 			h.Logf(id, "info", "🧠 🛟 兜底:关掉挡路的弹窗,重试「%s」", s.Val)
-			time.Sleep(800 * time.Millisecond) // 等关闭动画,别在弹窗淡出途中就重试
+			timer := time.NewTimer(800 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+			if err := guard(); err != nil {
+				return err
+			}
 			if err = do(); err == nil {
 				return nil
+			}
+			if errors.Is(err, hub.ErrExecutionUnknown) || errors.Is(err, operation.ErrDenied) {
+				return err
 			}
 		case "tap":
 			h.Logf(id, "info", "🧠 🛟 兜底:按语义找到并点了「%s」", s.Val)
@@ -154,14 +319,51 @@ func withAIFallback(h *hub.Hub, id string, s Step, do func() error) error {
 }
 
 func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
-	sleep := func(sec float64) { time.Sleep(time.Duration(sec*1000) * time.Millisecond) }
+	return runStepContext(context.Background(), h, id, s, params)
+}
+func runStepContext(ctx context.Context, h *hub.Hub, id string, s Step, params map[string]string) error {
+	guard := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if AuthorizeRun != nil {
+			return AuthorizeRun(ctx, id)
+		}
+		return nil
+	}
+	var sendErr error
+	send := func(cmd *proto.Cmd) {
+		if sendErr != nil {
+			return
+		}
+		if sendErr = guard(); sendErr == nil {
+			sendErr = h.SendCmdResult(id, cmd)
+		}
+	}
+	query := func(cmd *proto.Cmd, timeout time.Duration) (hub.OpReply, error) {
+		if sendErr != nil {
+			return hub.OpReply{}, sendErr
+		}
+		if err := guard(); err != nil {
+			return hub.OpReply{}, err
+		}
+		return h.QueryContext(ctx, id, cmd, timeout)
+	}
+	sleep := func(sec float64) {
+		timer := time.NewTimer(time.Duration(sec*1000) * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+		}
+	}
 	switch s.Do {
 	case "亮屏":
-		h.SendCmd(id, &proto.Cmd{Cmd: "wake"})
+		send(&proto.Cmd{Cmd: "wake"})
 		sleep(0.6)
 	case "强停App": // 冷启前先杀,保证从首页干净进入(不复用旧任务栈的中间页)
 		if pkg, ok := automation.ResolveOnDevice(h, id, value(s, params)); ok {
-			h.SendCmd(id, &proto.Cmd{Cmd: "app_stop", Pkg: pkg})
+			send(&proto.Cmd{Cmd: "app_stop", Pkg: pkg})
 			sleep(0.8)
 		}
 	case "打开App":
@@ -169,24 +371,24 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		if !ok {
 			return fmt.Errorf("无法识别应用 %q", value(s, params))
 		}
-		h.SendCmd(id, &proto.Cmd{Cmd: "open_app", Pkg: pkg})
+		send(&proto.Cmd{Cmd: "open_app", Pkg: pkg})
 		sleep(1)
 	case "点坐标":
-		h.SendCmd(id, &proto.Cmd{Cmd: "tap", X: s.X, Y: s.Y})
+		send(&proto.Cmd{Cmd: "tap", X: s.X, Y: s.Y})
 		sleep(0.5)
 	case "滑动坐标":
 		dur := 300
-		h.SendCmd(id, &proto.Cmd{Cmd: "swipe", X: s.X, Y: s.Y, X2: s.X2, Y2: s.Y2, Dur: dur})
+		send(&proto.Cmd{Cmd: "swipe", X: s.X, Y: s.Y, X2: s.X2, Y2: s.Y2, Dur: dur})
 		sleep(0.5)
 	case "按键":
 		key := 4 // back
 		if value(s, params) == "home" {
 			key = 3
 		}
-		h.SendCmd(id, &proto.Cmd{Cmd: "key", Key: key})
+		send(&proto.Cmd{Cmd: "key", Key: key})
 		sleep(0.5)
 	case "输入":
-		h.SendCmd(id, &proto.Cmd{Cmd: "text", Text: value(s, params)})
+		send(&proto.Cmd{Cmd: "text", Text: value(s, params)})
 		sleep(0.5)
 	case "输入中文":
 		txt := value(s, params)
@@ -195,9 +397,12 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		}
 		// ① 剪贴板 + 粘贴。最快,而且【不动系统输入法】——
 		// 切输入法这件事对真人是有感的(切走之后他自己打字就没键盘了),能不切就不切。
-		h.SendCmd(id, &proto.Cmd{Cmd: "set_clipboard", Text: txt})
+		send(&proto.Cmd{Cmd: "set_clipboard", Text: txt})
 		sleep(0.4)
-		rep, err := h.Query(id, &proto.Cmd{Cmd: "ui_paste"}, 15*time.Second)
+		rep, err := query(&proto.Cmd{Cmd: "ui_paste"}, 15*time.Second)
+		if err != nil {
+			return err
+		}
 		if err == nil && rep.OK {
 			sleep(0.5)
 			return nil
@@ -215,7 +420,7 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		// 那是流程的编排问题,得用「开输入法」/「关输入法」两个动作显式表达,
 		// 不能藏在这一步里事后补救。
 		h.Logf(id, "info", "  粘贴不被接受(多半是自绘/WebView 输入框),改走键入")
-		rep2, err2 := h.Query(id, &proto.Cmd{Cmd: "text", Text: txt}, 20*time.Second)
+		rep2, err2 := query(&proto.Cmd{Cmd: "text", Text: txt}, 20*time.Second)
 		if err2 != nil {
 			return fmt.Errorf("键入失败: %w", err2)
 		}
@@ -233,8 +438,8 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		// 就把整条流程判死。找不到文字的原因和找不到控件是同一批:
 		// 改版把字改了、插屏挡住了、页面还停在上一屏。AI 能处理的正是这些。
 		find := func() error {
-			return waitFor(stepTimeout(s), func() error {
-				rep, err := h.Query(id, &proto.Cmd{Cmd: "find_text", Val: value(s, params), Tap: true}, 15*time.Second)
+			return waitForContext(ctx, stepTimeout(s), func() error {
+				rep, err := query(&proto.Cmd{Cmd: "find_text", Val: value(s, params), Tap: true}, 15*time.Second)
 				if err != nil {
 					return err
 				}
@@ -253,7 +458,7 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 				return nil
 			})
 		}
-		if err := withAIFallback(h, id, s, find); err != nil {
+		if err := withAIFallbackContext(ctx, h, id, s, find); err != nil {
 			return err
 		}
 		sleep(0.5)
@@ -293,8 +498,8 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		// 轮询等待:控件树里还没有这个控件,多半是页面没渲染完而不是它不存在。
 		click := func() error {
 			if IsActionHit(s.Hit) {
-				return waitFor(stepTimeout(s), func() error {
-					rep, err := h.Query(id, &proto.Cmd{Cmd: "ui_click", By: by, Val: val}, 15*time.Second)
+				return waitForContext(ctx, stepTimeout(s), func() error {
+					rep, err := query(&proto.Cmd{Cmd: "ui_click", By: by, Val: val}, 15*time.Second)
 					if err != nil {
 						return err
 					}
@@ -316,17 +521,17 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 				nth = n
 			}
 			var x, y float64
-			if err := waitFor(stepTimeout(s), func() error {
+			if err := waitForContext(ctx, stepTimeout(s), func() error {
 				var e error
 				x, y, e = nodeCenter(h, id, by, val, s.Class, nth)
 				return e
 			}); err != nil {
 				return err
 			}
-			h.SendCmd(id, &proto.Cmd{Cmd: "tap", X: x, Y: y})
+			send(&proto.Cmd{Cmd: "tap", X: x, Y: y})
 			return nil
 		}
-		if err := withAIFallback(h, id, s, click); err != nil {
+		if err := withAIFallbackContext(ctx, h, id, s, click); err != nil {
 			return err
 		}
 		sleep(0.5)
@@ -351,7 +556,7 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		var nodes []GridNode
 		var x, y float64
 		var ok bool
-		if err := waitFor(stepTimeout(s), func() error {
+		if err := waitForContext(ctx, stepTimeout(s), func() error {
 			var e error
 			nodes, e = gridNodes(h, id)
 			if e != nil {
@@ -371,7 +576,7 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		before, hadBefore := selectedCount(h, id)
 		h.Logf(id, "info", "  选图: 第 %d 张 → 缩略图 %d 张,点 (%.3f, %.3f),点前已选 %d",
 			idx+1, GridCount(nodes), x, y, before)
-		h.SendCmd(id, &proto.Cmd{Cmd: "tap", X: x, Y: y})
+		send(&proto.Cmd{Cmd: "tap", X: x, Y: y})
 		sleep(0.8)
 		_ = hadBefore
 
@@ -384,7 +589,7 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		// 点完立刻查会把"还没刷新"误判成"点击落空",于是白白重试三次。
 		// 轮询到数对上为止,最多等 5 秒 —— 真落空的话这 5 秒也省不掉,
 		// 但不会再把慢机上正常的点击错杀。
-		if err := waitFor(5*time.Second, func() error {
+		if err := waitForContext(ctx, 5*time.Second, func() error {
 			got, ok := selectedCount(h, id)
 			if !ok || got == idx+1 {
 				return nil // 读不到计数就不判(有些页面没有那个按钮)
@@ -409,7 +614,7 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		if s.Do == "关输入法" {
 			cmd = "ime_off"
 		}
-		rep, err := h.Query(id, &proto.Cmd{Cmd: cmd}, 15*time.Second)
+		rep, err := query(&proto.Cmd{Cmd: cmd}, 15*time.Second)
 		if err != nil {
 			return err
 		}
@@ -428,8 +633,8 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		// 还给账号留了一条垃圾草稿。加一个 back 也退不掉,因为草稿【已经存了】。
 		//
 		// 等待某个状态出现,和点击某个东西,是两种意图。共用一个动作迟早出这种事。
-		if err := waitFor(stepTimeout(s), func() error {
-			rep, err := h.Query(id, &proto.Cmd{Cmd: "find_text", Val: value(s, params), Tap: false}, 15*time.Second)
+		if err := waitForContext(ctx, stepTimeout(s), func() error {
+			rep, err := query(&proto.Cmd{Cmd: "find_text", Val: value(s, params), Tap: false}, 15*time.Second)
 			if err != nil {
 				return err
 			}
@@ -468,8 +673,8 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		}
 		for i, ch := range digits {
 			key := string(ch)
-			if err := waitFor(stepTimeout(s), func() error {
-				rep, err := h.Query(id, &proto.Cmd{Cmd: "find_text", Val: key, Tap: true}, 15*time.Second)
+			if err := waitForContext(ctx, stepTimeout(s), func() error {
+				rep, err := query(&proto.Cmd{Cmd: "find_text", Val: key, Tap: true}, 15*time.Second)
 				if err != nil {
 					return err
 				}
@@ -499,7 +704,7 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		if s.Path == "" {
 			return fmt.Errorf("清空目录没写路径")
 		}
-		rep, err := h.Query(id, &proto.Cmd{Cmd: "clear_dir", Path: s.Path}, 20*time.Second)
+		rep, err := query(&proto.Cmd{Cmd: "clear_dir", Path: s.Path}, 20*time.Second)
 		if err != nil {
 			return err
 		}
@@ -523,7 +728,7 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		if to <= 0 {
 			to = 50
 		}
-		rep, err := h.Query(id, &proto.Cmd{
+		rep, err := query(&proto.Cmd{
 			Cmd: "download", Val: url, Path: s.Path, On: s.Scan, Value: to,
 		}, time.Duration(to+15)*time.Second)
 		if err != nil {
@@ -543,7 +748,10 @@ func runStep(h *hub.Hub, id string, s Step, params map[string]string) error {
 		// 宁可当场失败,也不要让调用方以为跑成了。
 		return fmt.Errorf("未知动作 %q(引擎不认识;检查动作名或服务端版本)", s.Do)
 	}
-	return nil
+	if sendErr != nil {
+		return sendErr
+	}
+	return ctx.Err()
 }
 
 // ---- 轨迹 → 语义 flow 编译(B:AI 学一遍 → 自动写成 flow)----

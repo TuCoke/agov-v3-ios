@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"time"
 )
 
 // ErrFlowNotFound 库里没这条流程。翻译自 sql.ErrNoRows,免得上层依赖 database/sql。
@@ -17,8 +16,8 @@ var ErrFlowNotFound = errors.New("流程不存在")
 // 的说明。这里只当【JSON 的仓库】:body 是整条 flow 的 JSON,由 flows 包序列化/反序列化;
 // store 不认识 flows.Flow 这个类型(避免 store 反向依赖 flows)。
 //
-// 现阶段流程都【全局】(tenant_id='',和磁盘时代"流程不分租户"一致);多租户列先留着。
-// name 在租户内唯一,Save 按 (tenant,name) upsert —— 和按文件名存是同一个约定。
+// name 在租户内唯一；当前定义与不可变内容版本同事务更新。
+// 空租户历史数据只由显式维护入口处理，不作为所有租户的共享流程。
 
 func newFlowID() (string, error) {
 	b := make([]byte, 8)
@@ -30,37 +29,7 @@ func newFlowID() (string, error) {
 
 // SaveFlow upsert 一条流程(按 tenant+name)。body=整条 flow JSON。
 func (d *DB) SaveFlow(ctx context.Context, tenantID, name, platform, intent, body, status, source, appVer, device string) error {
-	if name == "" || body == "" {
-		return fmt.Errorf("流程缺少名称或内容")
-	}
-	if status == "" {
-		status = "verified"
-	}
-	if source == "" {
-		source = "human"
-	}
-	id, err := newFlowID()
-	if err != nil {
-		return err
-	}
-	now := time.Now().UnixMilli()
-	// upsert:命中 (tenant,name) 唯一键就更新,id 保持不变(新建才用上面生成的)。
-	// 两个方言语义等价,只是冲突子句写法不同。
-	upsert := `INSERT INTO flows (id, tenant_id, name, platform, intent, body, status, source, app_ver, device, success_cnt, created_at, updated_at)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?)
-		 ON DUPLICATE KEY UPDATE platform=VALUES(platform), intent=VALUES(intent), body=VALUES(body),
-		   status=VALUES(status), source=VALUES(source), app_ver=VALUES(app_ver), device=VALUES(device),
-		   updated_at=VALUES(updated_at)`
-	if d.driver == "sqlite" {
-		upsert = `INSERT INTO flows (id, tenant_id, name, platform, intent, body, status, source, app_ver, device, success_cnt, created_at, updated_at)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?)
-		 ON CONFLICT(tenant_id,name) DO UPDATE SET platform=excluded.platform, intent=excluded.intent, body=excluded.body,
-		   status=excluded.status, source=excluded.source, app_ver=excluded.app_ver, device=excluded.device,
-		   updated_at=excluded.updated_at`
-	}
-	_, err = d.db.ExecContext(ctx, upsert,
-		id, tenantID, name, platform, intent, body, status, source, appVer, device, now, now)
-	return err
+	return d.SaveFlowExpected(ctx, tenantID, name, platform, intent, body, status, source, appVer, device, "")
 }
 
 // GetFlow 按名字取 body(整条 flow JSON)。找不到返回 sql.ErrNoRows。
@@ -95,8 +64,7 @@ func (d *DB) ListFlowBodies(ctx context.Context, tenantID string) ([]string, err
 
 // DeleteFlow 按名字删。找不到不报错(和磁盘 os.Remove 的语义对齐得宽松些,幂等)。
 func (d *DB) DeleteFlow(ctx context.Context, tenantID, name string) error {
-	_, err := d.db.ExecContext(ctx, `DELETE FROM flows WHERE tenant_id=? AND name=?`, tenantID, name)
-	return err
+	return d.DeleteFlowExpected(ctx, tenantID, name, "")
 }
 
 // FindFlowByIntent 按 平台+意图 找一条【已验证】的流程 body —— B 里"学过这条没"的查询。

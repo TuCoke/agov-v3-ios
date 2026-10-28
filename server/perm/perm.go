@@ -9,6 +9,20 @@
 // 而它们都表现为"这个功能莫名其妙用不了",极难查。
 package perm
 
+import (
+	"autogov1/core/identity"
+	"autogov1/core/operation"
+)
+
+// OperationPrincipal 从已认证身份提取工具执行权限，流程参数不能覆盖它。
+func (i Identity) OperationPrincipal() operation.Principal {
+	p := operation.Principal{TenantID: i.TenantID, ActorID: i.UserID, CredentialID: i.CredentialID, Anonymous: i.Anonymous}
+	for _, point := range i.Perms() {
+		p.Permissions = append(p.Permissions, string(point))
+	}
+	return p
+}
+
 // Point 是一个权限点。命名是 资源:动作。
 //
 // 粒度按【后果】划分,不按接口划分:能点屏幕和能滑屏幕没有区别(都是 control),
@@ -38,6 +52,11 @@ const (
 	MaterialView Point = "material:view"
 	MaterialEdit Point = "material:edit"
 
+	// 外部工具与内部函数采用独立权限，不继承设备操控权限。
+	ToolView      Point = "tool:view"
+	ToolInvoke    Point = "tool:invoke"
+	ToolReconcile Point = "tool:reconcile"
+
 	// 账号与系统
 	MemberManage Point = "member:manage"
 	SettingsEdit Point = "settings:edit"
@@ -54,6 +73,7 @@ var All = []Point{
 	TokenView, TokenIssue, TokenRevoke,
 	FlowView, FlowEdit, FlowRun,
 	MaterialView, MaterialEdit,
+	ToolView, ToolInvoke, ToolReconcile,
 	MemberManage, SettingsEdit, AuditView,
 }
 
@@ -84,16 +104,19 @@ var Matrix = map[Role][]Point{
 		FlowView, FlowEdit, FlowRun,
 		MaterialView, MaterialEdit,
 		MemberManage, SettingsEdit, AuditView,
+		ToolView, ToolInvoke, ToolReconcile,
 	},
 	RoleOperator: {
 		DeviceView, DeviceControl, DeviceEdit,
 		FlowView, FlowRun,
 		MaterialView, MaterialEdit,
+		ToolView, ToolInvoke,
 	},
 	RoleViewer: {
 		DeviceView,
 		FlowView,
 		MaterialView,
+		ToolView,
 	},
 }
 
@@ -121,10 +144,11 @@ const (
 // 【故意做成值语义】:它在 WS 那条路上会被钉在长连接上复用,
 // 用指针的话某处不小心改了字段,会影响到这条连接后续的每一次鉴权。
 type Identity struct {
-	UserID   string
-	Username string
-	TenantID string
-	Role     Role
+	CredentialID string
+	UserID       string
+	Username     string
+	TenantID     string
+	Role         Role
 	// PlatformAdmin 跨租户能力。它【不是角色】—— 角色是租户内的概念,
 	// 而这个标记的作用域在租户之上,混在一起会让"角色"有两种含义。
 	PlatformAdmin bool
@@ -161,21 +185,10 @@ func (i Identity) Can(p Point) bool {
 //
 // 两道:先看是不是本租户的(平台管理员跳过),再看在不在数据范围内。
 func (i Identity) CanTouchDevice(devTenantID, devGroup string) bool {
-	if i.PlatformAdmin || i.Anonymous {
-		return true
-	}
-	if devTenantID == "" || devTenantID != i.TenantID {
-		return false // 不是自己的设备,再多权限也碰不了
-	}
-	if i.Scope == ScopeAll {
-		return true
-	}
-	for _, g := range i.Groups {
-		if g == devGroup {
-			return true
-		}
-	}
-	return false
+	return (identity.Scope{
+		TenantID: i.TenantID, AllDevices: i.Scope == ScopeAll, Groups: i.Groups,
+		Privileged: i.PlatformAdmin || i.Anonymous,
+	}).CanAccessDevice(devTenantID, devGroup)
 }
 
 // Perms 展开当前身份的全部权限点,给 /api/me 和前端按钮显隐用。

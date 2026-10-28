@@ -20,7 +20,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
+
 	"time"
 )
 
@@ -65,32 +65,26 @@ type Publication struct {
 }
 
 // 两把锁各管各的,不能合并成一把:
-// dirMu 保护 dataDir 这个【配置项】,dirs() 会取它;
-// mu 保护【文件读写】,写操作持有它期间还要算路径(即调 dirs)。
-// 早先共用一把 RWMutex,Save 里 mu.Lock() 之后调 itemPath → dirs() → mu.RLock(),
+// l.dirMu 保护 l.dataDir 这个【配置项】,l.dirs() 会取它;
+// l.mu 保护【文件读写】,写操作持有它期间还要算路径(即调 dirs)。
+// 早先共用一把 RWMutex,Save 里 l.mu.Lock() 之后调 itemPath → l.dirs() → l.mu.RLock(),
 // 而 Go 的 RWMutex 不可重入 —— 请求永久阻塞,服务端进程还活着、日志也正常,
 // 表现成 curl 拿到 HTTP 000,极难查。
-var (
-	dirMu   sync.RWMutex
-	mu      sync.Mutex
-	dataDir = "./data/materials" // 相对服务端工作目录
-)
-
 // SetDir 覆盖存储目录(测试/部署用)。
-func SetDir(d string) { dirMu.Lock(); dataDir = d; dirMu.Unlock() }
+func (l *Library) SetDir(d string) { l.dirMu.Lock(); l.dataDir = d; l.dirMu.Unlock() }
 
-func dirs() (items, imgs, pubFile string) {
-	dirMu.RLock()
-	d := dataDir
-	dirMu.RUnlock()
+func (l *Library) dirs() (items, imgs, pubFile string) {
+	l.dirMu.RLock()
+	d := l.dataDir
+	l.dirMu.RUnlock()
 	return filepath.Join(d, "items"), filepath.Join(d, "img"), filepath.Join(d, "publications.json")
 }
 
 // ImageDir 返回图片目录(供静态文件服务挂载)。
-func ImageDir() string { _, imgs, _ := dirs(); return imgs }
+func (l *Library) ImageDir() string { _, imgs, _ := l.dirs(); return imgs }
 
-func itemPath(id string) string {
-	items, _, _ := dirs()
+func (l *Library) itemPath(id string) string {
+	items, _, _ := l.dirs()
 	// id 由服务端生成,这里仍做一次净化 —— 万一将来允许自定义 id,不至于被穿越路径
 	safe := strings.NewReplacer("/", "_", "\\", "_", "..", "_").Replace(id)
 	return filepath.Join(items, safe+".json")
@@ -105,7 +99,7 @@ func itemPath(id string) string {
 // 所以一律走这里:时间戳打底 + 存在性检查 + 递增后缀兜底。
 //
 // pathOf 把候选名映射成完整路径,由调用方决定放哪。
-func uniqueName(prefix, ext string, pathOf func(name string) string) string {
+func (l *Library) uniqueName(prefix, ext string, pathOf func(name string) string) string {
 	for i := 0; i < 1000; i++ {
 		name := fmt.Sprintf("%s%d", prefix, time.Now().UnixNano())
 		if i > 0 {
@@ -119,13 +113,13 @@ func uniqueName(prefix, ext string, pathOf func(name string) string) string {
 }
 
 // newID 生成不冲突的素材 ID。
-func newID() string {
-	return uniqueName("m", "", func(n string) string { return itemPath(n) })
+func (l *Library) newID() string {
+	return l.uniqueName("m", "", func(n string) string { return l.itemPath(n) })
 }
 
 // List 列出全部素材(新的在前)。platform 非空时只返回适用该平台的。
-func List(platform string) ([]*Material, error) {
-	items, _, _ := dirs()
+func (l *Library) List(platform string) ([]*Material, error) {
+	items, _, _ := l.dirs()
 	entries, err := os.ReadDir(items)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -156,8 +150,8 @@ func List(platform string) ([]*Material, error) {
 }
 
 // Get 读一条素材。
-func Get(id string) (*Material, error) {
-	b, err := os.ReadFile(itemPath(id))
+func (l *Library) Get(id string) (*Material, error) {
+	b, err := os.ReadFile(l.itemPath(id))
 	if err != nil {
 		return nil, err
 	}
@@ -169,22 +163,30 @@ func Get(id string) (*Material, error) {
 }
 
 // Save 新建或更新。ID 为空则新建并回填。
-func Save(m *Material) (*Material, error) {
+func (l *Library) Save(m *Material) (*Material, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if m == nil {
+		return nil, fmt.Errorf("素材不能为空")
+	}
+	if l.tenant != "" {
+		m.Owner = l.tenant
+	}
 	if strings.TrimSpace(m.Title) == "" {
 		return nil, fmt.Errorf("标题不能为空")
 	}
 	if len(m.Platforms) == 0 {
 		return nil, fmt.Errorf("至少选择一个适用平台")
 	}
-	items, _, _ := dirs()
+	items, _, _ := l.dirs()
 	if err := os.MkdirAll(items, 0o755); err != nil {
 		return nil, err
 	}
 	now := time.Now().UnixMilli()
 	if m.ID == "" {
-		m.ID = newID()
+		m.ID = l.newID()
 		m.Created = now
-	} else if old, err := Get(m.ID); err == nil {
+	} else if old, err := l.Get(m.ID); err == nil {
 		m.Created = old.Created // 编辑时保留创建时间
 	}
 	m.Updated = now
@@ -195,9 +197,7 @@ func Save(m *Material) (*Material, error) {
 	if err != nil {
 		return nil, err
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if err := os.WriteFile(itemPath(m.ID), b, 0o644); err != nil {
+	if err := atomicWrite(l.itemPath(m.ID), b); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -212,18 +212,18 @@ func Save(m *Material) (*Material, error) {
 // 但不能无脑删:同一张图可能被多条素材引用(复制素材、手工填同一个 URL)。
 // 删之前先扫一遍其它素材还用不用 —— 少删一张只是占点空间,多删一张
 // 是把别人的素材弄坏。
-func Delete(id string) error {
-	mu.Lock()
-	defer mu.Unlock()
+func (l *Library) Delete(id string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 
 	// 先读出来记住它用了哪些图,删掉 json 之后就查不到了。
-	// Get/List 只用 dirMu、不碰 mu,在这里调不会和上面的 Lock 撞上
-	// (以前 dirs() 在持锁时又去取锁,死锁过一次)。
-	victim, err := Get(id)
+	// Get/List 只用 l.dirMu、不碰 l.mu,在这里调不会和上面的 Lock 撞上
+	// (以前 l.dirs() 在持锁时又去取锁,死锁过一次)。
+	victim, err := l.Get(id)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	if err := os.Remove(itemPath(id)); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(l.itemPath(id)); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	if victim == nil {
@@ -232,7 +232,7 @@ func Delete(id string) error {
 
 	// 统计其余素材还在用哪些图
 	stillUsed := map[string]bool{}
-	items, _ := List("")
+	items, _ := l.List("")
 	for _, m := range items {
 		if m.ID == id {
 			continue
@@ -241,7 +241,7 @@ func Delete(id string) error {
 			stillUsed[path.Base(src)] = true
 		}
 	}
-	_, imgDir, _ := dirs()
+	_, imgDir, _ := l.dirs()
 	for _, src := range victim.Images {
 		name := path.Base(src)
 		if name == "" || name == "." || name == "/" || stillUsed[name] {
@@ -255,8 +255,8 @@ func Delete(id string) error {
 // ---- 发布记录 ----
 
 // Publications 读全部记录。
-func Publications() ([]Publication, error) {
-	_, _, pf := dirs()
+func (l *Library) Publications() ([]Publication, error) {
+	_, _, pf := l.dirs()
 	b, err := os.ReadFile(pf)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -272,13 +272,13 @@ func Publications() ([]Publication, error) {
 }
 
 // AddPublication 追加一条记录(同 素材×设备 视为同一条,覆盖更新状态)。
-func AddPublication(p Publication) error {
+func (l *Library) AddPublication(p Publication) error {
 	if p.At == 0 {
 		p.At = time.Now().UnixMilli()
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	_, _, pf := dirs()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, _, pf := l.dirs()
 	if err := os.MkdirAll(filepath.Dir(pf), 0o755); err != nil {
 		return err
 	}
@@ -301,13 +301,13 @@ func AddPublication(p Publication) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(pf, b, 0o644)
+	return atomicWrite(pf, b)
 }
 
 // SentCount 统计每条素材成功派发到多少个账号,以及 素材→设备 的已发集合。
 // 前端用它显示「已派发 N」并在派发面板里灰掉重复组合。
-func SentCount() (map[string]int, map[string][]string, error) {
-	all, err := Publications()
+func (l *Library) SentCount() (map[string]int, map[string][]string, error) {
+	all, err := l.Publications()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -324,8 +324,10 @@ func SentCount() (map[string]int, map[string][]string, error) {
 }
 
 // SaveImage 存一张图,返回可访问的相对 URL。
-func SaveImage(name string, data []byte) (string, error) {
-	_, imgs, _ := dirs()
+func (l *Library) SaveImage(name string, data []byte) (string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, imgs, _ := l.dirs()
 	if err := os.MkdirAll(imgs, 0o755); err != nil {
 		return "", err
 	}
@@ -336,10 +338,8 @@ func SaveImage(name string, data []byte) (string, error) {
 		ext = ".jpg" // 只认图片扩展名,其余一律按 jpg 落地,避免写入可执行后缀
 	}
 	// 同一次上传里连存多张,时间戳会撞 —— 必须走 uniqueName,否则后一张静默覆盖前一张
-	fn := uniqueName("", ext, func(n string) string { return filepath.Join(imgs, n) }) + ext
-	mu.Lock()
-	defer mu.Unlock()
-	if err := os.WriteFile(filepath.Join(imgs, fn), data, 0o644); err != nil {
+	fn := l.uniqueName("", ext, func(n string) string { return filepath.Join(imgs, n) }) + ext
+	if err := atomicWrite(filepath.Join(imgs, fn), data); err != nil {
 		return "", err
 	}
 	return "/materials/img/" + fn, nil

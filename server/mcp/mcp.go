@@ -84,9 +84,11 @@ func Handler(h *hub.Hub) http.Handler {
 			// 漏了,于是任何人只要猜中 device_id 就能截图并点击别人的手机
 			// (device id 是手机序列号,xiaomi14 这种本来就好猜)。
 			// 靠"记得加"必然会再漏第二次 —— 放在这里,新工具想绕都绕不过。
-			mcpserver.WithToolHandlerMiddleware(authMiddleware),
+			mcpserver.WithToolHandlerMiddleware(func(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandlerFunc {
+				return authMiddleware(controlMiddleware(h)(next))
+			}),
 		)
-		registerTools(s, h, wantedGroups(key))
+		registerTools(func(tool mcp.Tool, handler mcpserver.ToolHandlerFunc) { s.AddTool(tool, handler) }, h, wantedGroups(key))
 		// 无状态模式(WithStateLess):每个请求独立,便于自研 client 与 curl 冒烟;
 		// 若某宿主必须用会话,去掉 WithStateLess(true) 即可,其余不动。
 		sv := mcpserver.NewStreamableHTTPServer(s,
@@ -94,9 +96,23 @@ func Handler(h *hub.Hub) http.Handler {
 			mcpserver.WithStateLess(true),
 		)
 		servers[key] = sv
+		// 当前处理器为无状态模式，缓存淘汰不影响正在处理的请求。
+		if len(servers) > 64 {
+			for cached := range servers {
+				if cached != key {
+					delete(servers, cached)
+					break
+				}
+			}
+		}
 		return sv
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		get(r.URL.Query().Get("tools")).ServeHTTP(w, r)
+		query := r.URL.Query().Get("tools")
+		if len(query) > 4096 {
+			http.Error(w, "工具集参数过长", http.StatusBadRequest)
+			return
+		}
+		get(canonicalToolset(query)).ServeHTTP(w, r)
 	})
 }

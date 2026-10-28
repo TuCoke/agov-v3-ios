@@ -3,10 +3,13 @@
 package router
 
 import (
+	"context"
 	"log"
 	"sort"
+	"time"
 
 	"autogov1/server/brain"
+	"autogov1/server/dispatch"
 	"autogov1/server/hub"
 	"autogov1/server/perm"
 	"autogov1/server/proto"
@@ -17,10 +20,14 @@ type handler func(c *hub.Client, m *proto.ClientMsg)
 
 // Router 持有 hub + brain/tasks 管理器,按消息类型分发到已注册的处理器。
 type Router struct {
-	h      *hub.Hub
-	routes map[string]handler
-	bm     *brain.Manager // MCP 执行(brain)任务的启动/停止/暂停
-	tm     *tasks.Manager // 任务编排(脚本 × 内容 × 设备)
+	// AuthorizeClient 在等待控制权之后重新核对连接身份，由云端装配注入。
+	AuthorizeClient func(context.Context, *hub.Client) bool
+	RecordRequest   func(context.Context, *hub.Client, *proto.ClientMsg) error
+	Queue           *dispatch.Queue
+	h               *hub.Hub
+	routes          map[string]handler
+	bm              *brain.Manager // MCP 执行(brain)任务的启动/停止/暂停
+	tm              *tasks.Manager // 任务编排(脚本 × 内容 × 设备)
 }
 
 func New(h *hub.Hub) *Router {
@@ -55,6 +62,16 @@ func (r *Router) checkPerms() {
 
 // TaskManager 供 main 接状态推送(OnChange → 广播给控制台)。
 func (r *Router) TaskManager() *tasks.Manager { return r.tm }
+
+func (r *Router) BrainManager() *brain.Manager { return r.bm }
+
+// StopBackground 在服务关闭时停止后台编排；设备连接随后关闭以解除网络等待。
+func (r *Router) StopBackground() {
+	r.bm.StopAll()
+	for _, job := range r.tm.Jobs() {
+		r.tm.Stop(job.ID)
+	}
+}
 
 // Dispatch 按 m.Type 分发,并在分发前做权限判断。
 //
@@ -100,7 +117,112 @@ func (r *Router) Dispatch(c *hub.Client, m *proto.ClientMsg) {
 			return
 		}
 	}
+	if manualMessage(m) && r.h.Controls != nil {
+		if m.Cmd != nil && !allowInner(c, m.DeviceID, m.Cmd.Cmd) {
+			return
+		}
+		ids := append([]string{m.DeviceID}, m.DeviceIDs...)
+		for _, device := range ids {
+			if device != "" {
+				if r.Queue != nil {
+					if err := r.Queue.CancelDeviceRequests(id, DeviceScope, device); err != nil {
+						c.Deny(device, "设备任务取消失败，操作已取消")
+						return
+					}
+				}
+				r.bm.Stop(device)
+				r.tm.TakeOver(device)
+			}
+		}
+		owner := c.ControlID()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		release, err := r.h.Controls.Manual(ctx, ids, id.TenantID, owner, 2*time.Second)
+		defer cancel()
+		if err != nil {
+			c.Deny(m.DeviceID, "设备正在结束原控制会话，请稍后重试")
+			return
+		}
+		defer release()
+		if r.AuthorizeClient != nil && !r.AuthorizeClient(ctx, c) {
+			c.Close()
+			return
+		}
+		for _, device := range ids {
+			if device != "" && !r.canTouch(id, device) {
+				c.Deny(device, "设备范围已变化，操作已取消")
+				return
+			}
+		}
+		r.invoke(fn, c, m)
+		if m.Cmd != nil && m.Cmd.Cmd == "touch" && m.Cmd.Action == 1 {
+			for _, device := range ids {
+				r.h.Controls.EndManual(device, owner)
+			}
+		}
+		return
+	}
+	r.invoke(fn, c, m)
+}
+
+func (r *Router) invoke(fn handler, c *hub.Client, m *proto.ClientMsg) {
+	if r.RecordRequest != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		err := r.RecordRequest(ctx, c, m)
+		cancel()
+		if err != nil {
+			if m.Cmd != nil && m.Cmd.Cmd == "touch" && m.Cmd.Action == 1 && (m.Type == "cmd" || m.Type == "batch") {
+				// 审计故障不能让已经按下的触摸一直悬挂；只允许必要的释放，不启动新动作。
+				seen := map[string]bool{}
+				for _, device := range append([]string{m.DeviceID}, m.DeviceIDs...) {
+					if device == "" || seen[device] || DeviceScope == nil {
+						continue
+					}
+					seen[device] = true
+					tenant, _ := DeviceScope(device)
+					if tenant == c.Tenant() && r.canTouch(c.Identity(), device) {
+						_ = r.h.SendCmdResult(device, m.Cmd)
+					}
+				}
+				c.Deny(m.DeviceID, "审计暂不可写入，已尝试必要的触摸释放，其余操作停止")
+				return
+			}
+			c.Deny(m.DeviceID, "操作记录暂不可写入，未开始新的操作")
+			return
+		}
+		if need, ok := perm.WSCommand[m.Type]; ok && need != perm.DeviceView {
+			// 审计写入可能等待数据库，不能继续沿用等待前的授权结果。
+			guardCtx, guardCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			valid := r.AuthorizeClient == nil || r.AuthorizeClient(guardCtx, c)
+			guardCancel()
+			if !valid {
+				c.Close()
+				return
+			}
+			for _, device := range append([]string{m.DeviceID}, m.DeviceIDs...) {
+				if device != "" && !r.canTouch(c.Identity(), device) {
+					c.Deny(device, "设备范围已变化，未执行操作")
+					return
+				}
+			}
+		}
+	}
 	fn(c, m)
+}
+
+func manualMessage(m *proto.ClientMsg) bool {
+	switch m.Type {
+	case "cmd", "batch":
+		if m.Cmd == nil {
+			return false
+		}
+		need, known := perm.DeviceCommand[m.Cmd.Cmd]
+		return known && need != perm.DeviceView
+	case "ui_click", "launch", "open_url", "start_activity":
+		return true
+	case "findtap":
+		return m.Tap
+	}
+	return false
 }
 
 // DeviceScope 由 main 注入:查设备的归属租户和分组,用于数据范围判断。

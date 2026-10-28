@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useStore } from '../store'
+import { useStore, usePerm } from '../store'
 
 // 远程 shell:贴一段脚本,选设备,跑,看输出。
 //
@@ -10,6 +10,7 @@ import { useStore } from '../store'
 type Result = { deviceId: string; ok: boolean; output: string; error?: string }
 
 export function ShellRun({ onClose }: { onClose: () => void }) {
+	const canRun = usePerm('device:admin')
   const devices = useStore((s) => s.devices)
   const selected = useStore((s) => s.selected)
   const [script, setScript] = useState('')
@@ -24,7 +25,7 @@ export function ShellRun({ onClose }: { onClose: () => void }) {
     setSel((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n })
 
   const run = async () => {
-    if (!script.trim() || !sel.size) return
+    if (!canRun || !script.trim() || !sel.size) return
     setBusy(true); setErr(''); setResults([])
     try {
       const r = await fetch('/api/shell', {
@@ -100,7 +101,7 @@ export function ShellRun({ onClose }: { onClose: () => void }) {
 
         <div className="row" style={{ justifyContent: 'flex-end' }}>
           <button className="btn" onClick={onClose}>关闭</button>
-          <button className="btn primary" disabled={busy || !script.trim() || !sel.size} onClick={run}>
+          <button className="btn primary" disabled={!canRun || busy || !script.trim() || !sel.size} onClick={run}>
             {busy ? '执行中…' : `在 ${sel.size} 台上执行`}
           </button>
         </div>

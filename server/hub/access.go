@@ -6,3 +6,20 @@ import "autogov1/server/proto"
 // 供 mcp 等外部包只读枚举设备用;不改动任何已有状态。
 // Devices 返回某租户可见的在线设备(MCP 的 list_devices 等用)。
 func (h *Hub) Devices(tenantID string) []proto.DeviceInfo { return h.snapshotFor(tenantID) }
+
+func (h *Hub) IsOnline(deviceID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.devices[deviceID] != nil
+}
+
+// deviceListForClient 同时过滤租户和设备组，首次快照与后续推送共用。
+func (h *Hub) deviceListForClient(c *Client) []proto.DeviceInfo {
+	out := []proto.DeviceInfo{}
+	for _, device := range h.deviceListFor(c.tenantID) {
+		if c.visibleTo(device.ID) {
+			out = append(out, device)
+		}
+	}
+	return out
+}

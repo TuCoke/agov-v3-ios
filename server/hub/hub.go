@@ -3,11 +3,15 @@
 package hub
 
 import (
+	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
+	"autogov1/core/devices"
 	"autogov1/server/perm"
 	"autogov1/server/proto"
 	"autogov1/server/webrtc"
@@ -15,6 +19,8 @@ import (
 
 // Device 代表一台已连接的 Agent(手机)。
 type Device struct {
+	// opClosed 由 opMu 保护，阻止断线清理之后新增等待者。
+	opClosed   bool
 	ID         string
 	Name       string
 	Model      string
@@ -111,7 +117,8 @@ func ClassifyConn(addr string) string { return classifyConn(addr) }
 
 // Client 代表一个已连接的控制端(浏览器)。
 type Client struct {
-	conn *SafeConn
+	controlID string
+	conn      *SafeConn
 	// identity 这条连接是谁。握手时解析一次,之后整条连接不变 ——
 	// 它决定了这个客户端能看到哪些设备的快照、日志、视频,以及能对它们做什么。
 	//
@@ -163,12 +170,13 @@ const videoWriteTimeout = 5 * time.Second
 // token 是同一次鉴权里的明文,给服务端内部代表这个用户再发请求用(见 Client.token)。
 func NewClient(conn *SafeConn, id perm.Identity, token string) *Client {
 	c := &Client{
-		conn:     conn,
-		identity: id,
-		tenantID: id.TenantID,
-		token:    token,
-		vidCh:    make(chan []byte, videoQueueDepth),
-		vidDone:  make(chan struct{}),
+		controlID: "ws:" + rand.Text(),
+		conn:      conn,
+		identity:  id,
+		tenantID:  id.TenantID,
+		token:     token,
+		vidCh:     make(chan []byte, videoQueueDepth),
+		vidDone:   make(chan struct{}),
 	}
 	go c.videoPump()
 	return c
@@ -180,6 +188,45 @@ func (c *Client) Tenant() string { return c.tenantID }
 // Identity 返回这条连接的完整身份,命令分发处据此判权限和数据范围。
 func (c *Client) Identity() perm.Identity { return c.identity }
 
+// ControlID 标识当前连接的控制者，既不是凭据，也不包含进程内存地址。
+func (c *Client) ControlID() string { return c.controlID }
+
+func (c *Client) Close() {
+	c.closeVideo()
+	if c.conn != nil {
+		c.conn.Close()
+	}
+}
+
+// SameIdentity 只比较授权声明，顺序不同但相同的分组不会导致重复断线。
+func (c *Client) SameIdentity(id perm.Identity) bool {
+	old := c.identity
+	if old.TenantID != id.TenantID || old.UserID != id.UserID || old.CredentialID != id.CredentialID || old.Role != id.Role || old.Scope != id.Scope || old.PlatformAdmin != id.PlatformAdmin || old.Anonymous != id.Anonymous {
+		return false
+	}
+	a, b := slices.Clone(old.Groups), slices.Clone(id.Groups)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(a, b)
+}
+
+// KickUser 在成员撤权后关闭本进程的旧连接，避免握手时的权限快照继续生效。
+func (h *Hub) KickUser(tenant, user string) int {
+	if tenant == "" || user == "" {
+		return 0
+	}
+	n := 0
+	for _, c := range h.clientList() {
+		if c.identity.TenantID == tenant && c.identity.UserID == user {
+			if c.conn != nil {
+				c.conn.Close()
+			}
+			n++
+		}
+	}
+	return n
+}
+
 // Token 返回这条连接的 token 明文(匿名连接为空串)。
 // 只给"服务端代表该用户再发一次请求"的场景用,别拿它做授权判断 —— 那是 Tenant() 的事。
 func (c *Client) Token() string { return c.token }
@@ -189,6 +236,10 @@ func (c *Client) Token() string { return c.token }
 // hub 不直接依赖 store —— 它是状态中枢,不该知道数据怎么存的。
 // 和 ProfileResolver 同样的路子(那个解析备注名,这个解析归属)。
 var TenantResolver func(deviceID string) string
+
+// DeviceScopeResolver 查询设备当前租户和分组，用于读取授权。
+// 未配置解析器时，对受限身份默认拒绝。
+var DeviceScopeResolver func(deviceID string) (tenantID, group string)
 
 // visibleTo 判断某条与设备相关的消息该不该发给这个客户端。
 //
@@ -201,10 +252,18 @@ func (c *Client) visibleTo(deviceID string) bool {
 	if deviceID == "" {
 		return true
 	}
-	if TenantResolver == nil {
-		return true // 未注入(单元测试等):退化成旧行为,不误伤
+	if !c.identity.Can(perm.DeviceView) {
+		return false
 	}
-	return TenantResolver(deviceID) == c.tenantID
+	if DeviceScopeResolver != nil {
+		tenant, group := DeviceScopeResolver(deviceID)
+		return tenant != "" && c.identity.CanTouchDevice(tenant, group)
+	}
+	if TenantResolver == nil {
+		return false
+	}
+	tenant := TenantResolver(deviceID)
+	return tenant != "" && tenant == c.tenantID && c.identity.Scope == perm.ScopeAll
 }
 
 // videoPump 串行把队列里的帧写给这个客户端。写失败/超时即收摊:
@@ -289,9 +348,12 @@ func (c *Client) Send(v any) error { return c.conn.WriteJSONTimeout(v, broadcast
 
 // Hub 全局注册表 + 路由中枢。注册表变更在 mu 下;网络写在锁外(各 conn 自带写锁)。
 type Hub struct {
-	mu      sync.RWMutex
-	devices map[string]*Device
-	clients map[*Client]bool
+	stopReaper chan struct{}
+	stopOnce   sync.Once
+	Controls   *devices.Controller
+	mu         sync.RWMutex
+	devices    map[string]*Device
+	clients    map[*Client]bool
 
 	// videoCfg 每台设备的投屏参数,按设备 id 存。
 	//
@@ -314,9 +376,11 @@ type videoCfg struct {
 
 func New() *Hub {
 	h := &Hub{
-		devices:  make(map[string]*Device),
-		clients:  make(map[*Client]bool),
-		videoCfg: make(map[string]videoCfg),
+		stopReaper: make(chan struct{}),
+		Controls:   devices.NewController(),
+		devices:    make(map[string]*Device),
+		clients:    make(map[*Client]bool),
+		videoCfg:   make(map[string]videoCfg),
 	}
 	// 巡检兜底:超 120s 没有【任何入站帧】才判离线并移除(见 Touch)。给足余量是刻意的 ——
 	// reaper 只是最后兜底,真死有三条快路径先触发:TCP 断开(读循环立刻报错)、下发命令写超时
@@ -349,11 +413,17 @@ const deviceWriteTimeout = 8 * time.Second
 
 func (h *Hub) broadcast(msg proto.ServerMsg) {
 	for _, c := range h.clientList() {
-		// 租户隔离:带 deviceId 的消息(日志、任务回执、设备状态)只发给
-		// 拥有这台设备的租户。A 能看到 B 的操作日志同样算泄露 ——
-		// 日志里有 App 名、点击坐标、任务内容,足够还原对方在做什么。
-		if !c.visibleTo(msg.DeviceID) {
-			continue
+		if msg.Type == "log" {
+			if msg.Log == nil || !c.visibleLog(*msg.Log) {
+				continue
+			}
+		} else {
+			// 租户隔离:带 deviceId 的消息(日志、任务回执、设备状态)只发给
+			// 拥有这台设备的租户。A 能看到 B 的操作日志同样算泄露 ——
+			// 日志里有 App 名、点击坐标、任务内容,足够还原对方在做什么。
+			if !c.visibleTo(msg.DeviceID) {
+				continue
+			}
 		}
 		// 不能同步死等:Logf 走这条路,而它在 brain 的任务循环里每步都调 ——
 		// 有一个不读数据的客户端(切后台、脚本退出但没关连接),整个自动化任务就跟着停摆。
@@ -384,6 +454,9 @@ func (h *Hub) broadcastBinary(deviceID string, frame []byte) {
 
 func (h *Hub) AddDevice(d *Device) {
 	h.mu.Lock()
+	if old := h.devices[d.ID]; old != nil && old != d {
+		old.failWaiters()
+	}
 	d.subscribers = make(map[*Client]bool)
 	d.LastSeen = time.Now()
 	h.devices[d.ID] = d
@@ -391,7 +464,7 @@ func (h *Hub) AddDevice(d *Device) {
 	// 下面据此补发 video_start —— 否则重连(如切换连接方式)后画面不再刷新(点击仍可,命令即发即走)。
 	resub := false
 	for c := range h.clients {
-		if c.subs[d.ID] {
+		if c.subs[d.ID] && c.visibleTo(d.ID) {
 			d.subscribers[c] = true
 			resub = true
 		}
@@ -422,6 +495,7 @@ func (h *Hub) AddDevice(d *Device) {
 // RemoveDevice 移除设备。**按实例身份校验**:若该 id 已被新连接顶替(重连),
 // 旧连接的 defer 不能误删活着的新设备。
 func (h *Hub) RemoveDevice(dev *Device) {
+	dev.failWaiters()
 	h.mu.Lock()
 	if cur, ok := h.devices[dev.ID]; !ok || cur != dev {
 		h.mu.Unlock()
@@ -466,19 +540,64 @@ func (h *Hub) RemoveClient(c *Client) {
 // ---------- 命令下发 ----------
 
 func (h *Hub) SendCmd(deviceID string, cmd *proto.Cmd) {
+	_ = h.SendCmdResult(deviceID, cmd)
+}
+
+// SendCmdResult 报告下发失败；网络写成功仍不代表手机已经执行完成。
+func (h *Hub) SendCmdResult(deviceID string, cmd *proto.Cmd) error {
+	if cmd == nil {
+		return fmt.Errorf("命令不能为空")
+	}
 	h.mu.RLock()
 	d := h.devices[deviceID]
 	h.mu.RUnlock()
 	if d == nil {
-		return
+		return fmt.Errorf("设备不在线")
 	}
-	cmd.Type = "cmd"
+	request := *cmd
+	request.Type = "cmd"
 	// 必须带超时:这是所有下发设备命令的必经之路(几十个调用点),
 	// 而设备可能在 4G / 公网弱网上。同步阻塞写一旦卡住,卡的不是这条命令,
 	// 是调用它的整个任务(MCP 工具、brain 决策循环都在这条链上)。
 	// 写超时说明这条连接已经废了(gorilla 语义),关掉让读循环退出、设备自然重连。
-	if err := d.conn.WriteJSONTimeout(cmd, deviceWriteTimeout); err != nil {
+	if err := d.conn.WriteJSONTimeout(&request, deviceWriteTimeout); err != nil {
 		d.conn.Close()
+		return fmt.Errorf("下发失败，%w: %w", ErrExecutionUnknown, err)
+	}
+	return nil
+}
+
+// Close 关闭已劫持的 WebSocket；http.Server.Shutdown 本身不会关闭这些连接。
+func (h *Hub) Close() {
+	h.stopOnce.Do(func() {
+		if h.stopReaper != nil {
+			close(h.stopReaper)
+		}
+	})
+	if h.Controls != nil {
+		h.Controls.Close()
+	}
+	h.mu.RLock()
+	devices := make([]*Device, 0, len(h.devices))
+	for _, d := range h.devices {
+		devices = append(devices, d)
+	}
+	clients := make([]*Client, 0, len(h.clients))
+	for c := range h.clients {
+		clients = append(clients, c)
+	}
+	h.mu.RUnlock()
+	for _, c := range clients {
+		c.closeVideo()
+		if c.conn != nil {
+			c.conn.Close()
+		}
+	}
+	for _, d := range devices {
+		d.failWaiters()
+		if d.conn != nil {
+			d.conn.Close()
+		}
 	}
 }
 
@@ -593,6 +712,13 @@ func (h *Hub) snapshot() []proto.DeviceInfo {
 // Broadcast 广播任意一条 ServerMsg 给所有控制端(任务状态推送等)。
 func (h *Hub) Broadcast(msg proto.ServerMsg) { h.broadcast(msg) }
 
+// BroadcastFor 为每个观看者分别生成已经过滤资源范围的快照。
+func (h *Hub) BroadcastFor(build func(*Client) proto.ServerMsg) {
+	for _, c := range h.clientList() {
+		h.SendTo(c, build(c))
+	}
+}
+
 // SendTo 只发给某一个控制端(新连接时补发快照)。
 func (h *Hub) SendTo(c *Client, msg proto.ServerMsg) { _ = c.Send(msg) }
 
@@ -605,7 +731,7 @@ func (h *Hub) SendTo(c *Client, msg proto.ServerMsg) { _ = c.Send(msg) }
 // 但现在设备数是个位数,先要正确性。
 func (h *Hub) BroadcastDeviceList() {
 	for _, c := range h.clientList() {
-		msg := proto.ServerMsg{Type: "devices", Devices: h.deviceListFor(c.tenantID)}
+		msg := proto.ServerMsg{Type: "devices", Devices: h.deviceListForClient(c)}
 		if err := c.conn.WriteJSONTimeout(msg, broadcastWriteTimeout); err != nil {
 			c.conn.Close()
 		}
@@ -613,7 +739,7 @@ func (h *Hub) BroadcastDeviceList() {
 }
 func (h *Hub) sendDeviceListTo(c *Client) {
 	// 新客户端补发快照:慢客户端不该拖住注册流程
-	if err := c.conn.WriteJSONTimeout(proto.ServerMsg{Type: "devices", Devices: h.deviceListFor(c.tenantID)}, broadcastWriteTimeout); err != nil {
+	if err := c.conn.WriteJSONTimeout(proto.ServerMsg{Type: "devices", Devices: h.deviceListForClient(c)}, broadcastWriteTimeout); err != nil {
 		c.conn.Close()
 	}
 }

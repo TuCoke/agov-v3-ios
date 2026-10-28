@@ -1,8 +1,6 @@
 // Package store 是持久化层:租户、账号、token,以及各租户名下的设备/素材/流程/任务。
 //
-// 后端是 MySQL(8.0+)。曾经短暂支持过 SQLite 双跑,已经去掉 ——
-// 两套方言并存的下场必然是分叉,而且"本地好好的、线上炸了"会变成常态。
-// 本地开发也连 MySQL,行为和线上完全一致。
+// 支持 MySQL 与纯 Go SQLite。方言差异保留在本包；SQLite 测试通过不能替代 MySQL 实库验证。
 //
 // 设计要点(改之前先读完这几条,它们决定了这一层为什么长这样):
 //
@@ -27,6 +25,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"os"
@@ -92,7 +91,7 @@ func Open(dsn string) (*DB, error) {
 	}
 
 	d := &DB{db: sqldb, driver: "mysql"}
-	if err := d.migrate(); err != nil {
+	if err := d.prepareSchema(); err != nil {
 		sqldb.Close()
 		return nil, err
 	}
@@ -133,7 +132,7 @@ func openSQLite(dsn string) (*DB, error) {
 	}
 
 	d := &DB{db: sqldb, driver: "sqlite"}
-	if err := d.migrate(); err != nil {
+	if err := d.prepareSchema(); err != nil {
 		sqldb.Close()
 		return nil, err
 	}
@@ -164,3 +163,6 @@ func (d *DB) forUpdate() string {
 
 // Close 关闭数据库。
 func (d *DB) Close() error { return d.db.Close() }
+
+// Ping 供就绪检查使用，不返回连接串或数据库内部细节。
+func (d *DB) Ping(ctx context.Context) error { return d.db.PingContext(ctx) }

@@ -166,7 +166,7 @@ func (d *DB) IdentityBySession(ctx context.Context, sid string) (perm.Identity, 
 	if ustatus != "active" {
 		return perm.Identity{}, ErrForbidden
 	}
-	return d.identityOf(ctx, uid, uname, tid, scope, isAdmin == 1)
+	return d.IdentityByID(ctx, uid)
 }
 
 // IdentityByToken 设备/脚本那条路:卡 → 身份。
@@ -192,6 +192,7 @@ func (d *DB) IdentityByToken(ctx context.Context, token string, allowAnonymous b
 		id.Username = "(匿名)"
 	} else {
 		id.Username = "(卡密)"
+		id.CredentialID = HashToken(token)
 	}
 	return id, nil
 }

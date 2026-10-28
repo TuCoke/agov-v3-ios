@@ -24,6 +24,9 @@ package perm
 //   - edit    改配置/装卸载/写文件,后果不可逆或影响持久状态
 //   - admin   重启设备或内核,会打断正在跑的一切
 var Tool = map[string]Point{
+	"list_capabilities": ToolView,
+	"invoke_tool":       ToolInvoke,
+	"get_operation":     ToolView,
 	// ---- 只读:截图、找图、读控件树、读文件 ----
 	"screenshot":        DeviceView,
 	"screenshot_region": DeviceView,
@@ -70,26 +73,26 @@ var Tool = map[string]Point{
 	"set_clipboard":      DeviceControl,
 	// IME 输入会话(用时切 ADBKeyBoard、用完切回):输入管线的一部分,瞬态,和 input_text 同档。
 	// 【必须登记】—— 漏了会让 registerTools 的自检 log.Fatalf 掉整个进程(踩过:brain 一调 ime_on 服务就崩循环)。
-	"ime_on":             DeviceControl,
-	"ime_off":            DeviceControl,
-	"ui_tap":             DeviceControl,
-	"ui_long_click":      DeviceControl,
-	"ui_scroll":          DeviceControl,
-	"ui_copy":            DeviceControl,
-	"ui_cut":             DeviceControl,
-	"ui_paste":           DeviceControl,
-	"ui_expand":          DeviceControl,
-	"ui_collapse":        DeviceControl,
-	"ui_set_selection":   DeviceControl,
-	"launch_app":         DeviceControl,
-	"stop_app":           DeviceControl,
-	"open_url":           DeviceControl,
-	"scan_media":         DeviceControl,
-	"vibrate":            DeviceControl,
-	"cancel_vibration":   DeviceControl,
-	"set_screen":         DeviceControl,
-	"set_brightness":     DeviceControl,
-	"set_volume":         DeviceControl,
+	"ime_on":           DeviceControl,
+	"ime_off":          DeviceControl,
+	"ui_tap":           DeviceControl,
+	"ui_long_click":    DeviceControl,
+	"ui_scroll":        DeviceControl,
+	"ui_copy":          DeviceControl,
+	"ui_cut":           DeviceControl,
+	"ui_paste":         DeviceControl,
+	"ui_expand":        DeviceControl,
+	"ui_collapse":      DeviceControl,
+	"ui_set_selection": DeviceControl,
+	"launch_app":       DeviceControl,
+	"stop_app":         DeviceControl,
+	"open_url":         DeviceControl,
+	"scan_media":       DeviceControl,
+	"vibrate":          DeviceControl,
+	"cancel_vibration": DeviceControl,
+	"set_screen":       DeviceControl,
+	"set_brightness":   DeviceControl,
+	"set_volume":       DeviceControl,
 	// http_get/http_post 让设备去请求任意 URL —— 理论上能把设备上的数据外传。
 	// 归 control 而不是 view:它有对外的副作用,不是只读。
 	"http_get":  DeviceControl,
@@ -116,17 +119,8 @@ var Tool = map[string]Point{
 	"restart_agent": DeviceAdmin,
 }
 
-// DangerousCmd 少数几条【必须比 device:control 更高权限】的设备命令。
-//
-// 【为什么需要单开这一张表】WS 的命令分发只按信封类型判权限(见 router.Dispatch):
-// `cmd` 这一类要 device:control,而内层那个 cmd 名字【一个都不判】。
-// 对点击/滑动/输入是对的 —— 它们本来就是 device:control 的内容;
-// 但 `self_uninstall`(把我们自己从手机上卸干净)、`reboot_device`、`restart_agent`
-// 这几条的后果远超"操控一下",却挤在同一个信封里进来。
-// 也就是说:一个只有操控权限的操作员,手写一条 WS 消息就能把设备清空。
-//
-// 加这张表之后,内层命令名命中就【再判一次】更高的权限点。
-// 表里没有的命令沿用信封的权限(不改变现有行为,也不用把上百条命令全登记一遍)。
+// DangerousCmd 仅保留旧调用方的兼容名称；云端透传以完整 DeviceCommand 表为准。
+// 不得依据该兼容表对未列出的命令默认放行。
 var DangerousCmd = map[string]Point{
 	// 移除设备的设备端那一半:卸 APK + 删内核文件。和解绑同一档 ——
 	// 分成两个权限点会出现"能解绑但清不掉手机"这种半成品状态。
@@ -146,14 +140,14 @@ var WSCommand = map[string]Point{
 	"subscribe":   DeviceView, // 订阅视频流 = 看画面
 	"unsubscribe": DeviceView,
 	// WebRTC 投屏信令 = 看画面,同 subscribe(租户闸在 SFU 建订阅 PC 前还会再把一次)。
-	"webrtc_start":  DeviceView,
-	"webrtc_stop":   DeviceView,
-	"webrtc_answer": DeviceView,
-	"webrtc_ice":    DeviceView,
+	"webrtc_start":    DeviceView,
+	"webrtc_stop":     DeviceView,
+	"webrtc_answer":   DeviceView,
+	"webrtc_ice":      DeviceView,
 	"webrtc_keyframe": DeviceView, // 催关键帧 = 看画面自愈,不改任何设备状态,同 view
 	// 改投屏码率/分辨率。【算控制不算查看】:一台设备只有一条编码流,
 	// 改了影响【所有正在观看的人】—— 只读角色不该有把别人画质拉低的能力。
-	"video_cfg": DeviceControl,
+	"video_cfg":   DeviceControl,
 	"cmd":         DeviceControl, // 单台下发:点击/滑动/输入/按键
 	"batch":       DeviceControl, // 批量下发,同上
 	"task":        FlowRun,
@@ -195,22 +189,29 @@ var WSCommand = map[string]Point{
 // 不在表里的路径【不等于放行】:注册时就要求给出权限点(见 main.go 的 route 函数),
 // 这张表只是把"哪条路要什么权限"集中到一处好 review。
 var HTTPRoute = map[string]Point{
-	"/api/devices":          DeviceView, // 写操作在 handler 内按方法再判一次(POST 要 edit,DELETE 要 remove)
-	"/api/tokens":           TokenView,
-	"/api/flows":            FlowView,
-	"/api/materials":        MaterialView,
-	"/api/materials/upload": MaterialEdit,
-	"/api/dispatch":         DeviceControl,
-	"/api/dispatch/status":  DeviceView,
+	"/api/audit/events":         AuditView,
+	"/api/control-sessions":     DeviceView,
+	"/api/operations/reconcile": ToolReconcile,
+	"/api/capabilities":         ToolView,
+	"/api/operations":           ToolView,
+	"/api/devices":              DeviceView, // 写操作在 handler 内按方法再判一次(POST 要 edit,DELETE 要 remove)
+	"/api/tokens":               TokenView,
+	"/api/flows":                FlowView,
+	"/api/materials":            MaterialView,
+	"/api/materials/upload":     MaterialEdit,
+	"/api/dispatch":             DeviceControl,
+	"/api/dispatch/status":      DeviceView,
+	"/api/runs":                 DeviceView,
+	"/api/dispatch/stop":        DeviceControl,
 	// 模型列表【不含完整 key】(只有尾四位),所以读的门槛按"谁要用它"来定:
 	// 能跑 AI 的人都得在对话框里选模型。写操作在 handler 内按方法再判一次。
 	"/api/models":         FlowRun,
 	"/api/models/test":    SettingsEdit,
 	"/api/models/default": SettingsEdit,
-	"/api/kernels":          DeviceView,
-	"/api/kernels/push":     DeviceEdit,
-	"/api/shell":            DeviceControl,
-	"/api/members":          MemberManage,
-	"/api/audit":            AuditView,
-	"/api/settings":         SettingsEdit,
+	"/api/kernels":        DeviceView,
+	"/api/kernels/push":   DeviceEdit,
+	"/api/shell":          DeviceAdmin,
+	"/api/members":        MemberManage,
+	"/api/audit":          AuditView,
+	"/api/settings":       SettingsEdit,
 }

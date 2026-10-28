@@ -3,6 +3,7 @@ module autogov1/server
 go 1.25.1
 
 require (
+	autogov1/capability v0.0.0
 	github.com/go-sql-driver/mysql v1.10.0
 	github.com/gorilla/websocket v1.5.1
 	github.com/mark3labs/mcp-go v0.48.0
@@ -12,7 +13,11 @@ require (
 	modernc.org/sqlite v1.58.0
 )
 
+replace autogov1/capability => ../capability
+
 require (
+	autogov1/core v0.0.0
+	autogov1/protocol v0.0.0
 	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/google/jsonschema-go v0.4.2 // indirect
@@ -44,3 +49,7 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 )
+
+replace autogov1/protocol => ../protocol
+
+replace autogov1/core => ../core

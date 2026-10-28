@@ -1,0 +1,19 @@
+package store
+
+import (
+	"context"
+	"time"
+)
+
+// prepareSchema 先执行已发布迁移，再安装新增独立仓库；不修改历史迁移 SQL。
+func (d *DB) prepareSchema() error {
+	if err := d.migrate(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := d.initWorkflowVersions(ctx); err != nil {
+		return err
+	}
+	return d.initInteractionAudit(ctx)
+}

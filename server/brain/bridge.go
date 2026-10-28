@@ -1,10 +1,13 @@
 package brain
 
 import (
+	"autogov1/server/hub"
 	"context"
 	"encoding/base64"
 	"fmt"
+	"net/http"
 	"strings"
+	"time"
 
 	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/client/transport"
@@ -16,14 +19,51 @@ import (
 // 这里没有"把工具定义交给模型"这一说了 —— 模型看不到 MCP 工具,它按文本协议给动作名,
 // 由 actproto 映射到工具。MCP 工具本身一个没少,只是不再进模型的上下文。
 type ToolBridge interface {
-	Perceive(ctx context.Context, deviceID string) (Observation, error)                        // screenshot + ui_dump + observe + current_app
+	Perceive(ctx context.Context, deviceID string) (Observation, error)                         // screenshot + ui_dump + observe + current_app
 	CallAction(ctx context.Context, deviceID, tool string, args map[string]any) (string, error) // 调一个工具
 	Close() error
 }
 
 // mcpBridge 用 mcp-go client 连我们自己的 MCP server 实现 ToolBridge。
 type mcpBridge struct {
-	cli *client.Client
+	cli    *client.Client
+	invoke func(context.Context, string, map[string]any) (*mcp.CallToolResult, error)
+}
+
+type LocalToolInvoker interface {
+	Call(context.Context, string, map[string]any) (*mcp.CallToolResult, error)
+}
+
+// LocalBridgeFactory 在云端注入整趟 AI 控制会话，CLI 未装配时继续使用外部 MCP。
+var LocalBridgeFactory func(context.Context, string) (context.Context, ToolBridge, func(), error)
+
+func openExecutionBridge(ctx context.Context, url, token, device string) (context.Context, ToolBridge, func(), error) {
+	if LocalBridgeFactory != nil {
+		return LocalBridgeFactory(ctx, device)
+	}
+	bridge, err := NewMCPBridge(ctx, url, token)
+	return ctx, bridge, func() {}, err
+}
+
+// NewLocalBridge 保留可信执行上下文。仅输入法收尾可在已取消任务中使用独立的限时上下文。
+func NewLocalBridge(base context.Context, invoker LocalToolInvoker) ToolBridge {
+	return &mcpBridge{invoke: func(caller context.Context, name string, args map[string]any) (*mcp.CallToolResult, error) {
+		ctx, cancel := context.WithCancel(context.WithoutCancel(base))
+		defer cancel()
+		stopCaller := context.AfterFunc(caller, cancel)
+		defer stopCaller()
+		if name != "ime_off" {
+			stopRun := context.AfterFunc(base, cancel)
+			defer stopRun()
+			if base.Err() != nil {
+				return nil, base.Err()
+			}
+		}
+		if caller.Err() != nil {
+			return nil, caller.Err()
+		}
+		return invoker.Call(ctx, name, args)
+	}}
 }
 
 // NewMCPBridge 连接 MCP server → Start → Initialize。
@@ -36,6 +76,7 @@ type mcpBridge struct {
 // 空串 = 匿名(本地开发)。这时行为和多租户改造之前一致。
 func NewMCPBridge(ctx context.Context, mcpURL, token string) (ToolBridge, error) {
 	var opts []transport.StreamableHTTPCOption
+	opts = append(opts, transport.WithHTTPBasicClient(&http.Client{Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}))
 	if token != "" {
 		opts = append(opts, transport.WithHTTPHeaders(map[string]string{
 			"Authorization": "Bearer " + token,
@@ -45,15 +86,24 @@ func NewMCPBridge(ctx context.Context, mcpURL, token string) (ToolBridge, error)
 	if err != nil {
 		return nil, err
 	}
+	ready := false
+	defer func() {
+		if !ready {
+			cli.Close()
+		}
+	}()
 	if err := cli.Start(ctx); err != nil {
 		return nil, authHint(err, token)
 	}
 	initReq := mcp.InitializeRequest{}
 	initReq.Params.ProtocolVersion = "2024-11-05"
 	initReq.Params.ClientInfo = mcp.Implementation{Name: "autogov-brain", Version: "0.1.0"}
-	if _, err := cli.Initialize(ctx, initReq); err != nil {
+	initCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if _, err := cli.Initialize(initCtx, initReq); err != nil {
 		return nil, authHint(err, token)
 	}
+	ready = true
 	return &mcpBridge{cli: cli}, nil
 }
 
@@ -115,12 +165,18 @@ func (b *mcpBridge) CallAction(ctx context.Context, deviceID, tool string, args 
 	args["device_id"] = deviceID // device_id 由编排器注入,模型不碰(防呆)
 	res, err := b.call(ctx, tool, args)
 	if err != nil {
-		return "", err
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", fmt.Errorf("%w: MCP调用未取得确定结果", hub.ErrExecutionUnknown)
 	}
 	// MCP 的业务错误不是 Go error,而是带 IsError 标记的正常返回(工具自己 NewToolResultError)。
 	// 不在这里提成 error,编排器就永远走"成功"分支 —— 日志不报错、失败原因也混在正常结果里。
 	txt := resultText(res)
 	if res != nil && res.IsError {
+		if strings.Contains(txt, "execution_unknown") {
+			return "", fmt.Errorf("%w: 工具结果需要核对", hub.ErrExecutionUnknown)
+		}
 		if txt == "" {
 			txt = "工具返回错误"
 		}
@@ -130,13 +186,21 @@ func (b *mcpBridge) CallAction(ctx context.Context, deviceID, tool string, args 
 }
 
 func (b *mcpBridge) call(ctx context.Context, name string, args map[string]any) (*mcp.CallToolResult, error) {
+	if b.invoke != nil {
+		return b.invoke(ctx, name, args)
+	}
 	req := mcp.CallToolRequest{}
 	req.Params.Name = name
 	req.Params.Arguments = args
 	return b.cli.CallTool(ctx, req)
 }
 
-func (b *mcpBridge) Close() error { return b.cli.Close() }
+func (b *mcpBridge) Close() error {
+	if b.cli == nil {
+		return nil
+	}
+	return b.cli.Close()
+}
 
 // resultText 抽取 CallToolResult 里的文本内容。
 func resultText(res *mcp.CallToolResult) string {
@@ -156,4 +220,3 @@ func resultText(res *mcp.CallToolResult) string {
 func jpegDataURL(jpeg []byte) string {
 	return fmt.Sprintf("data:image/jpeg;base64,%s", base64.StdEncoding.EncodeToString(jpeg))
 }
-

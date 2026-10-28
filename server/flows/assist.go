@@ -1,6 +1,9 @@
 package flows
 
-import "strings"
+import (
+	"context"
+	"strings"
+)
 
 // AIAssist 是注入的【AI 兜底层】—— 确定性控件步卡住时,用视觉模型看屏幕、
 // 推进一步(关掉挡路的意外弹窗,或按语义找到目标点它)。
@@ -15,6 +18,9 @@ import "strings"
 // 是真机上把整条流程搞崩的主因,而它们恰恰是 AI 擅长、写死步骤搞不定的。
 var Assist AIAssist
 
+// RecordStep 在真实步骤前后写入审计，不保存步骤参数和凭据。
+var RecordStep func(context.Context, string, string, int, string, string) error
+
 // AIAssist 只有一个方法。返回 action 告诉调用方接下来怎么办:
 //
 //	"dismiss" —— 发现并关掉了一个与任务无关的弹窗/插屏。目标可能就在弹窗底下,
@@ -23,6 +29,11 @@ var Assist AIAssist
 //	""        —— 没辙(屏幕上既没无关弹窗,也没找到目标)。调用方保留原始失败。
 type AIAssist interface {
 	Recover(deviceID, goal string) (action string, err error)
+}
+
+// ContextAIAssist 必须在实际下发动作前调用 guard，模型分析期间的旧授权不能继续生效。
+type ContextAIAssist interface {
+	RecoverContext(context.Context, string, string, func() error) (string, error)
 }
 
 // aiGoal 把一步组织成给视觉模型的目标描述:值 +(可选)AI 提示。

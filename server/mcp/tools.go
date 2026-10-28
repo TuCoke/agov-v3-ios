@@ -21,7 +21,7 @@ import (
 
 // registerTools 注册全部工具(先上 10 个)。每个 handler 只调用 hub 已公开的方法,
 // 不触碰结果回流(conn/forward)与状态逻辑——因此与现有 task/agent/agentv2 零冲突。
-func registerTools(s *mcpserver.MCPServer, h *hub.Hub, want map[string]bool) {
+func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hub, want map[string]bool) {
 	// add 代替 s.AddTool:按分组过滤。want 为 nil 表示全注册(兼容旧调用)。
 	// 分组见 toolsets.go —— 治的是"每轮决策白发 1.6 万 token 工具定义"这件事。
 	add := func(t mcp.Tool, handler mcpserver.ToolHandlerFunc) {
@@ -38,11 +38,12 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub, want map[string]bool) {
 		if want != nil && !allowTool(t.Name, want) {
 			return
 		}
-		s.AddTool(t, handler)
+		register(t, handler)
 	}
 	// device_id 是绝大多数工具的必填项,抽出复用。
 	deviceID := mcp.WithString("device_id",
 		mcp.Required(), mcp.Description("目标设备 id(用 list_devices 获取)"))
+	registerIntegrationTools(add)
 
 	// ---- 感知 ----
 
@@ -51,7 +52,15 @@ func registerTools(s *mcpserver.MCPServer, h *hub.Hub, want map[string]bool) {
 	), func(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		// 只列出调用方租户的设备 —— 这是"发现设备 id"的入口,不过滤等于把
 		// 别人的设备 id 直接送出去,后面每个工具都得靠 TenantGuard 单独挡。
-		b, _ := json.MarshalIndent(h.Devices(tenantFromCtx(ctx)), "", "  ")
+		visible := []proto.DeviceInfo{}
+		for _, device := range h.Devices(tenantFromCtx(ctx)) {
+			if Authorize != nil {
+				if allowed, _ := Authorize(ctx, "list_devices", device.ID); allowed {
+					visible = append(visible, device)
+				}
+			}
+		}
+		b, _ := json.MarshalIndent(visible, "", "  ")
 		return mcp.NewToolResultText(string(b)), nil
 	})
 

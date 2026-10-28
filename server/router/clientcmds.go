@@ -1,12 +1,14 @@
 package router
 
 import (
+	"autogov1/core/operation"
+	"context"
 	"fmt"
 	"strings"
 
-	"autogov1/server/agentv2"
 	"autogov1/server/automation"
 	"autogov1/server/brain"
+	"autogov1/server/dispatch"
 	"autogov1/server/flows"
 	"autogov1/server/hub"
 	"autogov1/server/perm"
@@ -44,12 +46,24 @@ func (r *Router) registerAll() {
 		for _, d := range h.Snapshot(c.Tenant()) {
 			names[d.ID] = d.Name
 		}
-		if _, err := r.tm.Create(m.Flow, m.VarName, m.DeviceIDs, m.Contents, names); err != nil {
-			h.Logf("", "err", "任务派发失败: %v", err)
+		if _, err := r.tm.CreateFor(c.Identity(), DeviceScope, m.Flow, m.VarName, m.DeviceIDs, m.Contents, names); err != nil {
+			h.LogForIdentity(c.Identity(), "err", "任务派发失败: %v", err)
 		}
 	}
-	r.routes["task_stop"] = func(c *hub.Client, m *proto.ClientMsg) { r.tm.Stop(m.JobID) }
-	r.routes["task_retry"] = func(c *hub.Client, m *proto.ClientMsg) { r.tm.RetryOne(m.JobID, m.DeviceID) }
+	r.routes["task_stop"] = func(c *hub.Client, m *proto.ClientMsg) {
+		if !r.tm.CanAccess(c.Identity(), m.JobID, DeviceScope) {
+			c.Deny("", "任务不存在或无权操作")
+			return
+		}
+		r.tm.Stop(m.JobID)
+	}
+	r.routes["task_retry"] = func(c *hub.Client, m *proto.ClientMsg) {
+		if !r.tm.CanAccess(c.Identity(), m.JobID, DeviceScope) {
+			c.Deny("", "任务不存在或无权操作")
+			return
+		}
+		r.tm.RetryOne(m.JobID, m.DeviceID)
+	}
 	r.routes["task_resume"] = func(c *hub.Client, m *proto.ClientMsg) { r.tm.Resume(m.DeviceID) }
 
 	// 直接下发 / 群控
@@ -79,20 +93,20 @@ func (r *Router) registerAll() {
 				cp := *m.Cmd
 				h.SendCmd(id, &cp)
 			}
-			h.Logf("", "info", "群控下发 %s → %d 台", describeCmd(m.Cmd), len(m.DeviceIDs))
+			h.LogForIdentity(c.Identity(), "info", "群控下发 %s → %d 台", describeCmd(m.Cmd), len(m.DeviceIDs))
 		}
 	}
 
 	// 自动化
 	r.routes["task"] = func(c *hub.Client, m *proto.ClientMsg) {
-		go automation.RunTask(h, c, m.DeviceID, m.Instruction, m.Recognizer, m.Tap)
+		r.startLegacyVision(c, m)
 	}
 	r.routes["agent"] = func(c *hub.Client, m *proto.ClientMsg) {
-		go automation.RunAgent(h, c, m.DeviceID, m.Instruction, 10)
+		r.startLegacyAI(c, m, "agent_result", 10)
 	}
 	// agentV2:Mobile-Agent-v2 式(规划/决策/反思/记忆 + 控件级感知),服务端编排
 	r.routes["agentv2"] = func(c *hub.Client, m *proto.ClientMsg) {
-		go agentv2.RunV2(h, c, m.DeviceID, m.Instruction, 0)
+		r.startLegacyAI(c, m, "agentv2_result", 15)
 	}
 	// brain:MCP 执行 —— 自然语言 → 大模型(OpenAI 兼容)经 MCP 工具多步执行(规划/决策/反思)。
 	// 支持 periodic(周期/持续)+ 暂停/继续/停止;与 agent/agentv2 并存;每步经 hub.Logf 打到「本机日志」。
@@ -136,7 +150,7 @@ func (r *Router) registerAll() {
 		}
 		// c.Token():以【发起这次任务的用户】的身份去调 MCP。
 		// 不传的话 brain 那条连接是无名的,严格模式下每一步都会被挡在 401。
-		if err := r.bm.Start(deviceID, instruction, c.Token(), cfg, brain.RunOptions{Periodic: periodic}, logStep, onDone); err != nil {
+		if err := r.bm.Start(deviceID, instruction, c.Token(), cfg, brain.RunOptions{Periodic: periodic, Principal: c.Identity().OperationPrincipal()}, logStep, onDone); err != nil {
 			h.Logf(deviceID, "err", "🧠 %s", err.Error())
 			_ = c.Send(proto.ServerMsg{Type: "brain_result", DeviceID: deviceID, OK: false,
 				Msg: err.Error(), Outcome: string(brain.OutcomeSetupFailed)})
@@ -162,14 +176,25 @@ func (r *Router) registerAll() {
 	// 停止按钮跟着被 disabled 锁死,而后端任务还在调模型 —— 眼看着停不下来。
 	// 这个闸门只问服务端"现在有谁在跑",一律掐掉。
 	r.routes["brain_stop_all"] = func(c *hub.Client, m *proto.ClientMsg) {
-		n := r.bm.StopAll()
-		h.Logf("", "warn", "🧠 全部停止:掐掉 %d 个任务", n)
+		n := 0
+		for _, device := range r.bm.Running() {
+			if r.canTouch(c.Identity(), device) && r.bm.Stop(device) {
+				n++
+			}
+		}
+		h.LogForIdentity(c.Identity(), "warn", "🧠 全部停止:掐掉 %d 个任务", n)
 		_ = c.Send(proto.ServerMsg{Type: "brain_running", Msg: ""}) // 空 = 现在没有在跑的
 	}
 	// brain_running 查询当前在跑的设备 —— 前端刷新后靠它恢复按钮状态。
 	// 逗号分隔;空串表示一个都没有。
 	r.routes["brain_running"] = func(c *hub.Client, m *proto.ClientMsg) {
-		_ = c.Send(proto.ServerMsg{Type: "brain_running", Msg: strings.Join(r.bm.Running(), ",")})
+		visible := []string{}
+		for _, device := range r.bm.Running() {
+			if r.canTouch(c.Identity(), device) {
+				visible = append(visible, device)
+			}
+		}
+		_ = c.Send(proto.ServerMsg{Type: "brain_running", Msg: strings.Join(visible, ",")})
 	}
 	r.routes["brain_pause"] = func(c *hub.Client, m *proto.ClientMsg) {
 		if r.bm.Pause(m.DeviceID, true) {
@@ -235,7 +260,7 @@ func (r *Router) registerAll() {
 		if m.Flow == "" {
 			return
 		}
-		f, err := flows.Get(m.Flow)
+		f, err := flows.GetFor(c.Identity().TenantID, m.Flow)
 		if err != nil {
 			h.Logf(m.DeviceID, "err", "脚本「%s」读取失败: %v", m.Flow, err)
 			return
@@ -244,10 +269,21 @@ func (r *Router) registerAll() {
 		if len(ids) == 0 && m.DeviceID != "" {
 			ids = []string{m.DeviceID}
 		}
-		for _, id := range ids {
-			go flows.Run(h, f, id, m.Params, nil) // 每台独立回放,互不阻塞;单台手动跑不设闸门
+		if r.Queue != nil {
+			jobs := make([]dispatch.Job, 0, len(ids))
+			for _, id := range ids {
+				jobs = append(jobs, dispatch.Job{Revision: f.Revision, DeviceID: id, Title: f.Name, Steps: f.Steps, Params: m.Params})
+			}
+			if _, err := r.Queue.SubmitFor(c.Identity(), hub.DeviceScopeResolver, f.Name, jobs); err != nil {
+				c.Deny(m.DeviceID, "流程创建失败: %v", err)
+			}
+			return
 		}
-		h.Logf("", "info", "▶ 脚本「%s」下发回放 → %d 台", m.Flow, len(ids))
+		for _, id := range ids {
+			ctx := operation.WithPrincipal(context.Background(), c.Identity().OperationPrincipal())
+			go flows.RunContext(ctx, h, f, id, m.Params, nil)
+		}
+		h.LogForIdentity(c.Identity(), "info", "▶ 脚本「%s」下发回放 → %d 台", m.Flow, len(ids))
 	}
 
 	// 直接拉起 App
@@ -278,7 +314,7 @@ func describeCmd(c *proto.Cmd) string {
 	case "touch":
 		return fmt.Sprintf("触摸 action=%d @(%.3f,%.3f)", c.Action, c.X, c.Y)
 	case "text":
-		return fmt.Sprintf("输入文本 %q", c.Text)
+		return fmt.Sprintf("输入文本（%d个字符）", len([]rune(c.Text)))
 	case "key":
 		return "按键 " + proto.KeyName(c.Key)
 	case "wake":
@@ -354,12 +390,12 @@ func describeCmd(c *proto.Cmd) string {
 // 挤在同一个信封里进来,后果完全不是一个量级。
 // 也就是说:改之前,一个只有操控权限的操作员手写一条 WS 消息就能把设备清空。
 //
-// 名单外的命令一律放行(沿用信封的权限)—— 不然就得把上百条命令全登记一遍,
-// 漏一条就是一个"这功能怎么用不了"的报障,而收益只在那三条上。
+// 名单外的命令默认拒绝；新增设备命令必须同时决定云端权限。
 func allowInner(c *hub.Client, deviceID, inner string) bool {
-	need, ok := perm.DangerousCmd[inner]
+	need, ok := perm.DeviceCommand[inner]
 	if !ok {
-		return true
+		c.Deny(deviceID, "设备命令未登记或不允许透传: %s", inner)
+		return false
 	}
 	if c.Identity().Can(need) {
 		return true

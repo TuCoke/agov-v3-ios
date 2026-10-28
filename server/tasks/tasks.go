@@ -12,18 +12,22 @@
 // 执行模型(对标 STF 的 per-device worker):
 //   - 同一台设备上的任务**串行**(devLock),绝不让两个任务同时操作一块屏幕
 //   - 全局并发上限(sem),避免几十台一起跑把服务端和网络打满
-//   - 失败自动重试 1 次,重试前先回主页重置环境,免得从上次的半截界面接着跑
+//   - 失败后停止，人工核对后通过显式重试创建新的运行记录
 //   - 人工一碰设备画面就暂停该设备的任务(人优先),恢复要显式点
 package tasks
 
 import (
+	"autogov1/core/execution"
+	"autogov1/core/operation"
+	"context"
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
 	"autogov1/server/flows"
 	"autogov1/server/hub"
-	"autogov1/server/proto"
 )
 
 // State 任务实例状态。
@@ -48,35 +52,45 @@ const (
 
 // Task 一台设备上的一次执行。
 type Task struct {
-	DeviceID string `json:"deviceId"`
-	Name     string `json:"name"`
-	State    State  `json:"state"`
-	Content  string `json:"content"`         // 分给这台的那份内容
-	Tries    int    `json:"tries"`           // 已尝试次数(1=首次)
-	Err      string `json:"err,omitempty"`   // 失败原因 / 中止原因
-	Step     int    `json:"step,omitempty"`  // 当前第几步
-	Steps    int    `json:"steps,omitempty"` // 总步数
+	runTenant string
+	RunID     string `json:"runId,omitempty"`
+	DeviceID  string `json:"deviceId"`
+	Name      string `json:"name"`
+	State     State  `json:"state"`
+	Content   string `json:"content"`         // 分给这台的那份内容
+	Tries     int    `json:"tries"`           // 已尝试次数(1=首次)
+	Err       string `json:"err,omitempty"`   // 失败原因 / 中止原因
+	Step      int    `json:"step,omitempty"`  // 当前第几步
+	Steps     int    `json:"steps,omitempty"` // 总步数
 }
 
 // Job 一次批量派发。
 type Job struct {
-	ID      string   `json:"id"`
-	Flow    string   `json:"flow"`
-	VarName string   `json:"varName"` // 内容注入到哪个变量槽
-	Created int64    `json:"created"` // 毫秒时间戳
-	State   JobState `json:"state"`
-	Tasks   []*Task  `json:"tasks"`
+	principal operation.Principal
+	snapshot  *flows.Flow
+	// 每个步骤前重新检查设备归属，防止排队期间转租后继续执行。
+	canExecute func(string) bool
+	TenantID   string   `json:"-"`
+	ID         string   `json:"id"`
+	Flow       string   `json:"flow"`
+	VarName    string   `json:"varName"` // 内容注入到哪个变量槽
+	Created    int64    `json:"created"` // 毫秒时间戳
+	State      JobState `json:"state"`
+	Tasks      []*Task  `json:"tasks"`
 }
 
-// 每台设备最多尝试次数:首次 + 重试 1 次。
-const maxTries = 2
+// 每次派发只执行一次，人工重试创建独立运行。
+const maxTries = 1
 
 // 全局并发上限:同时有多少台设备在跑。
 const concurrency = 5
 
 // Manager 任务编排器。
 type Manager struct {
-	h *hub.Hub
+	active  sync.WaitGroup
+	closed  bool
+	Journal execution.Store
+	h       *hub.Hub
 
 	mu       sync.RWMutex
 	jobs     []*Job
@@ -139,7 +153,17 @@ func (m *Manager) changed() {
 // Create 派发一批:一对一把内容分给设备,用完即止。
 // 设备多于内容时,多出来的不派发(发布类场景重复内容是大忌)。
 func (m *Manager) Create(flowName, varName string, deviceIDs []string, contents []string, names map[string]string) (*Job, error) {
-	f, err := flows.Get(flowName)
+	return m.create("", flowName, varName, deviceIDs, contents, names, nil)
+}
+
+func (m *Manager) create(tenantID, flowName, varName string, deviceIDs []string, contents []string, names map[string]string, canExecute func(string) bool, principals ...operation.Principal) (*Job, error) {
+	var f *flows.Flow
+	var err error
+	if tenantID == "" {
+		f, err = flows.Get(flowName)
+	} else {
+		f, err = flows.GetFor(tenantID, flowName)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("脚本读取失败: %w", err)
 	}
@@ -156,6 +180,10 @@ func (m *Manager) Create(flowName, varName string, deviceIDs []string, contents 
 
 	m.mu.Lock()
 	// 清掉这些设备上遗留的"人工接管"标记。
+	if m.closed {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("任务执行器正在关闭")
+	}
 	// 接管标记是设备级且持久的:不清的话,某台被接管过之后,它上面**新派发**的任务
 	// 会在第一步就被判定为已接管、直接暂停 —— 那台设备等于永久报废。
 	// 重新派发本身就是明确的人工意图,足以解除接管。
@@ -164,11 +192,17 @@ func (m *Manager) Create(flowName, varName string, deviceIDs []string, contents 
 	}
 	m.seq++
 	job := &Job{
-		ID:      fmt.Sprintf("job-%d", m.seq),
-		Flow:    flowName,
-		VarName: varName,
-		Created: time.Now().UnixMilli(),
-		State:   JobRunning,
+		snapshot:   f,
+		canExecute: canExecute,
+		TenantID:   tenantID,
+		ID:         "job-" + rand.Text(),
+		Flow:       flowName,
+		VarName:    varName,
+		Created:    time.Now().UnixMilli(),
+		State:      JobRunning,
+	}
+	if len(principals) > 0 {
+		job.principal = principals[0]
 	}
 	for i := 0; i < n; i++ {
 		id := deviceIDs[i]
@@ -177,24 +211,36 @@ func (m *Manager) Create(flowName, varName string, deviceIDs []string, contents 
 			nm = id
 		}
 		job.Tasks = append(job.Tasks, &Task{
-			DeviceID: id, Name: nm, State: Pending,
+			runTenant: tenantID,
+			DeviceID:  id, Name: nm, State: Pending,
 			Content: contents[i], Tries: 0, Steps: len(f.Steps),
 		})
 	}
+	if err := m.createRuns(job, job.Tasks); err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
 	m.jobs = append([]*Job{job}, m.jobs...)
+	m.active.Add(len(job.Tasks))
 	m.mu.Unlock()
 
 	m.h.Logf("", "info", "▶ 任务「%s」派发 %d 台(共选 %d 台 / %d 条内容)", flowName, n, len(deviceIDs), len(contents))
 	m.changed()
 
 	for _, t := range job.Tasks {
-		go m.runTask(job, t, f)
+		go func() { defer m.active.Done(); m.runTask(job, t, f) }()
 	}
 	return job, nil
 }
 
 // runTask 跑一台设备的一个任务:同设备串行 + 全局限并发 + 失败重试一次。
 func (m *Manager) runTask(job *Job, t *Task, f *flows.Flow) {
+	defer func() {
+		if value := recover(); value != nil {
+			m.set(t, Fail, fmt.Sprintf("任务内部异常: %v", value))
+			m.finishIfDone(job)
+		}
+	}()
 	// 同设备串行:这台还有别的任务在跑就先等着,绝不并发操作同一块屏幕
 	l := m.lockFor(t.DeviceID)
 	l.Lock()
@@ -204,6 +250,11 @@ func (m *Manager) runTask(job *Job, t *Task, f *flows.Flow) {
 	defer func() { <-m.sem }()
 
 	for t.Tries < maxTries {
+		if job.canExecute != nil && !job.canExecute(t.DeviceID) {
+			m.set(t, Fail, "设备授权已变化，任务停止")
+			m.finishIfDone(job)
+			return
+		}
 		if m.jobStopped(job.ID) {
 			m.set(t, Paused, "整批已停止")
 			return
@@ -212,15 +263,25 @@ func (m *Manager) runTask(job *Job, t *Task, f *flows.Flow) {
 			m.set(t, Paused, "人工接管,已暂停")
 			return
 		}
+		m.mu.Lock()
 		t.Tries++
-		m.set(t, Running, "")
+		m.mu.Unlock()
+		if err := m.set(t, Running, ""); err != nil {
+			m.finishIfDone(job)
+			return
+		}
 
 		params := map[string]string{}
 		if job.VarName != "" {
 			params[job.VarName] = t.Content
 		}
 
-		err := flows.Run(m.h, f, t.DeviceID, params, func(step, total int) error {
+		ctx := operation.WithPrincipal(context.Background(), job.principal)
+		ctx = execution.WithRun(ctx, job.TenantID, t.RunID)
+		err := flows.RunContext(ctx, m.h, f, t.DeviceID, params, func(step, total int) error {
+			if job.canExecute != nil && !job.canExecute(t.DeviceID) {
+				return fmt.Errorf("设备授权已变化")
+			}
 			// 每步之前的闸门:人工接管 / 整批停止 → 立刻中止
 			if m.isTakenOver(t.DeviceID) {
 				return fmt.Errorf("人工接管")
@@ -228,7 +289,13 @@ func (m *Manager) runTask(job *Job, t *Task, f *flows.Flow) {
 			if m.jobStopped(job.ID) {
 				return fmt.Errorf("整批已停止")
 			}
+			m.mu.Lock()
+			if err := m.persistTask(t, execution.Running, step+1); err != nil {
+				m.mu.Unlock()
+				return fmt.Errorf("运行进度保存失败: %w", err)
+			}
 			t.Step = step + 1
+			m.mu.Unlock()
 			m.changed()
 			return nil
 		})
@@ -238,17 +305,10 @@ func (m *Manager) runTask(job *Job, t *Task, f *flows.Flow) {
 			m.finishIfDone(job)
 			return
 		}
-		if m.isTakenOver(t.DeviceID) || m.jobStopped(job.ID) {
+		if m.isTakenOver(t.DeviceID) || m.jobStopped(job.ID) || errors.Is(err, context.Canceled) {
 			m.set(t, Paused, err.Error())
 			m.finishIfDone(job)
 			return
-		}
-		if t.Tries < maxTries {
-			// 重试前把设备拉回主页:失败往往停在半截界面,直接重跑等于从错误状态接着走
-			m.h.Logf(t.DeviceID, "warn", "任务失败(%v),回主页后重试", err)
-			m.h.SendCmd(t.DeviceID, &proto.Cmd{Cmd: "key", Key: 3})
-			time.Sleep(2 * time.Second)
-			continue
 		}
 		m.set(t, Fail, err.Error())
 		m.finishIfDone(job)
@@ -256,12 +316,31 @@ func (m *Manager) runTask(job *Job, t *Task, f *flows.Flow) {
 	}
 }
 
-func (m *Manager) set(t *Task, s State, errMsg string) {
+func (m *Manager) set(t *Task, s State, errMsg string) error {
 	m.mu.Lock()
+	state := execution.Failed
+	step := t.Step
+	switch s {
+	case Running:
+		state = execution.Running
+	case OK:
+		state = execution.Succeeded
+		step = t.Steps
+	case Paused:
+		state = execution.Interrupted
+	case Pending:
+		state = execution.Queued
+	}
+	err := m.persistTask(t, state, step)
+	if err != nil {
+		s = Fail
+		errMsg = "运行状态保存失败，需要核对"
+	}
 	t.State = s
 	t.Err = errMsg
 	m.mu.Unlock()
 	m.changed()
+	return err
 }
 
 func (m *Manager) finishIfDone(job *Job) {
@@ -353,8 +432,10 @@ func (m *Manager) Stop(jobID string) {
 // RetryOne 重跑某台(失败或被接管后)。
 func (m *Manager) RetryOne(jobID, deviceID string) {
 	m.mu.Lock()
-	delete(m.takeover, deviceID)
-	delete(m.stopped, jobID)
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
 	var job *Job
 	var task *Task
 	for _, j := range m.jobs {
@@ -372,19 +453,59 @@ func (m *Manager) RetryOne(jobID, deviceID string) {
 		m.mu.Unlock()
 		return
 	}
+	if task.State == Running || task.State == Pending {
+		m.mu.Unlock()
+		return
+	}
+	delete(m.takeover, deviceID)
+	delete(m.stopped, jobID)
 	task.State = Pending
 	task.Tries = 0
 	task.Err = ""
 	task.Step = 0
 	job.State = JobRunning
-	flowName := job.Flow
+	flowName, tenantID, snapshot := job.Flow, job.TenantID, job.snapshot
+	if err := m.createRuns(job, []*Task{task}); err != nil {
+		task.State = Fail
+		task.Err = "重试运行创建失败"
+		m.mu.Unlock()
+		m.changed()
+		return
+	}
+	m.active.Add(1)
 	m.mu.Unlock()
 
-	f, err := flows.Get(flowName)
+	var f *flows.Flow
+	var err error
+	if snapshot != nil {
+		f = snapshot
+	} else if tenantID == "" {
+		f, err = flows.Get(flowName)
+	} else {
+		f, err = flows.GetFor(tenantID, flowName)
+	}
 	if err != nil {
 		m.set(task, Fail, "脚本读取失败: "+err.Error())
+		m.active.Done()
 		return
 	}
 	m.changed()
-	go m.runTask(job, task, f)
+	go func() { defer m.active.Done(); m.runTask(job, task, f) }()
+}
+
+func (m *Manager) Shutdown(ctx context.Context) error {
+	m.mu.Lock()
+	m.closed = true
+	for _, job := range m.jobs {
+		m.stopped[job.ID] = true
+	}
+	m.mu.Unlock()
+	done := make(chan struct{})
+	go func() { m.active.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

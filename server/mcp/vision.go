@@ -14,26 +14,36 @@ import (
 	"time"
 )
 
-// ResolveVision 由 main 注入:从模型库里取一套可用的视觉模型配置。
-//
-// 【为什么是注入】:mcp 是工具层,不该知道配置存在数据库里 —— 那会让它
-// 反向依赖持久层。没注入(或库里没配)时回落到 LLM_* 环境变量,
-// 本地开发和命令行版照样能用。
-//
-// 【局限】:这里拿不到"这次是哪个租户在调",所以取的是公共/首个模型,
-// 而不是各租户自己配的那个。要按租户分,得把身份从 MCP 会话一路传进工具实现。
+// ResolveVision 仅供没有租户上下文的本地程序使用。
 var ResolveVision func() (base, key, model string, ok bool)
+
+// ResolveVisionContext 按本次可信身份解析模型；配置后禁止回落到全局凭据。
+var ResolveVisionContext func(context.Context) (base, key, model string, ok bool)
+
+// LocateTarget 供兼容入口复用同一套租户模型解析和视觉定位，不另读全局模型配置。
+func LocateTarget(ctx context.Context, jpeg []byte, target string) (bool, float64, float64, error) {
+	if strings.TrimSpace(target) == "" {
+		return false, 0, 0, fmt.Errorf("识别目标不能为空")
+	}
+	return visionLocate(ctx, jpeg, target)
+}
 
 // visionAsk 发一次「截图 + 系统提示 + 用户文本」给 OpenAI 兼容多模态模型(如 qwen3-vl),
 // 返回原始 content。定位 / 弹窗判断都复用它,HTTP 组装只写一遍。
 func visionAsk(ctx context.Context, jpeg []byte, sys, user string) (string, error) {
 	var base, key, model string
-	if ResolveVision != nil {
+	if ResolveVisionContext != nil {
+		var ok bool
+		base, key, model, ok = ResolveVisionContext(ctx)
+		if !ok || base == "" || key == "" || model == "" {
+			return "", fmt.Errorf("当前身份没有可用的视觉模型")
+		}
+	} else if ResolveVision != nil {
 		if b, k, m, ok := ResolveVision(); ok {
 			base, key, model = b, k, m
 		}
 	}
-	if base == "" || key == "" || model == "" {
+	if ResolveVisionContext == nil && (base == "" || key == "" || model == "") {
 		base, key, model = os.Getenv("LLM_BASE_URL"), os.Getenv("LLM_API_KEY"), os.Getenv("LLM_MODEL")
 	}
 	if base == "" || key == "" || model == "" {
@@ -58,14 +68,20 @@ func visionAsk(ctx context.Context, jpeg []byte, sys, user string) (string, erro
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
 
-	resp, err := (&http.Client{Timeout: 40 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: 40 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}).Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("视觉模型返回 %d: %s", resp.StatusCode, string(data))
+		return "", fmt.Errorf("视觉模型返回 HTTP %d", resp.StatusCode)
+	}
+	const maxResponse = 4 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+	if err != nil || len(data) > maxResponse {
+		return "", fmt.Errorf("视觉模型响应读取失败或超过限制")
 	}
 	var out struct {
 		Choices []struct {

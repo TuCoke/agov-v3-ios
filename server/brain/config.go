@@ -15,6 +15,7 @@ import (
 
 // Config 运行配置:模型(OpenAI 兼容)+ MCP 端点。
 type Config struct {
+	ModelID  string // 租户模型库中的稳定标识；本地环境配置可为空。
 	APIKey   string // LLM_API_KEY
 	BaseURL  string // LLM_BASE_URL(OpenAI 兼容,如 .../compatible-mode/v1)
 	Model    string // LLM_MODEL(如 qwen3-vl-plus)
@@ -48,8 +49,7 @@ var ResolveModel func(tenantID, modelID string) (ModelRef, error)
 // 用户在对话里选了 A、界面上显示 A、日志里写着 A,实际跑的是 B ——
 // 效果对不上而毫无线索。宁可让这次任务失败在启动那一刻。
 //
-// 没点名(modelID 为空)才允许回落:注入方给不出默认模型时退回 llm.env,
-// 这是为了让"没接数据库的本地开发 / 命令行版"照样能跑。
+// 只有未装配租户解析器的本地程序允许环境回落。云端解析失败必须返回，不能借用全局凭据。
 func PickConfig(tenantID, modelID string) (Config, error) {
 	base := ConfigFromEnv() // MCPURL / MaxSteps 仍来自环境,它们不是"模型"的属性
 
@@ -57,13 +57,10 @@ func PickConfig(tenantID, modelID string) (Config, error) {
 		ref, err := ResolveModel(tenantID, modelID)
 		if err == nil {
 			base.APIKey, base.BaseURL, base.Model, base.Label = ref.APIKey, ref.BaseURL, ref.Model, ref.Name
+			base.ModelID = ref.ID
 			return base, nil
 		}
-		if strings.TrimSpace(modelID) != "" {
-			return Config{}, err
-		}
-		// 没点名 + 取不到 → 往下走 llm.env 兜底。err 在这里被吞掉是有意的:
-		// 库里一条都没配时,回落成功比报"还没有配置任何模型"更有用。
+		return Config{}, err
 	}
 
 	if base.APIKey == "" || base.BaseURL == "" || base.Model == "" {

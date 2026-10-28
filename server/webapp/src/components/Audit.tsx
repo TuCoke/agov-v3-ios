@@ -3,9 +3,7 @@ import { Button } from '@mantine/core'
 
 // 操作日志:谁在什么时候做了什么。
 //
-// 【只记有后果的动作】—— 移除设备、发卡、改设置、下发脚本、AI 执行。
-// 点击滑动不记:一台手机一天能产生几万行,而它们对"谁干了什么"几乎没有信息量,
-// 反而会把真正要查的那几条淹掉。
+// 管理日志与逐操作明细分别展示；请求记录不能当成设备效果已验证。
 
 type Entry = {
   username: string
@@ -55,7 +53,7 @@ export function Audit() {
       <div className="page-head">
         <div>
           <h2 className="page-title">操作日志</h2>
-          <p className="page-sub">最近 200 条 · 只记有后果的动作</p>
+          <p className="page-sub">管理操作与设备操作明细</p>
         </div>
         <Button size="xs" variant="default" loading={loading} onClick={() => void load()}>刷新</Button>
       </div>
@@ -89,6 +87,77 @@ export function Audit() {
           </tbody>
         </table>
       </div>
+      <InteractionEvents />
     </div>
   )
+}
+
+type Interaction = {
+  id: string; actorId: string; source: string; action: string
+  targetKind: string; targetId: string; runId?: string; phase: string; at: number
+}
+type EventPage = { items: Interaction[]; beforeAt?: number; beforeId?: string }
+const PHASE: Record<string, string> = {
+  requested: '请求已接收', returned: '工具或步骤已返回', failed: '执行报告失败', unknown: '结果未知，需核对',
+}
+const SOURCE: Record<string, string> = { console: '控制台', workflow: '流程', mcp: '工具', admin: '设备管理' }
+
+function InteractionEvents() {
+  const [page, setPage] = useState<EventPage>({ items: [] })
+  const [device, setDevice] = useState('')
+  const [appliedDevice, setAppliedDevice] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [generation, setGeneration] = useState(0)
+
+  // 刷新或切换筛选时取消旧读取，避免旧页面覆盖新的筛选结果。
+  useEffect(() => {
+    const controller = new AbortController()
+    setBusy(true)
+    const query = new URLSearchParams({ limit: '100' })
+    if (appliedDevice) query.set('deviceId', appliedDevice)
+    fetch('/api/audit/events?' + query, { signal: controller.signal })
+      .then(async response => { if (!response.ok) throw new Error(await response.text()); return response.json() as Promise<EventPage> })
+      .then(result => { setPage(result); setError('') })
+      .catch(reason => { if (!controller.signal.aborted) setError(String(reason)) })
+      .finally(() => { if (!controller.signal.aborted) setBusy(false) })
+    return () => controller.abort()
+  }, [appliedDevice, generation])
+
+  const loadOlder = async () => {
+    if (busy || !page.beforeAt || !page.beforeId) return
+    setBusy(true)
+    try {
+      const query = new URLSearchParams({ limit: '100', beforeAt: String(page.beforeAt), beforeId: page.beforeId })
+      if (appliedDevice) query.set('deviceId', appliedDevice)
+      const response = await fetch('/api/audit/events?' + query)
+      if (!response.ok) throw new Error(await response.text())
+      const next = await response.json() as EventPage
+      setPage(previous => ({ ...next, items: [...previous.items, ...next.items] }))
+      setError('')
+    } catch (reason) { setError(String(reason)) } finally { setBusy(false) }
+  }
+
+  return <section style={{ marginTop: 24 }}>
+    <h3>操作明细</h3>
+    <p className="page-sub">包含控制台点击请求、流程步骤和工具调用。已返回不代表业务效果已验证；输入正文和凭据不在此展示。</p>
+    <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+      <input aria-label="筛选设备ID" placeholder="设备ID，留空查看当前可见记录" value={device} disabled={busy} onChange={event => setDevice(event.target.value)} />
+      <Button size="xs" variant="default" disabled={busy} onClick={() => { setAppliedDevice(device.trim()); setGeneration(value => value + 1) }}>查询 / 刷新</Button>
+    </div>
+    {error && <div className="page-err">{error}</div>}
+    <div className="tablewrap"><table className="dtable">
+      <thead><tr><th>时间</th><th>发起身份</th><th>来源</th><th>操作</th><th>目标</th><th>阶段</th><th>运行</th></tr></thead>
+      <tbody>{page.items.map(event => <tr key={event.id}>
+        <td className="mono dim">{new Date(event.at).toLocaleString()}</td>
+        <td className="mono dim">{event.actorId || '—'}</td>
+        <td>{SOURCE[event.source] || event.source}</td><td>{event.action}</td>
+        <td className="mono dim">{event.targetId}</td><td>{PHASE[event.phase] || event.phase}</td>
+        <td className="mono dim">{event.runId || '—'}</td>
+      </tr>)}</tbody>
+    </table></div>
+    {!page.items.length && !busy && !error && <p className="dim">没有可见操作记录</p>}
+    {!!page.beforeAt && page.items.length < 1000 && <Button size="xs" variant="default" loading={busy} onClick={() => void loadOlder()}>加载更早记录</Button>}
+    {page.items.length >= 1000 && <p className="dim">已显示1000条，请按设备筛选后继续查询。</p>}
+  </section>
 }

@@ -18,6 +18,9 @@ require (
 )
 
 require (
+	autogov1/capability v0.0.0 // indirect
+	autogov1/core v0.0.0 // indirect
+	autogov1/protocol v0.0.0 // indirect
 	github.com/google/jsonschema-go v0.4.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mark3labs/mcp-go v0.48.0 // indirect
@@ -49,3 +52,9 @@ require (
 replace autogov1/agent => ../agent
 
 replace autogov1/server => ../server
+
+replace autogov1/protocol => ../protocol
+
+replace autogov1/core => ../core
+
+replace autogov1/capability => ../capability

@@ -3,11 +3,13 @@ package brain
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"autogov1/server/flows"
+	"autogov1/server/hub"
 )
 
 // Brain 编排"感知 → 决策 → 执行"循环。
@@ -187,7 +189,7 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 			}
 			continue
 		}
-		b.Log("decide", act.Tool+argsBrief(act.Args)+" — "+act.Reason)
+		b.Log("decide", act.Tool+logArgsBrief(act.Args))
 
 		// ③ 执行。Wait 和 Note 都是本地动作,不下发设备。
 		var out string
@@ -219,13 +221,21 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 			out, e = b.Bridge.CallAction(ctx, task.DeviceID, act.Tool, act.Args)
 		}
 		st.LastAction = act.Tool
+		if errors.Is(e, hub.ErrExecutionUnknown) {
+			tag(OutcomeTakeover)
+			return fmt.Errorf("设备操作结果未知，已停止自动执行，请先核对: %w", e)
+		}
 		if e != nil {
 			b.Log("err", "执行失败: "+e.Error())
 			st.LastResult = "执行失败: " + e.Error()
 		} else {
 			st.LastResult = out
 			if out != "" {
-				b.Log("act", act.Tool+" → "+truncate(out, 300))
+				if act.Tool == "input_text" || act.Tool == "set_clipboard" || act.Tool == "ui_paste" {
+					b.Log("act", act.Tool+" → 已返回，输入内容已隐藏")
+				} else {
+					b.Log("act", act.Tool+" → "+truncate(out, 300))
+				}
 			}
 		}
 		time.Sleep(1500 * time.Millisecond) // 等界面稳定
@@ -352,7 +362,6 @@ func orNone(s string) string {
 	return s
 }
 
-
 // argsBrief 把动作参数压成一行附在日志里。只记工具名的话,出了问题根本看不出模型
 // 到底传了什么 —— 排查"launch_app 连试三次"时就卡在这:三次调用日志长得一模一样。
 func argsBrief(args map[string]any) string {
@@ -364,6 +373,24 @@ func argsBrief(args map[string]any) string {
 		return ""
 	}
 	return " " + truncate(string(b), 200)
+}
+
+// logArgsBrief 仅用于公开日志；内部循环判断仍使用原参数，避免脱敏后误判重复动作。
+func logArgsBrief(args map[string]any) string {
+	safe := make(map[string]any, len(args))
+	for key, value := range args {
+		if text, ok := value.(string); ok {
+			safe[key] = fmt.Sprintf("[已隐藏，%d字]", len([]rune(text)))
+		} else {
+			switch value.(type) {
+			case float64, int, bool:
+				safe[key] = value
+			default:
+				safe[key] = "[已隐藏]"
+			}
+		}
+	}
+	return argsBrief(safe)
 }
 
 // waitIfPaused 若处于暂停态,阻塞直到继续或被取消。

@@ -1,50 +1,87 @@
 package hub
 
 import (
+	"context"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"strconv"
-	"sync/atomic"
 	"time"
 
 	"autogov1/server/proto"
 )
 
-var opSeq uint64 // 查询请求 id 自增源
+// ErrExecutionUnknown 表示命令可能已经发到设备，执行层不能据此自动重播。
+var ErrExecutionUnknown = errors.New("执行结果未知")
 
 // Query 向 agent 下发一条命令并按请求 id 等待其 op_result 回执(request-response)。
 // 用于查询类命令(app_list/app_info/device_info 等):agent 把 c.ID 原样回填到 op_result.id,
 // 这里据 id 精确配对,避免和别的 fire-and-forget op_result 串味。cmd.Cmd/参数由调用方填好。
 func (h *Hub) Query(deviceID string, cmd *proto.Cmd, timeout time.Duration) (OpReply, error) {
+	return h.QueryContext(context.Background(), deviceID, cmd, timeout)
+}
+
+// QueryContext 支持调用方取消等待；取消等待不代表设备没有执行。
+func (h *Hub) QueryContext(ctx context.Context, deviceID string, cmd *proto.Cmd, timeout time.Duration) (OpReply, error) {
+	if cmd == nil || timeout <= 0 {
+		return OpReply{}, fmt.Errorf("命令或超时无效")
+	}
+	if err := ctx.Err(); err != nil {
+		return OpReply{}, err
+	}
 	h.mu.RLock()
 	d := h.devices[deviceID]
 	h.mu.RUnlock()
 	if d == nil {
 		return OpReply{}, fmt.Errorf("设备不在线: %s", deviceID)
 	}
-	id := "q" + strconv.FormatUint(atomic.AddUint64(&opSeq, 1), 10)
+	// 随机 ID 避免服务重启后与旧连接或迟到回执重复配对。
+	id := "q" + rand.Text()
 	ch := make(chan OpReply, 1)
 	d.opMu.Lock()
+	if d.opClosed {
+		d.opMu.Unlock()
+		return OpReply{}, fmt.Errorf("设备连接已关闭")
+	}
 	if d.opWaiters == nil {
 		d.opWaiters = make(map[string]chan OpReply)
 	}
 	d.opWaiters[id] = ch
 	d.opMu.Unlock()
+	defer func() { d.opMu.Lock(); delete(d.opWaiters, id); d.opMu.Unlock() }()
 
-	cmd.Type = "cmd"
-	cmd.ID = id
-	if err := d.conn.WriteJSONTimeout(cmd, deviceWriteTimeout); err != nil {
+	// 不修改调用方的命令，避免并发调用共享指针时串改请求 ID。
+	request := *cmd
+	request.Type = "cmd"
+	request.ID = id
+	if err := d.conn.WriteJSONTimeout(&request, deviceWriteTimeout); err != nil {
 		d.conn.Close() // 写超时=连接已废,关掉让设备重连
+		return OpReply{}, fmt.Errorf("下发失败，%w: %w", ErrExecutionUnknown, err)
 	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 
 	select {
-	case rep := <-ch:
+	case rep, open := <-ch:
+		if !open {
+			return OpReply{}, fmt.Errorf("设备连接已断开，%w: %s", ErrExecutionUnknown, cmd.Cmd)
+		}
 		return rep, nil
-	case <-time.After(timeout):
-		d.opMu.Lock()
+	case <-ctx.Done():
+		return OpReply{}, fmt.Errorf("等待已取消，%w: %w", ErrExecutionUnknown, ctx.Err())
+	case <-timer.C:
+		return OpReply{}, fmt.Errorf("查询超时，%w: %s", ErrExecutionUnknown, cmd.Cmd)
+	}
+}
+
+// failWaiters 只清理所属连接的等待者，不触碰同设备的新连接。
+func (d *Device) failWaiters() {
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
+	d.opClosed = true
+	for id, ch := range d.opWaiters {
 		delete(d.opWaiters, id)
-		d.opMu.Unlock()
-		return OpReply{}, fmt.Errorf("查询超时: %s", cmd.Cmd)
+		close(ch)
 	}
 }
 

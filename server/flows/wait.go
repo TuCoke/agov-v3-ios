@@ -1,6 +1,10 @@
 package flows
 
 import (
+	"autogov1/core/operation"
+	"autogov1/server/hub"
+	"context"
+	"errors"
 	"time"
 )
 
@@ -33,20 +37,36 @@ const pollInterval = 400 * time.Millisecond
 // "未找到控件 [text=下一步](共 216 个控件)"这种具体原因,
 // 而不是一句"等待超时"让人再去猜到底在等什么。
 func waitFor(timeout time.Duration, fn func() error) error {
+	return waitForContext(context.Background(), timeout, fn)
+}
+
+func waitForContext(ctx context.Context, timeout time.Duration, fn func() error) error {
 	if timeout <= 0 {
 		timeout = waitTimeout
 	}
 	deadline := time.Now().Add(timeout)
 	var last error
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		last = fn()
 		if last == nil {
 			return nil
 		}
+		if errors.Is(last, hub.ErrExecutionUnknown) || errors.Is(last, operation.ErrDenied) {
+			return last
+		}
 		if time.Now().After(deadline) {
 			return last
 		}
-		time.Sleep(pollInterval)
+		timer := time.NewTimer(pollInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
 	}
 }
 

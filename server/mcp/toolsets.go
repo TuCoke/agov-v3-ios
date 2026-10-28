@@ -1,6 +1,20 @@
 package mcp
 
-import "strings"
+import (
+	"sort"
+	"strings"
+)
+
+// canonicalToolset 把顺序、大小写和重复组名归一化，避免任意查询串撑大缓存。
+func canonicalToolset(query string) string {
+	groups := wantedGroups(query)
+	names := make([]string, 0, len(groups))
+	for group := range groups {
+		names = append(names, group)
+	}
+	sort.Strings(names)
+	return strings.Join(names, ",")
+}
 
 // 工具集分组 —— 治「工具过载」。
 //
@@ -17,6 +31,7 @@ import "strings"
 // 各组成员。同一个工具可以属于多个组(如 observe 既在 core 也在 sense)。
 // 只列组名到工具名的映射,注册顺序仍由 registerTools 决定。
 var toolGroups = map[string][]string{
+	"tools": {"list_capabilities", "invoke_tool", "get_operation"},
 	// 感知:编排器每步自己调,拿 ground truth。这些【不进模型的选项】
 	// (brain 侧由 perceptionTools 过滤),所以不占决策时的注意力,可以放心常驻。
 	"sense": {"screenshot", "ui_dump", "observe", "current_app"},
@@ -88,7 +103,7 @@ var toolPresets = map[string][]string{
 	// 只能从源头少给。顺带修了个静默 bug:ui_dump 属于 ui 组,而老预设根本没带 ui,
 	// 于是每步感知取控件树都在悄悄失败(错误被 err==nil 吞掉),现在它进了 sense。
 	"agent": {"sense", "act"},
-	"full":  {"core", "app", "vision", "ui", "device", "sense", "act"}, // 全量,兼容既有外部宿主
+	"full":  {"core", "app", "vision", "ui", "device", "sense", "act", "tools"}, // 全量,兼容既有外部宿主
 }
 
 // allowTool 判断工具是否落在要启用的组里。

@@ -32,6 +32,7 @@ export function Header() {
     setSettingsOpen, setKernelOpen, setShellOpen,
   } = useStore()
   const canControl = usePerm('device:control')
+  const canAdmin = usePerm('device:admin')
   const canEdit = usePerm('device:edit')
   const canSettings = usePerm('settings:edit')
 
@@ -114,8 +115,8 @@ export function Header() {
         )}
         {/* 按钮文字包在 .btxt 里:手机上只留图标(见 styles.css)。
             功能一个没少,只是不写字 —— 顶栏原来横向放不下,要横滑才够得着「设置」。 */}
-        <button className="btn" disabled={!canControl}
-          title={canControl ? '远程执行:把一段 shell 脚本下发到选中的 AI员工 并回传输出' : '当前角色无权操作'}
+        <button className="btn" disabled={!canAdmin}
+          title={canAdmin ? '远程执行:把一段 shell 脚本下发到选中的 AI员工 并回传输出' : '需要设备管理权限'}
           onClick={() => setShellOpen(true)}>$<span className="btxt"> 执行</span></button>
         <button className="btn" disabled={!canEdit}
           title={canEdit ? '内核更新:把新的 agent+so 推给 AI员工(自行下载→校验→切槽→重启,失败自动回滚)' : '当前角色无权更新内核'}

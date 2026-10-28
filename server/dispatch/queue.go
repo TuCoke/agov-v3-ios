@@ -1,12 +1,22 @@
 package dispatch
 
 import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
+	"autogov1/core/execution"
+	"autogov1/core/operation"
 	"autogov1/server/flows"
 	"autogov1/server/hub"
+	"autogov1/server/perm"
 )
 
 // 派发队列:同一台设备上的活【一条接一条】跑,绝不并发。
@@ -17,21 +27,31 @@ import (
 //
 // 不同设备之间是并行的:它们各有各的屏幕,互不干扰。
 //
-// 这里只做"排队 + 执行 + 记进度",不碰持久化 —— 存哪儿是另一件事,
-// 以后接数据库时只需在状态变更处多写一笔,队列逻辑不用动。
+// 持久化通过 Journal 契约注入；记录失败必须阻止继续执行。
 
 // ItemState 队列里一份活的状态。
 type ItemState string
 
 const (
-	Waiting ItemState = "waiting" // 排队中
-	Working ItemState = "working" // 执行中
-	Done    ItemState = "done"
-	Failed  ItemState = "failed"
+	Waiting     ItemState = "waiting" // 排队中
+	Working     ItemState = "working" // 执行中
+	Done        ItemState = "done"
+	Failed      ItemState = "failed"
+	Canceled    ItemState = "canceled"
+	Interrupted ItemState = "interrupted"
+	Completed   ItemState = "completed" // 执行结束，业务效果待验证
 )
 
 // Item 队列里的一份活 = 一条素材发到一台设备。
 type Item struct {
+	Revision   string `json:"flowRevision,omitempty"`
+	work       *WorkJob
+	Outcome    *execution.Outcome `json:"outcome,omitempty"`
+	ctx        context.Context
+	cancel     context.CancelFunc
+	tenantID   string
+	canceled   bool
+	canExecute func(string) bool
 	ID         string    `json:"id"`
 	DeviceID   string    `json:"deviceId"`
 	MaterialID string    `json:"materialId"`
@@ -51,15 +71,24 @@ type Item struct {
 
 // Batch 一次派发(用户点一次"立即派发"产生的一批活)。
 type Batch struct {
-	ID      string  `json:"id"`
-	Flow    string  `json:"flow"`
-	Created int64   `json:"createdAt"`
-	Items   []*Item `json:"jobs"`
+	TenantID string  `json:"-"`
+	ID       string  `json:"id"`
+	Flow     string  `json:"flow"`
+	Created  int64   `json:"createdAt"`
+	Items    []*Item `json:"jobs"`
 }
 
 // Queue 派发队列。
 type Queue struct {
-	h *hub.Hub
+	limits    Limits
+	executing int
+	perTenant map[string]int
+	cursor    int
+	closed    bool
+	active    sync.WaitGroup
+	// Journal 在启动装配时注入，写入失败必须阻止设备执行。
+	Journal execution.Store
+	h       *hub.Hub
 
 	mu      sync.RWMutex
 	batches []*Batch
@@ -84,21 +113,109 @@ type Queue struct {
 }
 
 // NewQueue 建队列。
-func NewQueue(h *hub.Hub) *Queue {
-	q := &Queue{h: h, pending: map[string][]*Item{}, running: map[string]bool{}}
+func NewQueue(h *hub.Hub, limits ...Limits) *Queue {
+	configured := Limits{}
+	if len(limits) > 0 {
+		configured = limits[0]
+	}
+	q := &Queue{h: h, limits: configured.normalized(), perTenant: map[string]int{}, pending: map[string][]*Item{}, running: map[string]bool{}}
 	q.exec = q.runFlow
 	return q
 }
 
 // Submit 提交一批活。同设备的活按传入顺序排队,不同设备并行。
 func (q *Queue) Submit(flowName string, jobs []Job) *Batch {
+	batch, _ := q.submit("", flowName, jobs, nil, "", "")
+	return batch
+}
+
+func (q *Queue) SubmitFor(actor perm.Identity, resolve func(string) (string, string), flowName string, jobs []Job) (*Batch, error) {
+	return q.SubmitForKey(actor, resolve, flowName, jobs, "", "")
+}
+
+// SubmitForKey 的幂等键和请求摘要来自已授权的业务入口。
+func (q *Queue) SubmitForKey(actor perm.Identity, resolve func(string) (string, string), flowName string, jobs []Job, key, fingerprint string) (*Batch, error) {
+	if actor.TenantID == "" || !actor.Can(perm.DeviceControl) || resolve == nil {
+		return nil, fmt.Errorf("无权派发任务")
+	}
+	for _, job := range jobs {
+		tenant, group := resolve(job.DeviceID)
+		if tenant != actor.TenantID || !actor.CanTouchDevice(tenant, group) {
+			return nil, fmt.Errorf("设备不存在或无权访问")
+		}
+	}
+	return q.submit(actor.TenantID, flowName, jobs, func(device string) bool {
+		tenant, group := resolve(device)
+		return tenant == actor.TenantID && actor.CanTouchDevice(tenant, group)
+	}, key, fingerprint, actor.OperationPrincipal())
+}
+
+func (q *Queue) submit(tenantID, flowName string, jobs []Job, canExecute func(string) bool, key, fingerprint string, principals ...operation.Principal) (*Batch, error) {
+	if len(jobs) == 0 {
+		return nil, fmt.Errorf("没有可执行任务")
+	}
+	// 固定本次执行定义，调用方后续修改流程、参数或工具对象不能改变已排队内容。
+	snapshot, err := json.Marshal(jobs)
+	if err != nil {
+		return nil, fmt.Errorf("任务定义无效: %w", err)
+	}
+	var copies []Job
+	if err := json.Unmarshal(snapshot, &copies); err != nil {
+		return nil, err
+	}
+	for i := range jobs {
+		// 执行函数来自服务端装配，不经过客户端 JSON，也不写入快照或返回接口。
+		copies[i].work = jobs[i].work
+	}
+	jobs = copies
+	if fingerprint == "" {
+		payload, _ := json.Marshal(struct {
+			Flow string
+			Jobs []Job
+		}{flowName, jobs})
+		digest := sha256.Sum256(payload)
+		fingerprint = hex.EncodeToString(digest[:])
+	}
 	q.mu.Lock()
-	q.seq++
+	if q.closed {
+		q.mu.Unlock()
+		return nil, fmt.Errorf("派发队列正在关闭")
+	}
+	if q.Journal != nil && tenantID != "" && key != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		existing, found, lookupErr := q.Journal.FindBatch(ctx, tenantID, key, fingerprint)
+		cancel()
+		if lookupErr != nil {
+			q.mu.Unlock()
+			return nil, lookupErr
+		}
+		if found {
+			q.mu.Unlock()
+			return &Batch{TenantID: tenantID, ID: existing, Flow: flowName}, nil
+		}
+	}
+	queued, tenantQueued := q.executing, q.perTenant[tenantID]
+	for _, items := range q.pending {
+		queued += len(items)
+		for _, item := range items {
+			if item.tenantID == tenantID {
+				tenantQueued++
+			}
+		}
+	}
+	if queued+len(jobs) > q.limits.MaxQueued || tenantQueued+len(jobs) > q.limits.MaxTenantQueued {
+		q.mu.Unlock()
+		return nil, ErrOverloaded
+	}
 	now := time.Now().UnixMilli()
-	b := &Batch{ID: fmt.Sprintf("b%d", q.seq), Flow: flowName, Created: now}
+	b := &Batch{TenantID: tenantID, ID: "b" + rand.Text(), Flow: flowName, Created: now}
 	for i, j := range jobs {
 		it := &Item{
-			ID:         fmt.Sprintf("b%d-%d", q.seq, i+1),
+			Revision:   j.Revision,
+			work:       j.work,
+			tenantID:   tenantID,
+			canExecute: canExecute,
+			ID:         fmt.Sprintf("%s-%d", b.ID, i+1),
 			DeviceID:   j.DeviceID,
 			MaterialID: j.MaterialID,
 			Title:      j.Title,
@@ -109,10 +226,53 @@ func (q *Queue) Submit(flowName string, jobs []Job) *Batch {
 			steps:      j.Steps,
 			params:     j.Params,
 		}
+		if j.work != nil {
+			it.Steps = j.work.Steps
+		}
+		baseCtx := context.Background()
+		if len(principals) > 0 {
+			baseCtx = operation.WithPrincipal(baseCtx, principals[0])
+		}
+		it.ctx, it.cancel = context.WithCancel(execution.WithRun(baseCtx, tenantID, it.ID))
 		b.Items = append(b.Items, it)
-		q.pending[j.DeviceID] = append(q.pending[j.DeviceID], it)
+	}
+	if q.Journal != nil && tenantID != "" {
+		if key == "" {
+			key = b.ID
+		}
+		runs := make([]execution.Run, 0, len(b.Items))
+		for _, item := range b.Items {
+			snapshot := (*execution.Snapshot)(nil)
+			if item.work != nil {
+				snapshot = item.work.Snapshot
+			}
+			if snapshot == nil {
+				var snapshotErr error
+				snapshot, snapshotErr = execution.NewSnapshot("workflow", &flows.Flow{Name: flowName, Steps: item.steps}, item.params, map[string]string{"flowRevision": item.Revision})
+				if snapshotErr != nil {
+					q.mu.Unlock()
+					return nil, snapshotErr
+				}
+			}
+			runs = append(runs, execution.Run{Snapshot: snapshot, ID: item.ID, TenantID: tenantID, BatchID: b.ID, DeviceID: item.DeviceID, MaterialID: item.MaterialID, Title: item.Title, Flow: flowName, Steps: item.Steps})
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		existing, created, err := q.Journal.CreateBatch(ctx, runs, key, fingerprint)
+		cancel()
+		if err != nil {
+			q.mu.Unlock()
+			return nil, err
+		}
+		if !created {
+			q.mu.Unlock()
+			return &Batch{TenantID: tenantID, ID: existing, Flow: flowName}, nil
+		}
+	}
+	for _, item := range b.Items {
+		q.pending[item.DeviceID] = append(q.pending[item.DeviceID], item)
 	}
 	q.batches = append([]*Batch{b}, q.batches...) // 新的在前
+	q.trimHistory()
 	devices := make([]string, 0, len(jobs))
 	seen := map[string]bool{}
 	for _, j := range jobs {
@@ -127,12 +287,16 @@ func (q *Queue) Submit(flowName string, jobs []Job) *Batch {
 	for _, d := range devices {
 		q.kick(d) // 每台设备各起一条链
 	}
-	return b
+	return b, nil
 }
 
 // kick 若该设备当前空闲,就取下一份活开跑。
 func (q *Queue) kick(deviceID string) {
 	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return
+	}
 	if q.running[deviceID] {
 		q.mu.Unlock()
 		return // 正忙 —— 它跑完会自己再 kick 一次
@@ -144,14 +308,58 @@ func (q *Queue) kick(deviceID string) {
 		return
 	}
 	it := list[0]
+	if q.executing >= q.limits.MaxActive || q.perTenant[it.tenantID] >= q.limits.MaxTenantActive {
+		q.mu.Unlock()
+		return
+	}
+	q.executing++
+	q.perTenant[it.tenantID]++
 	q.pending[deviceID] = list[1:]
+	if len(list) == 1 {
+		delete(q.pending, deviceID)
+	}
 	q.running[deviceID] = true
 	it.State = Working
 	it.Started = time.Now().UnixMilli()
+	q.active.Add(1)
 	q.mu.Unlock()
 
 	q.changed()
-	go q.run(it)
+	go func() { defer q.active.Done(); q.run(it) }()
+}
+
+// Shutdown 阻止新派发并取消等待、在途流程。未发送的排队项不会留待下一次自动执行。
+func (q *Queue) Shutdown(ctx context.Context) error {
+	q.mu.Lock()
+	q.closed = true
+	for _, batch := range q.batches {
+		for _, item := range batch.Items {
+			if item.State != Waiting && item.State != Working {
+				continue
+			}
+			item.canceled = true
+			if item.cancel != nil {
+				item.cancel()
+			}
+			if item.State == Waiting {
+				if q.Journal == nil || item.tenantID == "" || q.Journal.Transition(ctx, item.tenantID, item.ID, execution.Canceled, item.Step) == nil {
+					item.State = Canceled
+					item.Err = "服务正在关闭"
+				}
+			}
+		}
+	}
+	q.pending = map[string][]*Item{}
+	q.mu.Unlock()
+	q.changed()
+	done := make(chan struct{})
+	go func() { q.active.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // runFlow 是默认执行器:真的把流程下发到设备。
@@ -162,52 +370,279 @@ func (q *Queue) runFlow(it *Item) error {
 	// 每步回调更新进度:界面上要能看到"第 12/39 步",否则长流程期间用户
 	// 只能盯着一个不动的转圈,分不清是在跑还是卡死了。
 	gate := func(step, total int) error {
+		if q.isCanceled(it) {
+			return fmt.Errorf("任务已取消")
+		}
+		if it.canExecute != nil && !it.canExecute(it.DeviceID) {
+			return fmt.Errorf("设备授权已变化，任务停止")
+		}
+		if err := q.record(it, execution.Running, step); err != nil {
+			return fmt.Errorf("运行进度保存失败，停止执行: %w", err)
+		}
 		q.mu.Lock()
 		it.Step, it.Steps = step+1, total
 		q.mu.Unlock()
 		q.changed()
 		return nil
 	}
-	return flows.Run(q.h, f, it.DeviceID, it.params, gate)
+	return flows.RunContext(it.ctx, q.h, f, it.DeviceID, it.params, gate)
 }
 
 func (q *Queue) run(it *Item) {
-	err := q.exec(it)
+	defer func() {
+		q.mu.Lock()
+		// 终态历史仅保留元数据，释放捕获凭据的执行闭包与运行参数。
+		it.work, it.params, it.steps = nil, nil, nil
+		q.mu.Unlock()
+	}()
+	if it.cancel != nil {
+		defer it.cancel()
+	}
+	var err error
+	if q.isCanceled(it) {
+		err = fmt.Errorf("任务已取消")
+	} else if recordErr := q.record(it, execution.Running, 0); recordErr != nil {
+		err = fmt.Errorf("运行领取失败，禁止执行: %w", recordErr)
+	} else if it.canExecute != nil && !it.canExecute(it.DeviceID) {
+		err = fmt.Errorf("设备授权已变化，禁止执行")
+	} else {
+		err = q.executeSafely(it)
+	}
 
+	// 终态写入成功后才能登记业务成功，避免数据库失败被当成完成。
 	q.mu.Lock()
-	it.Ended = time.Now().UnixMilli()
+	state := execution.Succeeded
+	if it.work != nil {
+		state = execution.Completed
+	}
 	if err != nil {
+		state = execution.Failed
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, hub.ErrExecutionUnknown) || errors.Is(err, operation.ErrUncertain) {
+		state = execution.Interrupted
+	}
+	if it.canceled {
+		state = execution.Canceled
+	}
+	step := it.Step
+	if state == execution.Succeeded || state == execution.Completed {
+		step = it.Steps
+	}
+	if recordErr := q.record(it, state, step); recordErr != nil {
+		err = fmt.Errorf("运行终态保存失败，需核对: %w", recordErr)
+	}
+	it.Ended = time.Now().UnixMilli()
+	if it.canceled {
+		it.State, it.Err = Canceled, "任务已取消"
+	} else if err != nil {
 		it.State, it.Err = Failed, err.Error()
+		if state == execution.Interrupted {
+			it.State = Interrupted
+		}
 	} else {
 		it.State = Done
+		if it.work != nil {
+			it.State = Completed
+		}
 		it.Step = it.Steps
 	}
-	q.running[it.DeviceID] = false
+	delete(q.running, it.DeviceID)
+	q.executing--
+	q.perTenant[it.tenantID]--
+	if q.perTenant[it.tenantID] == 0 {
+		delete(q.perTenant, it.tenantID)
+	}
+	canceled := it.canceled
 	q.mu.Unlock()
 
 	if q.h != nil { // 测试里没有 hub
-		if err != nil {
+		if canceled {
+			q.h.Logf(it.DeviceID, "warn", "▶ [队列] 「%s」已取消", it.Title)
+		} else if err != nil {
 			q.h.Logf(it.DeviceID, "err", "▶ [队列] 「%s」失败: %v", it.Title, err)
 		} else {
 			q.h.Logf(it.DeviceID, "ok", "▶ [队列] 「%s」完成", it.Title)
 		}
 	}
-	if err == nil && q.OnDone != nil {
+	if err == nil && !canceled && it.work == nil && q.OnDone != nil {
 		q.OnDone(it)
 	}
 	q.changed()
 
 	// 接着跑这台设备的下一份活。失败也继续 —— 一条素材发砸了不该让
 	// 后面几条一起卡住(而且失败原因往往是那条素材自己的问题)。
-	q.kick(it.DeviceID)
+	q.kickPending()
+}
+
+// kickPending 从轮转位置检查待执行设备，单租户不能占满整个执行池。
+func (q *Queue) kickPending() {
+	q.mu.Lock()
+	keys := make([]string, 0, len(q.pending))
+	for device, items := range q.pending {
+		if len(items) > 0 {
+			keys = append(keys, device)
+		}
+	}
+	sort.Strings(keys)
+	start := 0
+	if len(keys) > 0 {
+		start = q.cursor % len(keys)
+		q.cursor++
+	}
+	q.mu.Unlock()
+	for i := 0; i < len(keys); i++ {
+		q.kick(keys[(start+i)%len(keys)])
+	}
+}
+
+// trimHistory 只清理已终结的内存展示批次，持久运行记录不删除。
+func (q *Queue) trimHistory() {
+	kept := q.batches[:0]
+	terminalKept := 0
+	for _, batch := range q.batches {
+		active := false
+		for _, item := range batch.Items {
+			if item.State == Waiting || item.State == Working {
+				active = true
+				break
+			}
+		}
+		if active || terminalKept < 200 {
+			kept = append(kept, batch)
+			if !active {
+				terminalKept++
+			}
+		}
+	}
+	for i := len(kept); i < len(q.batches); i++ {
+		q.batches[i] = nil
+	}
+	q.batches = kept
+}
+
+func (q *Queue) record(it *Item, state execution.State, step int) error {
+	if q.Journal == nil || it.tenantID == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if execution.Terminal(state) && it.Outcome != nil {
+		return q.Journal.FinishRun(ctx, it.tenantID, it.ID, state, step, *it.Outcome)
+	}
+	return q.Journal.Transition(ctx, it.tenantID, it.ID, state, step)
+}
+
+// Tenant 返回提交时绑定的租户，完成回调不能根据设备当前归属重算历史归属。
+func (it *Item) Tenant() string { return it.tenantID }
+
+// executeSafely 把单次任务崩溃转为失败，不能拖垮整个服务进程。
+func (q *Queue) executeSafely(it *Item) (err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			err = fmt.Errorf("任务内部异常: %v", value)
+		}
+	}()
+	if it.work != nil {
+		return q.runWork(it)
+	}
+	return q.exec(it)
+}
+
+func (q *Queue) isCanceled(it *Item) bool {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	return it.canceled
+}
+
+// CancelFor 只取消属于当前租户且全部设备仍在授权范围内的批次。
+// 在途步骤只能协作取消；状态在执行器退出后才变为最终取消。
+func (q *Queue) CancelFor(actor perm.Identity, resolve func(string) (string, string), batchID string) error {
+	if !actor.Can(perm.DeviceControl) {
+		return fmt.Errorf("批次不存在或无权操作")
+	}
+	allowed := false
+	for _, batch := range q.BatchesFor(actor, resolve) {
+		if batch.ID == batchID {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return fmt.Errorf("批次不存在或无权操作")
+	}
+	q.mu.Lock()
+	for _, batch := range q.batches {
+		if batch.ID != batchID {
+			continue
+		}
+		for _, item := range batch.Items {
+			if item.State == Waiting || item.State == Working {
+				state := execution.Canceling
+				if item.State == Waiting {
+					state = execution.Canceled
+				}
+				if err := q.record(item, state, item.Step); err != nil {
+					q.mu.Unlock()
+					return fmt.Errorf("取消保存失败: %w", err)
+				}
+				item.canceled = true
+				if item.cancel != nil {
+					item.cancel()
+				}
+			}
+		}
+	}
+	q.mu.Unlock()
+	q.changed()
+	return nil
 }
 
 // Batches 返回全部批次快照(新→旧)。
 func (q *Queue) Batches() []*Batch {
 	q.mu.RLock()
 	defer q.mu.RUnlock()
-	out := make([]*Batch, len(q.batches))
-	copy(out, q.batches)
+	out := make([]*Batch, 0, len(q.batches))
+	for _, batch := range q.batches {
+		cp := *batch
+		cp.Items = make([]*Item, 0, len(batch.Items))
+		for _, item := range batch.Items {
+			ic := *item
+			ic.steps = nil
+			ic.params = nil
+			ic.work = nil
+			if item.Outcome != nil {
+				outcome := *item.Outcome
+				if outcome.Success != nil {
+					success := *outcome.Success
+					outcome.Success = &success
+				}
+				ic.Outcome = &outcome
+			}
+			cp.Items = append(cp.Items, &ic)
+		}
+		out = append(out, &cp)
+	}
+	return out
+}
+
+func (q *Queue) BatchesFor(actor perm.Identity, resolve func(string) (string, string)) []*Batch {
+	out := []*Batch{}
+	for _, batch := range q.Batches() {
+		if !actor.Can(perm.DeviceView) || batch.TenantID == "" || batch.TenantID != actor.TenantID || resolve == nil {
+			continue
+		}
+		allowed := len(batch.Items) > 0
+		for _, item := range batch.Items {
+			tenant, group := resolve(item.DeviceID)
+			if tenant == "" || !actor.CanTouchDevice(tenant, group) {
+				allowed = false
+				break
+			}
+		}
+		if allowed {
+			out = append(out, batch)
+		}
+	}
 	return out
 }
 

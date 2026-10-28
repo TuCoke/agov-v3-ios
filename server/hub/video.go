@@ -12,7 +12,9 @@ import (
 // 以及 /api/rtcconfig 下发给浏览器。凭证只配在服务端这一处,客户端不硬编。
 //
 // 配法(见 coturn-docker.sh 输出):
-//   AUTOGO_TURN_URL=turn:公网IP:3478   AUTOGO_TURN_USER=xxx   AUTOGO_TURN_PASS=xxx
+//
+//	AUTOGO_TURN_URL=turn:公网IP:3478   AUTOGO_TURN_USER=xxx   AUTOGO_TURN_PASS=xxx
+//
 // 不配则返回 nil —— 客户端 iceServers 为空,只走直连(方案一),行为和现在一样。
 var (
 	iceOnce  sync.Once
@@ -311,6 +313,9 @@ func (h *Hub) RelayVideo(deviceID string, payload []byte) {
 
 	frame := packBinary(proto.BinVideo, deviceID, payload)
 	for _, c := range targets {
+		if !c.visibleTo(deviceID) {
+			continue
+		}
 		c.pushVideo(frame, hasIDR)
 	}
 }

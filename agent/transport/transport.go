@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"autogov1/protocol"
+
 	"github.com/gorilla/websocket"
 )
 
@@ -45,9 +47,9 @@ func withToken(url string) string {
 
 // Agent->Server 二进制帧类型
 const (
-	BinVideo      byte = 0x00
-	BinThumbnail  byte = 0x01
-	BinScreenshot byte = 0x02
+	BinVideo      byte = protocol.BinVideo
+	BinThumbnail  byte = protocol.BinThumbnail
+	BinScreenshot byte = protocol.BinScreenshot
 )
 
 // Conn 包装 websocket 连接,写加锁(视频/心跳/结果可能并发写)。
