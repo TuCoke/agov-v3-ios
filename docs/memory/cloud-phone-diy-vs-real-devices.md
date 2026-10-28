@@ -38,3 +38,6 @@ metadata:
 
 ---
 **决定:暂不做(2026-09-07探讨终点)**:用户结论"先不管吧,感觉成熟度和工作量和成本不适合"。DIY云手机(容器/自研ROM多开)这条线**搁置**。探讨达成目的=在买硬件前把"看着省钱的盒子多开"背后真实的成熟度/工作量/成本量清楚了(自研过检测ROM=3-8万行+半年到一年+永久对抗维护;真多开PoC也卡在Adreno GPU进容器这个没人趟熟的风险),用户据此做了知情的"不做"。**重启条件**:①出现无风控场景(评测环境/量活)容器就够用可回看;②Redroid在骁龙Adreno上GPU共享成熟了;③愿意养专门ROM团队。当前主力仍是已跑通的真机路线。
+
+---
+**纠正:硬件密钥认证可过(2026-09-14,之前写"解锁=无解"是错的)**:用户9检测App截图(RiskDetector/Momo/APT检测/Luna/密钥认证/NativeTest/Hunter/Ruru/小骨)=改机圈环境/root检测器,过它们必要不充分(App自己的行为风控另算见[[xianyu-click-detection]])。**前8个软件层**:定制ROM焊/system(不用Magisk,配方见[[rom-inject-autogo-recipe]])+藏permissive su域+clean props+spoof verifiedbootstate→能过,比Magisk-hide干净。**密钥认证(硬件Key Attestation)**:TEE用出厂硬件密钥签、如实报解锁态,定制ROM在普通世界够不到→**但能过**,靠**TrickyStore(5ec1cff,开源版TrickyStoreOSS)+有效keybox**:劫持Keystore认证层用keybox签证书链+伪报bootloader为locked/green,配PlayIntegrityFix过软件层。**真门槛=keybox是消耗品**:Google持续吊销,公开的很快死,有效的没漏洞就只能灰市买私有;"有的人能做到"=解决了keybox供应+轮换(钱+渠道运营线,非技术墙)。**规模隐藏成本**:每实例最好独立keybox(共用会被一锅端),N实例=N份keybox+持续轮换;趋势警告Google推RKP+强化硬件溯源2026已有专门检测,这条路在收紧别当永久地基。**修正结论**:定制ROM容器多开+过全部9个(含密钥认证)技术成立,门槛是"养不养得起每实例一份keybox被吊销就换的运营成本"。真机路线(锁着原厂+免root)仍是唯一"硬件层真·永久过"的选项(密度1无需keybox)。来源:XDA/HackTricks/TrickyStore官方/Quarkslab。
