@@ -202,3 +202,15 @@ local.properties
 
 # 原生库的手工备份。*.so 已经忽略了,但 ".so.bak" 这种名字躲得开那条通配。
 *.so.bak
+
+# ===== agentRom: 刷机镜像 / 内核包 / 构建产物(动辄数百 MB,入库会撑爆仓库) =====
+/agentRom/*.img
+/agentRom/*.zip
+/agentRom/ReSukiSU_kernel-*/
+/agentRom/k12-avb/
+/agentRom/dist/
+/agentRom/magisk/*.apk
+/agentRom/magisk/Shamiko-*.zip
+
+# ===== locaAgent: 打包进 APK 的内核与 .so(kernel.bin 等,构建产物) =====
+/locaAgent/app/src/main/assets/*/*.bin
