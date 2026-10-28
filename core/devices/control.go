@@ -36,14 +36,60 @@ type sessionKey struct {
 
 // Controller 为同一进程内所有流程、工具与人工入口共用。取消旧会话后必须等执行器退出，不能立刻抢占。
 type Controller struct {
-	mu      sync.Mutex
-	current map[string]*entry
-	changed chan struct{}
-	closed  bool
+	// BeforeAcquire 在认领后、返回控制权前检查持久隔离；人工控制不隐式解除隔离。
+	BeforeAcquire   func(context.Context, string, string) error
+	mu              sync.Mutex
+	current         map[string]*entry
+	changed         chan struct{}
+	closed          bool
+	blocked         map[string]uint64
+	blockGeneration uint64
 }
 
 func NewController() *Controller {
-	return &Controller{current: map[string]*entry{}, changed: make(chan struct{})}
+	return &Controller{current: map[string]*entry{}, changed: make(chan struct{}), blocked: map[string]uint64{}}
+}
+
+// Block 在持久化失败时仍保持进程内保护；不取消必要的人工检查会话。
+func (c *Controller) Block(device string) uint64 {
+	_, version := c.BlockWithPrevious(device)
+	return version
+}
+
+func (c *Controller) BlockWithPrevious(device string) (uint64, uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	previous := c.blocked[device]
+	c.blockGeneration++
+	c.blocked[device] = c.blockGeneration
+	c.notify()
+	return previous, c.blockGeneration
+}
+
+func (c *Controller) BlockVersion(device string) uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.blocked[device]
+}
+
+// ClearBlockVersion 防止较早的人工核对或迟到通知清除更新的不确定动作。
+func (c *Controller) ClearBlockVersion(device string, version uint64) bool {
+	return c.RestoreBlockVersion(device, version, 0)
+}
+
+func (c *Controller) RestoreBlockVersion(device string, version, previous uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.blocked[device] != version {
+		return false
+	}
+	if previous == 0 {
+		delete(c.blocked, device)
+	} else {
+		c.blocked[device] = previous
+	}
+	c.notify()
+	return true
 }
 func newSessionID() string    { return "cs" + rand.Text() }
 func (c *Controller) notify() { close(c.changed); c.changed = make(chan struct{}) }
@@ -74,6 +120,10 @@ func (c *Controller) acquire(ctx, waitCtx context.Context, device, tenant, owner
 			return nil, nil, ErrControlClosed
 		}
 		active := c.current[device]
+		if c.blocked[device] != 0 {
+			c.mu.Unlock()
+			return nil, nil, ErrDeviceHeld
+		}
 		if active != nil && ctx.Value(sessionKey{c, device}) == active.session.ID {
 			c.mu.Unlock()
 			return ctx, func() {}, nil
@@ -96,6 +146,12 @@ func (c *Controller) acquire(ctx, waitCtx context.Context, device, tenant, owner
 					c.mu.Unlock()
 				})
 			}
+			if c.BeforeAcquire != nil {
+				if err := c.BeforeAcquire(waitCtx, tenant, device); err != nil {
+					release()
+					return nil, nil, err
+				}
+			}
 			return context.WithValue(child, sessionKey{c, device}, e.session.ID), release, nil
 		}
 		changed := c.changed
@@ -106,6 +162,13 @@ func (c *Controller) acquire(ctx, waitCtx context.Context, device, tenant, owner
 		case <-changed:
 		}
 	}
+}
+
+func (c *Controller) Owns(ctx context.Context, device string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	active := c.current[device]
+	return active != nil && ctx.Value(sessionKey{c, device}) == active.session.ID
 }
 
 func (c *Controller) Sessions() []ControlSession {

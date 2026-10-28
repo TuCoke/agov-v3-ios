@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -67,7 +68,7 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 	add(mcp.NewTool("screenshot",
 		mcp.WithDescription("截取设备当前屏幕,返回 JPEG 图像,供视觉模型据此决策。"),
 		deviceID,
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		img, err := h.CaptureScreenshot(id, 8*time.Second)
 		if err != nil {
 			return mcp.NewToolResultErrorFromErr("截图失败", err), nil
@@ -82,7 +83,7 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithNumber("y1", mcp.Required(), mcp.Description("左上 y,0..1")),
 		mcp.WithNumber("x2", mcp.Required(), mcp.Description("右下 x,0..1")),
 		mcp.WithNumber("y2", mcp.Required(), mcp.Description("右下 y,0..1")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		c, bad := coords(r, "x1", "y1", "x2", "y2")
 		if bad != nil {
 			return bad, nil
@@ -105,7 +106,7 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 			"拿到清单后用 tap_element(i) 按编号点击,不要自己算坐标 —— 编号点击由系统查表定位,比给坐标准得多。"+
 			"配合 screenshot 一起看效果更好:截图看长相,本清单看能点什么。"),
 		deviceID,
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		els, err := observeNow(h, id)
 		if err != nil {
 			return mcp.NewToolResultErrorFromErr("读屏幕元素失败", err), nil
@@ -122,7 +123,7 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithDescription("按元素清单里的编号点击。坐标由系统查表得到,不用你算。"),
 		deviceID,
 		mcp.WithNumber("i", mcp.Required(), mcp.Description("元素清单里的编号")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		i, bad := argInt(r, "i", 1, 9999)
 		if bad != nil {
 			return bad, nil
@@ -131,7 +132,9 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		h.SendCmd(id, &proto.Cmd{Cmd: "tap", X: e.X, Y: e.Y})
+		if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "tap", X: e.X, Y: e.Y}, 2*time.Minute); err != nil || result.IsError {
+			return result, err
+		}
 		return mcp.NewToolResultText(fmt.Sprintf("已点击 #%d「%s」(%.3f, %.3f)", e.I, e.T, e.X, e.Y)), nil
 	}))
 
@@ -142,7 +145,7 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		deviceID,
 		mcp.WithNumber("i", mcp.Required(), mcp.Description("元素清单里的编号")),
 		mcp.WithNumber("ms", mcp.Description("时长毫秒,默认 600")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		i, bad := argInt(r, "i", 1, 9999)
 		if bad != nil {
 			return bad, nil
@@ -151,14 +154,16 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		h.SendCmd(id, &proto.Cmd{Cmd: "long_press", X: e.X, Y: e.Y, Dur: r.GetInt("ms", 600)})
+		if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "long_press", X: e.X, Y: e.Y, Dur: r.GetInt("ms", 600)}, 2*time.Minute); err != nil || result.IsError {
+			return result, err
+		}
 		return mcp.NewToolResultText(fmt.Sprintf("已长按 #%d「%s」(%.3f, %.3f)", e.I, e.T, e.X, e.Y)), nil
 	}))
 
 	add(mcp.NewTool("ui_dump",
 		mcp.WithDescription("读取无障碍控件树(结构化元素:文本/描述/id/坐标)。确定性感知,无需视觉,适合精准定位。"),
 		deviceID,
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		nodes, err := h.CaptureUITree(id, 6*time.Second)
 		if err != nil {
 			return mcp.NewToolResultErrorFromErr("读控件树失败", err), nil
@@ -173,13 +178,15 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		deviceID,
 		mcp.WithNumber("x", mcp.Required(), mcp.Description("横向 0..1")),
 		mcp.WithNumber("y", mcp.Required(), mcp.Description("纵向 0..1")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		c, bad := coords(r, "x", "y")
 		if bad != nil {
 			return bad, nil
 		}
 		x, y := c[0], c[1]
-		h.SendCmd(id, &proto.Cmd{Cmd: "tap", X: x, Y: y})
+		if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "tap", X: x, Y: y}, 2*time.Minute); err != nil || result.IsError {
+			return result, err
+		}
 		return mcp.NewToolResultText(fmt.Sprintf("已点击 (%.3f, %.3f)", x, y)), nil
 	}))
 
@@ -191,7 +198,7 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithNumber("x2", mcp.Required(), mcp.Description("终点横向 0..1")),
 		mcp.WithNumber("y2", mcp.Required(), mcp.Description("终点纵向 0..1")),
 		mcp.WithNumber("dur", mcp.Description("时长毫秒,默认 300")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		c, bad := coords(r, "x", "y", "x2", "y2")
 		if bad != nil {
 			return bad, nil
@@ -206,7 +213,9 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		if dur <= 0 {
 			dur = 300
 		}
-		h.SendCmd(id, &proto.Cmd{Cmd: "swipe", X: x, Y: y, X2: x2, Y2: y2, Dur: dur})
+		if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "swipe", X: x, Y: y, X2: x2, Y2: y2, Dur: dur}, 2*time.Minute); err != nil || result.IsError {
+			return result, err
+		}
 		return mcp.NewToolResultText(fmt.Sprintf("已滑动 (%.2f,%.2f)→(%.2f,%.2f)", x, y, x2, y2)), nil
 	}))
 
@@ -215,7 +224,7 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 			"装了 ADBKeyBoard 就走 commitText(和人打字同一条路径,联想/校验会触发,顽固搜索框也输得进),没装退回桥。"),
 		deviceID,
 		mcp.WithString("text", mcp.Required(), mcp.Description("要输入的文本")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		text, bad := argStr(r, "text")
 		if bad != nil {
 			return bad, nil
@@ -228,20 +237,22 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		// 而 ACTION_SET_TEXT/PASTE 对"要联想的顽固搜索框"塞不进去(实测小红书搜索框)。
 		// 统一发 text、让设备端决定,brain 和 flow 才用得上 commitText 那条。
 		// 替换语义也由设备端保证:桥走 SET_TEXT 是整框替换,IME 那条会先 ADB_CLEAR_TEXT 清空。
-		return query(h, id, &proto.Cmd{Cmd: "text", Text: text})
+		return query(ctx, h, id, &proto.Cmd{Cmd: "text", Text: text})
 	}))
 
 	add(mcp.NewTool("press_key",
 		mcp.WithDescription("发送 Android 按键。常用 keycode:3=HOME,4=返回,187=多任务,66=回车,26=电源,24/25=音量+/-。"),
 		deviceID,
 		mcp.WithNumber("key", mcp.Required(), mcp.Description("Android keycode")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		// keycode 0 是无效键:漏传参数时会变成它,然后回一句"已按键 keycode 0" —— 典型假成功
 		k, bad := argInt(r, "key", 1, 1200)
 		if bad != nil {
 			return bad, nil
 		}
-		h.SendCmd(id, &proto.Cmd{Cmd: "key", Key: k})
+		if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "key", Key: k}, 2*time.Minute); err != nil || result.IsError {
+			return result, err
+		}
 		return mcp.NewToolResultText("已按键 " + proto.KeyName(k)), nil
 	}))
 
@@ -251,9 +262,9 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		deviceID,
 		mcp.WithString("val", mcp.Required(), mcp.Description("要找的文字")),
 		mcp.WithBoolean("tap", mcp.Description("命中是否点击,默认 true")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		val, _ := r.RequireString("val")
-		return queryT(h, id, &proto.Cmd{Cmd: "find_text", Val: val, Tap: r.GetBool("tap", true)}, 15*time.Second)
+		return queryT(ctx, h, id, &proto.Cmd{Cmd: "find_text", Val: val, Tap: r.GetBool("tap", true)}, 15*time.Second)
 	}))
 
 	// ---- 识别(CV)工具:找图/找色/OCR/YOLO —— 端上 native,含截屏+匹配,超时给足 15s ----
@@ -264,9 +275,9 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithString("template", mcp.Required(), mcp.Description("模板图片 base64(PNG/JPEG/GIF 都可)")),
 		mcp.WithNumber("thresh", mcp.Description("置信阈值 0..1,默认 0.7")),
 		mcp.WithBoolean("tap", mcp.Description("命中是否点击,默认 false")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		tpl, _ := r.RequireString("template")
-		return queryT(h, id, &proto.Cmd{Cmd: "findtap", Tpl: tpl, Thresh: r.GetFloat("thresh", 0.7), Tap: r.GetBool("tap", false)}, 15*time.Second)
+		return queryT(ctx, h, id, &proto.Cmd{Cmd: "findtap", Tpl: tpl, Thresh: r.GetFloat("thresh", 0.7), Tap: r.GetBool("tap", false)}, 15*time.Second)
 	}))
 
 	regionArgs := func() []mcp.ToolOption {
@@ -286,9 +297,9 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithBoolean("tap", mcp.Description("命中是否点击,默认 false")),
 	}, regionArgs()...)
 	colorFind := func(cmd string) mcpserver.ToolHandlerFunc {
-		return withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			color, _ := r.RequireString("color")
-			return queryT(h, id, &proto.Cmd{Cmd: cmd, Color: color, Sim: r.GetFloat("sim", 0.9),
+			return queryT(ctx, h, id, &proto.Cmd{Cmd: cmd, Color: color, Sim: r.GetFloat("sim", 0.9),
 				Dir: r.GetInt("dir", 0), X: r.GetFloat("x1", 0), Y: r.GetFloat("y1", 0),
 				X2: r.GetFloat("x2", 0), Y2: r.GetFloat("y2", 0), Tap: r.GetBool("tap", false)}, 15*time.Second)
 		})
@@ -308,7 +319,7 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithNumber("y", mcp.Required(), mcp.Description("纵向 0..1")),
 		mcp.WithString("color", mcp.Required(), mcp.Description("颜色串")),
 		mcp.WithNumber("sim", mcp.Description("相似度,默认 0.9")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		color, bad := argStr(r, "color")
 		if bad != nil {
 			return bad, nil
@@ -319,7 +330,7 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		if bad != nil {
 			return bad, nil
 		}
-		return queryT(h, id, &proto.Cmd{Cmd: "cmp_color", X: c[0], Y: c[1], Color: color, Sim: r.GetFloat("sim", 0.9)}, 12*time.Second)
+		return queryT(ctx, h, id, &proto.Cmd{Cmd: "cmp_color", X: c[0], Y: c[1], Color: color, Sim: r.GetFloat("sim", 0.9)}, 12*time.Second)
 	}))
 
 	add(mcp.NewTool("pixel",
@@ -327,12 +338,12 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		deviceID,
 		mcp.WithNumber("x", mcp.Required(), mcp.Description("横向 0..1")),
 		mcp.WithNumber("y", mcp.Required(), mcp.Description("纵向 0..1")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		c, bad := coords(r, "x", "y")
 		if bad != nil {
 			return bad, nil
 		}
-		return queryT(h, id, &proto.Cmd{Cmd: "pixel", X: c[0], Y: c[1]}, 12*time.Second)
+		return queryT(ctx, h, id, &proto.Cmd{Cmd: "pixel", X: c[0], Y: c[1]}, 12*time.Second)
 	}))
 
 	add(mcp.NewTool("color_count", append([]mcp.ToolOption{
@@ -340,25 +351,25 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		deviceID,
 		mcp.WithString("color", mcp.Required(), mcp.Description("颜色串")),
 		mcp.WithNumber("sim", mcp.Description("相似度,默认 0.9")),
-	}, regionArgs()...)...), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	}, regionArgs()...)...), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		color, _ := r.RequireString("color")
-		return queryT(h, id, &proto.Cmd{Cmd: "color_count", Color: color, Sim: r.GetFloat("sim", 0.9),
+		return queryT(ctx, h, id, &proto.Cmd{Cmd: "color_count", Color: color, Sim: r.GetFloat("sim", 0.9),
 			X: r.GetFloat("x1", 0), Y: r.GetFloat("y1", 0), X2: r.GetFloat("x2", 0), Y2: r.GetFloat("y2", 0)}, 12*time.Second)
 	}))
 
 	add(mcp.NewTool("ocr",
 		mcp.WithDescription("整屏 OCR(PP-OCRv5),返回所有文字块 [{text,score,cx,cy,x,y,w,h}](cx/cy 归一化中心,用于点击)。要找特定文字并点用 find_text 更直接。"),
 		deviceID,
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return queryT(h, id, &proto.Cmd{Cmd: "ocr"}, 15*time.Second)
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return queryT(ctx, h, id, &proto.Cmd{Cmd: "ocr"}, 15*time.Second)
 	}))
 
 	add(mcp.NewTool("yolo",
 		mcp.WithDescription("端上 YOLO 目标检测(COCO 80 类),返回 [{label,score,x,y,w,h,cx,cy}](归一化)。thresh 置信阈值默认 0.25。"),
 		deviceID,
 		mcp.WithNumber("thresh", mcp.Description("置信阈值,默认 0.25")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return queryT(h, id, &proto.Cmd{Cmd: "yolo", Thresh: r.GetFloat("thresh", 0.25)}, 15*time.Second)
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return queryT(ctx, h, id, &proto.Cmd{Cmd: "yolo", Thresh: r.GetFloat("thresh", 0.25)}, 15*time.Second)
 	}))
 
 	uiBy := "选择器类型(单条件):文本 text|textContains|textStartsWith|textEndsWith|textMatches;" +
@@ -371,13 +382,13 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		deviceID,
 		mcp.WithString("by", mcp.Required(), mcp.Description(uiBy)),
 		mcp.WithString("val", mcp.Required(), mcp.Description("选择器的值")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		by, _ := r.RequireString("by")
 		val, _ := r.RequireString("val")
 		// 等 agent 的真实回执:控件找不到 / 桥不可用时它会明确回失败。
 		// 原来发完就返回"已按控件点击",没点着也报成功 —— 而这是编排最常用的点击方式,
 		// 假成功会让模型以为点过了,接着走下去,整轮都错。
-		return query(h, id, &proto.Cmd{Cmd: "ui_click", By: by, Val: val})
+		return query(ctx, h, id, &proto.Cmd{Cmd: "ui_click", By: by, Val: val})
 	}))
 
 	add(mcp.NewTool("ui_scroll",
@@ -386,13 +397,13 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithString("direction", mcp.Description("down=下翻(默认)/up=上翻")),
 		mcp.WithString("by", mcp.Description("可选:限定滚动容器的选择器类型,同 ui_tap")),
 		mcp.WithString("val", mcp.Description("可选:选择器的值")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		action := 0 // 0=向前/下翻
 		dir := r.GetString("direction", "down")
 		if dir == "up" || dir == "backward" {
 			action = 1
 		}
-		return query(h, id, &proto.Cmd{Cmd: "ui_scroll", By: r.GetString("by", ""), Val: r.GetString("val", ""), Action: action})
+		return query(ctx, h, id, &proto.Cmd{Cmd: "ui_scroll", By: r.GetString("by", ""), Val: r.GetString("val", ""), Action: action})
 	}))
 
 	add(mcp.NewTool("long_press",
@@ -401,13 +412,15 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithNumber("x", mcp.Required(), mcp.Description("横向 0..1")),
 		mcp.WithNumber("y", mcp.Required(), mcp.Description("纵向 0..1")),
 		mcp.WithNumber("ms", mcp.Description("时长毫秒,默认 600")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		c, bad := coords(r, "x", "y")
 		if bad != nil {
 			return bad, nil
 		}
 		x, y := c[0], c[1]
-		h.SendCmd(id, &proto.Cmd{Cmd: "long_press", X: x, Y: y, Dur: r.GetInt("ms", 600)})
+		if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "long_press", X: x, Y: y, Dur: r.GetInt("ms", 600)}, 2*time.Minute); err != nil || result.IsError {
+			return result, err
+		}
 		return mcp.NewToolResultText(fmt.Sprintf("已长按 (%.3f,%.3f)", x, y)), nil
 	}))
 
@@ -416,10 +429,10 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		deviceID,
 		mcp.WithString("by", mcp.Required(), mcp.Description(uiBy)),
 		mcp.WithString("val", mcp.Required(), mcp.Description("选择器的值")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		by, _ := r.RequireString("by")
 		val, _ := r.RequireString("val")
-		return query(h, id, &proto.Cmd{Cmd: "ui_long_click", By: by, Val: val})
+		return query(ctx, h, id, &proto.Cmd{Cmd: "ui_long_click", By: by, Val: val})
 	}))
 
 	add(mcp.NewTool("pinch",
@@ -430,7 +443,7 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithNumber("from", mcp.Required(), mcp.Description("起始半径 0..1")),
 		mcp.WithNumber("to", mcp.Required(), mcp.Description("结束半径 0..1")),
 		mcp.WithNumber("ms", mcp.Description("时长毫秒,默认 300")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		c, bad := coords(r, "x", "y", "from", "to")
 		if bad != nil {
 			return bad, nil
@@ -439,27 +452,29 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		if from == to {
 			return mcp.NewToolResultError(fmt.Sprintf("起止半径相同 (%.2f),不会产生缩放。放大用 to>from,缩小用 to<from。", from)), nil
 		}
-		h.SendCmd(id, &proto.Cmd{Cmd: "pinch", X: x, Y: y, X2: from, Y2: to, Dur: r.GetInt("ms", 300)})
+		if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "pinch", X: x, Y: y, X2: from, Y2: to, Dur: r.GetInt("ms", 300)}, 2*time.Minute); err != nil || result.IsError {
+			return result, err
+		}
 		return mcp.NewToolResultText(fmt.Sprintf("已缩放 中心(%.2f,%.2f) 半径 %.2f→%.2f", x, y, from, to)), nil
 	}))
 
 	add(mcp.NewTool("notifications",
 		mcp.WithDescription("读取当前通知栏消息(包名/标题/内容),best-effort。适合读验证码、推送内容等。"),
 		deviceID,
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "notifications"})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "notifications"})
 	}))
 
 	add(mcp.NewTool("proc_info",
 		mcp.WithDescription("查询某进程/应用的 PID 与内存占用(按包名/进程名)。"),
 		deviceID,
 		mcp.WithString("name", mcp.Required(), mcp.Description("包名或进程名")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		name, bad := argStr(r, "name")
 		if bad != nil {
 			return bad, nil
 		}
-		return query(h, id, &proto.Cmd{Cmd: "proc_info", Val: name})
+		return query(ctx, h, id, &proto.Cmd{Cmd: "proc_info", Val: name})
 	}))
 
 	add(mcp.NewTool("tap_by_vision",
@@ -488,7 +503,9 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 			return mcp.NewToolResultText("未在当前屏幕找到:" + target), nil
 		}
 		if r.GetBool("tap", true) {
-			h.SendCmd(id, &proto.Cmd{Cmd: "tap", X: x, Y: y})
+			if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "tap", X: x, Y: y}, 2*time.Minute); err != nil || result.IsError {
+				return result, err
+			}
 			return mcp.NewToolResultText(fmt.Sprintf("已视觉定位并点击「%s」@(%.3f,%.3f)", target, x, y)), nil
 		}
 		return mcp.NewToolResultText(fmt.Sprintf("已视觉定位「%s」@(%.3f,%.3f)(未点击)", target, x, y)), nil
@@ -498,7 +515,7 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithDescription("按名称或包名拉起 App。中文名(如「微信」)走内置别名表;含「.」视作包名直传。"),
 		deviceID,
 		mcp.WithString("name", mcp.Required(), mcp.Description("App 显示名或包名,如 微信 / com.tencent.mm")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		name, bad := argStr(r, "name")
 		if bad != nil {
 			return bad, nil
@@ -515,20 +532,22 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		// 同样报成功 —— 模型据此以为拉起成功,后面全乱(实测抖音闪退时就是这样)。
 		// 15s:agent 侧要 am start + 等 1.2s + dumpsys 查前台,重 App(微信/抖音)冷启动更慢,
 		// 默认 8s 在真机上会边缘超时 —— 超时会被模型当成失败而重试,白跑一轮。
-		return queryT(h, id, &proto.Cmd{Cmd: "open_app", Pkg: pkg}, 15*time.Second)
+		return queryT(ctx, h, id, &proto.Cmd{Cmd: "open_app", Pkg: pkg}, 15*time.Second)
 	}))
 
 	add(mcp.NewTool("open_url",
 		mcp.WithDescription("用默认浏览器/应用打开一个 URL 或深链(走 am start VIEW)。"),
 		deviceID,
 		mcp.WithString("url", mcp.Required(), mcp.Description("要打开的 URL 或深链")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		url, bad := argStr(r, "url")
 		if bad != nil {
 			return bad, nil
 		}
-		h.SendCmd(id, &proto.Cmd{Cmd: "start_activity",
-			Intent: &proto.Intent{Action: "android.intent.action.VIEW", Data: url}})
+		if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "start_activity",
+			Intent: &proto.Intent{Action: "android.intent.action.VIEW", Data: url}}, 2*time.Minute); err != nil || result.IsError {
+			return result, err
+		}
 		return mcp.NewToolResultText("已打开 " + url), nil
 	}))
 
@@ -543,7 +562,7 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithBoolean("include_system", mcp.Description("true=列全部已安装包(不带 label);默认 false=只列能打开的应用")),
 		mcp.WithString("filter", mcp.Description("按中文名或包名模糊匹配,如 微信 / tencent")),
 		mcp.WithNumber("limit", mcp.Description("最多返回多少条,默认 40。超出会提示用 filter 缩小范围")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		res, err := h.Query(id, &proto.Cmd{Cmd: "app_list", Sys: r.GetBool("include_system", false), Val: r.GetString("filter", "")}, 20*time.Second)
 		if err != nil {
 			return mcp.NewToolResultErrorFromErr("列应用失败", err), nil
@@ -578,32 +597,34 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 	add(mcp.NewTool("current_app",
 		mcp.WithDescription("取当前前台应用包名。用于判断「现在在哪个 App」,也是「打开 X」这类目标的客观验收依据(实时查询,不是缓存)。"),
 		deviceID,
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "current_app"})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "current_app"})
 	}))
 
 	add(mcp.NewTool("app_info",
 		mcp.WithDescription("查询单个应用的版本号/安装时间等信息。"),
 		deviceID,
 		mcp.WithString("package", mcp.Required(), mcp.Description("应用包名")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		pkg, bad := argStr(r, "package")
 		if bad != nil {
 			return bad, nil
 		}
-		return query(h, id, &proto.Cmd{Cmd: "app_info", Pkg: pkg})
+		return query(ctx, h, id, &proto.Cmd{Cmd: "app_info", Pkg: pkg})
 	}))
 
 	add(mcp.NewTool("uninstall_app",
 		mcp.WithDescription("卸载应用(按包名)。不可逆,确认包名无误再调。"),
 		deviceID,
 		mcp.WithString("package", mcp.Required(), mcp.Description("要卸载的应用包名")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		pkg, bad := argStr(r, "package")
 		if bad != nil {
 			return bad, nil
 		}
-		h.SendCmd(id, &proto.Cmd{Cmd: "app_uninstall", Pkg: pkg})
+		if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "app_uninstall", Pkg: pkg}, 2*time.Minute); err != nil || result.IsError {
+			return result, err
+		}
 		return mcp.NewToolResultText("已下发卸载 " + pkg), nil
 	}))
 
@@ -611,12 +632,14 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithDescription("清除应用数据(相当于恢复到刚安装状态,登录态/缓存全清)。"),
 		deviceID,
 		mcp.WithString("package", mcp.Required(), mcp.Description("应用包名")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		pkg, bad := argStr(r, "package")
 		if bad != nil {
 			return bad, nil
 		}
-		h.SendCmd(id, &proto.Cmd{Cmd: "app_clear", Pkg: pkg})
+		if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "app_clear", Pkg: pkg}, 2*time.Minute); err != nil || result.IsError {
+			return result, err
+		}
 		return mcp.NewToolResultText("已下发清数据 " + pkg), nil
 	}))
 
@@ -624,12 +647,14 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithDescription("强制停止应用(am force-stop)。"),
 		deviceID,
 		mcp.WithString("package", mcp.Required(), mcp.Description("应用包名")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		pkg, bad := argStr(r, "package")
 		if bad != nil {
 			return bad, nil
 		}
-		h.SendCmd(id, &proto.Cmd{Cmd: "app_stop", Pkg: pkg})
+		if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "app_stop", Pkg: pkg}, 2*time.Minute); err != nil || result.IsError {
+			return result, err
+		}
 		return mcp.NewToolResultText("已下发强停 " + pkg), nil
 	}))
 
@@ -638,7 +663,7 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		deviceID,
 		mcp.WithString("package", mcp.Required(), mcp.Description("应用包名")),
 		mcp.WithBoolean("enabled", mcp.Required(), mcp.Description("true=启用,false=禁用")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		pkg, bad := argStr(r, "package")
 		if bad != nil {
 			return bad, nil
@@ -648,7 +673,9 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		if r.GetBool("enabled", true) {
 			cmd, verb = "app_enable", "启用"
 		}
-		h.SendCmd(id, &proto.Cmd{Cmd: cmd, Pkg: pkg})
+		if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: cmd, Pkg: pkg}, 2*time.Minute); err != nil || result.IsError {
+			return result, err
+		}
 		return mcp.NewToolResultText("已下发" + verb + " " + pkg), nil
 	}))
 
@@ -656,12 +683,14 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithDescription("安装 APK。path 为【设备上】的 APK 路径(如 /data/local/tmp/x.apk)。"),
 		deviceID,
 		mcp.WithString("path", mcp.Required(), mcp.Description("设备上的 APK 路径")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		path, bad := argStr(r, "path")
 		if bad != nil {
 			return bad, nil
 		}
-		h.SendCmd(id, &proto.Cmd{Cmd: "app_install", Path: path})
+		if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "app_install", Path: path}, 2*time.Minute); err != nil || result.IsError {
+			return result, err
+		}
 		return mcp.NewToolResultText("已下发安装 " + path), nil
 	}))
 
@@ -670,21 +699,23 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 	add(mcp.NewTool("device_info",
 		mcp.WithDescription("查询设备综合状态:型号/系统版本/分辨率/电量/亮度/媒体音量/屏幕开关/IP/前台应用等。"),
 		deviceID,
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "device_info"})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "device_info"})
 	}))
 
 	add(mcp.NewTool("set_brightness",
 		mcp.WithDescription("设置屏幕亮度(0~255,会先关自动亮度)。"),
 		deviceID,
 		mcp.WithNumber("value", mcp.Required(), mcp.Description("亮度 0~255")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		// 漏传 value 会变成 0 = 把屏幕调到全黑,还回"已设亮度 0",人只会觉得手机坏了
 		v, bad := argInt(r, "value", 0, 255)
 		if bad != nil {
 			return bad, nil
 		}
-		h.SendCmd(id, &proto.Cmd{Cmd: "set_brightness", Value: v})
+		if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "set_brightness", Value: v}, 2*time.Minute); err != nil || result.IsError {
+			return result, err
+		}
 		return mcp.NewToolResultText(fmt.Sprintf("已设亮度 %d", v)), nil
 	}))
 
@@ -693,13 +724,15 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		deviceID,
 		mcp.WithNumber("value", mcp.Required(), mcp.Description("目标音量值")),
 		mcp.WithNumber("stream", mcp.Description("音量流:3=媒体 5=通知 4=闹钟 2=铃声,默认 3")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		// 同上:漏传会静音,并回"已设音量 0"
 		v, bad := argInt(r, "value", 0, 100)
 		if bad != nil {
 			return bad, nil
 		}
-		h.SendCmd(id, &proto.Cmd{Cmd: "set_volume", Value: v, Stream: r.GetInt("stream", 3)})
+		if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "set_volume", Value: v, Stream: r.GetInt("stream", 3)}, 2*time.Minute); err != nil || result.IsError {
+			return result, err
+		}
 		return mcp.NewToolResultText(fmt.Sprintf("已设音量 %d", v)), nil
 	}))
 
@@ -707,9 +740,11 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithDescription("点亮或熄灭屏幕。on=true 点亮,false 熄屏。"),
 		deviceID,
 		mcp.WithBoolean("on", mcp.Required(), mcp.Description("true=点亮,false=熄屏")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		on := r.GetBool("on", true)
-		h.SendCmd(id, &proto.Cmd{Cmd: "set_screen", On: on})
+		if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "set_screen", On: on}, 2*time.Minute); err != nil || result.IsError {
+			return result, err
+		}
 		if on {
 			return mcp.NewToolResultText("已点亮屏幕"), nil
 		}
@@ -720,17 +755,21 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithDescription("让设备震动一段时间(毫秒,默认 300)。安卓11+ 免 root,老系统需 root。"),
 		deviceID,
 		mcp.WithNumber("ms", mcp.Description("震动时长毫秒,默认 300")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		ms := r.GetInt("ms", 300)
-		h.SendCmd(id, &proto.Cmd{Cmd: "vibrate", Value: ms})
+		if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "vibrate", Value: ms}, 2*time.Minute); err != nil || result.IsError {
+			return result, err
+		}
 		return mcp.NewToolResultText(fmt.Sprintf("已下发震动 %dms", ms)), nil
 	}))
 
 	add(mcp.NewTool("reboot_device",
 		mcp.WithDescription("重启设备。需 root 或 REBOOT 权限,否则会失败。重启后连接会短暂中断。"),
 		deviceID,
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		h.SendCmd(id, &proto.Cmd{Cmd: "reboot"})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "reboot"}, 2*time.Minute); err != nil || result.IsError {
+			return result, err
+		}
 		return mcp.NewToolResultText("已下发重启(需 root/权限;重启后需等待重连)"), nil
 	}))
 
@@ -742,7 +781,7 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithString("by", mcp.Required(), mcp.Description(uiBy)),
 		mcp.WithString("val", mcp.Required(), mcp.Description("选择器的值")),
 		mcp.WithNumber("timeout_ms", mcp.Description("超时毫秒,默认 5000")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		by, _ := r.RequireString("by")
 		val, _ := r.RequireString("val")
 		to := r.GetInt("timeout_ms", 5000)
@@ -760,41 +799,41 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 	add(mcp.NewTool("get_clipboard",
 		mcp.WithDescription("读取设备系统剪贴板文本。"),
 		deviceID,
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "get_clipboard"})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "get_clipboard"})
 	}))
 
 	add(mcp.NewTool("set_clipboard",
 		mcp.WithDescription("设置设备系统剪贴板文本(支持中文)。配合 ui_paste 可实现远程粘贴任意文本。"),
 		deviceID,
 		mcp.WithString("text", mcp.Required(), mcp.Description("要写入剪贴板的文本")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		text, err := r.RequireString("text")
 		if err != nil {
 			return mcp.NewToolResultError("缺少 text 参数"), nil
 		}
-		return query(h, id, &proto.Cmd{Cmd: "set_clipboard", Text: text})
+		return query(ctx, h, id, &proto.Cmd{Cmd: "set_clipboard", Text: text})
 	}))
 
 	add(mcp.NewTool("ui_paste",
 		mcp.WithDescription("把系统剪贴板内容粘贴到当前焦点输入框(ACTION_PASTE)。常配合 set_clipboard 使用。"),
 		deviceID,
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "ui_paste"})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "ui_paste"})
 	}))
 
 	add(mcp.NewTool("ui_copy",
 		mcp.WithDescription("复制当前焦点输入框中已选中的文本到剪贴板(ACTION_COPY)。"),
 		deviceID,
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "ui_copy"})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "ui_copy"})
 	}))
 
 	add(mcp.NewTool("ui_cut",
 		mcp.WithDescription("剪切当前焦点输入框中已选中的文本到剪贴板(ACTION_CUT)。"),
 		deviceID,
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "ui_cut"})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "ui_cut"})
 	}))
 
 	add(mcp.NewTool("ui_collapse",
@@ -802,8 +841,8 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		deviceID,
 		mcp.WithString("by", mcp.Required(), mcp.Description(uiBy)),
 		mcp.WithString("val", mcp.Required(), mcp.Description("选择器的值")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "ui_collapse", By: r.GetString("by", ""), Val: r.GetString("val", "")})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "ui_collapse", By: r.GetString("by", ""), Val: r.GetString("val", "")})
 	}))
 
 	add(mcp.NewTool("ui_expand",
@@ -811,8 +850,8 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		deviceID,
 		mcp.WithString("by", mcp.Required(), mcp.Description(uiBy)),
 		mcp.WithString("val", mcp.Required(), mcp.Description("选择器的值")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "ui_expand", By: r.GetString("by", ""), Val: r.GetString("val", "")})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "ui_expand", By: r.GetString("by", ""), Val: r.GetString("val", "")})
 	}))
 
 	add(mcp.NewTool("ui_set_selection",
@@ -822,10 +861,12 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithString("val", mcp.Description("可选:选择器的值")),
 		mcp.WithNumber("start", mcp.Required(), mcp.Description("选区起始字符下标")),
 		mcp.WithNumber("end", mcp.Required(), mcp.Description("选区结束字符下标")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		// start/end 复用 Value/Dur 承载(见 agent ui_setsel)
-		h.SendCmd(id, &proto.Cmd{Cmd: "ui_setsel", By: r.GetString("by", ""), Val: r.GetString("val", ""),
-			Value: r.GetInt("start", 0), Dur: r.GetInt("end", 0)})
+		if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "ui_setsel", By: r.GetString("by", ""), Val: r.GetString("val", ""),
+			Value: r.GetInt("start", 0), Dur: r.GetInt("end", 0)}, 2*time.Minute); err != nil || result.IsError {
+			return result, err
+		}
 		return mcp.NewToolResultText("已下发设选区"), nil
 	}))
 
@@ -835,14 +876,14 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithDescription("把应用加入电池优化白名单(deviceidle whitelist),提升后台保活稳定性。需 shell/root。"),
 		deviceID,
 		mcp.WithString("pkg", mcp.Required(), mcp.Description("应用包名")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		// 漏传包名时不能一路传空到设备:那边只会回一句 "Unknown package:",
 		// 看起来像"这个包不存在",实际是根本没给包名 —— 排查方向直接被带偏。
 		pkg, bad := argStr(r, "pkg")
 		if bad != nil {
 			return bad, nil
 		}
-		return query(h, id, &proto.Cmd{Cmd: "ignore_batt_opt", Pkg: pkg})
+		return query(ctx, h, id, &proto.Cmd{Cmd: "ignore_batt_opt", Pkg: pkg})
 	}))
 
 	add(mcp.NewTool("view_file",
@@ -850,57 +891,57 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		deviceID,
 		mcp.WithString("path", mcp.Required(), mcp.Description("设备上的文件绝对路径")),
 		mcp.WithString("mime", mcp.Description("可选 MIME 类型,如 image/png、application/pdf")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "view_file", Path: r.GetString("path", ""), Text: r.GetString("mime", "")})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "view_file", Path: r.GetString("path", ""), Text: r.GetString("mime", "")})
 	}))
 
 	// ---- 文件系统(对标 AutoGo files 包)----
 	path := mcp.WithString("path", mcp.Required(), mcp.Description("设备上的绝对路径"))
 
 	add(mcp.NewTool("read_file", mcp.WithDescription("读取设备上文本文件内容。"), deviceID, path),
-		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return query(h, id, &proto.Cmd{Cmd: "file_read", Path: r.GetString("path", "")})
+		withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return query(ctx, h, id, &proto.Cmd{Cmd: "file_read", Path: r.GetString("path", "")})
 		}))
 
 	add(mcp.NewTool("write_file", mcp.WithDescription("覆盖写文本到设备文件(自动建父目录)。"), deviceID, path,
 		mcp.WithString("content", mcp.Required(), mcp.Description("要写入的文本")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "file_write", Path: r.GetString("path", ""), Text: r.GetString("content", "")})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "file_write", Path: r.GetString("path", ""), Text: r.GetString("content", "")})
 	}))
 
 	add(mcp.NewTool("append_file", mcp.WithDescription("追加文本到设备文件。"), deviceID, path,
 		mcp.WithString("content", mcp.Required(), mcp.Description("要追加的文本")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "file_append", Path: r.GetString("path", ""), Text: r.GetString("content", "")})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "file_append", Path: r.GetString("path", ""), Text: r.GetString("content", "")})
 	}))
 
 	add(mcp.NewTool("list_dir", mcp.WithDescription("列目录(一级),返回每项 name/isDir/size。"), deviceID, path),
-		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return query(h, id, &proto.Cmd{Cmd: "file_list", Path: r.GetString("path", "")})
+		withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return query(ctx, h, id, &proto.Cmd{Cmd: "file_list", Path: r.GetString("path", "")})
 		}))
 
 	add(mcp.NewTool("delete_file", mcp.WithDescription("删除文件或目录(目录递归删)。"), deviceID, path),
-		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return query(h, id, &proto.Cmd{Cmd: "file_delete", Path: r.GetString("path", "")})
+		withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return query(ctx, h, id, &proto.Cmd{Cmd: "file_delete", Path: r.GetString("path", "")})
 		}))
 
 	add(mcp.NewTool("file_info", mcp.WithDescription("文件信息:是否存在/名字/扩展名/目录?/md5。"), deviceID, path),
-		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return query(h, id, &proto.Cmd{Cmd: "file_info", Path: r.GetString("path", "")})
+		withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return query(ctx, h, id, &proto.Cmd{Cmd: "file_info", Path: r.GetString("path", "")})
 		}))
 
 	add(mcp.NewTool("copy_file", mcp.WithDescription("复制文件。"), deviceID,
 		mcp.WithString("from", mcp.Required(), mcp.Description("源路径")),
 		mcp.WithString("to", mcp.Required(), mcp.Description("目标路径")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "file_copy", Path: r.GetString("from", ""), Val: r.GetString("to", "")})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "file_copy", Path: r.GetString("from", ""), Val: r.GetString("to", "")})
 	}))
 
 	add(mcp.NewTool("move_file", mcp.WithDescription("移动/重命名文件。"), deviceID,
 		mcp.WithString("from", mcp.Required(), mcp.Description("源路径")),
 		mcp.WithString("to", mcp.Required(), mcp.Description("目标路径")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "file_move", Path: r.GetString("from", ""), Val: r.GetString("to", "")})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "file_move", Path: r.GetString("from", ""), Val: r.GetString("to", "")})
 	}))
 
 	// ---- KV 存储(对标 AutoGo storages 包)----
@@ -908,39 +949,39 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 
 	add(mcp.NewTool("kv_get", mcp.WithDescription("读 KV 值(不存在返回空)。"), deviceID, kvTable,
 		mcp.WithString("key", mcp.Required(), mcp.Description("键")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "kv_get", By: r.GetString("table", ""), Val: r.GetString("key", "")})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "kv_get", By: r.GetString("table", ""), Val: r.GetString("key", "")})
 	}))
 
 	add(mcp.NewTool("kv_put", mcp.WithDescription("写 KV 值(持久化到设备)。"), deviceID, kvTable,
 		mcp.WithString("key", mcp.Required(), mcp.Description("键")),
 		mcp.WithString("value", mcp.Required(), mcp.Description("值")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "kv_put", By: r.GetString("table", ""), Val: r.GetString("key", ""), Text: r.GetString("value", "")})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "kv_put", By: r.GetString("table", ""), Val: r.GetString("key", ""), Text: r.GetString("value", "")})
 	}))
 
 	add(mcp.NewTool("kv_delete", mcp.WithDescription("删 KV 键。"), deviceID, kvTable,
 		mcp.WithString("key", mcp.Required(), mcp.Description("键")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "kv_delete", By: r.GetString("table", ""), Val: r.GetString("key", "")})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "kv_delete", By: r.GetString("table", ""), Val: r.GetString("key", "")})
 	}))
 
 	add(mcp.NewTool("kv_list", mcp.WithDescription("列出整表所有键值。"), deviceID, kvTable),
-		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return query(h, id, &proto.Cmd{Cmd: "kv_list", By: r.GetString("table", "")})
+		withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return query(ctx, h, id, &proto.Cmd{Cmd: "kv_list", By: r.GetString("table", "")})
 		}))
 
 	add(mcp.NewTool("kv_clear", mcp.WithDescription("清空整表。"), deviceID, kvTable),
-		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return query(h, id, &proto.Cmd{Cmd: "kv_clear", By: r.GetString("table", "")})
+		withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return query(ctx, h, id, &proto.Cmd{Cmd: "kv_clear", By: r.GetString("table", "")})
 		}))
 
 	// ---- HTTP 客户端(对标 AutoGo https 包;设备侧发起)----
 	add(mcp.NewTool("http_get", mcp.WithDescription("设备侧发 HTTP GET,返回状态码+响应体。"), deviceID,
 		mcp.WithString("url", mcp.Required(), mcp.Description("URL")),
 		mcp.WithNumber("timeout_sec", mcp.Description("超时秒,默认 15")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "http_get", Val: r.GetString("url", ""), Value: r.GetInt("timeout_sec", 15)})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "http_get", Val: r.GetString("url", ""), Value: r.GetInt("timeout_sec", 15)})
 	}))
 
 	add(mcp.NewTool("download_file",
@@ -951,9 +992,9 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithString("path", mcp.Required(), mcp.Description("设备上的保存路径,如 /sdcard/Pictures/a.jpg")),
 		mcp.WithBoolean("scan", mcp.Description("下载后是否加入媒体库(图片/视频建议 true)")),
 		mcp.WithNumber("timeout_sec", mcp.Description("超时秒,默认 30")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		// 60s:下载耗时取决于文件大小和网络,比一般查询宽松
-		return queryT(h, id, &proto.Cmd{Cmd: "download",
+		return queryT(ctx, h, id, &proto.Cmd{Cmd: "download",
 			Val: r.GetString("url", ""), Path: r.GetString("path", ""),
 			On: r.GetBool("scan", false), Value: r.GetInt("timeout_sec", 30),
 		}, 60*time.Second)
@@ -963,71 +1004,79 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		mcp.WithString("url", mcp.Required(), mcp.Description("URL")),
 		mcp.WithString("body", mcp.Description("请求体(默认表单类型)")),
 		mcp.WithNumber("timeout_sec", mcp.Description("超时秒,默认 15")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "http_post", Val: r.GetString("url", ""), Text: r.GetString("body", ""), Value: r.GetInt("timeout_sec", 15)})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "http_post", Val: r.GetString("url", ""), Text: r.GetString("body", ""), Value: r.GetInt("timeout_sec", 15)})
 	}))
 
 	// ---- P2 补齐(对标 AutoGo media/ime/system/device)。batteryStatus/currentActivity/browserPackage 已并入 device_info ----
 
 	add(mcp.NewTool("scan_media", mcp.WithDescription("把文件加入媒体库(相册立刻可见)。对标 AutoGo media.ScanFile。"), deviceID,
 		mcp.WithString("path", mcp.Required(), mcp.Description("媒体文件绝对路径")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "scan_media", Path: r.GetString("path", "")})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "scan_media", Path: r.GetString("path", "")})
 	}))
 
 	add(mcp.NewTool("get_ime_list", mcp.WithDescription("列出已安装输入法 id。"), deviceID),
-		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return query(h, id, &proto.Cmd{Cmd: "get_ime_list"})
+		withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return query(ctx, h, id, &proto.Cmd{Cmd: "get_ime_list"})
 		}))
 
 	add(mcp.NewTool("set_ime", mcp.WithDescription("切换当前输入法(id 用 get_ime_list 获取)。"), deviceID,
 		mcp.WithString("ime_id", mcp.Required(), mcp.Description("输入法 id,如 com.x/.InputService")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "set_ime", Val: r.GetString("ime_id", "")})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "set_ime", Val: r.GetString("ime_id", "")})
 	}))
 
 	add(mcp.NewTool("ime_on", mcp.WithDescription(
 		"开启 IME 输入会话:切到 ADBKeyBoard 并记住原输入法。整段自动化【开头调一次】——"+
 			"之后 input_text 走 commitText,评论框/搜索框/正文框都能输,不会收起底部弹层(小红书评论框那种),联想也触发。"+
 			"【结束务必调 ime_off 切回】,否则真人对着无可见键盘的 ADBKeyBoard 打不了字。"), deviceID),
-		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return query(h, id, &proto.Cmd{Cmd: "ime_on"})
+		withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return query(ctx, h, id, &proto.Cmd{Cmd: "ime_on"})
 		}))
 
 	add(mcp.NewTool("ime_off", mcp.WithDescription(
 		"结束 IME 输入会话:切回会话开始前记住的原输入法。任务结束/中止/异常都要调。"), deviceID),
-		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return query(h, id, &proto.Cmd{Cmd: "ime_off"})
+		withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return query(ctx, h, id, &proto.Cmd{Cmd: "ime_off"})
 		}))
 
 	add(mcp.NewTool("cancel_vibration", mcp.WithDescription("取消正在进行的震动。"), deviceID),
-		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return query(h, id, &proto.Cmd{Cmd: "cancel_vibration"})
+		withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return query(ctx, h, id, &proto.Cmd{Cmd: "cancel_vibration"})
 		}))
 
 	add(mcp.NewTool("cpu_usage", mcp.WithDescription("查进程 CPU 占用(%)与内存(KB)。对标 AutoGo system.GetCpuUsage。"), deviceID,
 		mcp.WithNumber("pid", mcp.Required(), mcp.Description("进程 PID")),
-	), withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return query(h, id, &proto.Cmd{Cmd: "cpu_usage", Value: r.GetInt("pid", 0)})
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "cpu_usage", Value: r.GetInt("pid", 0)})
 	}))
 
 	add(mcp.NewTool("restart_agent", mcp.WithDescription("重启设备端 agent(退出由看护重拉)。连接会短暂中断。"), deviceID),
-		withDevice(h, func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			h.SendCmd(id, &proto.Cmd{Cmd: "restart_agent"}) // fire-and-forget:agent 会退出,不等回执
+		withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "restart_agent"}, 2*time.Minute); err != nil || result.IsError {
+				return result, err
+			} // fire-and-forget:agent 会退出,不等回执
 			return mcp.NewToolResultText("已下发 agent 重启(短暂断连后自动重连)"), nil
 		}))
 }
 
 // query 下发一条查询命令并等待 agent 回执(默认 8s),把结构化 data 作为文本返回给模型。
-func query(h *hub.Hub, id string, cmd *proto.Cmd) (*mcp.CallToolResult, error) {
-	return queryT(h, id, cmd, 8*time.Second)
+func query(ctx context.Context, h *hub.Hub, id string, cmd *proto.Cmd) (*mcp.CallToolResult, error) {
+	return queryT(ctx, h, id, cmd, 8*time.Second)
 }
 
 // queryT 同 query,但自定义超时。识别类(找图/OCR/YOLO/找色,含截屏+匹配,慢)用 ~15s。
-func queryT(h *hub.Hub, id string, cmd *proto.Cmd, timeout time.Duration) (*mcp.CallToolResult, error) {
-	rep, err := h.Query(id, cmd, timeout)
+func queryT(ctx context.Context, h *hub.Hub, id string, cmd *proto.Cmd, timeout time.Duration) (*mcp.CallToolResult, error) {
+	rep, err := h.CommandContext(ctx, id, cmd, timeout)
 	if err != nil {
-		return mcp.NewToolResultErrorFromErr("查询失败", err), nil
+		if errors.Is(err, hub.ErrExecutionUnknown) {
+			return mcp.NewToolResultError("execution_unknown: 设备命令未取得确定结果"), nil
+		}
+		if errors.Is(err, hub.ErrAcknowledgmentUnsupported) {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return mcp.NewToolResultError("设备命令未执行，可能被隔离或连接不可用"), nil
 	}
 	if !rep.OK {
 		return mcp.NewToolResultError(rep.Msg), nil
@@ -1048,7 +1097,7 @@ func queryT(h *hub.Hub, id string, cmd *proto.Cmd, timeout time.Duration) (*mcp.
 // 未注入时放行:单元测试和不带鉴权的内嵌用法不该被误伤。
 var TenantGuard func(ctx context.Context, deviceID string) bool
 
-func withDevice(h *hub.Hub, fn func(id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error)) mcpserver.ToolHandlerFunc {
+func withDevice(h *hub.Hub, fn func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error)) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id, err := r.RequireString("device_id")
 		if err != nil {
@@ -1061,7 +1110,7 @@ func withDevice(h *hub.Hub, fn func(id string, r mcp.CallToolRequest) (*mcp.Call
 		if err := ensureOnline(h, id); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		return fn(id, r)
+		return fn(ctx, id, r)
 	}
 }
 

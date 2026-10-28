@@ -51,7 +51,16 @@ func initOperations() error {
 		}
 	}
 	operations = operation.New(db, 16)
+	if err := registerDeviceOperations(); err != nil {
+		return err
+	}
+	if err := registerWorkflowDispatch(); err != nil {
+		return err
+	}
 	operations.Authorize = func(ctx context.Context, p operation.Principal, d capability.Definition) error {
+		if err := authorizeScheduleExecution(ctx); err != nil {
+			return err
+		}
 		id, err := currentPrincipal(ctx, p)
 		if err != nil || !id.Can(perm.Point(d.Permission)) {
 			return operation.ErrDenied
@@ -150,6 +159,11 @@ func handleOperationReconcile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actorID := actor.UserID
+	current, readErr := db.GetOperation(r.Context(), actor.TenantID, req.ID)
+	if readErr != nil || !visibleOperation(actor, current) {
+		http.Error(w, "操作不存在或无权访问", 404)
+		return
+	}
 	if actorID == "" {
 		actorID = "tenant:" + actor.TenantID
 	}
@@ -175,6 +189,15 @@ func handleOperationReconcile(w http.ResponseWriter, r *http.Request) {
 func visibleOperation(actor perm.Identity, record operation.Record) bool {
 	if actor.TenantID == "" || actor.TenantID != record.TenantID {
 		return false
+	}
+	if record.Target.Kind == "device" {
+		if hub.DeviceScopeResolver == nil {
+			return false
+		}
+		tenant, group := hub.DeviceScopeResolver(record.Target.ID)
+		if tenant != actor.TenantID || !actor.CanTouchDevice(tenant, group) {
+			return false
+		}
 	}
 	if actor.Can(perm.AuditView) {
 		return true

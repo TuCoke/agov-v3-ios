@@ -16,6 +16,7 @@ import (
 	"autogov1/agent/capture"
 	"autogov1/agent/device"
 	"autogov1/agent/transport"
+	"autogov1/protocol"
 )
 
 // Publisher 是 WebRTC 发布端的最小接口(实体在 agent/webrtc)。
@@ -239,6 +240,7 @@ func (s *Session) Run() error {
 		"type": "register", "deviceId": s.ID, "name": s.Name,
 		"model": device.Model(), "w": s.W, "h": s.H,
 		"androidVer": device.AndroidVersion(),
+		"features":   []string{protocol.ActionAcknowledgmentV1},
 	}); err != nil {
 		return err
 	}

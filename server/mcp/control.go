@@ -1,8 +1,11 @@
 package mcp
 
 import (
+	"autogov1/core/devices"
 	"context"
 	"crypto/rand"
+	"errors"
+	"strings"
 	"time"
 
 	"autogov1/server/hub"
@@ -17,17 +20,34 @@ var RecordDeviceTool func(context.Context, string, string, string) error
 // controlMiddleware 使设备写工具与流程共用控制权，观察类工具仍可并发读取。
 func controlMiddleware(h *hub.Hub) mcpserver.ToolHandlerMiddleware {
 	return func(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandlerFunc {
-		return func(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return func(ctx context.Context, r mcp.CallToolRequest) (output *mcp.CallToolResult, handlerErr error) {
 			device := r.GetString("device_id", "")
 			need, known := perm.Tool[r.Params.Name]
 			if device == "" || !known || need == perm.DeviceView || h.Controls == nil {
 				return next(ctx, r)
 			}
-			controlled, release, err := h.Controls.AcquireWithin(ctx, device, tenantFromCtx(ctx), "tool:"+rand.Text(), "tool", 5*time.Second)
+			var controlled context.Context
+			var release func()
+			var err error
+			if r.Params.Name == "ime_off" && h.Controls.Owns(ctx, device) {
+				controlled, release = devices.WithCleanup(ctx, device), func() {}
+			} else {
+				controlled, release, err = h.Controls.AcquireWithin(ctx, device, tenantFromCtx(ctx), "tool:"+rand.Text(), "tool", 5*time.Second)
+			}
 			if err != nil {
+				if errors.Is(err, devices.ErrDeviceHeld) {
+					return mcp.NewToolResultError(err.Error()), nil
+				}
 				return mcp.NewToolResultError("设备正在被其他控制会话使用"), nil
 			}
 			defer release()
+			defer func() {
+				if recover() != nil {
+					_ = h.HoldDevice(controlled, device)
+					output = mcp.NewToolResultError("execution_unknown: 设备工具执行异常，请核对现场")
+					handlerErr = nil
+				}
+			}()
 			if Authorize != nil {
 				if ok, why := Authorize(controlled, r.Params.Name, device); !ok {
 					return mcp.NewToolResultError(why), nil
@@ -52,7 +72,18 @@ func controlMiddleware(h *hub.Hub) mcpserver.ToolHandlerMiddleware {
 				if callErr != nil || (result != nil && result.IsError) {
 					phase = "failed"
 				}
+				if errors.Is(callErr, hub.ErrExecutionUnknown) {
+					phase = "unknown"
+				}
+				if result != nil && result.IsError {
+					for _, content := range result.Content {
+						if text, ok := content.(mcp.TextContent); ok && strings.Contains(text.Text, "execution_unknown") {
+							phase = "unknown"
+						}
+					}
+				}
 				if err := RecordDeviceTool(controlled, r.Params.Name, device, phase); err != nil {
+					_ = h.HoldDevice(controlled, device)
 					return mcp.NewToolResultError("execution_unknown: 工具结果审计未能保存，请核对后继续"), nil
 				}
 			}

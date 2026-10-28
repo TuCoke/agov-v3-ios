@@ -570,6 +570,12 @@ func main() {
 	}
 	// 仅在运维明确保证独占执行时恢复；共享数据库部署不能误伤其他实例。
 	if os.Getenv("AUTOGO_RUN_RECOVERY") == "exclusive" {
+		if err := db.RecoverScheduleOccurrences(context.Background()); err != nil {
+			log.Fatalf("恢复定时触发记录失败: %v", err)
+		}
+		if err := db.RecoverPendingDeviceCommands(context.Background()); err != nil {
+			log.Fatalf("恢复未核对设备命令失败: %v", err)
+		}
 		if err := db.InterruptRuns(context.Background()); err != nil {
 			log.Fatalf("恢复中断运行失败: %v", err)
 		}
@@ -637,6 +643,7 @@ func main() {
 	// 或按语义找到目标点它(见 flows/assist.go、mcp/flowassist.go)。没这行则 flows
 	// 退回"控件找不到就报错"的老行为。复用上面同一套视觉模型配置。
 	flows.Assist = mcp.NewFlowAssist(h)
+	installDeviceHolds()
 	installInteractionAudit()
 	installLocalAIBridge()
 	rtr.AuthorizeClient = func(ctx context.Context, c *hub.Client) bool {
@@ -819,13 +826,15 @@ func main() {
 	route("/api/dispatch", perm.DeviceControl, handleDispatch) // 派发 = 对设备下发操作
 	route("/api/dispatch/status", perm.DeviceView, handleDispatchStatus)
 	route("/api/runs", perm.DeviceView, handleRuns)
+	route("/api/devices/hold", perm.DeviceAdmin, handleDeviceHold)
+	route("/api/schedules", perm.ToolView, handleSchedules)
 	route("/api/control-sessions", perm.DeviceView, handleControlSessions)
 	route("/api/capabilities", perm.ToolView, handleCapabilities)
 	routeRW("/api/operations", perm.ToolView, perm.ToolInvoke, perm.ToolInvoke, handleOperations)
 	route("/api/operations/reconcile", perm.ToolReconcile, handleOperationReconcile)
 	route("/api/dispatch/stop", perm.DeviceControl, handleDispatchStop)
 	route("/api/kernels", perm.DeviceView, handleKernels)
-	route("/api/kernels/push", perm.DeviceEdit, handleKernelPush)
+	route("/api/kernels/push", perm.DeviceAdmin, handleKernelPush)
 	route("/api/shell", perm.DeviceAdmin, handleShell)
 	route("/api/members", perm.MemberManage, handleMembers)
 	route("/api/audit", perm.AuditView, handleAudit)
@@ -900,6 +909,7 @@ func main() {
 		log.Printf("  模型: 没有公共模型 —— 各租户可在控制台「模型」页自行配置;")
 		log.Printf("        也可以把 llm.env 放到二进制同目录(当前工作目录 %s),启动时会自动导入成公共模型", wd)
 	}
+	startScheduleWorker()
 	if err := serveApplication(*addr, withCORS(http.DefaultServeMux)); err != nil {
 		log.Fatal("服务端启动失败: ", err)
 	}
@@ -1989,7 +1999,7 @@ func aiDownloadImages(ctx context.Context, deviceID string, imgs []string, baseU
 			return err
 		}
 	}
-	cleared, err := h.QueryContext(ctx, deviceID, &proto.Cmd{Cmd: "clear_dir", Path: "/sdcard/Pictures/flowImage"}, 20*time.Second)
+	cleared, err := h.CommandContext(ctx, deviceID, &proto.Cmd{Cmd: "clear_dir", Path: "/sdcard/Pictures/flowImage"}, 20*time.Second)
 	if err != nil {
 		return err
 	}
@@ -2013,7 +2023,7 @@ func aiDownloadImages(ctx context.Context, deviceID string, imgs []string, baseU
 				u += sep + "token=" + url.QueryEscape(token)
 			}
 		}
-		rep, err := h.QueryContext(ctx, deviceID, &proto.Cmd{
+		rep, err := h.CommandContext(ctx, deviceID, &proto.Cmd{
 			Cmd: "download", Val: u, Path: fmt.Sprintf("/sdcard/Pictures/flowImage/p%d.jpg", i+1),
 			On: true, Value: 50,
 		}, 65*time.Second)
@@ -2146,6 +2156,12 @@ func handleKernelPush(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	actor := identityOf(r.Context())
+	if !actor.Can(perm.DeviceAdmin) || actor.TenantID == "" || hub.DeviceScopeResolver == nil {
+		http.Error(w, "无权更新设备内核", 403)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var req struct {
 		Devices []string `json:"deviceIds"`
 		Version string   `json:"version"`
@@ -2158,6 +2174,19 @@ func handleKernelPush(w http.ResponseWriter, r *http.Request) {
 	if len(req.Devices) == 0 {
 		http.Error(w, "没选设备", http.StatusBadRequest)
 		return
+	}
+	if len(req.Devices) > 100 {
+		http.Error(w, "单次最多100台设备", 400)
+		return
+	}
+	seen := map[string]bool{}
+	for _, device := range req.Devices {
+		tenant, group := hub.DeviceScopeResolver(device)
+		if seen[device] || tenant != actor.TenantID || !actor.CanTouchDevice(tenant, group) {
+			http.Error(w, "设备重复、不存在或无权访问", 403)
+			return
+		}
+		seen[device] = true
 	}
 	if req.Arch == "" {
 		req.Arch = "arm64"
@@ -2175,15 +2204,19 @@ func handleKernelPush(w http.ResponseWriter, r *http.Request) {
 	}
 	info := kernelJSON(r, k)
 	url, _ := info["url"].(string)
-	for _, id := range req.Devices {
-		h.Logf(id, "info", "▶ 推送内核更新 %s(%s)", k.Version, k.Arch)
-		// val=包地址 text=sha256 path=版本号(复用现有字段,不改 proto)
-		h.SendCmd(id, &proto.Cmd{Cmd: "self_update", Val: url, Text: k.SHA256, Path: k.Version})
+	batch, err := enqueueKernelUpdate(actor, req.Devices, k, url, r.Header.Get("Idempotency-Key"))
+	if err != nil {
+		status := 503
+		if errors.Is(err, dispatch.ErrOverloaded) {
+			status = 429
+		}
+		http.Error(w, "更新任务预约失败或队列容量不足", status)
+		return
 	}
 	db.Audit(r.Context(), identityOf(r.Context()), "kernel:push",
 		strings.Join(req.Devices, ","), k.Version, clientIP(r))
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"ok": true, "version": k.Version, "count": len(req.Devices),
+		"version": k.Version, "count": len(req.Devices), "batchId": batch.ID, "status": "queued",
 	})
 }
 
@@ -2242,8 +2275,8 @@ func handleShell(w http.ResponseWriter, r *http.Request) {
 	if req.Timeout <= 0 {
 		req.Timeout = 60
 	}
-	if req.Timeout > 600 {
-		http.Error(w, "脚本超时最多600秒", 400)
+	if req.Timeout > 120 {
+		http.Error(w, "脚本超时最多120秒", 400)
 		return
 	}
 
@@ -2286,15 +2319,19 @@ func handleShell(w http.ResponseWriter, r *http.Request) {
 			phase := "unknown"
 			defer func() {
 				if err := recordDeviceInteraction(controlled, id, "shell", phase); err != nil {
+					_ = h.HoldDevice(controlled, id)
 					out[i].OK = false
 					out[i].Err = "脚本结果审计未保存，请核对设备状态"
 				}
 			}()
 			// 等待上限比脚本超时多给 15s:设备侧超时后还要把结果发回来,
 			// 这边卡得一样紧的话,超时脚本的输出永远拿不到。
-			rep, err := h.QueryContext(controlled, id, &proto.Cmd{Cmd: "shell", Text: req.Script, Value: req.Timeout},
+			rep, err := h.CommandContext(controlled, id, &proto.Cmd{Cmd: "shell", Text: req.Script, Value: req.Timeout},
 				time.Duration(req.Timeout+15)*time.Second)
 			if err != nil {
+				if !errors.Is(err, hub.ErrExecutionUnknown) {
+					phase = "failed"
+				}
 				out[i].Err = err.Error()
 				return
 			}
@@ -2303,6 +2340,7 @@ func handleShell(w http.ResponseWriter, r *http.Request) {
 				Error  string `json:"error"`
 			}
 			if err := json.Unmarshal(rep.Data, &d); err != nil && rep.OK {
+				_ = h.HoldDevice(controlled, id)
 				out[i].Err = "设备返回格式不完整，执行结果需核对"
 				return
 			}

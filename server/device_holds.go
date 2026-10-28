@@ -1,0 +1,192 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"time"
+
+	"autogov1/core/devices"
+	"autogov1/core/execution"
+	"autogov1/core/operation"
+	"autogov1/server/hub"
+	"autogov1/server/perm"
+)
+
+func installDeviceHolds() {
+	h.Controls.BeforeAcquire = func(ctx context.Context, tenant, device string) error {
+		if tenant == "" {
+			return devices.ErrDeviceHeld
+		}
+		guardCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		return db.CheckDeviceHold(guardCtx, device)
+	}
+	h.BeginDeviceWrite = func(ctx context.Context, device, command string) (func(bool) error, error) {
+		actor := auditIdentity(ctx)
+		if hub.DeviceScopeResolver == nil {
+			return nil, devices.ErrDeviceHeld
+		}
+		tenant, _ := hub.DeviceScopeResolver(device)
+		if actor.TenantID != "" && actor.TenantID != tenant {
+			return nil, devices.ErrDeviceHeld
+		}
+		runID := ""
+		if run, ok := execution.RunFromContext(ctx); ok && run.TenantID == tenant {
+			runID = run.RunID
+		}
+		operationID := ""
+		if record, ok := operation.RecordFromContext(ctx); ok && record.TenantID == tenant {
+			operationID = record.ID
+		}
+		beginCtx, beginCancel := context.WithTimeout(ctx, 3*time.Second)
+		hold, err := db.BeginDeviceCommand(beginCtx, tenant, device, command, runID, operationID)
+		beginCancel()
+		if err != nil {
+			return nil, err
+		}
+		return func(unknown bool) error {
+			if unknown {
+				h.Controls.Block(device)
+			}
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer cancel()
+			err := db.FinishDeviceCommand(writeCtx, hold, unknown)
+			if err != nil {
+				h.Controls.Block(device)
+			}
+			return err
+		}, nil
+	}
+	h.RecordUncertain = func(ctx context.Context, device string) error {
+		if hub.DeviceScopeResolver == nil {
+			return devices.ErrDeviceHeld
+		}
+		tenant, _ := hub.DeviceScopeResolver(device)
+		if actor := auditIdentity(ctx); actor.TenantID != "" && actor.TenantID != tenant {
+			return devices.ErrDeviceHeld
+		}
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		operationID := ""
+		if record, ok := operation.RecordFromContext(ctx); ok && record.TenantID == tenant {
+			operationID = record.ID
+		}
+		if operationID != "" {
+			previous, err := db.DeviceHold(writeCtx, device)
+			if err == nil && previous.TenantID == tenant && previous.OperationID == operationID && previous.State == "released" {
+				return devices.ErrHoldResolved
+			}
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		hold, err := db.BeginDeviceCommand(writeCtx, tenant, device, "unconfirmed_result", "", operationID)
+		if errors.Is(err, devices.ErrDeviceHeld) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return db.FinishDeviceCommand(writeCtx, hold, true)
+	}
+}
+
+// handleDeviceHold 只按明确设备查询，避免泄露已转租设备的历史隔离详情。
+func handleDeviceHold(w http.ResponseWriter, r *http.Request) {
+	actor := identityOf(r.Context())
+	if !actor.Can(perm.DeviceAdmin) || actor.TenantID == "" {
+		http.Error(w, "无权管理设备隔离", 403)
+		return
+	}
+	var request struct {
+		DeviceID      string `json:"deviceId"`
+		Version       int64  `json:"version"`
+		MemoryVersion uint64 `json:"memoryVersion"`
+		Confirmed     bool   `json:"confirmed"`
+	}
+	switch r.Method {
+	case http.MethodGet:
+		request.DeviceID = r.URL.Query().Get("deviceId")
+	case http.MethodPost:
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&request) != nil || !request.Confirmed {
+			http.Error(w, "需要明确确认现场已核对", 400)
+			return
+		}
+	default:
+		http.Error(w, "请求方法不支持", 405)
+		return
+	}
+	if hub.DeviceScopeResolver == nil || request.DeviceID == "" {
+		http.Error(w, "设备不存在或无权访问", 404)
+		return
+	}
+	tenant, group := hub.DeviceScopeResolver(request.DeviceID)
+	if tenant != actor.TenantID || !actor.CanTouchDevice(tenant, group) {
+		http.Error(w, "设备不存在或无权访问", 404)
+		return
+	}
+	memoryVersion := h.Controls.BlockVersion(request.DeviceID)
+	hold, err := db.DeviceHold(r.Context(), request.DeviceID)
+	missing := errors.Is(err, sql.ErrNoRows)
+	if missing && memoryVersion > 0 {
+		hold = devices.Hold{DeviceID: request.DeviceID, TenantID: tenant, State: "released", Command: "unpersisted_result"}
+		err = nil
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "设备没有隔离记录", 404)
+		return
+	}
+	if err != nil {
+		http.Error(w, "隔离记录读取失败", 503)
+		return
+	}
+	if hold.TenantID != tenant {
+		http.Error(w, "隔离属于历史租户，需原归属清理后再移交", 409)
+		return
+	}
+	if r.Method == http.MethodPost {
+		if request.Version != hold.Version {
+			http.Error(w, "持久隔离版本已变化，请刷新后重新核对", 409)
+			return
+		}
+		if memoryVersion != request.MemoryVersion {
+			http.Error(w, "内存隔离已变化，请刷新后重新核对", 409)
+			return
+		}
+		if hold.OperationID != "" {
+			record, err := db.GetOperation(r.Context(), tenant, hold.OperationID)
+			if err != nil || (record.State != operation.Succeeded && record.State != operation.Failed) {
+				http.Error(w, "请先核对关联 Operation，再解除设备隔离", 409)
+				return
+			}
+		}
+		memoryOnly := memoryVersion > 0 && (missing || hold.State == "released")
+		if err := db.ResolveDeviceHold(r.Context(), tenant, request.DeviceID, auditActor(actor), request.Version, memoryOnly); err != nil {
+			http.Error(w, "隔离版本已变化或命令仍在执行，请重新核对", 409)
+			return
+		}
+		if !h.Controls.ClearBlockVersion(request.DeviceID, memoryVersion) {
+			http.Error(w, "出现新的隔离事实，请刷新后重新核对", 409)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "private, no-store")
+	memoryOnly := memoryVersion > 0 && hold.State == "released"
+	if memoryOnly {
+		hold.State = "unknown"
+	}
+	_ = json.NewEncoder(w).Encode(struct {
+		devices.Hold
+		MemoryVersion uint64 `json:"memoryVersion"`
+		MemoryOnly    bool   `json:"memoryOnly"`
+	}{hold, memoryVersion, memoryOnly})
+}

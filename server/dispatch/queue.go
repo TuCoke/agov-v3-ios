@@ -411,9 +411,10 @@ func (q *Queue) run(it *Item) {
 
 	// 终态写入成功后才能登记业务成功，避免数据库失败被当成完成。
 	q.mu.Lock()
-	state := execution.Succeeded
-	if it.work != nil {
-		state = execution.Completed
+	// 步骤返回只证明执行器结束；没有独立业务证据不能登记发布成功。
+	state := execution.Completed
+	if err == nil && it.Outcome == nil {
+		it.Outcome = &execution.Outcome{StopReason: "flow_returned", SuccessBy: "none"}
 	}
 	if err != nil {
 		state = execution.Failed
@@ -421,7 +422,8 @@ func (q *Queue) run(it *Item) {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, hub.ErrExecutionUnknown) || errors.Is(err, operation.ErrUncertain) {
 		state = execution.Interrupted
 	}
-	if it.canceled {
+	uncertain := errors.Is(err, hub.ErrExecutionUnknown) || errors.Is(err, operation.ErrUncertain)
+	if it.canceled && !uncertain {
 		state = execution.Canceled
 	}
 	step := it.Step
@@ -432,7 +434,7 @@ func (q *Queue) run(it *Item) {
 		err = fmt.Errorf("运行终态保存失败，需核对: %w", recordErr)
 	}
 	it.Ended = time.Now().UnixMilli()
-	if it.canceled {
+	if it.canceled && !uncertain {
 		it.State, it.Err = Canceled, "任务已取消"
 	} else if err != nil {
 		it.State, it.Err = Failed, err.Error()
@@ -440,10 +442,7 @@ func (q *Queue) run(it *Item) {
 			it.State = Interrupted
 		}
 	} else {
-		it.State = Done
-		if it.work != nil {
-			it.State = Completed
-		}
+		it.State = Completed
 		it.Step = it.Steps
 	}
 	delete(q.running, it.DeviceID)
@@ -456,15 +455,17 @@ func (q *Queue) run(it *Item) {
 	q.mu.Unlock()
 
 	if q.h != nil { // 测试里没有 hub
-		if canceled {
+		if uncertain {
+			q.h.Logf(it.DeviceID, "warn", "▶ [队列] 「%s」执行结果未知，需核对设备", it.Title)
+		} else if canceled {
 			q.h.Logf(it.DeviceID, "warn", "▶ [队列] 「%s」已取消", it.Title)
 		} else if err != nil {
 			q.h.Logf(it.DeviceID, "err", "▶ [队列] 「%s」失败: %v", it.Title, err)
 		} else {
-			q.h.Logf(it.DeviceID, "ok", "▶ [队列] 「%s」完成", it.Title)
+			q.h.Logf(it.DeviceID, "info", "▶ [队列] 「%s」执行结束，业务结果待验证", it.Title)
 		}
 	}
-	if err == nil && !canceled && it.work == nil && q.OnDone != nil {
+	if err == nil && !canceled && state == execution.Succeeded && q.OnDone != nil {
 		q.OnDone(it)
 	}
 	q.changed()

@@ -10,16 +10,17 @@ import (
 )
 
 type Definition struct {
-	Name        string          `json:"name"`
-	Version     string          `json:"version"`
-	Description string          `json:"description"`
-	TargetKind  string          `json:"targetKind"`
-	TargetID    string          `json:"targetId"`
-	Permission  string          `json:"permission"`
-	TenantID    string          `json:"-"`
-	ReadOnly    bool            `json:"readOnly"`
-	TimeoutMS   int             `json:"timeoutMs"`
-	InputSchema json.RawMessage `json:"inputSchema"`
+	Name          string          `json:"name"`
+	Version       string          `json:"version"`
+	Description   string          `json:"description"`
+	TargetKind    string          `json:"targetKind"`
+	TargetID      string          `json:"targetId"`
+	DynamicTarget bool            `json:"dynamicTarget,omitempty"`
+	Permission    string          `json:"permission"`
+	TenantID      string          `json:"-"`
+	ReadOnly      bool            `json:"readOnly"`
+	TimeoutMS     int             `json:"timeoutMs"`
+	InputSchema   json.RawMessage `json:"inputSchema"`
 }
 
 type Registry struct {
@@ -34,7 +35,7 @@ func copyDefinition(d Definition) Definition {
 
 // Register 在启动时校验，重复注册直接返回错误，不覆盖原定义。
 func (r *Registry) Register(d Definition) error {
-	if strings.TrimSpace(d.Name) == "" || d.Version == "" || d.Permission == "" || d.TargetKind == "" || d.TargetID == "" || d.TimeoutMS < 1 || d.TimeoutMS > 300000 || !json.Valid(d.InputSchema) {
+	if strings.TrimSpace(d.Name) == "" || d.Version == "" || d.Permission == "" || d.TargetKind == "" || (!d.DynamicTarget && d.TargetID == "") || (d.DynamicTarget && d.TargetID != "") || d.TimeoutMS < 1 || d.TimeoutMS > 300000 || !json.Valid(d.InputSchema) {
 		return fmt.Errorf("能力定义无效: %s", d.Name)
 	}
 	if len(d.Name) > 128 || len(d.TargetID) > 128 || len(d.TargetKind) > 32 || len(d.Version) > 64 || len(d.TenantID) > 64 || strings.ContainsAny(d.Name+d.TargetID+d.TenantID, "\x00") {

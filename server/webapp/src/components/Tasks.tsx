@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useStore, usePerm } from '../store'
+import { DeviceSafety } from './DeviceSafety'
+import { Schedules } from './Schedules'
 
 // 任务页:看每次派发的进度。
 //
@@ -28,6 +30,7 @@ type SavedRun = Omit<Item, 'state' | 'queuedAt'> & {
   state: 'queued' | 'running' | 'succeeded' | 'completed' | 'failed' | 'canceled' | 'canceling' | 'interrupted'
 }
 type RunEvent = { runId: string; sequence: number; state: SavedRun['state']; step: number; at: number }
+type EventPage = { items: RunEvent[]; nextSequence: number; throughSequence: number; hasMore: boolean }
 const EVENT_LABEL: Record<SavedRun['state'], string> = {
   queued: '已入队', running: '执行进度', succeeded: '已完成', failed: '执行失败',
   completed: '执行结束，结果待验证',
@@ -46,6 +49,9 @@ const STOP_REASON: Record<string, string> = {
   perceive_failed: '设备观察失败', no_action: '模型未给出动作', crashed: '执行器异常',
   setup_failed: '初始化失败', loop: '重复循环',
   prepared: '已准备发布页面',
+  flow_returned: '流程执行结束，业务效果待验证',
+  update_acknowledged: '设备返回更新回执，重连及实际版本待验证',
+  update_unconfirmed: '尚未取得更新回执',
 }
 
 export function Tasks() {
@@ -56,31 +62,39 @@ export function Tasks() {
   const [events, setEvents] = useState<RunEvent[]>([])
   const [eventError, setEventError] = useState('')
   const [loadingEvents, setLoadingEvents] = useState(false)
+  const [eventAfter, setEventAfter] = useState(0)
+  const [eventThrough, setEventThrough] = useState(0)
+  const [moreEvents, setMoreEvents] = useState(false)
 	const canControl = usePerm('device:control')
 	const [stopping, setStopping] = useState<Record<string, boolean>>({})
 
   // 每次打开重新读取，避免把旧事件当作运行中的最新结果。
   const showEvents = async (id: string) => {
     if (expanded === id) { setExpanded(null); return }
+    setEventAfter(0); setEventThrough(0); setMoreEvents(false)
     setExpanded(id)
   }
 
   useEffect(() => {
     if (!expanded) return
     const controller = new AbortController()
-    setEvents([])
+    if (eventAfter === 0) setEvents([])
     setEventError('')
     setLoadingEvents(true)
-    fetch('/api/runs?id=' + encodeURIComponent(expanded) + '&events=1', { signal: controller.signal })
+    fetch('/api/runs?id=' + encodeURIComponent(expanded) + '&events=1&page=1&limit=100&afterSequence=' + eventAfter + '&throughSequence=' + eventThrough, { signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error(await response.text())
-        return response.json() as Promise<RunEvent[]>
+        return response.json() as Promise<EventPage>
       })
-      .then(setEvents)
+      .then((page) => {
+        if (controller.signal.aborted) return
+        setEvents((previous) => (eventAfter === 0 ? page.items : [...previous, ...page.items]).slice(-5000))
+        setEventThrough(page.throughSequence); setMoreEvents(page.hasMore)
+      })
       .catch((error) => { if (!controller.signal.aborted) setEventError(String(error)) })
       .finally(() => { if (!controller.signal.aborted) setLoadingEvents(false) })
     return () => controller.abort()
-  }, [expanded])
+  }, [expanded, eventAfter])
 
 	const stopBatch = async (id: string) => {
 		setStopping((state) => ({ ...state, [id]: true }))
@@ -147,6 +161,8 @@ export function Tasks() {
       </div>
 
       {err && <div className="mat-err">{err}</div>}
+      <DeviceSafety />
+      <Schedules />
       <p className="hint">历史区最多展示最近 100 条运行记录，较早批次可能只展示部分任务。事件记录反映执行状态，具体手机操作仍以设备结果为准。</p>
       {!batches.length && !err && <p className="hint">还没有派发过任务。去素材库选素材 → 派发到设备。</p>}
 
@@ -209,6 +225,7 @@ export function Tasks() {
                   <ol>{events.map((event) => <li key={event.sequence}>
                     {new Date(event.at).toLocaleString('zh-CN', { hour12: false })} · {EVENT_LABEL[event.state]} · 进度 {event.step}/{it.steps}
                   </li>)}</ol>
+                  {moreEvents && <button className="btn" disabled={loadingEvents} onClick={() => setEventAfter(events[events.length - 1]?.sequence || 0)}>加载后续记录</button>}
                 </div>}
                 </div>
               )

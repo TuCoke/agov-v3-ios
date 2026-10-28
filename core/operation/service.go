@@ -33,6 +33,7 @@ var (
 	ErrNotFound    = errors.New("操作不存在或无权访问")
 	ErrUncertain   = errors.New("操作结果未知，需要核对")
 	ErrUnavailable = errors.New("操作服务正在关闭")
+	ErrNotExecuted = errors.New("操作未开始执行")
 )
 
 // Principal 只能由入口认证结果构造，不能从操作参数反序列化。
@@ -111,17 +112,21 @@ type binding struct {
 
 // Service 的绑定只在启动期修改；目标锁按租户、目标种类及标识共同隔离。
 type Service struct {
-	Authorize func(context.Context, Principal, capability.Definition) error
-	baseCtx   context.Context
-	cancel    context.CancelFunc
-	active    sync.WaitGroup
-	closed    bool
-	Registry  capability.Registry
-	Store     Store
-	mu        sync.RWMutex
-	bindings  map[string]binding
-	sem       chan struct{}
-	locks     map[string]*targetLock
+	// AcquireExecution 在目标锁之前获取外部执行资源，统一嵌套调用的锁顺序。
+	AcquireExecution func(context.Context, Principal, capability.Definition, Target) (context.Context, func(), error)
+	OnUncertain      func(context.Context, Record)
+	AuthorizeTarget  func(context.Context, Principal, capability.Definition, Target) error
+	Authorize        func(context.Context, Principal, capability.Definition) error
+	baseCtx          context.Context
+	cancel           context.CancelFunc
+	active           sync.WaitGroup
+	closed           bool
+	Registry         capability.Registry
+	Store            Store
+	mu               sync.RWMutex
+	bindings         map[string]binding
+	sem              chan struct{}
+	locks            map[string]*targetLock
 }
 type targetLock struct {
 	token chan struct{}
@@ -213,8 +218,16 @@ func (s *Service) Execute(ctx context.Context, p Principal, req Request) (Result
 			return Result{}, ErrDenied
 		}
 	}
-	if req.Target.Kind != d.TargetKind || req.Target.ID != d.TargetID || len(req.Input) > 1<<20 || len(req.IdempotencyKey) > 96 {
+	if req.Target.Kind != d.TargetKind || (!d.DynamicTarget && req.Target.ID != d.TargetID) || req.Target.ID == "" || len(req.Target.ID) > 128 || strings.ContainsRune(req.Target.ID, '\x00') || len(req.Input) > 1<<20 || len(req.IdempotencyKey) > 96 {
 		return Result{}, ErrInvalid
+	}
+	if d.DynamicTarget && s.AuthorizeTarget == nil {
+		return Result{}, ErrDenied
+	}
+	if s.AuthorizeTarget != nil {
+		if err := s.AuthorizeTarget(ctx, p, d, req.Target); err != nil {
+			return Result{}, ErrDenied
+		}
 	}
 	if req.IdempotencyKey == "" {
 		req.IdempotencyKey = "o" + rand.Text()
@@ -255,6 +268,24 @@ func (s *Service) Execute(ctx context.Context, p Principal, req Request) (Result
 	if !created {
 		return Result{Operation: record, Replayed: true}, nil
 	}
+	ctx = WithRecord(ctx, record)
+	if s.AcquireExecution != nil {
+		resourceCtx, release, err := s.AcquireExecution(ctx, p, d, req.Target)
+		if err != nil {
+			if release != nil {
+				release()
+			}
+			return s.finishQueued(record, "execution_resource_unavailable")
+		}
+		if release == nil || resourceCtx == nil {
+			if release != nil {
+				release()
+			}
+			return s.finishQueued(record, "execution_resource_invalid")
+		}
+		defer release()
+		ctx = resourceCtx
+	}
 	waitCtx, waitCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer waitCancel()
 	// 等待并发名额也受调用方取消约束；未执行的操作可明确记为失败。
@@ -288,6 +319,14 @@ func (s *Service) Execute(ctx context.Context, p Principal, req Request) (Result
 			return s.finishQueued(record, "authorization_revoked")
 		}
 	}
+	if s.AuthorizeTarget != nil {
+		if err := s.AuthorizeTarget(ctx, p, d, req.Target); err != nil {
+			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = s.Store.ReleaseOperationTarget(cleanupCtx, p.TenantID, req.Target, record.ID)
+			cleanupCancel()
+			return s.finishQueued(record, "target_authorization_revoked")
+		}
+	}
 	running, err := s.Store.ChangeOperation(ctx, p.TenantID, record.ID, Queued, Running, "")
 	if err != nil {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -296,6 +335,7 @@ func (s *Service) Execute(ctx context.Context, p Principal, req Request) (Result
 		return Result{}, err
 	}
 	record = running
+	ctx = WithRecord(ctx, record)
 	execCtx, cancel := context.WithTimeout(ctx, time.Duration(d.TimeoutMS)*time.Millisecond)
 	output, execErr := executeSafely(execCtx, b.execute, p, req.Input)
 	if execErr == nil {
@@ -305,7 +345,7 @@ func (s *Service) Execute(ctx context.Context, p Principal, req Request) (Result
 	state, code := Succeeded, ""
 	if execErr != nil {
 		state, code = Unknown, "execution_uncertain"
-		if d.ReadOnly {
+		if d.ReadOnly || errors.Is(execErr, ErrNotExecuted) {
 			state, code = Failed, "execution_failed"
 		}
 	}
@@ -323,7 +363,13 @@ func (s *Service) Execute(ctx context.Context, p Principal, req Request) (Result
 	if err != nil {
 		record.State = Unknown
 		record.ErrorCode = "journal_unavailable"
+		if s.OnUncertain != nil {
+			s.OnUncertain(ctx, record)
+		}
 		return Result{Operation: record}, err
+	}
+	if state == Unknown && s.OnUncertain != nil {
+		s.OnUncertain(ctx, finished)
 	}
 	if state != Succeeded {
 		output = nil

@@ -862,7 +862,7 @@ export function taskOf(jobs: Job[], deviceId: string): { job: Job; task: DevTask
 export const TASK_META: Record<TaskState, { label: string; cls: string }> = {
   pending: { label: '排队', cls: 'tw-pending' },
   running: { label: '执行中', cls: 'tw-running' },
-  ok: { label: '完成', cls: 'tw-ok' },
+  ok: { label: '待验证', cls: 'tw-ok' },
   fail: { label: '失败', cls: 'tw-fail' },
   paused: { label: '已接管', cls: 'tw-paused' },
 }

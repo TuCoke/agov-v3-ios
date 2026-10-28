@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useStore } from '../store'
+import { useStore, usePerm } from '../store'
 
 // 内核更新面板:看哪台在什么版本、把新内核推给选中的设备。
 //
@@ -10,6 +10,7 @@ import { useStore } from '../store'
 type Kernel = { version: string; arch: string; size: number; sha256: string; url: string }
 
 export function KernelUpdate({ onClose }: { onClose: () => void }) {
+  const canRun = usePerm('device:admin')
   const devices = useStore((s) => s.devices)
   const [kernels, setKernels] = useState<Kernel[]>([])
   const [ver, setVer] = useState('')
@@ -33,7 +34,7 @@ export function KernelUpdate({ onClose }: { onClose: () => void }) {
     setSel((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n })
 
   const push = async () => {
-    if (!ver || !sel.size) return
+    if (!canRun || !ver || !sel.size) return
     setBusy(true); setErr(''); setMsg('')
     try {
       const r = await fetch('/api/kernels/push', {
@@ -45,7 +46,7 @@ export function KernelUpdate({ onClose }: { onClose: () => void }) {
       const d = await r.json()
       // 设备要下载十几 MB 再切槽重启,不是点完就好了 —— 说清楚接下来会发生什么,
       // 免得看到设备短暂离线以为出了问题
-      setMsg(`已推送 ${d.version} 给 ${d.count} 台。设备会自行下载→校验→切槽→重启(约 10-60 秒,取决于网络),期间会短暂离线。`)
+      setMsg(`版本 ${d.version}：已预约 ${d.count} 台，批次 ${d.batchId}。请在任务页查看逐台结果；更新完成仍需检查设备重连及实际版本。`)
       setSel(new Set())
     } catch (e: any) {
       setErr(String(e.message || e))
@@ -111,7 +112,7 @@ export function KernelUpdate({ onClose }: { onClose: () => void }) {
 
         <div className="row" style={{ justifyContent: 'flex-end' }}>
           <button className="btn" onClick={onClose}>取消</button>
-          <button className="btn primary" disabled={busy || !ver || !sel.size} onClick={push}>
+          <button className="btn primary" disabled={!canRun || busy || !ver || !sel.size} onClick={push}>
             {busy ? '推送中…' : `推送到 ${sel.size} 台`}
           </button>
         </div>

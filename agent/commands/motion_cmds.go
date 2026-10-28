@@ -14,9 +14,11 @@ import (
 )
 
 func init() {
-	core.Register("tap", func(ctx *core.Ctx, c core.Cmd) { motion.Tap(c.X, c.Y) })
-	core.Register("swipe", func(ctx *core.Ctx, c core.Cmd) { go motion.Swipe(c.X, c.Y, c.X2, c.Y2, c.Dur) })
-	core.Register("key", func(ctx *core.Ctx, c core.Cmd) { motion.Key(c.Key) })
+	core.Register("tap", func(ctx *core.Ctx, c core.Cmd) { motion.Tap(c.X, c.Y); actionReturned(ctx, c) })
+	core.Register("swipe", func(ctx *core.Ctx, c core.Cmd) {
+		go func() { motion.Swipe(c.X, c.Y, c.X2, c.Y2, c.Dur); actionReturned(ctx, c) }()
+	})
+	core.Register("key", func(ctx *core.Ctx, c core.Cmd) { motion.Key(c.Key); actionReturned(ctx, c) })
 	core.Register("text", func(ctx *core.Ctx, c core.Cmd) { go inputText(ctx, c) })
 	core.Register("touch", func(ctx *core.Ctx, c core.Cmd) {
 		switch c.Action {
@@ -26,12 +28,29 @@ func init() {
 			motion.TouchMove(c.X, c.Y)
 		case 1:
 			motion.TouchUp()
+		default:
+			if c.ID != "" {
+				opResult(ctx, c.ID, false, "触摸阶段无效", nil)
+			}
+			return
 		}
+		actionReturned(ctx, c)
 	})
 	// 长按:x/y 归一化,dur 毫秒(默认 600)
-	core.Register("long_press", func(ctx *core.Ctx, c core.Cmd) { go motion.LongPress(c.X, c.Y, c.Dur) })
+	core.Register("long_press", func(ctx *core.Ctx, c core.Cmd) {
+		go func() { motion.LongPress(c.X, c.Y, c.Dur); actionReturned(ctx, c) }()
+	})
 	// 双指缩放:x/y=中心,x2=起始半径,y2=结束半径(均归一化,半径按屏宽),dur 毫秒。y2>x2 放大,y2<x2 缩小
-	core.Register("pinch", func(ctx *core.Ctx, c core.Cmd) { go motion.Pinch(c.X, c.Y, c.X2, c.Y2, c.Dur) })
+	core.Register("pinch", func(ctx *core.Ctx, c core.Cmd) {
+		go func() { motion.Pinch(c.X, c.Y, c.X2, c.Y2, c.Dur); actionReturned(ctx, c) }()
+	})
+}
+
+// actionReturned 只确认动作函数已返回，不伪称页面效果或业务结果已验证。
+func actionReturned(ctx *core.Ctx, c core.Cmd) {
+	if c.ID != "" {
+		opResult(ctx, c.ID, true, "动作函数已返回，效果待验证", nil)
+	}
 }
 
 // inputText 输入文字并回真实结果(哪条通道生效,或为什么失败)。

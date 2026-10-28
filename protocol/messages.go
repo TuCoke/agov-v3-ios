@@ -20,12 +20,13 @@ type AgentMsg struct {
 	Type string `json:"type"` // register | heartbeat | result | *_result
 
 	// register
-	DeviceID   string `json:"deviceId,omitempty"`
-	Name       string `json:"name,omitempty"`
-	Model      string `json:"model,omitempty"`
-	Width      int    `json:"w,omitempty"`
-	Height     int    `json:"h,omitempty"`
-	AndroidVer string `json:"androidVer,omitempty"`
+	DeviceID   string   `json:"deviceId,omitempty"`
+	Name       string   `json:"name,omitempty"`
+	Model      string   `json:"model,omitempty"`
+	Width      int      `json:"w,omitempty"`
+	Height     int      `json:"h,omitempty"`
+	AndroidVer string   `json:"androidVer,omitempty"`
+	Features   []string `json:"features,omitempty"`
 
 	// heartbeat
 	Battery int    `json:"battery,omitempty"`
@@ -183,19 +184,20 @@ type ClientMsg struct {
 
 // DeviceInfo 是下发给 Client 的设备摘要。
 type DeviceInfo struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Model      string `json:"model"`
-	Width      int    `json:"w"`
-	Height     int    `json:"h"`
-	Online     bool   `json:"online"`
-	Battery    int    `json:"battery"`
-	FgApp      string `json:"fgApp"`
-	AndroidVer string `json:"androidVer,omitempty"` // 安卓版本(register 上报)
-	Conn       string `json:"conn,omitempty"`       // 连接类型:adb|lan|wan
-	Addr       string `json:"addr,omitempty"`       // 客户端远端地址 ip:port
-	Group      string `json:"group,omitempty"`      // 分组(来自设备档案)
-	Note       string `json:"note,omitempty"`       // 备注(来自设备档案)
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Model      string   `json:"model"`
+	Width      int      `json:"w"`
+	Height     int      `json:"h"`
+	Online     bool     `json:"online"`
+	Battery    int      `json:"battery"`
+	FgApp      string   `json:"fgApp"`
+	AndroidVer string   `json:"androidVer,omitempty"` // 安卓版本(register 上报)
+	Features   []string `json:"features,omitempty"`
+	Conn       string   `json:"conn,omitempty"`  // 连接类型:adb|lan|wan
+	Addr       string   `json:"addr,omitempty"`  // 客户端远端地址 ip:port
+	Group      string   `json:"group,omitempty"` // 分组(来自设备档案)
+	Note       string   `json:"note,omitempty"`  // 备注(来自设备档案)
 }
 
 // LogEntry 是一条后台事件日志。

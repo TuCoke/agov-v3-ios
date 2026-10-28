@@ -15,5 +15,11 @@ func (d *DB) prepareSchema() error {
 	if err := d.initWorkflowVersions(ctx); err != nil {
 		return err
 	}
-	return d.initInteractionAudit(ctx)
+	if err := d.initInteractionAudit(ctx); err != nil {
+		return err
+	}
+	if err := d.initDeviceHolds(ctx); err != nil {
+		return err
+	}
+	return d.initSchedules(ctx)
 }

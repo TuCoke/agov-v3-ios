@@ -33,7 +33,6 @@ export function Header() {
   } = useStore()
   const canControl = usePerm('device:control')
   const canAdmin = usePerm('device:admin')
-  const canEdit = usePerm('device:edit')
   const canSettings = usePerm('settings:edit')
 
   const vis = visibleOf(devices, filter, status, onlineFirst)
@@ -118,8 +117,8 @@ export function Header() {
         <button className="btn" disabled={!canAdmin}
           title={canAdmin ? '远程执行:把一段 shell 脚本下发到选中的 AI员工 并回传输出' : '需要设备管理权限'}
           onClick={() => setShellOpen(true)}>$<span className="btxt"> 执行</span></button>
-        <button className="btn" disabled={!canEdit}
-          title={canEdit ? '内核更新:把新的 agent+so 推给 AI员工(自行下载→校验→切槽→重启,失败自动回滚)' : '当前角色无权更新内核'}
+        <button className="btn" disabled={!canAdmin}
+          title={canAdmin ? '内核更新:把新的 agent+so 推给 AI员工(自行下载→校验→切槽→重启,失败自动回滚)' : '需要设备管理权限'}
           onClick={() => setKernelOpen(true)}>⬆<span className="btxt"> 内核</span></button>
         <button className="btn" disabled={!canSettings}
           title={canSettings ? '系统设置(公网 frpc 地址等)' : '当前角色无权修改设置'}

@@ -68,6 +68,9 @@ func serveApplication(addr string, handler http.Handler) error {
 		}()
 	}
 	closeStep("HTTP服务", server.Shutdown)
+	if scheduleWorker != nil {
+		closeStep("定时调度", scheduleWorker.Shutdown)
+	}
 	closeStep("派发队列", dispatchQ.Shutdown)
 	closeStep("任务执行", rtr.TaskManager().Shutdown)
 	closeStep("AI执行", rtr.BrainManager().Shutdown)

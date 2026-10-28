@@ -11,8 +11,8 @@ import (
 )
 
 func init() {
-	core.Register("wake", func(ctx *core.Ctx, c core.Cmd) { device.Wake() })
-	core.Register("sleep", func(ctx *core.Ctx, c core.Cmd) { device.Sleep() })
+	core.Register("wake", func(ctx *core.Ctx, c core.Cmd) { device.Wake(); actionReturned(ctx, c) })
+	core.Register("sleep", func(ctx *core.Ctx, c core.Cmd) { device.Sleep(); actionReturned(ctx, c) })
 
 	// 设备控制批量命令(对标 AutoGo device 包;settings/media/cmd,agent 为 shell uid 可直接执行)
 	core.Register("set_brightness", func(ctx *core.Ctx, c core.Cmd) { go setBrightness(ctx, c) })

@@ -39,7 +39,7 @@ func Run(h *hub.Hub, f *Flow, deviceID string, params map[string]string, gate Ga
 }
 
 // RunContext 为整个流程保留可信身份与取消信号，参数使用私有副本保存工具结果。
-func RunContext(ctx context.Context, h *hub.Hub, f *Flow, deviceID string, params map[string]string, gate Gate) error {
+func RunContext(ctx context.Context, h *hub.Hub, f *Flow, deviceID string, params map[string]string, gate Gate) (resultErr error) {
 	if f == nil {
 		return fmt.Errorf("流程不能为空")
 	}
@@ -66,6 +66,12 @@ func RunContext(ctx context.Context, h *hub.Hub, f *Flow, deviceID string, param
 		defer release()
 		ctx = controlled
 	}
+	defer func() {
+		if recover() != nil {
+			resultErr = fmt.Errorf("%w: 流程执行器异常", hub.ErrExecutionUnknown)
+			_ = h.HoldDevice(ctx, deviceID)
+		}
+	}()
 	// 🧠 前缀 → 对话面板也解析得到(它只认 🧠 行)。关键节点(开始/完成/失败/自愈)进对话,
 	// 39 条逐步细节仍留在「本机日志」,不刷屏。
 	h.Logf(deviceID, "info", "🧠 ▶ 回放「%s」开始(%d 步)", f.Name, len(f.Steps))
@@ -129,6 +135,9 @@ func RunContext(ctx context.Context, h *hub.Hub, f *Flow, deviceID string, param
 					return err
 				}
 			}
+			if errors.Is(err, hub.ErrExecutionUnknown) || errors.Is(err, operation.ErrUncertain) {
+				return err
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -169,8 +178,12 @@ func RunContext(ctx context.Context, h *hub.Hub, f *Flow, deviceID string, param
 					phase = "unknown"
 				}
 				if auditErr := RecordStep(ctx, deviceID, f.Name, i, s.Do, phase); auditErr != nil {
+					_ = h.HoldDevice(ctx, deviceID)
 					return fmt.Errorf("%w: 步骤结果审计未能保存", hub.ErrExecutionUnknown)
 				}
+			}
+			if errors.Is(err, hub.ErrExecutionUnknown) || errors.Is(err, operation.ErrUncertain) {
+				return err
 			}
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -337,7 +350,14 @@ func runStepContext(ctx context.Context, h *hub.Hub, id string, s Step, params m
 			return
 		}
 		if sendErr = guard(); sendErr == nil {
-			sendErr = h.SendCmdResult(id, cmd)
+			var reply hub.OpReply
+			reply, sendErr = h.CommandContext(ctx, id, cmd, 2*time.Minute)
+			if errors.Is(sendErr, hub.ErrAcknowledgmentUnsupported) {
+				sendErr = fmt.Errorf("%w: %v", operation.ErrDenied, sendErr)
+			}
+			if sendErr == nil && !reply.OK {
+				sendErr = fmt.Errorf("设备动作返回失败")
+			}
 		}
 	}
 	query := func(cmd *proto.Cmd, timeout time.Duration) (hub.OpReply, error) {
@@ -347,7 +367,7 @@ func runStepContext(ctx context.Context, h *hub.Hub, id string, s Step, params m
 		if err := guard(); err != nil {
 			return hub.OpReply{}, err
 		}
-		return h.QueryContext(ctx, id, cmd, timeout)
+		return h.CommandContext(ctx, id, cmd, timeout)
 	}
 	sleep := func(sec float64) {
 		timer := time.NewTimer(time.Duration(sec*1000) * time.Millisecond)

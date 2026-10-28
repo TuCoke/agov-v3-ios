@@ -36,7 +36,7 @@ type State string
 const (
 	Pending State = "pending" // 排队中
 	Running State = "running" // 执行中
-	OK      State = "ok"      // 成功
+	OK      State = "ok"      // 兼容旧消息值，表示执行结束、业务效果待验证。
 	Fail    State = "fail"    // 失败(已重试过)
 	Paused  State = "paused"  // 被人工接管而暂停
 )
@@ -305,7 +305,7 @@ func (m *Manager) runTask(job *Job, t *Task, f *flows.Flow) {
 			m.finishIfDone(job)
 			return
 		}
-		if m.isTakenOver(t.DeviceID) || m.jobStopped(job.ID) || errors.Is(err, context.Canceled) {
+		if errors.Is(err, hub.ErrExecutionUnknown) || errors.Is(err, operation.ErrUncertain) || m.isTakenOver(t.DeviceID) || m.jobStopped(job.ID) || errors.Is(err, context.Canceled) {
 			m.set(t, Paused, err.Error())
 			m.finishIfDone(job)
 			return
@@ -324,7 +324,7 @@ func (m *Manager) set(t *Task, s State, errMsg string) error {
 	case Running:
 		state = execution.Running
 	case OK:
-		state = execution.Succeeded
+		state = execution.Completed
 		step = t.Steps
 	case Paused:
 		state = execution.Interrupted
@@ -367,7 +367,7 @@ func (m *Manager) finishIfDone(job *Job) {
 	flowName, jdone := job.Flow, done
 	m.mu.Unlock()
 	if jdone {
-		m.h.Logf("", "ok", "■ 任务「%s」结束:%d 成功 / %d 失败", flowName, ok, fail)
+		m.h.Logf("", "info", "■ 任务「%s」结束:%d 待验证 / %d 失败", flowName, ok, fail)
 	}
 	m.changed()
 }

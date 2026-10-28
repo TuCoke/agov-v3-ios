@@ -76,6 +76,10 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 	// 不会被"中途切输入法"收起,搜索框联想也触发;结束/停止/异常都切回原输入法。
 	// 设备没装 ADBKeyBoard 时 ime_on 会失败,忽略即可(input_text 自动退回粘贴,见 agent inputText)。
 	if _, err := b.Bridge.CallAction(ctx, task.DeviceID, "ime_on", nil); err != nil {
+		if errors.Is(err, hub.ErrExecutionUnknown) {
+			tag(OutcomeTakeover)
+			return err
+		}
 		b.Log("info", "IME 会话未开(可能没装 ADBKeyBoard),按粘贴模式继续")
 	} else {
 		b.Log("info", "IME 会话已开启(ADBKeyBoard),输入走 commitText")
@@ -84,8 +88,15 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 			// ADBKeyBoard 打不了字。
 			offCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
-			_, _ = b.Bridge.CallAction(offCtx, task.DeviceID, "ime_off", nil)
-			b.Log("info", "IME 会话已结束(切回原输入法)")
+			if _, offErr := b.Bridge.CallAction(offCtx, task.DeviceID, "ime_off", nil); offErr != nil {
+				b.Log("warn", "输入法收尾未确认，请人工检查输入法状态")
+				if errors.Is(offErr, hub.ErrExecutionUnknown) {
+					err = offErr
+					tag(OutcomeTakeover)
+				}
+			} else {
+				b.Log("info", "IME 会话已结束(切回原输入法)")
+			}
 		}()
 	}
 

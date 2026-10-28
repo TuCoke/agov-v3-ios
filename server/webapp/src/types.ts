@@ -10,6 +10,7 @@ export interface DeviceInfo {
   battery: number
   fgApp: string
   androidVer?: string
+  features?: string[]
   conn?: string // adb | lan | wan
   addr?: string // 远端地址 ip:port
   group?: string // 分组(设备档案)

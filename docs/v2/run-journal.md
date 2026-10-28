@@ -4,6 +4,8 @@
 
 第9批已新增版本、加密快照、内部 AI 整趟控制会话代码；按用户要求尚未验证。本页涉及新功能以 workflow-revisions.md 和实施记录第9批为准。
 
+第10批新增设备 Operation、持久隔离、定时触发与运行事件分页，也未验证。固定流程及旧 tasks 完成步骤后默认记录 completed，停止无业务证据的发布成功登记；历史 succeeded 不追改。新接口及恢复边界见 device-execution-safety.md、persistent-schedules.md 和实施记录第10批。
+
 ## 状态与数据
 
 每个设备×素材执行项对应一个 Run，批次对应 BatchID。租户归属由服务端身份确定，客户端不能通过提交 JSON 指定归属。

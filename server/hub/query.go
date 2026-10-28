@@ -8,11 +8,16 @@ import (
 	"fmt"
 	"time"
 
+	"autogov1/core/devices"
+	"autogov1/protocol"
+	"autogov1/server/perm"
 	"autogov1/server/proto"
+	"slices"
 )
 
 // ErrExecutionUnknown 表示命令可能已经发到设备，执行层不能据此自动重播。
 var ErrExecutionUnknown = errors.New("执行结果未知")
+var ErrAcknowledgmentUnsupported = errors.New("设备未声明动作回执能力，请升级 Agent 后再自动执行")
 
 // Query 向 agent 下发一条命令并按请求 id 等待其 op_result 回执(request-response)。
 // 用于查询类命令(app_list/app_info/device_info 等):agent 把 c.ID 原样回填到 op_result.id,
@@ -22,7 +27,7 @@ func (h *Hub) Query(deviceID string, cmd *proto.Cmd, timeout time.Duration) (OpR
 }
 
 // QueryContext 支持调用方取消等待；取消等待不代表设备没有执行。
-func (h *Hub) QueryContext(ctx context.Context, deviceID string, cmd *proto.Cmd, timeout time.Duration) (OpReply, error) {
+func (h *Hub) QueryContext(ctx context.Context, deviceID string, cmd *proto.Cmd, timeout time.Duration) (reply OpReply, resultErr error) {
 	if cmd == nil || timeout <= 0 {
 		return OpReply{}, fmt.Errorf("命令或超时无效")
 	}
@@ -34,6 +39,9 @@ func (h *Hub) QueryContext(ctx context.Context, deviceID string, cmd *proto.Cmd,
 	h.mu.RUnlock()
 	if d == nil {
 		return OpReply{}, fmt.Errorf("设备不在线: %s", deviceID)
+	}
+	if protocol.RequiresActionAcknowledgment(cmd.Cmd) && !slices.Contains(d.Features, protocol.ActionAcknowledgmentV1) {
+		return OpReply{}, ErrAcknowledgmentUnsupported
 	}
 	// 随机 ID 避免服务重启后与旧连接或迟到回执重复配对。
 	id := "q" + rand.Text()
@@ -54,6 +62,27 @@ func (h *Hub) QueryContext(ctx context.Context, deviceID string, cmd *proto.Cmd,
 	request := *cmd
 	request.Type = "cmd"
 	request.ID = id
+	// 只读查询不改变设备现场，不登记写隔离；未知命令保守视作写入。
+	cleanup := cmd.Cmd == "ime_off" && devices.IsCleanup(ctx, deviceID)
+	if permission, known := perm.DeviceCommand[cmd.Cmd]; (!known || permission != perm.DeviceView) && h.BeginDeviceWrite != nil && !cleanup {
+		finish, err := h.BeginDeviceWrite(ctx, deviceID, cmd.Cmd)
+		if err != nil {
+			return OpReply{}, err
+		}
+		defer func() {
+			if recover() != nil {
+				reply = OpReply{}
+				resultErr = fmt.Errorf("设备命令处理异常，%w", ErrExecutionUnknown)
+			}
+			unknown := errors.Is(resultErr, ErrExecutionUnknown)
+			if err := finish(unknown); err != nil {
+				resultErr = fmt.Errorf("设备命令结果登记失败，%w", ErrExecutionUnknown)
+			}
+		}()
+	}
+	if err := ctx.Err(); err != nil {
+		return OpReply{}, err
+	}
 	if err := d.conn.WriteJSONTimeout(&request, deviceWriteTimeout); err != nil {
 		d.conn.Close() // 写超时=连接已废,关掉让设备重连
 		return OpReply{}, fmt.Errorf("下发失败，%w: %w", ErrExecutionUnknown, err)

@@ -81,7 +81,7 @@ export function ShellRun({ onClose }: { onClose: () => void }) {
 
         <div className="setgroup">
           <label>超时(秒)</label>
-          <input className="search" style={{ width: 120 }} type="number" min={5} max={600}
+          <input className="search" style={{ width: 120 }} type="number" min={5} max={120}
                  value={timeout_} onChange={(e) => setTimeout_(Number(e.target.value) || 60)} />
         </div>
 

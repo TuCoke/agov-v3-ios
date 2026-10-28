@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"autogov1/server/hub"
@@ -50,8 +51,12 @@ func (f *FlowAssist) RecoverContext(parent context.Context, deviceID, goal strin
 		if err := check(); err != nil {
 			return "", err
 		}
-		if err := f.h.SendCmdResult(deviceID, &proto.Cmd{Cmd: "tap", X: x, Y: y}); err != nil {
+		reply, err := f.h.CommandContext(ctx, deviceID, &proto.Cmd{Cmd: "tap", X: x, Y: y}, 15*time.Second)
+		if err != nil {
 			return "", err
+		}
+		if !reply.OK {
+			return "", fmt.Errorf("点击未完成")
 		}
 		return "dismiss", nil
 	}
@@ -61,8 +66,12 @@ func (f *FlowAssist) RecoverContext(parent context.Context, deviceID, goal strin
 		if err := check(); err != nil {
 			return "", err
 		}
-		if err := f.h.SendCmdResult(deviceID, &proto.Cmd{Cmd: "tap", X: x, Y: y}); err != nil {
+		reply, err := f.h.CommandContext(ctx, deviceID, &proto.Cmd{Cmd: "tap", X: x, Y: y}, 15*time.Second)
+		if err != nil {
 			return "", err
+		}
+		if !reply.OK {
+			return "", fmt.Errorf("点击未完成")
 		}
 		return "tap", nil
 	}

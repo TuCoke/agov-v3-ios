@@ -3,8 +3,10 @@
 package hub
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"autogov1/core/devices"
+	"autogov1/protocol"
 	"autogov1/server/perm"
 	"autogov1/server/proto"
 	"autogov1/server/webrtc"
@@ -27,6 +30,7 @@ type Device struct {
 	Width      int
 	Height     int
 	AndroidVer string
+	Features   []string
 	Battery    int
 	FgApp      string
 	LastSeen   time.Time
@@ -82,7 +86,7 @@ func NewDevice(reg proto.AgentMsg, conn *SafeConn) *Device {
 	addr := conn.RemoteAddr()
 	return &Device{
 		ID: reg.DeviceID, Name: reg.Name, Model: reg.Model,
-		Width: reg.Width, Height: reg.Height, AndroidVer: reg.AndroidVer,
+		Width: reg.Width, Height: reg.Height, AndroidVer: reg.AndroidVer, Features: protocol.NormalizeFeatures(reg.Features),
 		conn: conn,
 		Addr: addr,
 		Conn: classifyConn(addr),
@@ -348,12 +352,17 @@ func (c *Client) Send(v any) error { return c.conn.WriteJSONTimeout(v, broadcast
 
 // Hub 全局注册表 + 路由中枢。注册表变更在 mu 下;网络写在锁外(各 conn 自带写锁)。
 type Hub struct {
-	stopReaper chan struct{}
-	stopOnce   sync.Once
-	Controls   *devices.Controller
-	mu         sync.RWMutex
-	devices    map[string]*Device
-	clients    map[*Client]bool
+	// ExecuteDeviceCommand 为编排入口注入统一 Operation，QueryContext 保留为驱动层原语。
+	ExecuteDeviceCommand func(context.Context, string, *proto.Cmd, time.Duration) (OpReply, error)
+	// BeginDeviceWrite 先持久登记待确认命令，完成函数在回执、断线或取消后关闭登记。
+	BeginDeviceWrite func(context.Context, string, string) (func(bool) error, error)
+	RecordUncertain  func(context.Context, string) error
+	stopReaper       chan struct{}
+	stopOnce         sync.Once
+	Controls         *devices.Controller
+	mu               sync.RWMutex
+	devices          map[string]*Device
+	clients          map[*Client]bool
 
 	// videoCfg 每台设备的投屏参数,按设备 id 存。
 	//
@@ -562,9 +571,34 @@ func (h *Hub) SendCmdResult(deviceID string, cmd *proto.Cmd) error {
 	// 写超时说明这条连接已经废了(gorilla 语义),关掉让读循环退出、设备自然重连。
 	if err := d.conn.WriteJSONTimeout(&request, deviceWriteTimeout); err != nil {
 		d.conn.Close()
+		if permission, known := perm.DeviceCommand[cmd.Cmd]; !known || permission != perm.DeviceView {
+			_ = h.HoldDevice(context.Background(), deviceID)
+		}
 		return fmt.Errorf("下发失败，%w: %w", ErrExecutionUnknown, err)
 	}
 	return nil
+}
+
+// HoldDevice 先安装内存闸门，再保存持久隔离。存储故障不能使下一任务继续自动操作。
+func (h *Hub) HoldDevice(ctx context.Context, device string) error {
+	if h.RecordUncertain == nil {
+		return nil
+	}
+	var previous, version uint64
+	if h.Controls != nil {
+		previous, version = h.Controls.BlockWithPrevious(device)
+	}
+	err := h.RecordUncertain(ctx, device)
+	if errors.Is(err, devices.ErrHoldResolved) {
+		if h.Controls != nil {
+			h.Controls.RestoreBlockVersion(device, version, previous)
+		}
+		return nil
+	}
+	if err != nil && h.Controls != nil {
+		h.Controls.Block(device)
+	}
+	return err
 }
 
 // Close 关闭已劫持的 WebSocket；http.Server.Shutdown 本身不会关闭这些连接。
@@ -692,6 +726,7 @@ func (h *Hub) snapshot() []proto.DeviceInfo {
 			Width: d.Width, Height: d.Height,
 			Online: true, Battery: d.Battery, FgApp: d.FgApp,
 			AndroidVer: d.AndroidVer,
+			Features:   append([]string(nil), d.Features...),
 			Conn:       d.Conn, Addr: d.Addr,
 		}
 		// 套用设备档案:备注名覆盖显示名,补分组/备注(重连不丢)。

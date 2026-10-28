@@ -4,6 +4,7 @@ import (
 	"autogov1/server/hub"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -165,8 +166,11 @@ func (b *mcpBridge) CallAction(ctx context.Context, deviceID, tool string, args 
 	args["device_id"] = deviceID // device_id 由编排器注入,模型不碰(防呆)
 	res, err := b.call(ctx, tool, args)
 	if err != nil {
+		if errors.Is(err, hub.ErrExecutionUnknown) {
+			return "", err
+		}
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return "", fmt.Errorf("%w: %w", hub.ErrExecutionUnknown, ctx.Err())
 		}
 		return "", fmt.Errorf("%w: MCP调用未取得确定结果", hub.ErrExecutionUnknown)
 	}

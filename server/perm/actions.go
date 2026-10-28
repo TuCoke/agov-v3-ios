@@ -202,6 +202,8 @@ var HTTPRoute = map[string]Point{
 	"/api/dispatch":             DeviceControl,
 	"/api/dispatch/status":      DeviceView,
 	"/api/runs":                 DeviceView,
+	"/api/devices/hold":         DeviceAdmin,
+	"/api/schedules":            ToolView,
 	"/api/dispatch/stop":        DeviceControl,
 	// 模型列表【不含完整 key】(只有尾四位),所以读的门槛按"谁要用它"来定:
 	// 能跑 AI 的人都得在对话框里选模型。写操作在 handler 内按方法再判一次。
@@ -209,7 +211,7 @@ var HTTPRoute = map[string]Point{
 	"/api/models/test":    SettingsEdit,
 	"/api/models/default": SettingsEdit,
 	"/api/kernels":        DeviceView,
-	"/api/kernels/push":   DeviceEdit,
+	"/api/kernels/push":   DeviceAdmin,
 	"/api/shell":          DeviceAdmin,
 	"/api/members":        MemberManage,
 	"/api/audit":          AuditView,

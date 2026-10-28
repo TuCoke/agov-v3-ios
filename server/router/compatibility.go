@@ -126,11 +126,16 @@ func (r *Router) startLegacyVision(c *hub.Client, m *proto.ClientMsg) {
 			if err := ctx.Err(); err != nil {
 				return outcome, err
 			}
-			if err := r.h.SendCmdResult(device, &proto.Cmd{Cmd: "tap", X: x, Y: y}); err != nil {
+			reply, err := r.h.CommandContext(ctx, device, &proto.Cmd{Cmd: "tap", X: x, Y: y}, 15*time.Second)
+			if err != nil {
 				return outcome, err
+			}
+			if !reply.OK {
+				return outcome, fmt.Errorf("设备点击未完成")
 			}
 			if flows.RecordStep != nil {
 				if err := flows.RecordStep(ctx, device, "视觉识别", 0, "点击识别目标", "returned"); err != nil {
+					_ = r.h.HoldDevice(ctx, device)
 					return outcome, fmt.Errorf("%w: 点击结果审计未能保存", hub.ErrExecutionUnknown)
 				}
 			}
