@@ -47,7 +47,14 @@ func serveApplication(addr string, handler http.Handler) error {
 	defer stop()
 	retentionCtx, stopRetention := context.WithCancel(ctx)
 	retentionDone := startArtifactRetention(retentionCtx)
+	runtimeLogsDone := startRuntimeLogs(retentionCtx)
 	defer stopRetention()
+	dispatchCtx, stopDispatchRecovery := context.WithCancel(ctx)
+	dispatchQ.OnRecoveryError = func(err error) { log.Printf("持久派发恢复暂未完成: %v", err) }
+	dispatchRecoveryDone := dispatchQ.StartRecovery(dispatchCtx)
+	sharedControlsDone := startSharedControls(dispatchCtx)
+	ownershipDone := h.StartOwnershipWatch(dispatchCtx)
+	defer stopDispatchRecovery()
 	server := &http.Server{Addr: addr, Handler: httpTelemetry.Wrap(handler), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 1 << 20}
 	errorsCh := make(chan error, 1)
 	applicationReady.Store(true)
@@ -59,6 +66,7 @@ func serveApplication(addr string, handler http.Handler) error {
 	}
 	applicationReady.Store(false)
 	stopRetention()
+	stopDispatchRecovery()
 	h.Close()
 	rtr.StopBackground()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -86,6 +94,38 @@ func serveApplication(addr string, handler http.Handler) error {
 		closeStep("定时调度", scheduleWorker.Shutdown)
 	}
 	closeStep("派发队列", dispatchQ.Shutdown)
+	closeStep("派发恢复", func(ctx context.Context) error {
+		select {
+		case <-dispatchRecoveryDone:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	closeStep("共享设备控制", func(ctx context.Context) error {
+		select {
+		case <-sharedControlsDone:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	closeStep("设备归属巡检", func(ctx context.Context) error {
+		select {
+		case <-ownershipDone:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	closeStep("诊断日志落盘", func(ctx context.Context) error {
+		select {
+		case <-runtimeLogsDone:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
 	closeStep("任务执行", rtr.TaskManager().Shutdown)
 	closeStep("AI执行", rtr.BrainManager().Shutdown)
 	if operations != nil {

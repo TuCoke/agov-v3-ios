@@ -58,6 +58,7 @@ type AgentMsg struct {
 
 // Cmd 是下发给 Agent 的命令,也是 Client 发起命令时携带的载荷。
 type Cmd struct {
+	Fence      int64  `json:"fence,omitempty"`      // 服务端持久预约产生的设备写入栅栏，客户端不能指定
 	Type       string `json:"type"`                 // 恒为 "cmd"
 	ID         string `json:"id,omitempty"`         // 请求-响应配对用
 	SessionID  string `json:"sessionId,omitempty"`  // 设备生成的连接代次，阻止旧连接命令进入新会话
@@ -208,6 +209,8 @@ type DeviceInfo struct {
 
 // LogEntry 是一条后台事件日志。
 type LogEntry struct {
+	ID string `json:"id,omitempty"`
+	At int64  `json:"at,omitempty"`
 	// 投递元数据由服务端维护，不从客户端载荷读取。
 	TenantID string `json:"-"`
 	ActorID  string `json:"-"`

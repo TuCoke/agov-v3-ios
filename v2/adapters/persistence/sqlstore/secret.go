@@ -5,6 +5,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +34,7 @@ var (
 )
 
 var secretAEAD cipher.AEAD
+var secretReaders []cipher.AEAD
 
 // InitSecretKey 载入(或首次生成)卡密加密密钥。
 //
@@ -57,7 +59,37 @@ func InitSecretKey(dataDir string) error {
 	if err != nil {
 		return err
 	}
+	// 先完整校验解密密钥集，再替换启动期状态；无效配置不能悄悄忽略旧密钥。
+	readers := []cipher.AEAD{}
+	if configured := strings.TrimSpace(os.Getenv("AUTOGO_V2_TOKEN_DECRYPT_KEYS")); configured != "" {
+		var values []string
+		if json.Unmarshal([]byte(configured), &values) != nil || len(values) > 8 {
+			return fmt.Errorf("备用解密密钥必须是最多 8 项的 JSON 数组")
+		}
+		seen := map[string]bool{hex.EncodeToString(raw): true}
+		for _, value := range values {
+			key, err := hex.DecodeString(value)
+			if err != nil || len(key) != 32 {
+				return fmt.Errorf("备用解密密钥格式无效")
+			}
+			encoded := hex.EncodeToString(key)
+			if seen[encoded] {
+				continue
+			}
+			seen[encoded] = true
+			block, err := aes.NewCipher(key)
+			if err != nil {
+				return fmt.Errorf("备用解密密钥不可用")
+			}
+			reader, err := cipher.NewGCM(block)
+			if err != nil {
+				return fmt.Errorf("备用解密密钥不可用")
+			}
+			readers = append(readers, reader)
+		}
+	}
 	secretAEAD = gcm
+	secretReaders = readers
 	log.Printf("  卡密加密: 已启用(密钥来自 %s)", from)
 	return nil
 }
@@ -124,13 +156,14 @@ func OpenSecret(box []byte) (string, error) {
 	if secretAEAD == nil {
 		return "", errors.New("服务端没有配置卡密加密密钥")
 	}
-	n := secretAEAD.NonceSize()
-	if len(box) <= n {
-		return "", ErrWrongKey
+	for _, reader := range append([]cipher.AEAD{secretAEAD}, secretReaders...) {
+		n := reader.NonceSize()
+		if len(box) <= n {
+			continue
+		}
+		if plain, err := reader.Open(nil, box[:n], box[n:], nil); err == nil {
+			return string(plain), nil
+		}
 	}
-	plain, err := secretAEAD.Open(nil, box[:n], box[n:], nil)
-	if err != nil {
-		return "", ErrWrongKey
-	}
-	return string(plain), nil
+	return "", ErrWrongKey
 }

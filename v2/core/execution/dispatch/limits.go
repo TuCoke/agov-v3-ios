@@ -1,8 +1,8 @@
 package dispatch
 
-import "errors"
+import "autogov1/v2/core/execution"
 
-var ErrOverloaded = errors.New("派发队列已达到全局或租户容量限制")
+var ErrOverloaded = execution.ErrDispatchCapacity
 
 // Limits 在创建队列时固定，运行中修改会破坏并发预算。
 // 排队容量包含正在执行的项目；历史展示批次不占排队容量。

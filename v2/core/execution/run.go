@@ -26,21 +26,22 @@ var (
 
 // Run 保存可查询的运行元数据；凭据和带令牌的素材地址不能放进此记录。
 type Run struct {
-	Snapshot   *Snapshot `json:"-"`
-	Outcome    *Outcome  `json:"outcome,omitempty"`
-	ID         string    `json:"id"`
-	TenantID   string    `json:"-"`
-	BatchID    string    `json:"batchId"`
-	DeviceID   string    `json:"deviceId"`
-	MaterialID string    `json:"materialId"`
-	Title      string    `json:"title"`
-	Flow       string    `json:"flow"`
-	State      State     `json:"state"`
-	Step       int       `json:"step"`
-	Steps      int       `json:"steps"`
-	Version    int64     `json:"version"`
-	CreatedAt  int64     `json:"createdAt"`
-	UpdatedAt  int64     `json:"updatedAt"`
+	Dispatch   *DispatchSpec `json:"-"`
+	Snapshot   *Snapshot     `json:"-"`
+	Outcome    *Outcome      `json:"outcome,omitempty"`
+	ID         string        `json:"id"`
+	TenantID   string        `json:"-"`
+	BatchID    string        `json:"batchId"`
+	DeviceID   string        `json:"deviceId"`
+	MaterialID string        `json:"materialId"`
+	Title      string        `json:"title"`
+	Flow       string        `json:"flow"`
+	State      State         `json:"state"`
+	Step       int           `json:"step"`
+	Steps      int           `json:"steps"`
+	Version    int64         `json:"version"`
+	CreatedAt  int64         `json:"createdAt"`
+	UpdatedAt  int64         `json:"updatedAt"`
 }
 
 // Outcome 保存结果来源，不记录模型隐藏推理、提示词正文或凭据。

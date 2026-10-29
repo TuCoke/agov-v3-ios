@@ -171,6 +171,36 @@ func (c *Controller) Owns(ctx context.Context, device string) bool {
 	return active != nil && ctx.Value(sessionKey{c, device}) == active.session.ID
 }
 
+// OwnedSession 只读取与可信上下文绑定的会话，不能凭用户提供的会话标识取得控制权。
+func (c *Controller) OwnedSession(ctx context.Context, device string) (ControlSession, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	active := c.current[device]
+	if active == nil || ctx.Value(sessionKey{c, device}) != active.session.ID {
+		return ControlSession{}, false
+	}
+	return active.session, true
+}
+
+// CancelSession 仅通知指定代次停止，不能提前删除仍在原生执行中的控制会话。
+func (c *Controller) CancelSession(device, id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if active := c.current[device]; active != nil && active.session.ID == id {
+		active.cancel()
+		if active.session.Mode == "manual" {
+			active.end = true
+			if active.calls == 0 {
+				if active.timer != nil {
+					active.timer.Stop()
+				}
+				delete(c.current, device)
+				c.notify()
+			}
+		}
+	}
+}
+
 func (c *Controller) Sessions() []ControlSession {
 	c.mu.Lock()
 	defer c.mu.Unlock()

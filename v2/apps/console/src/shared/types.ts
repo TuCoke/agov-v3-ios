@@ -45,6 +45,8 @@ export interface Flow {
 }
 
 export interface LogEntry {
+  id?: string
+  at?: number
   time: string
   level: string // info | ok | warn | err
   deviceId?: string

@@ -62,6 +62,7 @@ func (k *kernel) handleAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	dev := hub.NewDevice(reg, conn)
+	dev.AuthTenant = localdevice.Principal(reg.DeviceID).TenantID
 	k.h.AddDevice(dev)
 	defer k.h.RemoveDevice(dev)
 	log.Printf("[agent] 本机设备已注册: %s (%dx%d)", reg.DeviceID, reg.Width, reg.Height)
@@ -114,7 +115,7 @@ func (k *kernel) handleAgent(w http.ResponseWriter, r *http.Request) {
 					if !m.OK {
 						lvl = "warn"
 					}
-					k.h.Logf(dev.ID, lvl, "%s", m.Msg)
+					k.h.LogFromDevice(dev, lvl, m.Msg)
 				}
 			case "yolo_result":
 				k.h.ForwardYolo(dev.ID, &m)
@@ -128,9 +129,9 @@ func (k *kernel) handleAgent(w http.ResponseWriter, r *http.Request) {
 				}
 			case "webrtc_offer":
 				// 单机版没有远程观看端,但留着:APK 里以后要本地看画面就用它。
-				k.h.WebRTCAgentOffer(dev.ID, m.SDP)
+				k.h.WebRTCAgentOffer(dev, m.SDP)
 			case "webrtc_ice":
-				k.h.WebRTCAgentICE(dev.ID, m.ICE)
+				k.h.WebRTCAgentICE(dev, m.ICE)
 			}
 		}
 	}

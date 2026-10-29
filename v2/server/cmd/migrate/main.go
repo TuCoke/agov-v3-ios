@@ -39,7 +39,7 @@ func main() {
 			Driver     string   `json:"driver"`
 			Baseline   []step   `json:"baseline"`
 			Extensions []string `json:"extensions"`
-		}{*driver, plan, []string{"workflow_versions", "interaction_events", "device_execution_holds", "integration_credentials", "execution_artifacts", "execution_verifications", "workflow_waits", "schedules", "execution_runs", "operations", "operation_outputs"}})
+		}{*driver, plan, []string{"runtime_logs", "workflow_versions", "interaction_events", "device_execution_holds", "integration_credentials", "execution_artifacts", "execution_verifications", "workflow_waits", "schedules", "execution_runs", "execution_dispatch_guard", "execution_dispatches", "execution_device_leases", "operations", "operation_outputs", "operation_slots"}})
 		return
 	}
 	dsn := os.Getenv("AUTOGO_V2_MYSQL_DSN")

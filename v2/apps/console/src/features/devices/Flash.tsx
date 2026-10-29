@@ -235,14 +235,15 @@ export function Flash() {
       const key = d.hwSerial || d.serial
       const r = await fetch('/api/devices/claim?id=' + encodeURIComponent(key))
       if (!r.ok) {
-        // 403 = 这个角色不能接管。不拦着装 —— 也许这几台本来就是自己的,
-        // 真不是的话 agent 那边会拒,日志里看得到。
-        if (r.status === 403) continue
         setErr((await r.text()).trim() || `确认设备归属失败(${r.status})`)
         return false
       }
       const j = await r.json()
-      if (!j.ok) busy.push({ dev: d, owner: j.owner })
+      if (j.reinstallRequired) {
+        const restored = await fetch('/api/devices/claim?id=' + encodeURIComponent(key), { method: 'POST' })
+        if (!restored.ok) { setErr((await restored.text()).trim() || '恢复安装资格失败'); return false }
+      }
+      if (!j.ok) busy.push({ dev: d, owner: '其他租户（平台管理范围）' })
     }
     if (!busy.length) return true
 
@@ -255,7 +256,7 @@ export function Flash() {
 
     for (const b of busy) {
       const key = b.dev.hwSerial || b.dev.serial
-      const r = await fetch('/api/devices/claim?force=1&id=' + encodeURIComponent(key))
+      const r = await fetch('/api/devices/claim?force=1&id=' + encodeURIComponent(key), { method: 'POST' })
       if (!r.ok) { setErr((await r.text()).trim() || '接管失败'); return false }
     }
     return true

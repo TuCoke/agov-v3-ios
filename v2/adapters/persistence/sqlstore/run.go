@@ -26,7 +26,10 @@ func (d *DB) InitRuns(ctx context.Context) error {
 			return fmt.Errorf("初始化运行表失败: %w", err)
 		}
 	}
-	return nil
+	if err := d.initDispatches(ctx); err != nil {
+		return err
+	}
+	return d.ensureRuntimeIndex(ctx, "execution_runs", "execution_state_created", "state,tenant_id,created_at")
 }
 
 func (d *DB) CreateBatch(ctx context.Context, runs []execution.Run, key, fingerprint string) (string, bool, error) {
@@ -53,6 +56,24 @@ func (d *DB) CreateBatch(ctx context.Context, runs []execution.Run, key, fingerp
 		}
 		return existing, false, nil
 	}
+	managed := 0
+	for _, run := range runs {
+		if run.Dispatch != nil {
+			managed++
+		}
+	}
+	if managed > 0 {
+		if err := d.dispatchGuard(ctx, tx); err != nil {
+			return "", false, err
+		}
+		var total, owned int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(CASE WHEN q.tenant_id=? THEN 1 ELSE 0 END),0) FROM execution_dispatches q JOIN execution_runs r ON r.tenant_id=q.tenant_id AND r.id=q.run_id WHERE r.state IN ('queued','running','canceling')`, tenant).Scan(&total, &owned); err != nil {
+			return "", false, err
+		}
+		if total+managed > 2000 || owned+managed > 500 {
+			return "", false, execution.ErrDispatchCapacity
+		}
+	}
 	now := time.Now().UnixMilli()
 	for _, run := range runs {
 		if run.TenantID != tenant || run.BatchID != batch || run.ID == "" || run.DeviceID == "" || run.Steps < 0 {
@@ -63,6 +84,9 @@ func (d *DB) CreateBatch(ctx context.Context, runs []execution.Run, key, fingerp
 			return "", false, err
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO execution_events(tenant_id,run_id,seq,state,step_no,at_ms) VALUES(?,?,?,?,?,?)`, tenant, run.ID, 1, execution.Queued, 0, now); err != nil {
+			return "", false, err
+		}
+		if err := d.insertDispatch(ctx, tx, run); err != nil {
 			return "", false, err
 		}
 		if err := d.insertRunSnapshot(ctx, tx, run); err != nil {
@@ -161,6 +185,39 @@ func (d *DB) transitionRun(ctx context.Context, tenant, id string, to execution.
 		return err
 	}
 	defer tx.Rollback()
+	if err := d.dispatchGuard(ctx, tx); err != nil {
+		return err
+	}
+	var token string
+	dispatchErr := tx.QueryRowContext(ctx, `SELECT token FROM execution_dispatches WHERE tenant_id=? AND run_id=?`, tenant, id).Scan(&token)
+	if dispatchErr != nil && !errors.Is(dispatchErr, sql.ErrNoRows) {
+		return dispatchErr
+	}
+	if token != "" {
+		lease, ok := execution.DispatchLeaseFromContext(ctx)
+		if !ok || lease.TenantID != tenant || lease.RunID != id || execution.Terminal(to) {
+			return execution.ErrDispatchLeaseLost
+		}
+		now, err := d.dispatchNow(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := d.validateDispatchLease(ctx, tx, lease, now); err != nil {
+			return err
+		}
+	}
+	if err := d.transitionRunTx(ctx, tx, tenant, id, to, step, outcome); err != nil {
+		return err
+	}
+	if dispatchErr == nil && execution.Terminal(to) {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM execution_dispatches WHERE tenant_id=? AND run_id=?`, tenant, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (d *DB) transitionRunTx(ctx context.Context, tx *sql.Tx, tenant, id string, to execution.State, step int, outcome *execution.Outcome) error {
 	run, err := scanRun(tx.QueryRowContext(ctx, `SELECT `+runColumns+` FROM execution_runs WHERE tenant_id=? AND id=?`, tenant, id), tenant)
 	if err != nil {
 		return err
@@ -195,7 +252,7 @@ func (d *DB) transitionRun(ctx context.Context, tenant, id string, to execution.
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (d *DB) RunEvents(ctx context.Context, tenant, id string) ([]execution.Event, error) {
@@ -224,7 +281,7 @@ func (d *DB) RunEvents(ctx context.Context, tenant, id string) ([]execution.Even
 
 // InterruptRuns 用于单实例启动恢复；多实例必须先引入执行者租约，不能复用本方法全局扫描。
 func (d *DB) InterruptRuns(ctx context.Context) error {
-	rows, err := d.db.QueryContext(ctx, `SELECT tenant_id,id,step_no FROM execution_runs WHERE state IN (?,?,?)`, execution.Queued, execution.Running, execution.Canceling)
+	rows, err := d.db.QueryContext(ctx, `SELECT tenant_id,id,step_no FROM execution_runs WHERE state IN (?,?,?) AND NOT EXISTS (SELECT 1 FROM execution_dispatches q WHERE q.tenant_id=execution_runs.tenant_id AND q.run_id=execution_runs.id)`, execution.Queued, execution.Running, execution.Canceling)
 	if err != nil {
 		return err
 	}

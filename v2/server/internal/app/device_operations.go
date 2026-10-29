@@ -77,7 +77,7 @@ func registerDeviceOperations() error {
 			var cmd proto.Cmd
 			decoder := json.NewDecoder(bytes.NewReader(input))
 			decoder.DisallowUnknownFields()
-			if decoder.Decode(&cmd) != nil || cmd.ID != "" || cmd.Type != "" || (cmd.Cmd != "" && cmd.Cmd != name) {
+			if decoder.Decode(&cmd) != nil || cmd.ID != "" || cmd.Type != "" || cmd.Fence != 0 || (cmd.Cmd != "" && cmd.Cmd != name) {
 				return nil, fmt.Errorf("%w: 命令参数无效", operation.ErrNotExecuted)
 			}
 			cmd.Cmd = name

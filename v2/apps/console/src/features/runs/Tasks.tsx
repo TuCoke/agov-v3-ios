@@ -51,6 +51,9 @@ const STOP_REASON: Record<string, string> = {
   setup_failed: '初始化失败', loop: '重复循环',
   prepared: '已准备发布页面',
   flow_returned: '流程执行结束，业务效果待验证',
+  dispatch_lease_expired: '执行者失联，已中断并隔离设备',
+  queued_dispatch_expired: '排队超过有效期，未执行',
+  execution_failed: '执行未正常结束',
   update_acknowledged: '设备返回更新回执，重连及实际版本待验证',
   update_unconfirmed: '尚未取得更新回执',
 }
@@ -67,6 +70,7 @@ export function Tasks() {
   const [eventThrough, setEventThrough] = useState(0)
   const [moreEvents, setMoreEvents] = useState(false)
 	const canControl = usePerm('device:control')
+  const canRun = usePerm('flow:run')
 	const [stopping, setStopping] = useState<Record<string, boolean>>({})
 
   // 每次打开重新读取，避免把旧事件当作运行中的最新结果。
@@ -112,27 +116,40 @@ export function Tasks() {
 		}
 	}
 
+  const stopRun = async (id: string) => {
+    setStopping((state) => ({ ...state, [id]: true }))
+    try {
+      const response = await fetch('/api/runs/cancel?runId=' + encodeURIComponent(id), { method: 'POST' })
+      if (!response.ok) throw new Error(await response.text())
+      await load()
+    } catch (error) { setErr(error instanceof Error ? error.message : String(error)) }
+    finally { setStopping((state) => ({ ...state, [id]: false })) }
+  }
+
   const load = async () => {
     try {
       const responses = await Promise.all([fetch('/api/dispatch/status'), fetch('/api/runs')])
       for (const response of responses) if (!response.ok) throw new Error('HTTP ' + response.status)
       const [current, saved] = await Promise.all(responses.map((response) => response.json())) as [Batch[], SavedRun[]]
       const merged = new Map<string, Batch>((current || []).map((batch) => [batch.id, { ...batch, live: true }]))
-      const liveIDs = new Set(merged.keys())
       const states: Record<SavedRun['state'], ItemState> = {
         queued: 'waiting', running: 'working', succeeded: 'done', failed: 'failed',
         completed: 'completed',
         canceled: 'canceled', canceling: 'canceling', interrupted: 'interrupted',
       }
-      // 历史记录只补充当前执行器没有的批次，避免重复显示和覆盖实时错误详情。
+      // 数据库是跨实例状态的来源；本地批次只补充进程内错误和计时信息。
       for (const run of saved || []) {
-        if (liveIDs.has(run.batchId)) continue
         let batch = merged.get(run.batchId)
         if (!batch) {
           batch = { id: run.batchId, flow: run.flow, createdAt: run.createdAt, jobs: [], live: false }
           merged.set(run.batchId, batch)
         }
-        batch.jobs.push({ ...run, state: states[run.state], queuedAt: run.createdAt })
+        const index = batch.jobs.findIndex((item) => item.id === run.id)
+        const local = index >= 0 ? batch.jobs[index] : undefined
+        const item = { ...local, ...run, state: states[run.state], queuedAt: run.createdAt,
+          error: local?.state === states[run.state] ? local.error : undefined }
+        if (index >= 0) batch.jobs[index] = item
+        else batch.jobs.push(item)
       }
       setBatches([...merged.values()].sort((a, b) => b.createdAt - a.createdAt))
       setErr('')
@@ -194,7 +211,7 @@ export function Tasks() {
 				{stopping[b.id] ? '正在停止…' : '停止批次'}
 			  </button>}
             </div>
-            {!b.live && <p className="hint">历史运行记录，当前进程未执行该批次。未完成的记录需核对，不会自动重跑。</p>}
+            {!b.live && <p className="hint">此批次来自持久记录，可能由其他实例执行；仅尚未开始的固定流程会被重新领取。</p>}
 
             {b.jobs.map((it) => {
               const pct = it.steps > 0 ? Math.round((it.step / it.steps) * 100) : 0
@@ -215,6 +232,9 @@ export function Tasks() {
                   {b.live && it.state === 'waiting' && <span className="hint">等前面的跑完</span>}
                   {it.error && <span className="tk-err" title={it.error}>{it.error}</span>}
                   {it.outcome && <span className="hint">{STOP_REASON[it.outcome.stopReason] || it.outcome.stopReason}</span>}
+                  {canControl && canRun && ['waiting', 'working'].includes(it.state) && <button className="btn" disabled={stopping[it.id]} onClick={() => void stopRun(it.id)}>
+                    {stopping[it.id] ? '正在请求…' : '请求取消运行'}
+                  </button>}
                   <button className="btn" aria-expanded={expanded === it.id} onClick={() => showEvents(it.id)}>
                     {expanded === it.id ? '收起记录' : '查看记录'}
                   </button>

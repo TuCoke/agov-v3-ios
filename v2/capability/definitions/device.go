@@ -43,6 +43,7 @@ func Device(command, permission string) capability.Definition {
 		properties[name] = map[string]any{"type": "string", "maxLength": 0}
 	}
 	properties["deadlineAt"] = map[string]any{"type": "integer", "const": 0}
+	properties["fence"] = map[string]any{"type": "integer", "const": 0}
 	properties["cmd"] = map[string]any{"type": "string", "enum": []string{command}}
 	if command == "tap" || command == "touch" || command == "swipe" || command == "long_press" || command == "pinch" {
 		for _, name := range []string{"x", "y", "x2", "y2"} {

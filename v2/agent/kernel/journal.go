@@ -27,6 +27,7 @@ type Journal struct {
 	dir    string
 	active map[string]entry
 	count  int
+	fence  fenceState
 }
 
 func Open(dir string) (*Journal, error) {
@@ -38,6 +39,9 @@ func Open(dir string) (*Journal, error) {
 		return nil, err
 	}
 	j := &Journal{dir: dir, active: map[string]entry{}}
+	if err := j.loadFence(); err != nil {
+		return nil, err
+	}
 	for _, item := range items {
 		if item.IsDir() || filepath.Ext(item.Name()) != ".json" {
 			continue
@@ -134,6 +138,7 @@ func (j *Journal) Reserve(c protocol.Cmd) (protocol.CommandReceipt, bool, error)
 	copy.DeadlineAt = 0
 	copy.ID = ""
 	copy.Type = ""
+	copy.Fence = 0
 	data, err := json.Marshal(copy)
 	if err != nil {
 		return protocol.CommandReceipt{}, false, err

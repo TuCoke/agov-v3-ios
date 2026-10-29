@@ -18,7 +18,10 @@ import (
 // 该设备的转发 track,SFU 自动扇出给所有订阅 PC。
 
 // HandleAgentOffer 处理 agent 发来的 webrtc_offer,建发布连接并回 answer。
-func (g *Gateway) HandleAgentOffer(deviceID, sdp string) error {
+func (g *Gateway) HandleAgentOffer(deviceID, sdp string, current func() bool) error {
+	if current == nil || !current() {
+		return fmt.Errorf("设备来源连接已失效")
+	}
 	ds, _, err := g.getOrMakeStream(deviceID)
 	if err != nil {
 		return err
@@ -44,6 +47,12 @@ func (g *Gateway) HandleAgentOffer(deviceID, sdp string) error {
 			if rerr != nil {
 				g.bridge.Logf(deviceID, "warn", "agent 视频轨读断(转发 %d 包): %v", n, rerr)
 				return // 发布连接断了,读循环退出
+			}
+			ds.mu.Lock()
+			active := !ds.retired && ds.pubPC == pc
+			ds.mu.Unlock()
+			if !active || !current() {
+				return
 			}
 			if werr := ds.forward.WriteRTP(pkt); werr != nil {
 				return
@@ -88,7 +97,16 @@ func (g *Gateway) HandleAgentOffer(deviceID, sdp string) error {
 		return fmt.Errorf("设置本端 answer 失败: %w", err)
 	}
 
+	if !current() {
+		_ = pc.Close()
+		return fmt.Errorf("设备来源连接已失效")
+	}
 	ds.mu.Lock()
+	if ds.retired {
+		ds.mu.Unlock()
+		_ = pc.Close()
+		return fmt.Errorf("媒体流已撤销")
+	}
 	old := ds.pubPC
 	ds.pubPC = pc
 	ds.mu.Unlock()
@@ -104,12 +122,16 @@ func (g *Gateway) HandleAgentOffer(deviceID, sdp string) error {
 }
 
 // HandleAgentICE 把 agent 发来的 ICE 候选加进发布 PC。
-func (g *Gateway) HandleAgentICE(deviceID string, raw json.RawMessage) error {
+func (g *Gateway) HandleAgentICE(deviceID string, raw json.RawMessage, current func() bool) error {
 	ds := g.findStream(deviceID)
 	if ds == nil {
 		return nil // 流已不在,忽略迟到候选
 	}
 	ds.mu.Lock()
+	if current == nil || !current() {
+		ds.mu.Unlock()
+		return fmt.Errorf("设备来源连接已失效")
+	}
 	pc := ds.pubPC
 	ds.mu.Unlock()
 	if pc == nil {
@@ -222,12 +244,23 @@ func (g *Gateway) Subscribe(v Viewer, deviceID string) error {
 		return fmt.Errorf("设置本端 offer 失败: %w", err)
 	}
 
-	ds.mu.Lock()
-	if old := ds.subs[v]; old != nil {
-		_ = old.pc.Close() // 同一观看端重复订阅:换掉旧的
+	// 建连可能耗时，提交订阅前再次检查当前权限。
+	if !g.bridge.VisibleTo(v, deviceID) {
+		_ = pc.Close()
+		return fmt.Errorf("观看权限已撤销")
 	}
+	ds.mu.Lock()
+	if ds.retired {
+		ds.mu.Unlock()
+		_ = pc.Close()
+		return fmt.Errorf("媒体流已撤销")
+	}
+	old := ds.subs[v]
 	ds.subs[v] = &subscriber{pc: pc, v: v}
 	ds.mu.Unlock()
+	if old != nil {
+		_ = old.pc.Close()
+	}
 
 	g.bridge.ToViewer(v, proto.ServerMsg{Type: "webrtc_offer", DeviceID: deviceID, SDP: offer.SDP})
 	// 新观看端进来先催一帧,免得等到下个自然关键帧才出画面。
@@ -237,6 +270,10 @@ func (g *Gateway) Subscribe(v Viewer, deviceID string) error {
 
 // HandleViewerAnswer 把观看端的 answer 设进对应订阅 PC。
 func (g *Gateway) HandleViewerAnswer(v Viewer, deviceID, sdp string) error {
+	if !g.bridge.VisibleTo(v, deviceID) {
+		g.Unsubscribe(v, deviceID)
+		return fmt.Errorf("观看权限已撤销")
+	}
 	sub := g.findSub(v, deviceID)
 	if sub == nil {
 		return nil
@@ -246,6 +283,10 @@ func (g *Gateway) HandleViewerAnswer(v Viewer, deviceID, sdp string) error {
 
 // HandleViewerICE 把观看端的 ICE 候选加进对应订阅 PC。
 func (g *Gateway) HandleViewerICE(v Viewer, deviceID string, raw json.RawMessage) error {
+	if !g.bridge.VisibleTo(v, deviceID) {
+		g.Unsubscribe(v, deviceID)
+		return fmt.Errorf("观看权限已撤销")
+	}
 	sub := g.findSub(v, deviceID)
 	if sub == nil {
 		return nil

@@ -89,7 +89,7 @@ func (h *Hub) Subscribe(c *Client, deviceID string) {
 	}
 	h.mu.Lock()
 	d := h.devices[deviceID]
-	if d == nil {
+	if d == nil || (d.AuthTenant != "" && d.AuthTenant != c.tenantID) {
 		h.mu.Unlock()
 		return
 	}

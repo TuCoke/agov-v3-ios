@@ -50,7 +50,13 @@ func (ctx *Ctx) Reply(id string, ok bool, msg string, data any) {
 
 // Go 统一捕获异步命令异常，避免一个处理器使整个 Agent 退出。
 func Go(ctx *Ctx, f func()) {
+	if ctx.workers != nil {
+		ctx.workers.Add(1)
+	}
 	go func() {
+		if ctx.workers != nil {
+			defer ctx.workers.Done()
+		}
 		defer func() {
 			if recover() != nil {
 				ctx.unknown("设备处理器异常，效果待核对")
@@ -73,6 +79,15 @@ func (ctx *Ctx) unknown(msg string) {
 func executeRecorded(base *Ctx, journal *kernel.Journal, c Cmd) {
 	actionSerial.Lock()
 	defer actionSerial.Unlock()
+	if c.Fence > 0 && base.Context.Err() == nil && (c.DeadlineAt <= 0 || time.Now().UnixMilli() < c.DeadlineAt) {
+		if err := journal.AcceptFence(c.Fence, c.ID); err != nil {
+			if receipt, cancelErr := journal.Cancel(c.ID); cancelErr == nil {
+				receipt.Msg = "写入栅栏已失效或不可持久保存，动作未开始"
+				writeReceipt(base, receipt)
+			}
+			return
+		}
+	}
 	if base.Context.Err() != nil || (c.DeadlineAt > 0 && time.Now().UnixMilli() >= c.DeadlineAt) {
 		r, err := journal.Cancel(c.ID)
 		if err == nil {
@@ -93,6 +108,8 @@ func executeRecorded(base *Ctx, journal *kernel.Journal, c Cmd) {
 		return
 	}
 	ctx := *base
+	var workers sync.WaitGroup
+	ctx.workers = &workers
 	done := make(chan struct{})
 	var once sync.Once
 	ctx.complete = func(state string, ok bool, msg string, data any) {
@@ -115,4 +132,5 @@ func executeRecorded(base *Ctx, journal *kernel.Journal, c Cmd) {
 	}()
 	// 取消只停止后续执行；已进入原生函数的动作仍要等待真实回执，不能提前释放串行锁。
 	<-done
+	workers.Wait()
 }

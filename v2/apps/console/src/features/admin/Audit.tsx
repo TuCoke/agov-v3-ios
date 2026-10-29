@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@mantine/core'
+import { RuntimeLogs } from './RuntimeLogs'
 
 // 操作日志:谁在什么时候做了什么。
 //
@@ -88,6 +89,7 @@ export function Audit() {
         </table>
       </div>
       <InteractionEvents />
+      <RuntimeLogs />
     </div>
   )
 }

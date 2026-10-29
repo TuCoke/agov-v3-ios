@@ -33,7 +33,7 @@ func (c *Controller) Manual(ctx context.Context, devices []string, tenant, owner
 		blocked := false
 		for device := range unique {
 			if active := c.current[device]; active != nil {
-				if active.session.Mode == "manual" && active.session.Owner == owner && active.session.TenantID == tenant {
+				if active.session.Mode == "manual" && active.session.Owner == owner && active.session.TenantID == tenant && !active.end {
 					continue
 				}
 				blocked = true

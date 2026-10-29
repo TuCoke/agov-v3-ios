@@ -21,7 +21,7 @@ agent-cgo/
     │   ├── devices/                 控制会话、设备驱动接口及未知隔离契约
     │   ├── operation/               统一动作、幂等、并发与加密结果存储契约
     │   ├── execution/
-    │   │   ├── dispatch/            通用设备队列
+    │   │   ├── dispatch/            持久派发、整趟设备租约、恢复及注册处理器
     │   │   └── tasks/               迁入的旧任务编排
     │   ├── workflow/
     │   │   ├── engine/              流程执行、条件、工具和等待节点
@@ -32,7 +32,7 @@ agent-cgo/
     │   ├── integration/             工具配置和凭据引用契约
     │   ├── artifact/                证据、摘要和过期清理
     │   │   └── materials/           迁入的素材库，仍待多进程化
-    │   ├── audit/                   操作审计契约
+    │   ├── audit/                   操作审计及诊断日志契约
     │   └── events/                  事件续传契约
     ├── adapters/
     │   ├── agentws/                 设备 WS、来源连接校验及回执匹配
@@ -44,7 +44,7 @@ agent-cgo/
     │   ├── integration/             集成配置与适配装配
     │   ├── models/                  模型 HTTP 协议
     │   ├── persistence/
-    │   │   ├── sqlstore/            SQL 仓库、事务及加密内容
+    │   │   ├── sqlstore/            SQL 仓库、事务、租约及加密日志
     │   │   └── migrations/          原有 MySQL / SQLite 迁移定义
     │   ├── artifactstore/           私有文件证据存储
     │   ├── credentials/             运行时凭据解析
@@ -55,7 +55,7 @@ agent-cgo/
     │   ├── legacyvision/            旧识别链路的兼容实现
     │   └── legacyagent/             旧实验实现，尚待彻底收敛
     ├── server/
-    │   ├── cmd/                     server、migrate、token、导入及诊断入口
+    │   ├── cmd/                     server、migrate、rotate-key、token、导入及诊断入口
     │   ├── internal/
     │   │   ├── app/                 装配、HTTP 入口和当前业务服务
     │   │   ├── consolews/           控制台 WS 路由
@@ -104,7 +104,7 @@ agent-cgo/
     │   ├── network/                 反向代理配置
     │   └── manifests/               制品与 ABI 资源清单
     ├── tools/                       诊断、架构依赖检查、迁移和 ADB
-    ├── tests/                       仅有说明；本轮不新增测试
+    ├── tests/recovery/              栅栏恢复断言源码；包内另有租约、归属和日志断言，均未执行
     ├── third_party/                 第三方资源与来源说明
     └── docs/                        架构、决策、契约、开发、部署、运维与参考
 ```
@@ -114,6 +114,6 @@ agent-cgo/
 - `server/internal/app` 仍承担较多 API/身份/回调装配职责，需要继续拆分；不能说 server 的职责重构已经全部结束。
 - Agent 的共用会话和命令层没有机械放进 `agent/internal`，因为单机入口仍要复用；Go 的 internal 规则不允许直接跨边界导入。后续需要进一步收敛到共用运行时适配器。
 - 平台自动业务验证器及新版 ROM、Magisk、便携发布全链路尚未完成；没有建立空目录冒充实现，旧发布工程仍保留。
-- 跨模块测试目录没有新增测试，这是本轮用户明确要求，不是已经具备测试覆盖。
+- 已新增 tests/recovery 和部分包内测试源码；按用户要求，本批没有运行编译、构建或测试，不能标记为验证通过。
 
 源码迁入清单见 [source-map.json](source-map.json)。它记录复制基线与去向，不表示这些组件都已完成业务重构或真机验收。

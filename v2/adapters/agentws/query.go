@@ -38,8 +38,8 @@ func (h *Hub) QueryContext(ctx context.Context, deviceID string, cmd *proto.Cmd,
 	h.mu.RLock()
 	d := h.devices[deviceID]
 	h.mu.RUnlock()
-	if d == nil {
-		return OpReply{}, fmt.Errorf("设备不在线: %s", deviceID)
+	if !h.CurrentDevice(d) {
+		return OpReply{}, fmt.Errorf("设备不在线或连接归属已失效: %s", deviceID)
 	}
 	if protocol.RequiresActionAcknowledgment(cmd.Cmd) && !slices.Contains(d.Features, protocol.ActionAcknowledgmentV1) {
 		return OpReply{}, ErrAcknowledgmentUnsupported
@@ -81,10 +81,15 @@ func (h *Hub) QueryContext(ctx context.Context, deviceID string, cmd *proto.Cmd,
 	cleanup := cmd.Cmd == "ime_off" && devices.IsCleanup(ctx, deviceID)
 	metadata := cmd.Cmd == "command_result" || cmd.Cmd == "command_cancel"
 	if permission, known := perm.DeviceCommand[cmd.Cmd]; (!known || permission != perm.DeviceView) && h.BeginDeviceWrite != nil && !cleanup && !metadata {
-		finish, err := h.BeginDeviceWrite(ctx, deviceID, cmd.Cmd)
+		if !slices.Contains(d.Features, protocol.CommandFenceV1) {
+			return OpReply{}, fmt.Errorf("设备未声明写入栅栏能力，请升级 Agent")
+		}
+		reservation, err := h.BeginDeviceWrite(ctx, deviceID, cmd.Cmd)
 		if err != nil {
 			return OpReply{}, err
 		}
+		request.Fence = reservation.Fence
+		finish := reservation.Finish
 		defer func() {
 			if recover() != nil {
 				reply = OpReply{}
@@ -181,7 +186,12 @@ func (h *Hub) cancelDeviceRequest(d *Device, id string) {
 }
 
 func (h *Hub) CurrentDevice(d *Device) bool {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	return d != nil && h.devices[d.ID] == d
+	if d == nil {
+		return false
+	}
+	// 先查询归属，再核对连接代次，慢查询期间可能已经发生重连。
+	if !d.authorizedOwner() {
+		return false
+	}
+	return h.currentConnection(d)
 }

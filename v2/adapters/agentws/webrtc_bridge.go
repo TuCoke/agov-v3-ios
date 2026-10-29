@@ -29,7 +29,7 @@ func (h *Hub) ToAgent(deviceID string, cmd proto.Cmd) {
 		conn = d.conn
 	}
 	h.mu.RUnlock()
-	if conn != nil {
+	if conn != nil && h.CurrentDevice(d) {
 		_ = conn.WriteJSONTimeout(cmd, deviceWriteTimeout)
 	}
 }
@@ -44,7 +44,13 @@ func (h *Hub) ToViewer(v webrtc.Viewer, msg proto.ServerMsg) {
 // VisibleTo 租户闸(复用 Client.visibleTo):该观看端能否看这台设备。
 func (h *Hub) VisibleTo(v webrtc.Viewer, deviceID string) bool {
 	c, ok := v.(*Client)
-	return ok && c.visibleTo(deviceID)
+	if !ok || !c.visibleTo(deviceID) {
+		return false
+	}
+	h.mu.RLock()
+	d := h.devices[deviceID]
+	h.mu.RUnlock()
+	return h.CurrentDevice(d) && (d.AuthTenant == "" || d.AuthTenant == c.tenantID)
 }
 
 // StartPublish 通知 agent 用 WebRTC 开始发布,带上该设备当前的码率/帧率参数。
@@ -69,25 +75,25 @@ func (h *Hub) StartPublish(deviceID string) {
 // ---- 给 main(agent 读循环)/router(观看端)调用的委托(nil-safe)----
 
 // WebRTCAgentOffer 发布腿:agent 出 offer,server 建发布 PC 并回 answer。
-func (h *Hub) WebRTCAgentOffer(deviceID, sdp string) {
-	if h.rtc == nil {
+func (h *Hub) WebRTCAgentOffer(d *Device, sdp string) {
+	if h.rtc == nil || !h.CurrentDevice(d) {
 		return
 	}
-	if err := h.rtc.HandleAgentOffer(deviceID, sdp); err != nil {
-		h.Logf(deviceID, "warn", "WebRTC 处理 agent offer 失败: %v", err)
+	if err := h.rtc.HandleAgentOffer(d.ID, sdp, func() bool { return h.currentConnection(d) }); err != nil {
+		h.LogFromDevice(d, "warn", "WebRTC 发布信令失败")
 	}
 }
 
-// WebRTCAgentICE 发布腿:agent 的 ICE 候选。
-func (h *Hub) WebRTCAgentICE(deviceID string, ice json.RawMessage) {
-	if h.rtc != nil {
-		_ = h.rtc.HandleAgentICE(deviceID, ice)
+// WebRTCAgentICE 绑定当前连接；旧连接的候选不能写入新发布端。
+func (h *Hub) WebRTCAgentICE(d *Device, ice json.RawMessage) {
+	if h.rtc != nil && h.CurrentDevice(d) {
+		_ = h.rtc.HandleAgentICE(d.ID, ice, func() bool { return h.currentConnection(d) })
 	}
 }
 
 // WebRTCSubscribe 观看端订阅(租户闸在 SFU 内部把)。
 func (h *Hub) WebRTCSubscribe(c *Client, deviceID string) {
-	if h.rtc == nil {
+	if h.rtc == nil || !h.VisibleTo(c, deviceID) {
 		return
 	}
 	if err := h.rtc.Subscribe(c, deviceID); err != nil {

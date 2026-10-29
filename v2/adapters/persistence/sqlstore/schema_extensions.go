@@ -18,7 +18,13 @@ func (d *DB) prepareSchema() error {
 	if err := d.initInteractionAudit(ctx); err != nil {
 		return err
 	}
+	if err := d.initRuntimeLogs(ctx); err != nil {
+		return err
+	}
 	if err := d.initDeviceHolds(ctx); err != nil {
+		return err
+	}
+	if err := d.initDispatches(ctx); err != nil {
 		return err
 	}
 	if err := d.initCredentials(ctx); err != nil {

@@ -1,8 +1,10 @@
 package hub
 
 import (
+	"crypto/rand"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"autogov1/v2/core/identity/access"
@@ -27,13 +29,27 @@ func (h *Hub) LogForIdentity(actor perm.Identity, level, format string, args ...
 }
 
 func (h *Hub) appendLog(tenantID, actorID, deviceID, level, format string, args ...any) {
+	switch level {
+	case "info", "ok", "warn", "err":
+	default:
+		level = "info"
+	}
 	e := proto.LogEntry{
+		ID:       "lg" + rand.Text(),
+		At:       time.Now().UnixMilli(),
 		TenantID: tenantID,
 		ActorID:  actorID,
 		Time:     time.Now().Format("15:04:05"),
 		Level:    level,
 		DeviceID: deviceID,
 		Text:     fmt.Sprintf(format, args...),
+	}
+	// 限制单条诊断文本大小，避免设备持续灌入超大日志。
+	if len(e.Text) > 8192 {
+		e.Text = strings.ToValidUTF8(e.Text[:8180], "") + "…"
+	}
+	if h.OnLog != nil && e.TenantID != "" {
+		h.OnLog(e)
 	}
 	h.logMu.Lock()
 	h.logBuf = append(h.logBuf, e)
@@ -107,4 +123,17 @@ func (h *Hub) sendLogsTo(c *Client) {
 	if err := c.conn.WriteJSONTimeout(proto.ServerMsg{Type: "logs", Logs: cp}, broadcastWriteTimeout); err != nil {
 		c.conn.Close()
 	}
+}
+
+// LogFromDevice 使用连接认证时的租户，不能把旧连接日志记到设备的新主人名下。
+func (h *Hub) LogFromDevice(d *Device, level, text string) {
+	if !h.CurrentDevice(d) {
+		return
+	}
+	switch level {
+	case "info", "ok", "warn", "err":
+	default:
+		level = "info"
+	}
+	h.appendLog(d.AuthTenant, "", d.ID, level, "%s", text)
 }

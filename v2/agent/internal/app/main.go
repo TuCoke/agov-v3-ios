@@ -257,6 +257,7 @@ func Run() {
 	// 代价可忽略;而插着线的时候,"切到 ADB"立刻就有目标可切。
 	endpoints = mergeEndpoints(endpoints, []string{defaultServer})
 	s := core.NewSession(endpoints[0], *id, *name, w, h)
+	s.RequireFence = true
 	log.Printf("agent 启动: %s %dx%d 端点=%v", s.Name, w, h, endpoints)
 	// 打印自身指纹:APK 每次启动都会用 assets 里的 agent 覆盖 /data/local/tmp/autogov2,
 	// 手动 push 的新版会被悄悄换回旧版,而日志一模一样 —— 只能靠比对文件大小才发现。

@@ -35,6 +35,7 @@ type Publisher interface {
 type Ctx struct {
 	Context  context.Context
 	complete func(string, bool, string, any)
+	workers  *sync.WaitGroup
 	Conn     *transport.Conn
 	ID       string
 	W, H     int
@@ -44,7 +45,7 @@ type Ctx struct {
 	Pub Publisher
 }
 
-// Handler 是命令处理器。约定:耗时操作(找图/检测/拉起App/滑动/截图)自行 go 开协程,
+// Handler 是命令处理器。耗时动作必须通过 core.Go 开协程并回执，执行队列会等待处理器实际退出；
 // 快操作(点击/按键)可直接执行。
 type Handler func(ctx *Ctx, c Cmd)
 
@@ -226,10 +227,11 @@ func LoadPersistedEndpoints() []string {
 
 // Session 是一次 agent 会话(连一次服务端)。可在断线重连循环里重复 Run。
 type Session struct {
-	Server   string
-	ID, Name string
-	W, H     int
-	video    capture.VideoSource
+	RequireFence bool // 云端会话要求持久写入栅栏；单机内核使用独立本地串行控制
+	Server       string
+	ID, Name     string
+	W, H         int
+	video        capture.VideoSource
 }
 
 // NewSession 建会话,自动补全 id(序列号)/name(机型)。
@@ -259,11 +261,15 @@ func (s *Session) Run() error {
 	defer conn.Close()
 	defer s.video.Stop()
 
+	features := []string{protocol.ActionAcknowledgmentV1, protocol.CommandJournalV1}
+	if s.RequireFence {
+		features = append(features, protocol.CommandFenceV1)
+	}
 	if err := conn.WriteJSON(map[string]any{
 		"type": "register", "deviceId": s.ID, "name": s.Name,
 		"model": device.Model(), "w": s.W, "h": s.H,
 		"androidVer": device.AndroidVersion(),
-		"features":   []string{protocol.ActionAcknowledgmentV1, protocol.CommandJournalV1},
+		"features":   features,
 		"sessionId":  sessionID,
 		"commands":   registeredCommands(),
 	}); err != nil {
@@ -347,6 +353,10 @@ func (s *Session) Run() error {
 		}
 		if c.ID == "" || c.SessionID != sessionID {
 			writeReceipt(ctx, protocol.CommandReceipt{ID: c.ID, State: "rejected", Msg: "动作必须携带请求标识和当前连接代次"})
+			continue
+		}
+		if s.RequireFence && c.Fence <= 0 && c.Cmd != "ime_off" {
+			writeReceipt(ctx, protocol.CommandReceipt{ID: c.ID, State: "rejected", Msg: "设备写命令缺少持久栅栏"})
 			continue
 		}
 		if registry[c.Cmd] == nil {

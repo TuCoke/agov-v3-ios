@@ -29,6 +29,9 @@ func TestOperationJournalAtomicityAndManualResolution(t *testing.T) {
 	}
 	other := r
 	other.ID = "two"
+	if _, created, err := db.ReserveOperation(ctx, other, "other-key", strings.Repeat("b", 64)); err != nil || !created {
+		t.Fatal("另一操作预约失败", err)
+	}
 	if claimed, err := db.AcquireOperationTarget(ctx, other); err != nil || claimed {
 		t.Fatal("不同操作并发占用目标", err)
 	}

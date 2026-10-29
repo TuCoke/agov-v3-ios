@@ -22,8 +22,8 @@ func (h *Hub) captureShot(deviceID string, cmd proto.Cmd, timeout time.Duration)
 	h.mu.RLock()
 	d := h.devices[deviceID]
 	h.mu.RUnlock()
-	if d == nil {
-		return nil, fmt.Errorf("设备不在线: %s", deviceID)
+	if !h.CurrentDevice(d) {
+		return nil, fmt.Errorf("设备不在线或连接归属已失效: %s", deviceID)
 	}
 	ch := make(chan []byte, 1)
 	d.shotMu.Lock()

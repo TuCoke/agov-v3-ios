@@ -72,6 +72,7 @@ type Gateway struct {
 // deviceStream 是一台设备的媒体流:agent 发布 PC + 一条转发 track + 若干观看端。
 type deviceStream struct {
 	deviceID string
+	retired  bool // 由 mu 保护；撤销后禁止迟到的发布和订阅重新挂入
 
 	mu      sync.Mutex
 	pubPC   *pion.PeerConnection      // 与 agent 的发布连接(收 agent 的 track)
@@ -176,22 +177,24 @@ func (g *Gateway) getOrMakeStream(deviceID string) (*deviceStream, bool, error) 
 
 // dropStreamIfEmpty 无观看端时拆掉发布连接、清掉流,并通知 agent 停止发布。
 func (g *Gateway) dropStreamIfEmpty(ds *deviceStream) {
+	// 与撤销一致按网关、流的顺序加锁；旧流回调不能删除同编号的新流。
+	g.mu.Lock()
 	ds.mu.Lock()
-	empty := len(ds.subs) == 0
-	pub := ds.pubPC
-	ds.mu.Unlock()
-	if !empty {
+	if g.streams[ds.deviceID] != ds || len(ds.subs) > 0 || ds.retired {
+		ds.mu.Unlock()
+		g.mu.Unlock()
 		return
 	}
-	g.mu.Lock()
 	delete(g.streams, ds.deviceID)
+	ds.retired = true
+	pub := ds.pubPC
+	ds.pubPC = nil
+	ds.mu.Unlock()
 	g.mu.Unlock()
 	if pub != nil {
 		_ = pub.Close()
 	}
-	// 通知 agent 停止编码/发布(复用现有 video_stop)。
 	g.bridge.ToAgent(ds.deviceID, proto.Cmd{Type: "cmd", Cmd: "video_stop"})
-	g.bridge.Logf(ds.deviceID, "info", "停止投屏(WebRTC,无人观看)")
 }
 
 // requestKeyFrame 去抖后请求 agent 出一个关键帧(复用现有 video_key)。

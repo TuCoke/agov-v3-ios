@@ -84,8 +84,8 @@ func cpuUsage(ctx *core.Ctx, c core.Cmd) {
 // restartAgent 重启 agent(对标 AutoGo system.RestartSelf:退出由看护重拉)。先回执再延时退出。
 func restartAgent(ctx *core.Ctx, c core.Cmd) {
 	opResult(ctx, c.ID, true, "agent 重启中(由看护重拉)", nil)
-	go func() {
+	core.Go(ctx, func() {
 		time.Sleep(300 * time.Millisecond)
 		system.RestartSelf()
-	}()
+	})
 }

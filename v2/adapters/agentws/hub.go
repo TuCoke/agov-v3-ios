@@ -22,19 +22,22 @@ import (
 // Device 代表一台已连接的 Agent(手机)。
 type Device struct {
 	// opClosed 由 opMu 保护，阻止断线清理之后新增等待者。
-	opClosed   bool
-	ID         string
-	Name       string
-	Model      string
-	Width      int
-	Height     int
-	AndroidVer string
-	Features   []string
-	SessionID  string
-	Commands   []string
-	Battery    int
-	FgApp      string
-	LastSeen   time.Time
+	opClosed bool
+	// AuthTenant 在认证注册时绑定，连接存活期间不可更改。
+	AuthTenant   string
+	AuthIdentity perm.Identity
+	ID           string
+	Name         string
+	Model        string
+	Width        int
+	Height       int
+	AndroidVer   string
+	Features     []string
+	SessionID    string
+	Commands     []string
+	Battery      int
+	FgApp        string
+	LastSeen     time.Time
 
 	Conn string // 连接类型:adb|lan|wan(按远端地址判定)
 	Addr string // 客户端远端地址 ip:port
@@ -352,10 +355,14 @@ func (c *Client) Send(v any) error { return c.conn.WriteJSONTimeout(v, broadcast
 
 // Hub 全局注册表 + 路由中枢。注册表变更在 mu 下;网络写在锁外(各 conn 自带写锁)。
 type Hub struct {
+	OnLog          func(proto.LogEntry) // 可选诊断日志出口，不能替代操作审计
+	ValidateClient func(context.Context, *Client) bool
+	ValidateDevice func(context.Context, *Device) bool
+	ownershipMu    sync.Mutex // 串行化注册与旧身份媒体撤销，不包围数据库事务
 	// ExecuteDeviceCommand 为编排入口注入统一 Operation，QueryContext 保留为驱动层原语。
 	ExecuteDeviceCommand func(context.Context, string, *proto.Cmd, time.Duration) (OpReply, error)
 	// BeginDeviceWrite 先持久登记待确认命令，完成函数在回执、断线或取消后关闭登记。
-	BeginDeviceWrite func(context.Context, string, string) (func(bool) error, error)
+	BeginDeviceWrite func(context.Context, string, string) (devices.WriteReservation, error)
 	RecordUncertain  func(context.Context, string) error
 	stopReaper       chan struct{}
 	stopOnce         sync.Once
@@ -462,6 +469,23 @@ func (h *Hub) broadcastBinary(deviceID string, frame []byte) {
 // ---------- 设备注册 / 注销 ----------
 
 func (h *Hub) AddDevice(d *Device) {
+	h.ownershipMu.Lock()
+	defer h.ownershipMu.Unlock()
+	if !d.authorizedOwner() {
+		_ = d.conn.Close()
+		return
+	}
+	// 归属不同的旧连接不能把媒体会话继承给新租户。
+	h.mu.RLock()
+	previous := h.devices[d.ID]
+	h.mu.RUnlock()
+	if previous != nil && previous.AuthTenant != d.AuthTenant && h.rtc != nil {
+		h.rtc.RevokeDevice(d.ID)
+	}
+	if h.rtc != nil {
+		h.rtc.PruneUnauthorized()
+		h.rtc.DetachPublisher(d.ID)
+	}
 	h.mu.Lock()
 	if old := h.devices[d.ID]; old != nil && old != d {
 		old.failWaiters()
@@ -505,6 +529,8 @@ func (h *Hub) AddDevice(d *Device) {
 // RemoveDevice 移除设备。**按实例身份校验**:若该 id 已被新连接顶替(重连),
 // 旧连接的 defer 不能误删活着的新设备。
 func (h *Hub) RemoveDevice(dev *Device) {
+	h.ownershipMu.Lock()
+	defer h.ownershipMu.Unlock()
 	dev.failWaiters()
 	h.mu.Lock()
 	if cur, ok := h.devices[dev.ID]; !ok || cur != dev {
@@ -515,6 +541,9 @@ func (h *Hub) RemoveDevice(dev *Device) {
 	// 好让重连后的 AddDevice 恢复投屏。c.subs 只在客户端退订/断开时清(见 Unsubscribe / RemoveClient)。
 	delete(h.devices, dev.ID)
 	h.mu.Unlock()
+	if h.rtc != nil {
+		h.rtc.DetachPublisher(dev.ID)
+	}
 	h.Logf(dev.ID, "warn", "设备下线")
 	h.BroadcastDeviceList()
 }
@@ -561,8 +590,8 @@ func (h *Hub) SendCmdResult(deviceID string, cmd *proto.Cmd) error {
 	h.mu.RLock()
 	d := h.devices[deviceID]
 	h.mu.RUnlock()
-	if d == nil {
-		return fmt.Errorf("设备不在线")
+	if !h.CurrentDevice(d) {
+		return fmt.Errorf("设备不在线或连接归属已失效")
 	}
 	request := *cmd
 	request.Type = "cmd"
@@ -723,6 +752,9 @@ func (h *Hub) snapshot() []proto.DeviceInfo {
 	defer h.mu.RUnlock()
 	list := make([]proto.DeviceInfo, 0, len(h.devices))
 	for _, d := range h.devices {
+		if !d.authorizedOwner() {
+			continue
+		}
 		info := proto.DeviceInfo{
 			ID: d.ID, Name: d.Name, Model: d.Model,
 			Width: d.Width, Height: d.Height,

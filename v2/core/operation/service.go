@@ -34,6 +34,7 @@ var (
 	ErrUncertain   = errors.New("操作结果未知，需要核对")
 	ErrUnavailable = errors.New("操作服务正在关闭")
 	ErrNotExecuted = errors.New("操作未开始执行")
+	ErrCapacity    = errors.New("工具调用已达到全局或租户预算")
 )
 
 // Principal 只能由入口认证结果构造，不能从操作参数反序列化。
@@ -64,6 +65,8 @@ type Request struct {
 	IdempotencyKey string          `json:"idempotencyKey"`
 }
 type Record struct {
+	ReadOnly          bool   `json:"readOnly,omitempty"`
+	TimeoutMS         int    `json:"timeoutMs,omitempty"`
 	ID                string `json:"id"`
 	TenantID          string `json:"-"`
 	ActorID           string `json:"actorId"`
@@ -197,6 +200,11 @@ func (s *Service) lock(ctx context.Context, key string) (func(), error) {
 
 // Execute 对有副作用的失败保守记为结果未知，不自动重试或假定没有执行。
 func (s *Service) Execute(ctx context.Context, p Principal, req Request) (Result, error) {
+	depth, _ := ctx.Value(invocationDepthKey{}).(int)
+	if depth >= 8 {
+		return Result{}, ErrInvalid
+	}
+	ctx = context.WithValue(ctx, invocationDepthKey{}, depth+1)
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -257,7 +265,7 @@ func (s *Service) Execute(ctx context.Context, p Principal, req Request) (Result
 	}
 	digest := sha256.Sum256(canonical)
 	now := time.Now().UnixMilli()
-	record := Record{ID: "o" + rand.Text(), TenantID: p.TenantID, ActorID: p.ActorID, Capability: d.Name, CapabilityVersion: d.Version, Target: req.Target, State: Queued, Version: 1, CreatedAt: now, UpdatedAt: now}
+	record := Record{ReadOnly: d.ReadOnly, TimeoutMS: d.TimeoutMS, ID: "o" + rand.Text(), TenantID: p.TenantID, ActorID: p.ActorID, Capability: d.Name, CapabilityVersion: d.Version, Target: req.Target, State: Queued, Version: 1, CreatedAt: now, UpdatedAt: now}
 	if s.Store == nil {
 		return Result{}, fmt.Errorf("操作存储未就绪")
 	}
@@ -342,12 +350,28 @@ func (s *Service) Execute(ctx context.Context, p Principal, req Request) (Result
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = s.Store.ReleaseOperationTarget(cleanupCtx, p.TenantID, req.Target, record.ID)
 		cleanupCancel()
+		if errors.Is(err, ErrCapacity) {
+			result, finishErr := s.finishQueued(record, "tenant_capacity")
+			if finishErr != nil {
+				return result, finishErr
+			}
+			return result, ErrCapacity
+		}
 		return Result{}, err
 	}
 	record = running
 	ctx = WithRecord(ctx, record)
 	execCtx, cancel := context.WithTimeout(ctx, time.Duration(d.TimeoutMS)*time.Millisecond)
-	output, execErr := executeSafely(execCtx, b.execute, p, req.Input)
+	var output json.RawMessage
+	var execErr error
+	if guard, ok := s.Store.(ExecutionGuard); ok {
+		if err := guard.CheckOperationStart(execCtx, p.TenantID, record.ID, record.Version); err != nil {
+			execErr = fmt.Errorf("%w: 执行预约已变化", ErrNotExecuted)
+		}
+	}
+	if execErr == nil {
+		output, execErr = executeSafely(execCtx, b.execute, p, req.Input)
+	}
 	if execErr == nil {
 		execErr = execCtx.Err()
 	}

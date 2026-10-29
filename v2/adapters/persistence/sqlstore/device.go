@@ -206,33 +206,43 @@ func (d *DB) OwnerOf(ctx context.Context, deviceID string) string {
 // 与其为两种后端各写一条奇形怪状的 SQL,不如用两边都直白的两步走:
 // 多一次查询,换来两边行为一模一样、且一眼能看懂在防什么。
 func (d *DB) SaveDevice(ctx context.Context, tenantID string, p *Device) error {
+	if p == nil || tenantID == "" || p.ID == "" || len(p.ID) > 64 {
+		return ErrForbidden
+	}
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := d.dispatchGuard(ctx, tx); err != nil {
+		return err
+	}
+	var owner string
+	err = tx.QueryRowContext(ctx, `SELECT tenant_id FROM devices WHERE id=?`, p.ID).Scan(&owner)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	exists := err == nil
+	if exists && owner != tenantID {
+		return nil
+	}
+	if err := d.tenantRoomTx(ctx, tx, tenantID, !exists); err != nil {
+		return err
+	}
 	now := time.Now().Unix()
 	if p.CreatedAt == 0 {
 		p.CreatedAt = now
 	}
 	p.UpdatedAt = now
-
-	var owner string
-	err := d.db.QueryRowContext(ctx, `SELECT tenant_id FROM devices WHERE id = ?`, p.ID).Scan(&owner)
-	switch {
-	case err == sql.ErrNoRows:
-		_, err = d.db.ExecContext(ctx,
-			`INSERT INTO devices (id, tenant_id, name, grp, note, model, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			p.ID, tenantID, p.Name, p.Group, p.Note, p.Model, p.CreatedAt, p.UpdatedAt)
-		return err
-	case err != nil:
-		return err
-	case owner != tenantID:
-		// 不是自己的设备:静默不生效(和改造前的 WHERE 语义一致)。
-		// 不报错是刻意的 —— 报错等于告诉调用方"这台设备确实存在,只是不属于你"。
-		return nil
+	if !exists {
+		_, err = tx.ExecContext(ctx, `INSERT INTO devices(id,tenant_id,name,grp,note,model,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`, p.ID, tenantID, p.Name, p.Group, p.Note, p.Model, p.CreatedAt, p.UpdatedAt)
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE devices SET name=?,grp=?,note=?,model=?,updated_at=? WHERE id=? AND tenant_id=?`, p.Name, p.Group, p.Note, p.Model, p.UpdatedAt, p.ID, tenantID)
 	}
-	_, err = d.db.ExecContext(ctx,
-		`UPDATE devices SET name = ?, grp = ?, note = ?, model = ?, updated_at = ?
-		 WHERE id = ? AND tenant_id = ?`,
-		p.Name, p.Group, p.Note, p.Model, p.UpdatedAt, p.ID, tenantID)
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ErrQuotaFull 卡的设备名额用满了。单独一个错误,因为它要被一路传到用户眼前 ——
@@ -256,62 +266,7 @@ var ErrQuotaFull = errors.New("设备名额已满")
 // 设备的归属永远是 tenant_id(跟着用户走);tokenHash 只是"占的哪张卡的名额",
 // 所以同一个用户换张卡重装,设备还是他的,只是名额从这张卡挪到那张卡。
 func (d *DB) EnsureDevice(ctx context.Context, tenantID, tokenHash, id, name, model string) error {
-	var ownerTenant string
-	err := d.db.QueryRowContext(ctx, `SELECT tenant_id FROM devices WHERE id = ?`, id).Scan(&ownerTenant)
-	if err == nil {
-		if ownerTenant == "" {
-			// 规则 0:无主行 = 被移除过。不能因为"看起来没人要"就放它进来,
-			// 那正好是移除要防的事(见 RemoveDevice 的注释)。
-			return ErrRemoved
-		}
-		if ownerTenant != tenantID {
-			return ErrForbidden // 规则 2:别人的设备,拿多少额度都换不来
-		}
-		// 规则 1:本来就是自己的。顺手把名额记到当前这张卡上 ——
-		// 用户换卡重装时,额度要跟着挪,否则旧卡的名额永远释放不掉。
-		if tokenHash != "" {
-			_, _ = d.db.ExecContext(ctx,
-				`UPDATE devices SET token_hash = ?, updated_at = ? WHERE id = ?`,
-				tokenHash, time.Now().Unix(), id)
-		}
-		return nil
-	}
-	if err != sql.ErrNoRows {
-		return err
-	}
-
-	// 规则 3:新设备,查额度。【两层都要查】。
-	//
-	// 卡的名额是客户自己分配的(他可以把配额拆成几张卡),而租户配额是上级定的、
-	// 客户改不了 —— 后者才是"卖出去多少台"的真正依据。
-	// 只查卡的话,发卡那关一旦有旁路(历史数据、将来某条新代码),额度就漏了;
-	// 这里再兜一层,是因为【设备登记是所有路径的最后一道闸】。
-	if tenantUsed, tenantMax, err := d.TenantQuota(ctx, tenantID); err == nil {
-		if !IsUnlimited(tenantMax) && tenantUsed >= tenantMax {
-			return ErrQuotaFull
-		}
-	}
-	if tokenHash != "" {
-		used, max, err := d.TokenQuota(ctx, tokenHash)
-		if err != nil {
-			return err
-		}
-		if !IsUnlimited(max) && used >= max {
-			return ErrQuotaFull
-		}
-	}
-	now := time.Now().Unix()
-	// 主键撞了就当没发生,不报错。上面已经查过一次归属,这里的 IGNORE 是防并发 ——
-	// 同一台设备的两个连接同时走到这里时,后到的那个静默失败即可,不该抛错给调用方。
-	// MySQL 写 INSERT IGNORE,SQLite 写 INSERT OR IGNORE。
-	insert := `INSERT IGNORE INTO devices (id, tenant_id, token_hash, name, model, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`
-	if d.driver == "sqlite" {
-		insert = `INSERT OR IGNORE INTO devices (id, tenant_id, token_hash, name, model, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`
-	}
-	_, err = d.db.ExecContext(ctx, insert, id, tenantID, tokenHash, name, model, now, now)
-	return err
+	return d.ensureDeviceTx(ctx, tenantID, tokenHash, id, name, model)
 }
 
 // TokenQuota 返回这张卡已用了几个名额、上限是多少(0 = 不限)。
@@ -330,34 +285,13 @@ func (d *DB) TokenQuota(ctx context.Context, tokenHash string) (used, max int, e
 	return used, max, nil
 }
 
-// TakeoverDevice 把一台【别人的】设备从原主人那里摘掉,好让新主人重新登记。
-//
-// 【为什么允许这件事】。EnsureDevice 的"别人的设备抢不走"防的是【远程】认领:
-// 只要猜到 device_id 就能把你的机器划走 —— 那条必须严。但本地装机不一样,
-// 它需要物理接触 + USB 调试,走到那一步的人已经能恢复出厂、刷任何东西了,
-// 软件拒绝拦不住任何有恶意的人,只会卡死正当的"机器换主人"(回收/退租/转卖)。
-//
-// 【实现就是删掉旧记录】,而不是改 tenant_id:
-//   - 名额自动释放(名额是按 devices.token_hash 数出来的,行没了就不占)
-//   - 旧主人给它起的备注名和分组一并消失 —— 那些本来就是旧主人的东西,
-//     留给新主人只会造成"这台机器怎么叫这个名字"的困惑
-//
-// 之后新主人的 agent 连上来,EnsureDevice 会当成全新设备正常登记。
-//
-// 调用方必须自己先做权限检查(device:remove)并【记审计】——
-// 这是把一台机器从别人名下拿走,不是普通的删除。
-func (d *DB) TakeoverDevice(ctx context.Context, id string) (fromTenant string, err error) {
-	if err := d.db.QueryRowContext(ctx,
-		`SELECT tenant_id FROM devices WHERE id = ?`, id).Scan(&fromTenant); err != nil {
-		if err == sql.ErrNoRows {
-			return "", ErrNotFound
-		}
-		return "", err
+// TakeoverDevice 只允许显式平台管理员调用，并将变更与审计一同保存。
+func (d *DB) TakeoverDevice(ctx context.Context, actor perm.Identity, id string) error {
+	if !actor.PlatformAdmin || actor.UserID == "" {
+		return ErrForbidden
 	}
-	if _, err := d.db.ExecContext(ctx, `DELETE FROM devices WHERE id = ?`, id); err != nil {
-		return "", err
-	}
-	return fromTenant, nil
+	_, err := d.ClaimDevice(ctx, actor, id, true, true)
+	return err
 }
 
 // ErrRemoved 这台设备被主人主动移除过,不允许自己连回来。
@@ -390,17 +324,29 @@ var ErrRemoved = errors.New("设备已被移除")
 // 不用改一处,而且新写的查询也自动是对的。唯一的例外是平台管理员那条跨租户查询,
 // 已在 ListDevicesFor 里显式排除并注明。
 func (d *DB) RemoveDevice(ctx context.Context, tenantID, id string) error {
-	res, err := d.db.ExecContext(ctx,
-		`UPDATE devices SET tenant_id = '', removed_from = ?, token_hash = NULL, updated_at = ?
-		 WHERE id = ? AND tenant_id = ?`,
-		tenantID, time.Now().Unix(), id, tenantID)
+	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	defer tx.Rollback()
+	if err := d.dispatchGuard(ctx, tx); err != nil {
+		return err
+	}
+	if err := d.deviceIdleTx(ctx, tx, id); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE devices SET tenant_id='',removed_from=?,token_hash=NULL,updated_at=? WHERE id=? AND tenant_id=?`, tenantID, time.Now().Unix(), id, tenantID)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 // ListRemovedDevices 列出这个租户移除掉的设备(给控制台的「已移除」列表)。
@@ -421,45 +367,62 @@ func (d *DB) ListRemovedDevices(ctx context.Context, tenantID string) ([]*Device
 // token_hash 保持空:它下次连上来时 EnsureDevice 规则 1 会把当前那张卡记上去。
 // 这里猜一张卡反而可能记到一张已经吊销的卡上。
 func (d *DB) RestoreDevice(ctx context.Context, tenantID, id string) error {
-	if used, max, err := d.TenantQuota(ctx, tenantID); err == nil {
-		if !IsUnlimited(max) && used >= max {
-			return ErrQuotaFull
-		}
-	}
-	res, err := d.db.ExecContext(ctx,
-		`UPDATE devices SET tenant_id = ?, removed_from = '', updated_at = ?
-		 WHERE id = ? AND tenant_id = '' AND removed_from = ?`,
-		tenantID, time.Now().Unix(), id, tenantID)
+	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	defer tx.Rollback()
+	if err := d.dispatchGuard(ctx, tx); err != nil {
+		return err
+	}
+	if err := d.tenantRoomTx(ctx, tx, tenantID, true); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE devices SET tenant_id=?,removed_from='',updated_at=? WHERE id=? AND tenant_id='' AND removed_from=?`, tenantID, time.Now().Unix(), id, tenantID)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
-// DiscardRemoved 彻底扔掉一条"已移除"的无主行,返回它原来属于谁。
-//
-// 【只给本地装机调】。装机需要 USB + 物理接触,走到那一步的人已经能刷机了,
-// 软件拦不住也不该拦(和 TakeoverDevice 同一个道理)。不清掉的话,
-// 用户重装一台自己移除过的机器会被 ErrRemoved 拒掉,而现象是"装完了却不在线" ——
-// 最难查的那类问题。
-//
-// 返回 "" 表示没有这样的行(正常情况:全新设备),调用方当无事发生即可。
-func (d *DB) DiscardRemoved(ctx context.Context, id string) (removedFrom string, err error) {
-	err = d.db.QueryRowContext(ctx,
-		`SELECT COALESCE(removed_from,'') FROM devices WHERE id = ? AND tenant_id = ''`, id).Scan(&removedFrom)
-	if err == sql.ErrNoRows {
+// DiscardRemoved 仅清理指定租户自己的移除记录，不能凭序列号清理别人的设备。
+func (d *DB) DiscardRemoved(ctx context.Context, tenantID, id string) (string, error) {
+	if tenantID == "" {
+		return "", ErrForbidden
+	}
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if err := d.dispatchGuard(ctx, tx); err != nil {
+		return "", err
+	}
+	var previous string
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(removed_from,'') FROM devices WHERE id=? AND tenant_id=''`, id).Scan(&previous)
+	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
 	}
-	if _, err := d.db.ExecContext(ctx, `DELETE FROM devices WHERE id = ? AND tenant_id = ''`, id); err != nil {
+	if previous != tenantID {
+		return "", ErrNotFound
+	}
+	if err := d.deviceIdleTx(ctx, tx, id); err != nil {
 		return "", err
 	}
-	return removedFrom, nil
+	if _, err := tx.ExecContext(ctx, `DELETE FROM devices WHERE id=? AND tenant_id='' AND removed_from=?`, id, tenantID); err != nil {
+		return "", err
+	}
+	return previous, tx.Commit()
 }
 
 // DeleteDevice 硬删设备档案(仅限本租户)。
@@ -467,15 +430,29 @@ func (d *DB) DiscardRemoved(ctx context.Context, id string) (removedFrom string,
 // 【用户点「移除」走的不是这里,是 RemoveDevice】—— 那条留一行无主行,可恢复、
 // 且能挡住设备自己连回来。这一条是真删,留给测试和将来"清理历史档案"用。
 func (d *DB) DeleteDevice(ctx context.Context, tenantID, id string) error {
-	res, err := d.db.ExecContext(ctx,
-		`DELETE FROM devices WHERE id = ? AND tenant_id = ?`, id, tenantID)
+	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	defer tx.Rollback()
+	if err := d.dispatchGuard(ctx, tx); err != nil {
+		return err
+	}
+	if err := d.deviceIdleTx(ctx, tx, id); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `DELETE FROM devices WHERE id=? AND tenant_id=?`, id, tenantID)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 // DeviceByID 不带租户约束地取档案 —— 【只给 hub 的显示层用】。

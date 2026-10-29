@@ -12,6 +12,7 @@ import (
 	"autogov1/v2/core/execution"
 	"autogov1/v2/core/execution/dispatch"
 	"autogov1/v2/core/identity/access"
+	"autogov1/v2/core/operation"
 	"autogov1/v2/core/workflow/engine"
 	"autogov1/v2/protocol/compat"
 	"autogov1/v2/server/internal/release"
@@ -25,25 +26,11 @@ func enqueueKernelUpdate(actor perm.Identity, devices []string, kernel kernel.In
 		if err != nil {
 			return nil, err
 		}
-		work = append(work, dispatch.WorkJob{DeviceID: device, Title: "内核更新 " + kernel.Version, Steps: 1, Snapshot: snapshot, Run: func(ctx context.Context, gate flows.Gate) (execution.Outcome, error) {
-			outcome := execution.Outcome{StopReason: "update_unconfirmed", SuccessBy: "none"}
-			if err := gate(0, 1); err != nil {
-				return outcome, err
-			}
-			reply, err := h.CommandContext(ctx, device, &proto.Cmd{Cmd: "self_update", Val: url, Text: kernel.SHA256, Path: kernel.Version}, 150*time.Second)
-			if err != nil {
-				return outcome, err
-			}
-			if !reply.OK {
-				return outcome, fmt.Errorf("设备报告内核更新失败，请检查设备日志")
-			}
-			outcome.StopReason = "update_acknowledged"
-			outcome.SuccessBy = "agent_ack"
-			if err := gate(1, 1); err != nil {
-				return outcome, err
-			}
-			return outcome, nil
-		}})
+		input, err := json.Marshal(kernelWorkInput{Device: device, Version: kernel.Version, Arch: kernel.Arch, SHA256: kernel.SHA256, URL: url})
+		if err != nil {
+			return nil, err
+		}
+		work = append(work, dispatch.WorkJob{DeviceID: device, Title: "内核更新 " + kernel.Version, Steps: 1, Snapshot: snapshot, Recovery: &dispatch.RecoverableWork{Type: "kernel.update", Version: "1", Input: input}})
 	}
 	body, err := json.Marshal(struct {
 		Devices                                 []string
@@ -54,4 +41,51 @@ func enqueueKernelUpdate(actor perm.Identity, devices []string, kernel kernel.In
 	}
 	digest := sha256.Sum256(body)
 	return dispatchQ.SubmitWorkForKey(actor, hub.DeviceScopeResolver, "内核更新 "+kernel.Version, work, key, hex.EncodeToString(digest[:]))
+}
+
+// kernelWorkInput 固定制品版本与摘要，恢复时不得换成“最新版本”。
+type kernelWorkInput struct {
+	Device  string `json:"device"`
+	Version string `json:"version"`
+	Arch    string `json:"arch"`
+	SHA256  string `json:"sha256"`
+	URL     string `json:"url"`
+}
+
+func registerKernelWork() error {
+	return dispatchQ.RegisterWork("kernel.update", "1", func(ctx context.Context, p operation.Principal, raw json.RawMessage, gate flows.Gate) (execution.Outcome, error) {
+		outcome := execution.Outcome{StopReason: "update_unconfirmed", SuccessBy: "none"}
+		var input kernelWorkInput
+		if json.Unmarshal(raw, &input) != nil || input.Device == "" || input.URL == "" {
+			return outcome, fmt.Errorf("内核更新信封无效")
+		}
+		actor, err := currentPrincipal(ctx, p)
+		if err != nil || !actor.Can(perm.DeviceAdmin) || hub.DeviceScopeResolver == nil {
+			return outcome, operation.ErrDenied
+		}
+		tenant, group := hub.DeviceScopeResolver(input.Device)
+		if tenant != p.TenantID || !actor.CanTouchDevice(tenant, group) {
+			return outcome, operation.ErrDenied
+		}
+		artifact, exists := kernel.Get(input.Version, input.Arch)
+		if !exists || artifact.SHA256 != input.SHA256 {
+			return outcome, fmt.Errorf("固定内核制品不可用或摘要已变化")
+		}
+		if err := gate(0, 1); err != nil {
+			return outcome, err
+		}
+		reply, err := h.CommandContext(ctx, input.Device, &proto.Cmd{Cmd: "self_update", Val: input.URL, Text: input.SHA256, Path: input.Version}, 150*time.Second)
+		if err != nil {
+			return outcome, err
+		}
+		if !reply.OK {
+			return outcome, fmt.Errorf("设备报告内核更新失败，请检查设备日志")
+		}
+		outcome.StopReason = "update_acknowledged"
+		outcome.SuccessBy = "agent_ack"
+		if err := gate(1, 1); err != nil {
+			return outcome, err
+		}
+		return outcome, nil
+	})
 }

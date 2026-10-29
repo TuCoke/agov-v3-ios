@@ -44,6 +44,8 @@ const (
 
 // Item 队列里的一份活 = 一条素材发到一台设备。
 type Item struct {
+	lease      *execution.DispatchLease
+	leaseLost  bool
 	Revision   string `json:"flowRevision,omitempty"`
 	work       *WorkJob
 	Outcome    *execution.Outcome `json:"outcome,omitempty"`
@@ -80,12 +82,16 @@ type Batch struct {
 
 // Queue 派发队列。
 type Queue struct {
-	limits    Limits
-	executing int
-	perTenant map[string]int
-	cursor    int
-	closed    bool
-	active    sync.WaitGroup
+	handlers          map[string]WorkHandler
+	owner             string
+	AuthorizeDispatch func(context.Context, operation.Principal, string) error
+	OnRecoveryError   func(error)
+	limits            Limits
+	executing         int
+	perTenant         map[string]int
+	cursor            int
+	closed            bool
+	active            sync.WaitGroup
 	// Journal 在启动装配时注入，写入失败必须阻止设备执行。
 	Journal execution.Store
 	h       hub.Driver
@@ -118,7 +124,7 @@ func NewQueue(h hub.Driver, limits ...Limits) *Queue {
 	if len(limits) > 0 {
 		configured = limits[0]
 	}
-	q := &Queue{h: h, limits: configured.normalized(), perTenant: map[string]int{}, pending: map[string][]*Item{}, running: map[string]bool{}}
+	q := &Queue{owner: "worker-" + rand.Text(), h: h, limits: configured.normalized(), perTenant: map[string]int{}, pending: map[string][]*Item{}, running: map[string]bool{}}
 	q.exec = q.runFlow
 	return q
 }
@@ -254,7 +260,28 @@ func (q *Queue) submit(tenantID, flowName string, jobs []Job, canExecute func(st
 					return nil, snapshotErr
 				}
 			}
-			runs = append(runs, execution.Run{Snapshot: snapshot, ID: item.ID, TenantID: tenantID, BatchID: b.ID, DeviceID: item.DeviceID, MaterialID: item.MaterialID, Title: item.Title, Flow: flowName, Steps: item.Steps})
+			var spec *execution.DispatchSpec
+			if _, durable := q.Journal.(execution.DurableDispatchStore); durable && len(principals) > 0 {
+				spec = &execution.DispatchSpec{Kind: "ephemeral", Owner: q.owner, Principal: principals[0], ExpiresAt: now + 24*60*60*1000}
+				if item.work == nil {
+					spec.Kind = "workflow"
+					payload, err := json.Marshal(Job{Revision: item.Revision, DeviceID: item.DeviceID, MaterialID: item.MaterialID, Title: item.Title, Steps: item.steps, Params: item.params})
+					if err != nil {
+						q.mu.Unlock()
+						return nil, err
+					}
+					spec.Payload = payload
+				} else if item.work.Recovery != nil {
+					spec.Kind = "work"
+					payload, err := json.Marshal(savedWork{DeviceID: item.DeviceID, MaterialID: item.MaterialID, Title: item.Title, Steps: item.Steps, Descriptor: *item.work.Recovery})
+					if err != nil {
+						q.mu.Unlock()
+						return nil, err
+					}
+					spec.Payload = payload
+				}
+			}
+			runs = append(runs, execution.Run{Dispatch: spec, Snapshot: snapshot, ID: item.ID, TenantID: tenantID, BatchID: b.ID, DeviceID: item.DeviceID, MaterialID: item.MaterialID, Title: item.Title, Flow: flowName, Steps: item.Steps})
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		existing, created, err := q.Journal.CreateBatch(ctx, runs, key, fingerprint)
@@ -297,6 +324,10 @@ func (q *Queue) kick(deviceID string) {
 		q.mu.Unlock()
 		return
 	}
+	if q.h != nil && !q.h.IsOnline(deviceID) {
+		q.mu.Unlock()
+		return
+	}
 	if q.running[deviceID] {
 		q.mu.Unlock()
 		return // 正忙 —— 它跑完会自己再 kick 一次
@@ -328,7 +359,7 @@ func (q *Queue) kick(deviceID string) {
 	go func() { defer q.active.Done(); q.run(it) }()
 }
 
-// Shutdown 阻止新派发并取消等待、在途流程。未发送的排队项不会留待下一次自动执行。
+// Shutdown 停止本进程；持久固定流程的未领取项留待在线实例恢复，在途流程协作取消。
 func (q *Queue) Shutdown(ctx context.Context) error {
 	q.mu.Lock()
 	q.closed = true
@@ -342,6 +373,9 @@ func (q *Queue) Shutdown(ctx context.Context) error {
 				item.cancel()
 			}
 			if item.State == Waiting {
+				if _, durable := q.Journal.(execution.DurableDispatchStore); durable && (item.work == nil || item.work.Recovery != nil) {
+					continue
+				}
 				if q.Journal == nil || item.tenantID == "" || q.Journal.Transition(ctx, item.tenantID, item.ID, execution.Canceled, item.Step) == nil {
 					item.State = Canceled
 					item.Err = "服务正在关闭"
@@ -389,6 +423,12 @@ func (q *Queue) runFlow(it *Item) error {
 }
 
 func (q *Queue) run(it *Item) {
+	claimed, stopHeartbeat, claimErr := q.claimRun(it)
+	if !claimed {
+		q.deferUnclaimed(it, claimErr)
+		return
+	}
+	defer stopHeartbeat()
 	defer func() {
 		q.mu.Lock()
 		// 终态历史仅保留元数据，释放捕获凭据的执行闭包与运行参数。
@@ -406,23 +446,41 @@ func (q *Queue) run(it *Item) {
 	} else if it.canExecute != nil && !it.canExecute(it.DeviceID) {
 		err = fmt.Errorf("设备授权已变化，禁止执行")
 	} else {
-		err = q.executeSafely(it)
+		if q.AuthorizeDispatch != nil {
+			principal, ok := operation.PrincipalFromContext(it.ctx)
+			if !ok {
+				err = operation.ErrDenied
+			} else {
+				err = q.AuthorizeDispatch(it.ctx, principal, it.DeviceID)
+			}
+		}
+		if err == nil {
+			err = q.executeSafely(it)
+		}
 	}
+	stopHeartbeat()
 
 	// 终态写入成功后才能登记业务成功，避免数据库失败被当成完成。
 	q.mu.Lock()
+	if it.leaseLost {
+		err = execution.ErrDispatchLeaseLost
+	}
 	// 步骤返回只证明执行器结束；没有独立业务证据不能登记发布成功。
 	state := execution.Completed
-	if err == nil && it.Outcome == nil {
-		it.Outcome = &execution.Outcome{StopReason: "flow_returned", SuccessBy: "none"}
+	if it.Outcome == nil {
+		reason := "flow_returned"
+		if err != nil {
+			reason = "execution_failed"
+		}
+		it.Outcome = &execution.Outcome{StopReason: reason, SuccessBy: "none"}
 	}
 	if err != nil {
 		state = execution.Failed
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, hub.ErrExecutionUnknown) || errors.Is(err, operation.ErrUncertain) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, hub.ErrExecutionUnknown) || errors.Is(err, operation.ErrUncertain) || errors.Is(err, execution.ErrDispatchLeaseLost) {
 		state = execution.Interrupted
 	}
-	uncertain := errors.Is(err, hub.ErrExecutionUnknown) || errors.Is(err, operation.ErrUncertain)
+	uncertain := errors.Is(err, hub.ErrExecutionUnknown) || errors.Is(err, operation.ErrUncertain) || errors.Is(err, execution.ErrDispatchLeaseLost)
 	if it.canceled && !uncertain {
 		state = execution.Canceled
 	}
@@ -525,8 +583,22 @@ func (q *Queue) record(it *Item, state execution.State, step int) error {
 	if q.Journal == nil || it.tenantID == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(it.ctx), 5*time.Second)
 	defer cancel()
+	if it.lease != nil && execution.Terminal(state) {
+		if it.leaseLost {
+			return execution.ErrDispatchLeaseLost
+		}
+		if store, ok := q.Journal.(execution.DurableDispatchStore); ok && it.Outcome != nil {
+			if err := store.FinishDispatch(ctx, *it.lease, state, step, *it.Outcome); err != nil {
+				return err
+			}
+			if run, err := q.Journal.GetRun(ctx, it.tenantID, it.ID); err == nil && run.State == execution.Canceled {
+				it.canceled = true
+			}
+			return nil
+		}
+	}
 	if execution.Terminal(state) && it.Outcome != nil {
 		return q.Journal.FinishRun(ctx, it.tenantID, it.ID, state, step, *it.Outcome)
 	}
@@ -582,9 +654,17 @@ func (q *Queue) CancelFor(actor perm.Identity, resolve func(string) (string, str
 				if item.State == Waiting {
 					state = execution.Canceled
 				}
-				if err := q.record(item, state, item.Step); err != nil {
+				var cancelErr error
+				if store, ok := q.Journal.(execution.DurableDispatchStore); ok {
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					cancelErr = store.RequestCancelDispatch(ctx, item.tenantID, item.ID, "tenant:"+actor.TenantID+":"+actor.UserID)
+					cancel()
+				} else {
+					cancelErr = q.record(item, state, item.Step)
+				}
+				if cancelErr != nil {
 					q.mu.Unlock()
-					return fmt.Errorf("取消保存失败: %w", err)
+					return fmt.Errorf("取消保存失败: %w", cancelErr)
 				}
 				item.canceled = true
 				if item.cancel != nil {

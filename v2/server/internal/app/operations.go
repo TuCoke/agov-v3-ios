@@ -62,6 +62,9 @@ func initOperations() error {
 	if err := registerDeviceOperations(); err != nil {
 		return err
 	}
+	if err := registerKernelWork(); err != nil {
+		return err
+	}
 	if err := registerWorkflowDispatch(); err != nil {
 		return err
 	}
@@ -89,6 +92,9 @@ func initOperations() error {
 			return operation.ErrDenied
 		}
 		return nil
+	}
+	dispatchQ.AuthorizeDispatch = func(ctx context.Context, p operation.Principal, device string) error {
+		return flows.AuthorizeRun(operation.WithPrincipal(ctx, p), device)
 	}
 	if err := integration.RegisterFunction(operations, capability.Definition{Name: "system.time", Version: "1", Description: "返回服务端UTC时间", TargetKind: "function", TargetID: "system.time", Permission: string(perm.ToolInvoke), ReadOnly: true, TimeoutMS: 1000, InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false}`)}, func(ctx context.Context, _ operation.Principal, input json.RawMessage) (json.RawMessage, error) {
 		return json.Marshal(map[string]string{"utc": time.Now().UTC().Format(time.RFC3339Nano)})
@@ -259,6 +265,9 @@ func handleOperations(w http.ResponseWriter, r *http.Request) {
 				status = 400
 			case errors.Is(err, operation.ErrConflict):
 				status = 409
+			case errors.Is(err, operation.ErrCapacity):
+				status = 429
+				w.Header().Set("Retry-After", "3")
 			}
 			if result.Operation.ID != "" {
 				w.WriteHeader(status)

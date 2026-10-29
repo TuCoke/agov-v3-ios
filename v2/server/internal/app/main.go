@@ -38,6 +38,7 @@ import (
 	"autogov1/v2/core/ai"
 	"autogov1/v2/core/artifact"
 	"autogov1/v2/core/artifact/materials"
+	"autogov1/v2/core/devices"
 	"autogov1/v2/core/execution"
 	"autogov1/v2/core/execution/dispatch"
 	"autogov1/v2/core/identity/access"
@@ -652,10 +653,17 @@ func Run() {
 	flows.Assist = mcp.NewFlowAssist(h)
 	installDeviceHolds()
 	installInteractionAudit()
+	installRuntimeLogs()
 	installLocalAIBridge()
 	rtr.AuthorizeClient = func(ctx context.Context, c *hub.Client) bool {
 		fresh, ok := freshClientIdentity(ctx, c)
 		return ok && c.SameIdentity(fresh)
+	}
+
+	h.ValidateClient = rtr.AuthorizeClient
+	h.ValidateDevice = func(ctx context.Context, d *hub.Device) bool {
+		fresh, err := currentPrincipal(ctx, d.AuthIdentity.OperationPrincipal())
+		return err == nil && fresh.TenantID == d.AuthTenant && fresh.Can(perm.DeviceControl)
 	}
 
 	// 把代码里的权限矩阵(perm.Matrix)同步进库。每次启动都跑,幂等。
@@ -814,8 +822,7 @@ func Run() {
 	// 于是客户能无限开下级,每个下级又能再开下级。实测确认过。
 	// 标平台管理员:token -db <DSN> -platform-admin <账号>
 	route("/api/customers", perm.PlatformAdmin, handleCustomers)
-	// 装机前问"这台归谁"。带 force 才是真接管 —— 那一下等同于把机器
-	// 从别人名下拿走,所以要 device:remove(和删自己的设备同一档)。
+	// 装机归属查询只读；变更使用 POST，跨租户额外要求平台管理员身份。
 	route("/api/devices/claim", perm.DeviceRemove, handleDeviceClaim)
 	// 恢复已移除的设备。权限和移除同一档(device:remove)——
 	// 它会重新占一个名额,是移除的反向操作,不该比移除更容易做到。
@@ -830,6 +837,7 @@ func Run() {
 	routeRW("/api/devices", perm.DeviceView, perm.DeviceEdit, perm.DeviceRemove, handleDevices)
 	routeRW("/api/flows", perm.FlowView, perm.FlowEdit, perm.FlowEdit, handleFlows)
 	route("/api/audit/events", perm.AuditView, handleInteractionAudit)
+	route("/api/logs", perm.AuditView, handleRuntimeLogs)
 	routeRW("/api/materials", perm.MaterialView, perm.MaterialEdit, perm.MaterialEdit, handleMaterials)
 	route("/api/materials/upload", perm.MaterialEdit, handleMaterialUpload)
 	// 模型管理。【读的门槛比写低一档】:能跑 AI 的人都要在对话框里选模型,
@@ -846,6 +854,7 @@ func Run() {
 	artifacts.Repository = db
 	route("/api/artifacts", perm.AuditView, handleArtifacts)
 	route("/api/runs/verifications", perm.AuditView, handleRunVerifications)
+	route("/api/runs/cancel", perm.FlowRun, handleRunCancel)
 	route("/api/runs/stream", perm.DeviceView, handleRunStream)
 	route("/api/workflow/waits", perm.DeviceView, handleWorkflowWaits)
 	http.HandleFunc("/api/callbacks/workflow", handleWorkflowCallback)
@@ -1088,6 +1097,8 @@ func handleAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	dev := hub.NewDevice(reg, conn)
+	dev.AuthTenant = tenantOf(r.Context())
+	dev.AuthIdentity = identityOf(r.Context())
 	// 经反向代理(nginx/frp)转发时,WS 远端地址是回环(127.0.0.1)→ 会被误判成 adb。
 	// nginx 已传 X-Forwarded-For/X-Real-IP(见 deploy-server/nginx-autogov.conf),用它重判真实连接类型。
 	if a := forwardedAddr(r); a != "" {
@@ -1158,7 +1169,7 @@ func handleAgent(w http.ResponseWriter, r *http.Request) {
 					if !m.OK {
 						lvl = "warn"
 					}
-					h.Logf(dev.ID, lvl, "%s", m.Msg)
+					h.LogFromDevice(dev, lvl, m.Msg)
 				}
 			case "yolo_result":
 				h.ForwardYolo(dev.ID, &m)
@@ -1172,9 +1183,9 @@ func handleAgent(w http.ResponseWriter, r *http.Request) {
 				}
 			case "webrtc_offer":
 				// WebRTC 发布腿:agent 出 offer,server 建发布 PC 并回 answer。
-				h.WebRTCAgentOffer(dev.ID, m.SDP)
+				h.WebRTCAgentOffer(dev, m.SDP)
 			case "webrtc_ice":
-				h.WebRTCAgentICE(dev.ID, m.ICE)
+				h.WebRTCAgentICE(dev, m.ICE)
 			}
 		}
 	}
@@ -1669,6 +1680,12 @@ func handleDevices(w http.ResponseWriter, r *http.Request) {
 		// 【为什么由 agent 自己卸而不是 adb】移除最常用的场景是"那台机器不在手边"。
 		// 只做 adb 卸载,这个功能对远程机器等于不存在;而 agent 就在设备上、是 root/shell 身份,
 		// 卸 APK + 删文件它全干得了。adb 那条路留给桌面客户端做兜底(agent 已经连不上时)。
+		actor := identityOf(r.Context())
+		profile, readErr := db.GetDevice(r.Context(), tid, id)
+		if readErr != nil || !actor.CanTouchDevice(tid, profile.Group) {
+			http.Error(w, "设备不存在或无权访问", 404)
+			return
+		}
 		wipe := r.URL.Query().Get("wipe") == "1"
 		wiped, wipeMsg := false, ""
 		if wipe {
@@ -1676,18 +1693,55 @@ func handleDevices(w http.ResponseWriter, r *http.Request) {
 			// 【离线就清不了】—— 这是物理事实,不是 bug:命令要有连接才发得出去。
 			// 如实告诉前端,让它显示"手机上的软件没清掉,等它上线再清或用 USB 清",
 			// 而不是假装成功 —— 那样用户会以为手机干净了。
-			rep, err := h.Query(id, &proto.Cmd{Cmd: "self_uninstall"}, 10*time.Second)
+			if !actor.Can(perm.DeviceAdmin) {
+				http.Error(w, "清理手机需要设备管理权限", 403)
+				return
+			}
+			principalCtx := operation.WithPrincipal(r.Context(), actor.OperationPrincipal())
+			controlled, release, claimErr := h.Controls.AcquireWithin(principalCtx, id, tid, "device-remove:"+id, "tool", 5*time.Second)
+			if claimErr != nil {
+				http.Error(w, "设备仍在执行或存在未核对结果，请先停止并核对", 409)
+				return
+			}
+			rep, err := h.CommandContext(controlled, id, &proto.Cmd{Cmd: "self_uninstall"}, 10*time.Second)
+			release()
 			switch {
 			case err != nil:
 				wipeMsg = "手机未清空(" + err.Error() + ")"
 			case !rep.OK:
 				wipeMsg = "手机未清空(设备回执:" + rep.Msg + ")"
 			default:
-				wiped, wipeMsg = true, "已下发清空(卸载 AutoAgent + 删内核文件)"
+				wiped, wipeMsg = false, "已请求清理 v2 内核；完成情况需要核对，旧版 APK 保留"
 			}
 			log.Printf("[device] %s 清空手机: %s", id, wipeMsg)
 		}
+		if wipe {
+			deadline := time.NewTimer(2 * time.Second)
+			releaseTick := time.NewTicker(100 * time.Millisecond)
+		waitRelease:
+			for {
+				checkCtx, checkCancel := context.WithTimeout(r.Context(), 200*time.Millisecond)
+				idleErr := db.CheckDispatchAccess(checkCtx, id)
+				checkCancel()
+				if idleErr == nil {
+					break
+				}
+				select {
+				case <-r.Context().Done():
+					break waitRelease
+				case <-deadline.C:
+					break waitRelease
+				case <-releaseTick.C:
+				}
+			}
+			deadline.Stop()
+			releaseTick.Stop()
+		}
 		if err := db.RemoveDevice(r.Context(), tid, id); err != nil {
+			if errors.Is(err, devices.ErrDeviceHeld) {
+				http.Error(w, "设备仍有控制会话、任务或未核对结果；若已请求清理，请核对完成后再移除", 409)
+				return
+			}
 			if err == store.ErrNotFound {
 				http.Error(w, "设备不存在", http.StatusNotFound)
 				return
@@ -2819,77 +2873,6 @@ func handleCustomers(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
-}
-
-// handleDeviceClaim 装机前确认这台设备归谁,必要时接管。
-//
-// 装机器在推 agent【之前】调它。三种结果:
-//
-//	没登记过 / 已经是自己的  -> ok,直接装
-//	属于别人 + 没带 force    -> 告诉界面归谁,让人自己决定
-//	属于别人 + 带了 force    -> 从原主人那儿摘掉,记审计,然后就能装了
-//
-// 【为什么装机能接管而远程注册不能】:本地装机需要物理接触 + USB 调试,
-// 到那一步拒绝已经拦不住任何人(对方能恢复出厂),只会卡死正当的机器换主人。
-// 而 agent 远程连上来只需要知道 device_id,那条必须严 —— 所以两条路分开处理。
-func handleDeviceClaim(w http.ResponseWriter, r *http.Request) {
-	id := identityOf(r.Context())
-	dev := strings.TrimSpace(r.URL.Query().Get("id"))
-	if dev == "" {
-		http.Error(w, "缺少设备 id", http.StatusBadRequest)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	owner := db.OwnerOf(r.Context(), dev)
-
-	// 这台是【被移除过】的机器(库里留着一行无主行,专门用来挡它自己连回来)。
-	//
-	// 装机必须能清掉它,否则用户重装一台自己移除过的手机会被 ErrRemoved 拒,
-	// 而现象是"装完了却不在线" —— 最难联想的那类问题。
-	// 允许在这里清是有道理的:装机需要 USB + 物理接触,和 TakeoverDevice 同一个尺度。
-	//
-	// 【放在 owner == "" 的早退之前】:无主行的 OwnerOf 正好也返回空串,
-	// 顺序反了就直接 ok:true 走掉、墓碑还在,然后 agent 连上来被拒。
-	if from, err := db.DiscardRemoved(r.Context(), dev); err != nil {
-		http.Error(w, "清理已移除记录失败: "+err.Error(), http.StatusInternalServerError)
-		return
-	} else if from != "" {
-		db.Audit(r.Context(), id, "device:reinstall", dev, "原属(已移除)"+from, clientIP(r))
-		log.Printf("[device] %s 之前被租户 %s 移除过,装机时已清掉记录,可重新接入", dev, from)
-	}
-
-	// 没登记过,或者本来就是自己的 —— 直接装,不用问
-	if owner == "" || owner == id.TenantID {
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
-		return
-	}
-
-	ownerName := owner
-	if ts, err := db.ListTenants(r.Context()); err == nil {
-		for _, t := range ts {
-			if t.ID == owner {
-				ownerName = t.Name
-				break
-			}
-		}
-	}
-	if r.URL.Query().Get("force") != "1" {
-		// 只是问一问。把"归谁"给出去,让界面弹窗说人话。
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok": false, "owner": ownerName,
-		})
-		return
-	}
-
-	from, err := db.TakeoverDevice(r.Context(), dev)
-	if err != nil {
-		http.Error(w, "接管失败: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	// 【这一下必须记】。把一台机器从别人名下拿走,将来一定会有人问"谁干的"。
-	db.Audit(r.Context(), id, "device:takeover", dev, "原属 "+from, clientIP(r))
-	log.Printf("[device] %s 被 %s 从租户 %s 接管", dev, id.Username, from)
-	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "takenFrom": ownerName})
 }
 
 // handleInvite 给管理员看的邀请注册链接。

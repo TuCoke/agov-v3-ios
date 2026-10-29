@@ -12,6 +12,7 @@ import (
 // WorkJob 是服务端注册的同步执行单元，复用设备队列、运行日志与取消。
 // Run 必须传播 ctx 和 gate 错误；凭据只存在闭包中，不进入返回值或持久记录。
 type WorkJob struct {
+	Recovery                    *RecoverableWork
 	Snapshot                    *execution.Snapshot
 	DeviceID, MaterialID, Title string
 	Steps                       int
@@ -21,6 +22,11 @@ type WorkJob struct {
 func (q *Queue) SubmitWorkForKey(actor perm.Identity, resolve func(string) (string, string), name string, work []WorkJob, key, fingerprint string) (*Batch, error) {
 	jobs := make([]Job, 0, len(work))
 	for _, input := range work {
+		var err error
+		input, err = q.bindRegisteredWork(input)
+		if err != nil {
+			return nil, err
+		}
 		if input.Run == nil || input.Steps < 1 {
 			return nil, fmt.Errorf("后台任务缺少执行器或有效步数")
 		}
@@ -76,6 +82,14 @@ func (q *Queue) CancelDeviceRequests(actor perm.Identity, resolve func(string) (
 	tenant, group := resolve(device)
 	if tenant != actor.TenantID || !actor.CanTouchDevice(tenant, group) {
 		return fmt.Errorf("设备不存在或无权访问")
+	}
+	if store, ok := q.Journal.(execution.DurableDispatchStore); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := store.CancelDispatchesForDevice(ctx, tenant, device, "tenant:"+actor.TenantID+":"+actor.UserID)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("设备任务取消记录保存失败: %w", err)
+		}
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()

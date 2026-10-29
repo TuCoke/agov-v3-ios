@@ -52,6 +52,15 @@ func (d *DB) BeginDeviceCommand(ctx context.Context, tenant, device, command, ru
 		return devices.Hold{}, err
 	}
 	defer tx.Rollback()
+	if err := d.dispatchGuard(ctx, tx); err != nil {
+		return devices.Hold{}, err
+	}
+	if err := d.requireDeviceOwnerTx(ctx, tx, tenant, device); err != nil {
+		return devices.Hold{}, err
+	}
+	if err := d.checkDispatchAccessTx(ctx, tx, device); err != nil {
+		return devices.Hold{}, err
+	}
 	previous, err := scanDeviceHold(tx.QueryRowContext(ctx, `SELECT `+holdColumns+` FROM device_execution_holds WHERE device_id=?`+d.forUpdate(), device))
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return devices.Hold{}, err

@@ -22,16 +22,24 @@ func installDeviceHolds() {
 		}
 		guardCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
+		if err := beforeSharedControl(guardCtx, tenant, device); err != nil {
+			return err
+		}
 		return db.CheckDeviceHold(guardCtx, device)
 	}
-	h.BeginDeviceWrite = func(ctx context.Context, device, command string) (func(bool) error, error) {
+	h.BeginDeviceWrite = func(ctx context.Context, device, command string) (devices.WriteReservation, error) {
+		controlled, err := attachSharedControl(ctx, device)
+		if err != nil {
+			return devices.WriteReservation{}, err
+		}
+		ctx = controlled
 		actor := auditIdentity(ctx)
 		if hub.DeviceScopeResolver == nil {
-			return nil, devices.ErrDeviceHeld
+			return devices.WriteReservation{}, devices.ErrDeviceHeld
 		}
 		tenant, _ := hub.DeviceScopeResolver(device)
 		if actor.TenantID != "" && actor.TenantID != tenant {
-			return nil, devices.ErrDeviceHeld
+			return devices.WriteReservation{}, devices.ErrDeviceHeld
 		}
 		runID := ""
 		if run, ok := execution.RunFromContext(ctx); ok && run.TenantID == tenant {
@@ -45,9 +53,9 @@ func installDeviceHolds() {
 		hold, err := db.BeginDeviceCommand(beginCtx, tenant, device, command, runID, operationID)
 		beginCancel()
 		if err != nil {
-			return nil, err
+			return devices.WriteReservation{}, err
 		}
-		return func(unknown bool) error {
+		return devices.WriteReservation{Fence: hold.Version, Finish: func(unknown bool) error {
 			if unknown {
 				h.Controls.Block(device)
 			}
@@ -58,39 +66,31 @@ func installDeviceHolds() {
 				h.Controls.Block(device)
 			}
 			return err
-		}, nil
+		}}, nil
 	}
 	h.RecordUncertain = func(ctx context.Context, device string) error {
 		if hub.DeviceScopeResolver == nil {
 			return devices.ErrDeviceHeld
 		}
 		tenant, _ := hub.DeviceScopeResolver(device)
-		if actor := auditIdentity(ctx); actor.TenantID != "" && actor.TenantID != tenant {
+		identity := auditIdentity(ctx)
+		if identity.TenantID != "" && identity.TenantID != tenant {
 			return devices.ErrDeviceHeld
 		}
-		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-		defer cancel()
-		operationID := ""
+		operationID, runID := "", ""
 		if record, ok := operation.RecordFromContext(ctx); ok && record.TenantID == tenant {
 			operationID = record.ID
 		}
-		if operationID != "" {
-			previous, err := db.DeviceHold(writeCtx, device)
-			if err == nil && previous.TenantID == tenant && previous.OperationID == operationID && previous.State == "released" {
-				return devices.ErrHoldResolved
-			}
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
+		if run, ok := execution.RunFromContext(ctx); ok && run.TenantID == tenant {
+			runID = run.RunID
 		}
-		hold, err := db.BeginDeviceCommand(writeCtx, tenant, device, "unconfirmed_result", "", operationID)
-		if errors.Is(err, devices.ErrDeviceHeld) {
-			return nil
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		actor := auditActor(identity)
+		if actor == "" {
+			actor = "tenant:" + tenant
 		}
-		if err != nil {
-			return err
-		}
-		return db.FinishDeviceCommand(writeCtx, hold, true)
+		return db.MarkDeviceUncertain(writeCtx, tenant, device, runID, operationID, actor)
 	}
 }
 

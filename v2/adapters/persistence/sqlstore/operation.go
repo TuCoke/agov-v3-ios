@@ -22,7 +22,7 @@ func (d *DB) InitOperations(ctx context.Context) error {
 			return fmt.Errorf("操作表初始化失败: %w", err)
 		}
 	}
-	return nil
+	return d.initOperationBudget(ctx)
 }
 
 func decodeOperation(row interface{ Scan(...any) error }, tenant string) (operation.Record, error) {
@@ -71,6 +71,9 @@ func (d *DB) ReserveOperation(ctx context.Context, r operation.Record, key, dige
 		previous.TenantID = r.TenantID
 		return previous, false, nil
 	}
+	if err := d.reserveOperationBudgetTx(ctx, tx, r); err != nil {
+		return r, false, err
+	}
 	if err := insertOperationEvent(ctx, tx, r); err != nil {
 		return r, false, err
 	}
@@ -107,12 +110,20 @@ func (d *DB) changeOperation(ctx context.Context, tenant, id string, from, to op
 		return operation.Record{}, err
 	}
 	defer tx.Rollback()
+	if err := d.dispatchGuard(ctx, tx); err != nil {
+		return operation.Record{}, err
+	}
 	r, err := decodeOperation(tx.QueryRowContext(ctx, `SELECT body FROM operations WHERE tenant_id=? AND id=?`, tenant, id), tenant)
 	if err != nil {
 		return r, err
 	}
 	if r.State != from {
 		return r, operation.ErrConflict
+	}
+	if to == operation.Running {
+		if err := d.startOperationBudgetTx(ctx, tx, r); err != nil {
+			return r, err
+		}
 	}
 	previousVersion := r.Version
 	r.Version++
@@ -159,6 +170,11 @@ func (d *DB) changeOperation(ctx context.Context, tenant, id string, from, to op
 			return r, err
 		}
 	}
+	if to != operation.Running {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM operation_slots WHERE tenant_id=? AND operation_id=?`, tenant, id); err != nil {
+			return r, err
+		}
+	}
 	return r, tx.Commit()
 }
 
@@ -167,23 +183,56 @@ func (d *DB) AcquireOperationTarget(ctx context.Context, r operation.Record) (bo
 	if r.TenantID == "" || r.ID == "" || r.Target.Kind == "" || r.Target.ID == "" {
 		return false, operation.ErrInvalid
 	}
-	_, err := d.db.ExecContext(ctx, `INSERT INTO operation_targets(tenant_id,target_kind,target_id,operation_id) VALUES(?,?,?,?)`, r.TenantID, r.Target.Kind, r.Target.ID, r.ID)
-	if err == nil {
-		return true, nil
-	}
-	var owner string
-	if queryErr := d.db.QueryRowContext(ctx, `SELECT operation_id FROM operation_targets WHERE tenant_id=? AND target_kind=? AND target_id=?`, r.TenantID, r.Target.Kind, r.Target.ID).Scan(&owner); queryErr != nil {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
 		return false, err
 	}
-	return owner == r.ID, nil
+	defer tx.Rollback()
+	if err := d.dispatchGuard(ctx, tx); err != nil {
+		return false, err
+	}
+	now, err := d.dispatchNow(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	var valid int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM operations r JOIN operation_slots s ON s.tenant_id=r.tenant_id AND s.operation_id=r.id WHERE r.tenant_id=? AND r.id=? AND r.state='queued' AND s.expires_at>?`, r.TenantID, r.ID, now).Scan(&valid); err != nil {
+		return false, err
+	}
+	if valid != 1 {
+		return false, operation.ErrConflict
+	}
+	var owner string
+	err = tx.QueryRowContext(ctx, `SELECT operation_id FROM operation_targets WHERE tenant_id=? AND target_kind=? AND target_id=?`, r.TenantID, r.Target.Kind, r.Target.ID).Scan(&owner)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if err == nil {
+		return owner == r.ID, nil
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO operation_targets(tenant_id,target_kind,target_id,operation_id) VALUES(?,?,?,?)`, r.TenantID, r.Target.Kind, r.Target.ID, r.ID); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 func (d *DB) ReleaseOperationTarget(ctx context.Context, tenant string, target operation.Target, id string) error {
 	if tenant == "" || id == "" {
 		return operation.ErrInvalid
 	}
-	_, err := d.db.ExecContext(ctx, `DELETE FROM operation_targets WHERE tenant_id=? AND target_kind=? AND target_id=? AND operation_id=?`, tenant, target.Kind, target.ID, id)
-	return err
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := d.dispatchGuard(ctx, tx); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM operation_targets WHERE tenant_id=? AND target_kind=? AND target_id=? AND operation_id=?`, tenant, target.Kind, target.ID, id)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ResolveOperation 将人工核对结果和控制权释放原子提交，旧版本请求不能覆盖后续核对。
@@ -196,6 +245,9 @@ func (d *DB) ResolveOperation(ctx context.Context, tenant, id string, version in
 		return operation.Record{}, err
 	}
 	defer tx.Rollback()
+	if err := d.dispatchGuard(ctx, tx); err != nil {
+		return operation.Record{}, err
+	}
 	r, err := decodeOperation(tx.QueryRowContext(ctx, `SELECT body FROM operations WHERE tenant_id=? AND id=?`, tenant, id), tenant)
 	if err != nil {
 		return r, err

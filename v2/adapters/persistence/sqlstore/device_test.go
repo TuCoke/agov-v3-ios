@@ -268,7 +268,7 @@ func TestRemove_ReinstallClearsTombstone(t *testing.T) {
 	if err := db.RemoveDevice(ctx, "t_a", "dev1"); err != nil {
 		t.Fatalf("移除失败: %v", err)
 	}
-	from, err := db.DiscardRemoved(ctx, "dev1")
+	from, err := db.DiscardRemoved(ctx, "t_a", "dev1")
 	if err != nil || from != "t_a" {
 		t.Fatalf("装机时该清掉墓碑并报出原主人(err=%v, from=%q)", err, from)
 	}
@@ -276,7 +276,7 @@ func TestRemove_ReinstallClearsTombstone(t *testing.T) {
 		t.Fatalf("清掉之后该能当全新设备登记,却报: %v", err)
 	}
 	// 没有墓碑时调它应该是安全的空操作(装机每次都会调)
-	if from, err := db.DiscardRemoved(ctx, "dev-never-seen"); err != nil || from != "" {
+	if from, err := db.DiscardRemoved(ctx, "t_a", "dev-never-seen"); err != nil || from != "" {
 		t.Fatalf("没有墓碑时该无事发生(err=%v, from=%q)", err, from)
 	}
 }

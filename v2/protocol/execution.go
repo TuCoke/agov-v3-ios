@@ -8,15 +8,26 @@ import (
 )
 
 const CommandJournalV1 = "command_journal_v1"
+const CommandFenceV1 = "command_fence_v1"
 
 func ValidateRegistration(m AgentMsg) error {
 	if m.DeviceID == "" || len(m.DeviceID) > 64 || strings.ContainsAny(m.DeviceID, "\x00\r\n\t") || len(m.SessionID) > 128 || len(m.Features) > 32 || len(m.Commands) > 256 {
 		return fmt.Errorf("设备注册元数据无效")
 	}
+	hasJournal, hasFence := false, false
 	for _, feature := range m.Features {
+		if feature == CommandJournalV1 {
+			hasJournal = true
+		}
+		if feature == CommandFenceV1 {
+			hasFence = true
+		}
 		if feature == CommandJournalV1 && (m.SessionID == "" || len(m.Commands) == 0) {
 			return fmt.Errorf("执行日志协议需要连接代次和能力清单")
 		}
+	}
+	if hasFence && !hasJournal {
+		return fmt.Errorf("写入栅栏协议依赖持久执行日志")
 	}
 	return nil
 }
@@ -71,6 +82,9 @@ func IsObservation(c Cmd) bool {
 
 // ValidateCommand 在云端和设备端共用，拒绝会造成越界或无界执行的参数。
 func ValidateCommand(c Cmd) error {
+	if c.Fence < 0 {
+		return fmt.Errorf("设备写入栅栏无效")
+	}
 	if c.Cmd == "" || len(c.Cmd) > 64 || len(c.ID) > 128 || len(c.RequestID) > 128 || len(c.SessionID) > 128 {
 		return fmt.Errorf("命令标识无效")
 	}
