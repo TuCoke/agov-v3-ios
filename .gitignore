@@ -218,4 +218,4 @@ local.properties
 /server/cmd/localserver/data/
 
 # v2 本地联调数据目录(服务端运行时生成)
-v2-local/
+v2-local//dist-server/
