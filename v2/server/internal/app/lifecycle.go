@@ -1,6 +1,7 @@
 package app
 
 import (
+	_ "net/http/pprof"
 	"autogov1/v2/adapters/telemetry"
 	"context"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -59,6 +61,19 @@ func serveApplication(addr string, handler http.Handler) error {
 	server := &http.Server{Addr: addr, Handler: httpTelemetry.Wrap(handler), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 1 << 20}
 	errorsCh := make(chan error, 1)
 	applicationReady.Store(true)
+	// 【诊断端口,只在配置了才开】卡死类问题(锁顺序、阻塞写)没法靠日志定位,
+	// 必须有协程栈。默认不开,运维在 unit 里设 AUTOGO_V2_PPROF_ADDR=127.0.0.1:9099 即可;
+	// 只监听本机回环,不对外暴露。卡住时:
+	//   curl -s 'http://127.0.0.1:9099/debug/pprof/goroutine?debug=2' > /tmp/g.stack
+	// 栈里能直接看到谁持着锁在等谁。
+	if pprofAddr := strings.TrimSpace(os.Getenv("AUTOGO_V2_PPROF_ADDR")); pprofAddr != "" {
+		go func() {
+			log.Printf("[诊断] pprof 监听 %s(/debug/pprof/goroutine?debug=2 可导出全部协程栈)", pprofAddr)
+			if err := http.ListenAndServe(pprofAddr, nil); err != nil {
+				log.Printf("[诊断] pprof 启动失败: %v", err)
+			}
+		}()
+	}
 	go func() { errorsCh <- server.ListenAndServe() }()
 	var listenErr error
 	select {

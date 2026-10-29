@@ -192,34 +192,57 @@ const streamIdleGrace = 15 * time.Second
 
 // dropStreamIfEmpty 无观看端时【延迟】拆流:宽限期内有人重新订阅就原地复用。
 func (g *Gateway) dropStreamIfEmpty(ds *deviceStream) {
-	// 与撤销一致按网关、流的顺序加锁；旧流回调不能删除同编号的新流。
-	g.mu.Lock()
-	ds.mu.Lock()
-	if g.streams[ds.deviceID] != ds || len(ds.subs) > 0 || ds.retired {
-		ds.mu.Unlock()
-		g.mu.Unlock()
+	if !g.stillCurrentAndIdle(ds) {
 		return
 	}
-	ds.mu.Unlock()
-	g.mu.Unlock()
 	time.AfterFunc(streamIdleGrace, func() { g.teardownIfStillIdle(ds) })
+}
+
+// stillCurrentAndIdle 判断这条流现在是否仍是 map 里那条、且没有观众。
+//
+// 【锁纪律:分两次加锁,绝不嵌套】先拿 ds.mu 看观众数,放掉,再拿 g.mu 确认身份。
+// 嵌套(g.mu→ds.mu)会和"先 ds.mu 再需要 g.mu"的路径互等 —— 那正是把整个媒体网关卡死的原因
+// (线上症状:点开设备永远没画面,只有重启服务才恢复;协程栈抓到 g.mu 被 PruneUnauthorized 持着等 ds.mu)。
+// 这里中间的空窗无害:它只是"要不要动手"的门槛,真拆的时候 teardownIfStillIdle 还会再确认一次。
+func (g *Gateway) stillCurrentAndIdle(ds *deviceStream) bool {
+	ds.mu.Lock()
+	empty := len(ds.subs) == 0 && !ds.retired
+	ds.mu.Unlock()
+	if !empty {
+		return false
+	}
+	g.mu.Lock()
+	cur := g.streams[ds.deviceID] == ds
+	g.mu.Unlock()
+	return cur
 }
 
 // teardownIfStillIdle 宽限期到了再看一眼:这期间没人回来才真拆。
 func (g *Gateway) teardownIfStillIdle(ds *deviceStream) {
 	g.mu.Lock()
-	ds.mu.Lock()
-	if g.streams[ds.deviceID] != ds || len(ds.subs) > 0 || ds.retired {
-		ds.mu.Unlock()
+	if g.streams[ds.deviceID] != ds {
 		g.mu.Unlock()
 		return
 	}
 	delete(g.streams, ds.deviceID)
+	g.mu.Unlock()
+
+	ds.mu.Lock()
+	if len(ds.subs) > 0 || ds.retired {
+		// 【宽限期内有人回来了】把流放回 map,让它继续用 —— 不放回去的话,
+		// 新观众手里是一条已经不在 map 里的流,画面永远出不来。
+		ds.mu.Unlock()
+		g.mu.Lock()
+		if _, exists := g.streams[ds.deviceID]; !exists {
+			g.streams[ds.deviceID] = ds
+		}
+		g.mu.Unlock()
+		return
+	}
 	ds.retired = true
 	pub := ds.pubPC
 	ds.pubPC = nil
 	ds.mu.Unlock()
-	g.mu.Unlock()
 	if pub != nil {
 		_ = pub.Close()
 	}
