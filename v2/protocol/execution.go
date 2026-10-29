@@ -75,6 +75,22 @@ func NormalizeCommands(values []string) []string {
 	return out
 }
 
+// IsAgentMaintenance 标记"把设备内核换掉"的维护命令(目前只有 self_update)。
+//
+// 【它必须绕开新版本的能力门槛】。写入栅栏(command_fence_v1)是新内核才有的能力,
+// 而 self_update 的用途恰恰是把旧内核换成能声明这个能力的新内核。如果升级命令本身也
+// 要求设备先声明栅栏,就会形成引导死锁:
+//
+//	旧内核没有栅栏 → 拒绝发 self_update → 永远升不上去 → 永远没有栅栏
+//
+// 实测在线上就是这样:设备连得上、投屏正常,但所有写命令(含升级)全被
+// "设备未声明写入栅栏能力"拒掉。升级通道是"把设备带到新版本"的路,
+// 它的安全由别的机制保证 —— 摘要校验、ELF 架构核对、.bak 回滚、服务端二次核对,
+// 而不是靠被升级方提供的新能力。
+func IsAgentMaintenance(c Cmd) bool {
+	return c.Cmd == "self_update"
+}
+
 // IsInputFrame 标记实时输入帧:按下/移动/抬起是同一个手势的三段,不是三个动作。
 //
 // 【为什么必须单独一类】。手势帧没有"请求标识"可说 —— 它不是一次可重放的业务动作,

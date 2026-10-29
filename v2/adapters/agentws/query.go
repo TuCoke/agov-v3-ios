@@ -80,7 +80,11 @@ func (h *Hub) QueryContext(ctx context.Context, deviceID string, cmd *proto.Cmd,
 	// 只读查询不改变设备现场，不登记写隔离；未知命令保守视作写入。
 	cleanup := cmd.Cmd == "ime_off" && devices.IsCleanup(ctx, deviceID)
 	metadata := cmd.Cmd == "command_result" || cmd.Cmd == "command_cancel"
-	if permission, known := perm.DeviceCommand[cmd.Cmd]; (!known || permission != perm.DeviceView) && h.BeginDeviceWrite != nil && !cleanup && !metadata {
+	// 【升级通道不受新版本能力门槛约束】。栅栏是新内核才有的能力,而 self_update 的
+	// 用途就是把旧内核换成能声明它的新内核 —— 在这里拦它等于让旧设备永远升不上来
+	// (引导死锁,线上实测)。见 protocol.IsAgentMaintenance。
+	maintenance := protocol.IsAgentMaintenance(request)
+	if permission, known := perm.DeviceCommand[cmd.Cmd]; (!known || permission != perm.DeviceView) && h.BeginDeviceWrite != nil && !cleanup && !metadata && !maintenance {
 		if !slices.Contains(d.Features, protocol.CommandFenceV1) {
 			return OpReply{}, fmt.Errorf("设备未声明写入栅栏能力，请升级 Agent")
 		}
