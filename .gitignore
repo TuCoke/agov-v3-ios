@@ -222,3 +222,4 @@ local.properties
 /dist-server/
 
 /v2/apps/local-kernel/kernel-*.bin
+/dist-release/

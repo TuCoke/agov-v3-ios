@@ -1,41 +1,86 @@
-# buildsh —— 一键打包
+# buildsh —— 一键打包 / 发布
 
-所有打包入口集中在这里。**双击对应的 `.bat` 就行**，不用记命令、不用记路径。
+所有打包与发布入口集中在这里。**双击对应的 `.bat` 就行**，不用记命令、不用记路径。
 
 ## 目录
 
 ```
 buildsh/
-├── 一键打包.bat              ← 主菜单（不知道点哪个就点这个）
-├── 打包-服务端-Windows.bat   ← 出 Windows 版服务端
-├── 打包-服务端-Linux.bat     ← 出 Linux 版服务端（发 VPS 用）
-├── 打包-安卓Agent.bat        ← 出手机端内核（arm64，真机）
-├── 打包-安卓Agent-x86.bat    ← 出手机端内核（x86_64，模拟器）
-├── 打包-控制台.bat           ← 出控制台前端（vite）
-├── 打包-本地内核.bat         ← 出单机版内核
-├── 打包-全部.bat             ← 上面几个全出
-├── 打包-Magisk模块.bat       ← 出 KernelSU/Magisk 面具包
-├── 打包-便携客户端.bat       ← 出免安装便携客户端（exe + payload）
-├── 打包-手机安装器.bat       ← 出给客户的「一键安装器」压缩包
-├── 安装Agent到手机.bat       ← 把当前内核推到插着的手机（adb）
-├── lib/build.ps1             ← 统一构建脚本（bat 都调它）
-└── linux/build-server.sh     ← 在 Linux 机器上直接打包服务端
+│
+├── 一键打包.bat                     ← 主菜单（不知道点哪个就点它）
+│
+│  ── 打包 ───────────────────────────────────────────
+├── build-server-windows.bat         ← Windows 版服务端
+├── build-server-linux.bat           ← Linux 版服务端（发 VPS 用）
+├── build-agent-arm64.bat            ← 手机端内核（arm64，真机）
+├── build-agent-x86.bat              ← 手机端内核（x86_64，模拟器）
+├── build-console.bat                ← 控制台前端（vite）
+├── build-local-kernel.bat           ← 单机版内核
+├── build-all.bat                    ← 上面几个全出
+├── build-magisk.bat                 ← KernelSU/Magisk 面具包
+├── build-portable.bat               ← 免安装便携客户端（exe + payload）
+├── build-phone-installer.bat        ← 给客户的「一键安装器」压缩包
+├── install-agent.bat                ← 把当前内核推到插着的手机（adb）
+│
+│  ── 发布 ───────────────────────────────────────────
+├── publish-apk.bat                  ← 打包 → 归档 → 上传 → 改清单 → 线上验证
+├── publish-server.bat               ← 编译 → 归档 → 上传 → 重启 → 健康检查
+├── build-apk-archive-only.bat       ← 只打包并归档，不碰线上
+│
+├── lib/build.ps1                    ← 统一构建（打包类 bat 都调它）
+├── lib/publish.ps1                  ← 统一发布（发布类 bat 都调它）
+└── linux/build-server.sh            ← 在 Linux 机器上直接打包服务端
 ```
 
-## 用法
+> **bat 内容为什么是英文**：Windows 的 cmd 代码页在不同机器/终端下不一样（有的 936、有的 65001），
+> 中文 bat 在 UTF-8 代码页下会解析错乱（实测：整行被拆开、命令找不到）。
+> 所以 bat 里只写 ASCII，**中文提示由 PowerShell 输出**——它自带正确的编码处理。
 
-### 最常见的三种
+## 发版流程（推荐）
 
-| 想干什么 | 双击 |
+### 发 APK
+
+双击 `发布-APK到下载中心.bat`，输入版本号（如 `0.1.2`），确认。它会依次做：
+
+```
+1. 打包        arm64-v8a + x86_64（各自出一个独立 APK）
+2. 校验签名    与线上包同证书才继续（证书不同用户装不上）
+3. 归档        dist-release/v<版本>/  →  APK + SHA256SUMS.txt + downloads.json
+4. 上传        /exeApk/ 目录
+5. 改清单      downloads.json 定点替换 url/size/ver，保持原格式
+6. 线上验证    用真实域名 curl：清单 200、每个 APK 206
+```
+
+任一步失败就停下并报出具体原因，**不会带着坏清单上线**（线上旧清单会先备份）。
+
+### 发服务端
+
+双击 `发布-服务端到VPS.bat`：
+
+```
+编译 Linux 版 → 归档 → 上传到 /opt/autogo-server → systemctl restart → healthz 检查
+```
+
+重启前会把旧二进制备份到 `/opt/autogo-server/backup-<时间>/`；起不来会打印回滚命令。
+
+### 只想看看打成什么样
+
+双击 `归档-只打APK不发布.bat`：只打包 + 归档，不碰线上。
+
+## 产物都在哪
+
+| 类型 | 位置 |
 |---|---|
-| 只改服务端，发到 VPS | `打包-服务端-Linux.bat` |
-| 改手机端 | `打包-安卓Agent.bat` |
-| 不确定 / 全都要 | `打包-全部.bat` |
+| APK / 服务端发布归档 | `dist-release/v<版本>/`（含 `SHA256SUMS.txt`） |
+| 服务端二进制 | `dist-server/windows/`、`dist-server/linux/` |
+| 安卓内核 / 控制台 / 本地内核 | `v2/dist/` |
+| 便携客户端 | `client-portable/dist/`（脚本自带） |
+| 手机安装器 | `AutoAgent安装包/`（脚本自带） |
+| Magisk 模块 | `agentRom/out/`（脚本自带） |
 
-产物统一在 **`v2/dist/`**（安卓/控制台/本地内核）和 **`dist-server/`**（服务端）下，
-脚本结束时会打印具体路径。
+`dist-release/`、`dist-server/` 都不入库（已在 `.gitignore`）。
 
-### 环境依赖
+## 环境依赖
 
 脚本会自动找，找不到才报错。也可以先设环境变量覆盖：
 
@@ -45,27 +90,24 @@ buildsh/
 | Android NDK | `ANDROID_NDK_HOME` | `C:\Users\Public\android-ndk-r27c` |
 | OpenCV Android | `OPENCV_ANDROID_HOME` | `C:\Users\Public\OpenCV-android-sdk` |
 | Android SDK | `ANDROID_SDK_ROOT` | `C:\Users\Public\android-sdk` |
-| JDK | `JAVA_HOME` | `C:\Users\Public\jdk17` |
+| JDK 17 | `JAVA_HOME` | `C:\Users\Public\jdk17` |
 
-**只打服务端 / 控制台不需要 NDK/OpenCV/SDK**，脚本只在打安卓相关东西时才检查它们。
+**只打服务端 / 控制台不需要 NDK/OpenCV/SDK**，只有安卓相关目标才检查。
 
-### 版本号
+### 发布签名（打 APK 必须）
 
-安卓内核的版本号会写进二进制（设备升级核对要用）。默认取 UTC 时间，
-想指定就设：
+发布钥匙不在仓库里：
 
-```powershell
-$env:AGOV_VERSION = "20261029203000"
-.\buildsh\打包-安卓Agent.bat
+```
+C:\Users\Public\gomaton-release.jks     别名 gomaton
+配置: v2/apps/android-local/keystore.properties  （从 locaAgent/ 复制，同样不入库）
 ```
 
-格式只能是 8/12/14 位纯数字时间（`20261029` / `202610292030` / `20261029203000`）
-或语义版本（`1.2.3`）—— 否则设备端核对会失败。
+**丢了这把钥匙 = 以后打的包和用户手机上的签名对不上，只能让所有人卸载重装。** 请备份。
 
 ## 说明
 
-- 这些 bat 本身不写构建逻辑，只是调用 `lib/build.ps1`，
-  再由它调用各组件原有的构建脚本（`v2/deploy/build/build.ps1` 等）。
-  **逻辑只有一份**，改构建规则改原脚本，不要改这里。
-- 原来的脚本仍留在各自目录（`deploy-server/`、`client-portable/`、`agentRom/` …），
-  它们被这里的入口调用。以后要收拢，再一步步搬，不要一次挪动（会断相对路径）。
+- bat 只是壳：构建逻辑在 `v2/deploy/build/build.ps1` 等原有脚本里，发布逻辑在 `lib/publish.ps1` 里。
+  **逻辑只有一份**，改规则改原脚本，不要在 bat 里写。
+- 原来的脚本仍留在各自目录（`deploy-server/`、`client-portable/`、`agentRom/` …），被这里的入口调用。
+  以后要收拢再一步步搬，不要一次挪动（会断相对路径）。
