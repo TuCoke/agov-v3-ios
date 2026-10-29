@@ -205,7 +205,7 @@ func (g *Gateway) dropStreamIfEmpty(ds *deviceStream) {
 // (线上症状:点开设备永远没画面,只有重启服务才恢复;协程栈抓到 g.mu 被 PruneUnauthorized 持着等 ds.mu)。
 // 这里中间的空窗无害:它只是"要不要动手"的门槛,真拆的时候 teardownIfStillIdle 还会再确认一次。
 func (g *Gateway) stillCurrentAndIdle(ds *deviceStream) bool {
-	ds.mu.Lock()
+	dsLock(ds)
 	empty := len(ds.subs) == 0 && !ds.retired
 	ds.mu.Unlock()
 	if !empty {
@@ -227,7 +227,7 @@ func (g *Gateway) teardownIfStillIdle(ds *deviceStream) {
 	delete(g.streams, ds.deviceID)
 	g.mu.Unlock()
 
-	ds.mu.Lock()
+	dsLock(ds)
 	if len(ds.subs) > 0 || ds.retired {
 		// 【宽限期内有人回来了】把流放回 map,让它继续用 —— 不放回去的话,
 		// 新观众手里是一条已经不在 map 里的流,画面永远出不来。
@@ -252,7 +252,7 @@ func (g *Gateway) teardownIfStillIdle(ds *deviceStream) {
 // requestKeyFrame 去抖后请求 agent 出一个关键帧(复用现有 video_key)。
 // 多观看端加入/丢包会各自发 PLI,不去抖会把 agent 刷爆、上行码率尖峰。
 func (g *Gateway) requestKeyFrame(ds *deviceStream) {
-	ds.mu.Lock()
+	dsLock(ds)
 	if time.Since(ds.lastKeyReq) < 300*time.Millisecond {
 		ds.mu.Unlock()
 		return

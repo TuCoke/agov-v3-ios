@@ -49,7 +49,7 @@ func (g *Gateway) HandleAgentOffer(deviceID, sdp string, current func() bool) er
 				g.bridge.Logf(deviceID, "warn", "agent 视频轨读断(转发 %d 包): %v", n, rerr)
 				return // 发布连接断了,读循环退出
 			}
-			ds.mu.Lock()
+			dsLock(ds)
 			active := !ds.retired && ds.pubPC == pc
 			ds.mu.Unlock()
 			if !active || !current() {
@@ -109,7 +109,7 @@ func (g *Gateway) HandleAgentOffer(deviceID, sdp string, current func() bool) er
 		_ = pc.Close()
 		return fmt.Errorf("设备来源连接已失效")
 	}
-	ds.mu.Lock()
+	dsLock(ds)
 	if ds.retired {
 		ds.mu.Unlock()
 		_ = pc.Close()
@@ -135,7 +135,7 @@ func (g *Gateway) HandleAgentICE(deviceID string, raw json.RawMessage, current f
 	if ds == nil {
 		return nil // 流已不在,忽略迟到候选
 	}
-	ds.mu.Lock()
+	dsLock(ds)
 	if current == nil || !current() {
 		ds.mu.Unlock()
 		return fmt.Errorf("设备来源连接已失效")
@@ -182,7 +182,7 @@ func (g *Gateway) subscribe(v Viewer, deviceID string, attempt int) error {
 	//
 	// 去抖(publishDebounce):video_start 刚发出、agent 还没回 offer(pubPC 仍 nil)的窗口里,
 	// 后续/并发订阅不重复催,免得 agent 一次建出好几个发布端。
-	ds.mu.Lock()
+	dsLock(ds)
 	startPub := created || (ds.pubPC == nil && time.Since(ds.lastPubReq) > publishDebounce)
 	if startPub {
 		ds.lastPubReq = time.Now()
@@ -250,7 +250,7 @@ func (g *Gateway) subscribe(v Viewer, deviceID string, attempt int) error {
 		if st == pion.PeerConnectionStateFailed || st == pion.PeerConnectionStateClosed {
 			// 【只有 map 里仍是这个 pc 才退订】—— 否则同一观看端重复订阅时,关旧 PC 的
 			// 这个回调会把刚被 Subscribe 换上的新 PC 也误退掉,级联黑屏。
-			ds.mu.Lock()
+			dsLock(ds)
 			cur := ds.subs[v]
 			mine := cur != nil && cur.pc == pc
 			ds.mu.Unlock()
@@ -275,7 +275,7 @@ func (g *Gateway) subscribe(v Viewer, deviceID string, attempt int) error {
 		_ = pc.Close()
 		return fmt.Errorf("观看权限已撤销")
 	}
-	ds.mu.Lock()
+	dsLock(ds)
 	if ds.retired {
 		ds.mu.Unlock()
 		_ = pc.Close()
@@ -309,14 +309,28 @@ func (g *Gateway) watchViewerICE(v Viewer, deviceID string, pc *pion.PeerConnect
 	if ds == nil {
 		return
 	}
-	ds.mu.Lock()
-	cur := ds.subs[v]
-	mine := cur != nil && cur.pc == pc
-	if !mine {
+	// 【这里曾经漏了 Unlock,把整个媒体网关锁死过一次】
+	// 之前写成 "ds.mu.Lock() … if !mine { return }",return 时没解锁。
+	// 持锁的协程随后退出,于是这把锁永远没人释放,而且协程栈里【看不到持有者】
+	// (持有者已经没了)——线上表现:第一次订阅正常,6 秒后看门狗一跑就永久卡死,
+	// 之后所有 subscribe 全部堵在 ds.mu 上,只有重启服务才恢复。
+	//
+	// 现在用带 defer 的独立函数读取,结构上不可能再漏。
+	if !g.isCurrentSub(ds, v, pc) {
 		return // 已经被换掉了,不用管
 	}
 	g.bridge.Logf(deviceID, "warn", "观看端 ICE 6 秒未连通(状态 %s),重协商 %d/3", st.String(), attempt+1)
 	_ = g.subscribe(v, deviceID, attempt+1)
+}
+
+// isCurrentSub 判断该观看端当前的订阅 PC 是否仍是 pc。
+// 【为什么单独抽出来】锁必须成对出现,任何"在锁内 return"的写法都可能漏解锁;
+// 抽成小函数 + defer,读代码时一眼能确认解锁不会丢。
+func (g *Gateway) isCurrentSub(ds *deviceStream, v Viewer, pc *pion.PeerConnection) bool {
+	dsLock(ds)
+	defer ds.mu.Unlock()
+	cur := ds.subs[v]
+	return cur != nil && cur.pc == pc
 }
 
 // HandleViewerAnswer 把观看端的 answer 设进对应订阅 PC。
@@ -381,7 +395,7 @@ func (g *Gateway) Unsubscribe(v Viewer, deviceID string) {
 	if ds == nil {
 		return
 	}
-	ds.mu.Lock()
+	dsLock(ds)
 	sub := ds.subs[v]
 	delete(ds.subs, v)
 	ds.mu.Unlock()
@@ -415,7 +429,7 @@ func (g *Gateway) onPublisherGone(deviceID string, pc *pion.PeerConnection) {
 	if ds == nil {
 		return
 	}
-	ds.mu.Lock()
+	dsLock(ds)
 	if ds.pubPC != pc {
 		ds.mu.Unlock()
 		_ = pc.Close() // 已被新发布端顶替,关掉自己就好
@@ -435,7 +449,7 @@ func (g *Gateway) HasViewers(deviceID string) bool {
 	if ds == nil {
 		return false
 	}
-	ds.mu.Lock()
+	dsLock(ds)
 	defer ds.mu.Unlock()
 	return len(ds.subs) > 0
 }
@@ -452,7 +466,7 @@ func (g *Gateway) findSub(v Viewer, deviceID string) *subscriber {
 	if ds == nil {
 		return nil
 	}
-	ds.mu.Lock()
+	dsLock(ds)
 	defer ds.mu.Unlock()
 	return ds.subs[v]
 }
@@ -465,7 +479,7 @@ func (g *Gateway) findSub(v Viewer, deviceID string) *subscriber {
 func (g *Gateway) retryKeyFrameUntilFrames(ds *deviceStream, pc *pion.PeerConnection, tries int) {
 	for i := 0; i < tries; i++ {
 		time.AfterFunc(time.Duration(900*(i+1))*time.Millisecond, func() {
-			ds.mu.Lock()
+			dsLock(ds)
 			cur := false
 			for _, sub := range ds.subs {
 				if sub.pc == pc {

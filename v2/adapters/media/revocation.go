@@ -13,7 +13,7 @@ func (g *Gateway) RevokeDevice(device string) {
 	}
 	delete(g.streams, device)
 	g.mu.Unlock()
-	ds.mu.Lock()
+	dsLock(ds)
 	ds.retired = true
 	pcs := make([]*pion.PeerConnection, 0, len(ds.subs)+1)
 	if ds.pubPC != nil {
@@ -55,7 +55,7 @@ func (g *Gateway) PruneUnauthorized() {
 	}
 	g.mu.Unlock()
 	for _, e := range list {
-		e.ds.mu.Lock()
+		dsLock(e.ds)
 		for v := range e.ds.subs {
 			pending = append(pending, pair{e.id, v})
 		}
@@ -75,7 +75,7 @@ func (g *Gateway) DetachPublisher(device string) {
 	if ds == nil {
 		return
 	}
-	ds.mu.Lock()
+	dsLock(ds)
 	pc := ds.pubPC
 	ds.pubPC = nil
 	ds.mu.Unlock()
