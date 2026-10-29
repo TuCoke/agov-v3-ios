@@ -150,15 +150,19 @@ func (d *DB) ReapOperationBudget(ctx context.Context, limit int) error {
 			if err := insertOperationEvent(ctx, tx, record); err != nil {
 				return err
 			}
-			if record.State == operation.Failed {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM operation_targets WHERE tenant_id=? AND operation_id=?`, value.tenant, value.id); err != nil {
-					return err
-				}
-			} else if record.Target.Kind == "device" {
-				if err := d.quarantineDispatchTx(ctx, tx, executionLeaseForOperation(record), now); err != nil {
-					return err
-				}
+			// 【超时的结束:释放并发独占,但不把设备锁死】
+			//
+			// 目标独占回答的是"同一台设备上能不能并发两个操作",执行器一旦结束
+			// (哪怕是超时结束),这个问题的答案就已经用完了,必须释放;
+			// 而"设备上到底发生了什么"是另一回事 —— 那由设备隔离表达,人工核对。
+			// 原来这里对超时的写操作既保留独占、又隔离设备,后果是一次超时就把
+			// 整台设备永久挡死:后续所有命令立刻 target_busy,连人工按键都进不去。
+			if _, err := tx.ExecContext(ctx, `DELETE FROM operation_targets WHERE tenant_id=? AND operation_id=?`, value.tenant, value.id); err != nil {
+				return err
 			}
+			// 不再 quarantineDispatchTx:那会把这台设备隔离,而超时只说明
+			// "这一次没等到结果",不代表设备状态不可信 —— 设备若离线,连接层
+			// 自己会发现;设备在线时继续隔离只会把操作者挡在门外。
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM operation_slots WHERE tenant_id=? AND operation_id=?`, value.tenant, value.id); err != nil {
 			return err

@@ -208,7 +208,25 @@ func (d *DB) AcquireOperationTarget(ctx context.Context, r operation.Record) (bo
 		return false, err
 	}
 	if err == nil {
-		return owner == r.ID, nil
+		if owner == r.ID {
+			return true, nil
+		}
+		// 【独占跟着"活着的操作"走】。原来只要这一行存在就判 target_busy,
+		// 不管占用它的操作是不是早就卡死/超时了 —— 于是一条卡住的操作(实测是
+		// ime_on 在设备侧等输入法就绪)会把整台设备挡到永远,后续每条命令都
+		// 立刻返回 target_busy,而且没有任何自愈路径。
+		// 这里核对占用者是否仍然是"排队/执行中且名额未过期":不是的话就是残留,
+		// 直接接管,和过期租约可接管是同一条原则。
+		var alive int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM operations o JOIN operation_slots s ON s.tenant_id=o.tenant_id AND s.operation_id=o.id WHERE o.tenant_id=? AND o.id=? AND o.state IN ('queued','running') AND s.expires_at>?`, r.TenantID, owner, now).Scan(&alive); err != nil {
+			return false, err
+		}
+		if alive == 1 {
+			return false, nil
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM operation_targets WHERE tenant_id=? AND target_kind=? AND target_id=? AND operation_id=?`, r.TenantID, r.Target.Kind, r.Target.ID, owner); err != nil {
+			return false, err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO operation_targets(tenant_id,target_kind,target_id,operation_id) VALUES(?,?,?,?)`, r.TenantID, r.Target.Kind, r.Target.ID, r.ID); err != nil {
 		return false, err
