@@ -87,10 +87,20 @@ try {
   $env:CGO_ENABLED = "1"; $env:GOOS = "android"; $env:GOARCH = $arch
   $env:GOARM = if ($arch -eq "arm") { "7" } else { $null }
   $include = (Join-Path $OpenCV "sdk/native/jni/include").Replace("\", "/")
-  $env:CGO_CPPFLAGS = "-I`"$include`""
-  $env:CGO_CXXFLAGS = "-I`"$include`" -std=c++11"
   $opencvLibs = (Join-Path $OpenCV "sdk/native/libs/$Abi").Replace("\", "/")
-  $env:CGO_LDFLAGS = "-L`"$opencvLibs`" -lopencv_java4 -L`"$($libs.Replace('\', '/'))`" -lyolo -lppocr -llog"
+  # 【CGO 标志里不能有引号】。cgo 把 CGO_*FLAGS 拆成参数后原样写进
+  # //go:cgo_ldflag 指令,带引号的 -L"C:/..." 会被当成非法指令,报
+  #   usage: //go:cgo_ldflag "arg"
+  # 这个错误跟 OpenCV 一点关系都没有,极难联想到这里。所以这里不加引号,
+  # 并提前把"路径里有空格"这种没法表达的情况拦下来,给一句人话。
+  foreach ($path in @($include, $opencvLibs, $libs)) {
+    if ($path -match "\s") {
+      throw "构建路径里有空格，cgo 标志无法正确表达: $path`n请把 NDK/OpenCV/仓库放到不含空格的路径下"
+    }
+  }
+  $env:CGO_CPPFLAGS = "-I$include"
+  $env:CGO_CXXFLAGS = "-I$include -std=c++11"
+  $env:CGO_LDFLAGS = "-L$opencvLibs -lopencv_java4 -L$($libs.Replace('\', '/')) -lyolo -lppocr -llog"
   $entry = if ($Target -eq "agent") { "./agent/cmd/agent" } else { "./apps/local-kernel/cmd/kernel" }
   $fileName = if ($Target -eq "agent") { "agent-$suffix.bin" } else { "kernel-$suffix.bin" }
   $linkFlags = "-s -w -checklinkname=0"

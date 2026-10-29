@@ -6,7 +6,7 @@
     "size 必须是压缩包实际体积,不是目录体积(.so 是未压缩 ELF,压缩率很高)。build-portable.ps1 -Zip 会自动写回这个值。",
     "只列真实存在的产物。macOS 控制台 / 免APK精简模式 / Magisk 模块目前都没有可分发包,故不在此列。"
   ],
-  "updatedAt": "2026-09-05",
+  "updatedAt": "2026-10-29",
   "items": [
     {
       "id": "win-console",
@@ -26,7 +26,7 @@
       "cat": "c",
       "icon": "🚀",
       "name": "Gomaton 脱机版",
-      "ver": "v0.1.0",
+      "ver": "v0.1.2",
       "desc": "【一台手机就够，不用电脑、也不经我们的服务器】装在手机上，自己填一个模型 Key，说一句话它就在这台手机上把活干完。截图和指令直接发给你选的模型厂商。内含内核 + 离线中文语音 + 中文输入法，装上即用。",
       "fmt": ".apk",
       "state": "ready",
@@ -36,15 +36,15 @@
         {
           "label": "手机（arm64）",
           "note": "2019 年之后的安卓手机全是这个 —— 不确定就选它",
-          "size": "117.4 MB",
-          "url": "/exeApk/Gomaton-0.1.0-arm64-v8a.apk",
+          "size": "91.9 MB",
+          "url": "/exeApk/Gomaton-0.1.2-arm64-v8a.apk",
           "qr": ""
         },
         {
           "label": "电脑模拟器（x86_64）",
           "note": "雷电 / MuMu / 夜神等安卓模拟器。装到真手机上会提示「应用未安装」",
-          "size": "138.2 MB",
-          "url": "/exeApk/Gomaton-0.1.0-x86_64.apk",
+          "size": "113.2 MB",
+          "url": "/exeApk/Gomaton-0.1.2-x86_64.apk",
           "qr": ""
         }
       ]
@@ -103,3 +103,5 @@
     }
   ]
 }
+
+
