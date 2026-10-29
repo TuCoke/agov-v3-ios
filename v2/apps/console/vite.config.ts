@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
-// 开发时:vite dev(:5173)把 /client(WS)/agent(WS)/mcp 反代到 Go 服务端 :9091。
+// 开发时代理到 V2 独立服务端，与 deploy/server/start.ps1 的默认端口一致。
 // 生产时:npm run build → ../web/,由 Go 的 http.FileServer 直接托管(main.go 的 -web 默认 ./web)。
 //
 // 这里必须和 Go 那边的目录【对齐】。原先输出到 dist/、而 Go 读 web/,
@@ -12,14 +12,14 @@ export default defineConfig({
   plugins: [react()],
   server: {
     proxy: {
-      '/client': { target: 'ws://127.0.0.1:9091', ws: true },
-      '/agent': { target: 'ws://127.0.0.1:9091', ws: true },
-      '/mcp': 'http://127.0.0.1:9091',
-      '/api': 'http://127.0.0.1:9091',
+      '/client': { target: 'ws://127.0.0.1:9092', ws: true },
+      '/agent': { target: 'ws://127.0.0.1:9092', ws: true },
+      '/mcp': 'http://127.0.0.1:9092',
+      '/api': 'http://127.0.0.1:9092',
       // 素材图片由服务端提供。不代理的话 vite 会把它当前端路由做 SPA fallback,
       // 回一个 200 的 index.html —— 浏览器拿 HTML 当图片解析,表现就是「图裂了」,
       // 而状态码还是 200,看不出哪儿错。
-      '/materials': 'http://127.0.0.1:9091',
+      '/materials': 'http://127.0.0.1:9092',
     },
   },
   build: {
