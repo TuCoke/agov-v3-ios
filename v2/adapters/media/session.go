@@ -226,6 +226,14 @@ func (g *Gateway) Subscribe(v Viewer, deviceID string) error {
 
 	pc.OnConnectionStateChange(func(st pion.PeerConnectionState) {
 		g.bridge.Logf(deviceID, "info", "WebRTC 观看连接状态: %s", st.String())
+		// 【连上之后再催关键帧】。AddTrack 那一刻这条 PC 还没连上,agent 重启编码器
+		// 产出的 IDR 会全部丢掉 —— 现象就是"进去有时有画面、有时黑"。
+		// 连上先催一次;之后按【有没有真的收到包】每 900ms 再催,最多 4 次:
+		// agent 那边要重起编码器才编得出 IDR,那段空窗里这一路仍是空的,只看"催过没有"不够。
+		if st == pion.PeerConnectionStateConnected {
+			g.requestKeyFrame(ds)
+			g.retryKeyFrameUntilFrames(ds, pc, 4)
+		}
 		if st == pion.PeerConnectionStateFailed || st == pion.PeerConnectionStateClosed {
 			// 【只有 map 里仍是这个 pc 才退订】—— 否则同一观看端重复订阅时,关旧 PC 的
 			// 这个回调会把刚被 Subscribe 换上的新 PC 也误退掉,级联黑屏。
@@ -383,4 +391,33 @@ func (g *Gateway) findSub(v Viewer, deviceID string) *subscriber {
 	ds.mu.Lock()
 	defer ds.mu.Unlock()
 	return ds.subs[v]
+}
+
+// retryKeyFrameUntilFrames 在观看端连上后,直到真有 RTP 进来之前,每隔 900ms 再催一次关键帧。
+//
+// 【为什么需要】画面静止时编码器没有输入帧,agent 只能靠"重起一次编码器"来产出 IDR,
+// 这一下要 1 秒左右。如果第一次催帧刚好落在这段空窗里(或推送丢了),观众就一直黑着 ——
+// 线上"多点几次有时有画面有时没有"就是这么来的。按【是否真的收到包】重试,把偶发变成确定。
+func (g *Gateway) retryKeyFrameUntilFrames(ds *deviceStream, pc *pion.PeerConnection, tries int) {
+	for i := 0; i < tries; i++ {
+		time.AfterFunc(time.Duration(900*(i+1))*time.Millisecond, func() {
+			ds.mu.Lock()
+			cur := false
+			for _, sub := range ds.subs {
+				if sub.pc == pc {
+					cur = true
+					break
+				}
+			}
+			got := ds.framesSent
+			ds.mu.Unlock()
+			if !cur || pc.ConnectionState() != pion.PeerConnectionStateConnected {
+				return
+			}
+			if got > 0 {
+				return // 已经有画面了,不用再催
+			}
+			g.requestKeyFrame(ds)
+		})
+	}
 }

@@ -80,6 +80,7 @@ type deviceStream struct {
 	subs    map[Viewer]*subscriber    // 观看端 -> 订阅
 
 	lastKeyReq time.Time // 关键帧请求去抖(多观众加入不刷屏 agent)
+	framesSent  int64    // 已从 agent 收到的视频包数;新观众据此判断"到底有没有画面"
 	lastPubReq time.Time // 发布端(video_start)请求去抖:见 Subscribe / publishDebounce
 }
 

@@ -3,7 +3,6 @@ package commands
 import (
 	"fmt"
 	"log"
-	"time"
 
 	"autogov1/v2/agent/core"
 	"autogov1/v2/agent/transport"
@@ -171,33 +170,4 @@ func init() {
 			}
 		}()
 	})
-}
-
-// watchVideoStall 看住"发布端连上了却一帧都不出"。
-//
-// 【为什么需要】实测不少机型忽略 KEY_REPEAT_PREVIOUS_FRAME_AFTER:
-// 屏幕静止时虚拟屏不再产帧 → 编码器没有输入帧 → 新观众一帧都收不到(黑屏)。
-// 一旦有人动屏幕,帧就恢复 —— 所以"黑屏"和"卡顿"是同一个原因的两个表现。
-// 这里每 2 秒看一次已送帧数:连续 4 秒不涨就催关键帧
-// (RequestKeyFrame 在画面静止时会重起编码器,立刻对当前画面编出一个 IDR)。
-func watchVideoStall(ctx *core.Ctx, pub core.Publisher) {
-	go func() {
-		last := pub.Samples()
-		idle := 0
-		for {
-			time.Sleep(2 * time.Second)
-			cur := pub.Samples()
-			if cur != last {
-				last, idle = cur, 0
-				continue
-			}
-			idle++
-			if idle < 2 {
-				continue
-			}
-			idle = 0
-			log.Printf("[video] 4 秒没有新帧(画面静止),催一次关键帧")
-			ctx.Video.RequestKeyFrame()
-		}
-	}()
 }
