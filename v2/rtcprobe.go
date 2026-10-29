@@ -239,8 +239,12 @@ func splitSDP(sdp string) []string {
 func newPC(iceIn chan webrtc.ICECandidateInit) (*webrtc.PeerConnection, error) {
 	cfg := webrtc.Configuration{
 		ICEServers: []webrtc.ICEServer{
+			// 和浏览器拿到的 /api/rtcconfig 保持一致(stun + turn/udp + turn/tcp)。
+			// 只配 turn/udp 会把"UDP 中继端口段没全开"这种环境问题误当成产品问题:
+			// 那种环境下 UDP 中继偶尔才通,浏览器因为有 turn/tcp 兜底反而正常。
 			{URLs: []string{"stun:49.235.187.13:3478"}},
 			{URLs: []string{"turn:49.235.187.13:3478?transport=udp"}, Username: "autogov", Credential: "eQ5ZE7Kj4UGpThC1b0SC"},
+			{URLs: []string{"turn:49.235.187.13:3478?transport=tcp"}, Username: "autogov", Credential: "eQ5ZE7Kj4UGpThC1b0SC"},
 		},
 	}
 	pc, err := webrtc.NewPeerConnection(cfg)
