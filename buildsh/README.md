@@ -129,3 +129,27 @@ C:\Users\Public\gomaton-release.jks     别名 gomaton
   **逻辑只有一份**，改规则改原脚本，不要在 bat 里写。
 - 原来的脚本仍留在各自目录（`deploy-server/`、`client-portable/`、`agentRom/` …），被这里的入口调用。
   以后要收拢再一步步搬，不要一次挪动（会断相对路径）。
+
+## adb 直连（手机用 USB，不走公网）
+
+双击 `adb-direct.bat`：
+
+```
+1. 一次性：给所有连着的设备建隧道并验证
+2. 守护模式：掉了就补（每 20 秒检查一次）
+```
+
+它做的是 `adb reverse tcp:19093 tcp:19093` —— 把手机上的 `127.0.0.1:19093` 转发到本机，
+agent 连本地服务端时控制台里 `conn` 就显示 `adb`。
+
+**为什么需要守护**：`adb reverse` 是一次性的，adb server 重启、USB 拔插、换口都会把它清掉，
+而界面上只表现为"设备消失了"。`adb-direct.bat` 的守护模式就是补这个。
+
+排查顺序（设备不显示时）：
+
+```
+1. adb devices                 → 手机在不在
+2. adb -s <设备> reverse --list → 隧道在不在（空就是丢了，跑 adb-direct.bat）
+3. adb -s <设备> shell "ps -A | grep agent" → agent 在不在跑
+4. adb -s <设备> shell "tail -20 /data/local/tmp/agent.log" → 卡在哪一步
+```
