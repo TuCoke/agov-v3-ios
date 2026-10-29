@@ -183,6 +183,23 @@ func (c *Controller) OwnedSession(ctx context.Context, device string) (ControlSe
 }
 
 // CancelSession 仅通知指定代次停止，不能提前删除仍在原生执行中的控制会话。
+// ResetDevice 作废某台设备上的控制会话。设备重连/连接被替换时调用:
+// 旧会话属于旧连接,留着只会在后台继续续租,把设备的写入权永久占住。
+func (c *Controller) ResetDevice(device string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.current[device]
+	if e == nil {
+		return
+	}
+	e.cancel()
+	if e.timer != nil {
+		e.timer.Stop()
+	}
+	delete(c.current, device)
+	c.notify()
+}
+
 func (c *Controller) CancelSession(device, id string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

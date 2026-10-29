@@ -164,20 +164,21 @@ func IMEBegin() error {
 	if out, err := shell.Out("ime set " + adbIMEID); err != nil {
 		return fmt.Errorf("切到 ADBKeyBoard 失败: %v %s", err, strings.TrimSpace(out))
 	}
-	// 【给足时间 + 幂等重试】切输入法后系统要把 ADBKeyBoard 的 InputService 拉起来,
-	// 首次切换(刚开机、刚拉起 App、模拟器负载高)经常超过 1.5 秒。原来等 1.5 秒就放弃,
-	// 后果不只是这一次输入失败:orchestrator 会整段任务降级成"粘贴模式",
-	// 而人看到的第一个现象是"输入法怎么没切"。
-	if waitIMEReady(4 * time.Second) {
+	// 【给足时间 + 兜底写法】切输入法后系统要把 ADBKeyBoard 的 InputService 拉起来,
+	// 首次切换(刚开机、刚拉起 App、模拟器负载高)经常需要一两秒。
+	//
+	// 更麻烦的是:某些 ROM(实测雷电模拟器 Android 9)上 `ime set` 会打印
+	// "Input method ... selected",但 secure 设置根本没变 —— 命令报成功、状态没生效,
+	// 只靠等永远等不到。所以这里先等,等不到就改用直接写 secure 设置(实测立即生效)。
+	if waitIMEReady(2 * time.Second) {
 		return nil
 	}
-	// 重复下发是幂等的;有时 service 刚起来,再 set 一次就生效。
-	_, _ = shell.Out("ime enable " + adbIMEID)
-	_, _ = shell.Out("ime set " + adbIMEID)
-	if waitIMEReady(4 * time.Second) {
-		return nil
+	if _, err := shell.Out("settings put secure default_input_method " + adbIMEID); err == nil {
+		if waitIMEReady(2 * time.Second) {
+			return nil
+		}
 	}
-	return fmt.Errorf("ADBKeyBoard 切换后未就绪(等待 8 秒仍未生效;设备刚开机或负载高时请重试)")
+	return fmt.Errorf("ADBKeyBoard 切换后未就绪(ime set 与 settings put 均未生效)")
 }
 
 // IMEEnd 结束 IME 会话:切回记住的原输入法,清掉标记文件。
@@ -190,6 +191,16 @@ func IMEEnd() {
 	prev := strings.TrimSpace(string(b))
 	if prev != "" && !strings.Contains(prev, adbIMEPkg) {
 		_, _ = shell.Out("ime set " + prev)
+		// 和 IMEBegin 同样的兜底:部分 ROM 上 ime set 只打印一句 selected,
+		// 设置并没变。切不回去的后果是人对着无键盘的 ADBKeyBoard 打不了字,
+		// 所以这里必须核实,不生效就直接写 secure 设置。
+		if !IMEActive() {
+			if cur, err := IMECurrent(); err == nil && cur == prev {
+				// 已经是原值,不用再写
+			} else {
+				_, _ = shell.Out("settings put secure default_input_method " + prev)
+			}
+		}
 	}
 	_ = os.Remove(imePrevFile)
 }

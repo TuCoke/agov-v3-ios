@@ -1032,7 +1032,11 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 			"之后 input_text 走 commitText,评论框/搜索框/正文框都能输,不会收起底部弹层(小红书评论框那种),联想也触发。"+
 			"【结束务必调 ime_off 切回】,否则真人对着无可见键盘的 ADBKeyBoard 打不了字。"), deviceID),
 		withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return query(ctx, h, id, &proto.Cmd{Cmd: "ime_on"})
+			// 【切输入法是慢操作】默认 query 只等 8 秒,而设备侧要在切完后等
+			// ADBKeyBoard 的 InputService 起来(首次切换、模拟器负载高时常超时)。
+			// 超时会让这一步被判成"结果未知"、整段任务停下,但它只是切个输入法,
+			// 值得多等一会儿。
+			return queryT(ctx, h, id, &proto.Cmd{Cmd: "ime_on"}, 20*time.Second)
 		}))
 
 	add(mcp.NewTool("ime_off", mcp.WithDescription(

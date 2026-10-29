@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 
+	"autogov1/v2/core/devices"
 	"autogov1/v2/core/execution"
 )
 
@@ -54,7 +55,10 @@ func (d *DB) AcquireControlLease(ctx context.Context, tenant, device, owner, ses
 		return lease, err
 	}
 	if hold != "" && hold != "released" {
-		return lease, execution.ErrDispatchBusy
+		// 【这里不是"忙"】设备被隔离(上一次写的结果未确认)时,原来返回
+		// ErrDispatchBusy,调用方就报"派发执行权正在使用",人以为有别的任务在跑,
+		// 实际是设备在等人核对。隔离必须有独立语义,否则排查方向必错。
+		return lease, devices.ErrDeviceHeld
 	}
 	var total, owned int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(CASE WHEN tenant_id=? THEN 1 ELSE 0 END),0) FROM execution_device_leases WHERE token<>''`, tenant).Scan(&total, &owned); err != nil {

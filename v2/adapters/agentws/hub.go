@@ -499,6 +499,12 @@ func (h *Hub) AddDevice(d *Device) {
 		old.failWaiters()
 		old.conn.Close()
 	}
+	// 【设备重连 = 旧控制会话作废】。旧连接上的控制会话属于上一条连接,
+	// 它一旦残留就会在后台一直续租,把设备的写入权永久占住 —— 现象是设备明明
+	// 在线,新操作却一律"派发执行权正在使用",而且没人能看出来是谁占的。
+	if h.Controls != nil {
+		h.Controls.ResetDevice(d.ID)
+	}
 	d.subscribers = make(map[*Client]bool)
 	d.LastSeen = time.Now()
 	d.ConnectedAt = d.LastSeen

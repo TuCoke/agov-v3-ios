@@ -159,6 +159,9 @@ func registerDeviceOperations() error {
 			}
 			if err != nil {
 				if !errors.Is(err, hub.ErrExecutionUnknown) {
+					// 没下发成功也要说原因:这条分支以前完全静默,失败只留一个
+					// execution_failed,连"是设备没声明能力还是连接掉了"都看不出。
+					h.Logf(record.Target.ID, "warn", "命令未下发: %v", err)
 					return nil, fmt.Errorf("%w: 设备命令未下发", operation.ErrNotExecuted)
 				}
 				return nil, err
