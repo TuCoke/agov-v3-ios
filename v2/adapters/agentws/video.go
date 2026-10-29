@@ -55,7 +55,7 @@ const maxGOPBytes = 4 << 20 // 4 MB
 // 一滚就花)。手机 UI 大部分时间静止(静止时编码器不出帧),码率只在滚动/转场那几秒
 // 起作用;而观看端是公网、还可能多人同看,码率是成倍放大的成本。1.5M 是"清晰一点"
 // 和"多人同看不炸带宽"之间的折中,要更清晰的人自己往上调(界面有档位)。
-const defaultBitrate = 2000000
+const defaultBitrate = 6000000
 
 // defaultFPS 投屏默认帧率。【这里才是真正生效的帧率】—— video_start 带着它下发,
 // 覆盖 agent 自己的默认值。所以调帧率改这一个常量,别去改 agent 的 capture.VideoFPS(白改)。

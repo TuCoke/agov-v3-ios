@@ -42,6 +42,7 @@ func (g *Gateway) HandleAgentOffer(deviceID, sdp string, current func() bool) er
 	pc.OnTrack(func(remote *pion.TrackRemote, _ *pion.RTPReceiver) {
 		g.bridge.Logf(deviceID, "ok", "收到 agent 视频轨(%s),开始转发", remote.Codec().MimeType)
 		var n int
+		lastLog, lastN := time.Now(), 0
 		for {
 			pkt, _, rerr := remote.ReadRTP()
 			if rerr != nil {
@@ -59,8 +60,15 @@ func (g *Gateway) HandleAgentOffer(deviceID, sdp string, current func() bool) er
 			}
 			if n == 0 {
 				g.bridge.Logf(deviceID, "ok", "已转发首个 RTP 包(媒体在流)")
+				lastLog, lastN = time.Now(), 0
 			}
 			n++
+			// 每 5 秒报一次实际转发速率 —— 判断"卡"的唯一硬指标:
+			// 手机出帧、网络丢包、浏览器解码,最终都体现在这个数上。
+			if time.Since(lastLog) >= 5*time.Second {
+				g.bridge.Logf(deviceID, "info", "转发速率: 近5秒 %d 包(累计 %d)", n-lastN, n)
+				lastLog, lastN = time.Now(), n
+			}
 		}
 	})
 
