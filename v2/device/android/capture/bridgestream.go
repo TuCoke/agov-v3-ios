@@ -108,6 +108,8 @@ func (s *bridgeStream) startLocked(spec ScreenSpec, bitRate int, onChunk ChunkFu
 		// 桥明确告诉我们为什么不行(no_avc_encoder / create_display_failed / 异常名)。
 		// 这条信息要留住:它决定了这台机器以后该不该再试。
 		s.lastErr = ack
+		// 必须打日志:以前只存 lastErr,起流失败在日志里完全看不见,进去没画面就只能靠猜。
+		log.Printf("[video] 桥起流失败: %s(屏幕%dx%d 编码%dx%d @%d)", ack, spec.ScreenW, spec.ScreenH, spec.EncW, spec.EncH, bitRate)
 		return
 	}
 
@@ -116,6 +118,7 @@ func (s *bridgeStream) startLocked(spec ScreenSpec, bitRate int, onChunk ChunkFu
 		// 桥那边已经起流了,这里连不上就得让它停下,否则编码器白跑、白耗电。
 		_, _ = motion.UtilsExec("vid.stop")
 		s.lastErr = "连视频 socket 失败: " + err.Error()
+		log.Printf("[video] 桥起流后连不上视频 socket: %v", err)
 		return
 	}
 
@@ -134,7 +137,10 @@ func (s *bridgeStream) Stop() {
 	s.mu.Lock()
 	s.stopLocked()
 	s.mu.Unlock()
-	_, _ = motion.UtilsExec("vid.stop") // 出锁再发命令:UtilsExec 会阻塞等回执,不该占着我们的锁
+	ack, ok := motion.UtilsExec("vid.stop") // 出锁再发命令:UtilsExec 会阻塞等回执,不该占着我们的锁
+	if !ok {
+		log.Printf("[video] 桥停流未成功: %s", ack)
+	}
 }
 
 // stopLocked 只清本地状态(不发命令)。调用方须持 s.mu。
