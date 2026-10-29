@@ -24,6 +24,7 @@ type secretColumn struct {
 
 // 列名来自编译期固定清单，禁止从 HTTP、环境变量或命令行拼接任意表名。
 var secretColumns = []secretColumn{
+	{"execution_artifact_blobs", "body", []string{"tenant_id", "id"}},
 	{"material_items", "body", []string{"tenant_id", "id"}},
 	{"material_images", "body", []string{"tenant_id", "name"}},
 	{"material_publications", "body", []string{"tenant_id", "material_id", "platform", "device_id"}},
@@ -72,7 +73,7 @@ func (d *DB) RotateSecrets(ctx context.Context, apply bool, maxUpdates int) (Sec
 				where += ` AND (` + strings.Join(parts, ` OR `) + `)`
 			}
 			batchLimit := "100"
-			if target.table == "material_images" {
+			if target.table == "material_images" || target.table == "execution_artifact_blobs" {
 				batchLimit = "1"
 			}
 			query := `SELECT ` + strings.Join(target.keys, ",") + `,` + target.column + ` FROM ` + target.table + ` WHERE ` + where + ` ORDER BY ` + strings.Join(target.keys, ",") + ` LIMIT ` + batchLimit

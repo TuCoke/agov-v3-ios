@@ -46,7 +46,7 @@ agent-cgo/
     │   ├── persistence/
     │   │   ├── sqlstore/            SQL 仓库、事务、租约及加密日志
     │   │   └── migrations/          原有 MySQL / SQLite 迁移定义
-    │   ├── artifactstore/           私有文件证据存储
+    │   ├── artifactstore/           共享证据后端与旧私有文件兼容读取
     │   ├── credentials/             运行时凭据解析
     │   ├── eventstream/             数据库事件 SSE 续传
     │   ├── telemetry/               HTTP 指标和请求关联标识
@@ -96,7 +96,7 @@ agent-cgo/
     │   ├── apps/                    原独立业务程序
     │   ├── workflows/               产品随包模板与注册
     │   ├── profiles/                应用别名、合法包标识与唯一安装匹配
-    │   └── verifiers/               人工业务核对规则及证据绑定
+    │   └── verifiers/               人工签署、固定版本只读工具核对、业务关联与明确判定
     ├── deploy/
     │   ├── build/                   新版统一构建
     │   ├── server/                  启动、Docker、Compose

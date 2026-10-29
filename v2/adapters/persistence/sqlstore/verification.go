@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"autogov1/v2/core/execution"
+	"autogov1/v2/core/operation"
 )
 
 func (d *DB) initVerifications(ctx context.Context) error {
@@ -16,7 +17,20 @@ func (d *DB) initVerifications(ctx context.Context) error {
 
 // SaveVerification 将不可变核对版本和审计一同提交；并发修正必须重新读取版本。
 func (d *DB) SaveVerification(ctx context.Context, value execution.Verification, expected int64) (execution.Verification, error) {
-	if value.TenantID == "" || value.RunID == "" || value.ActorID == "" || expected < 0 || expected >= 1000 || value.Source != "human" || (value.Verdict != "confirmed" && value.Verdict != "rejected") || len(value.Evidence) < 1 || len(value.Evidence) > 20 {
+	automatic := value.Source == "tool_rule"
+	if value.TenantID == "" || value.RunID == "" || value.ActorID == "" || expected < 0 || expected >= 1000 || (value.Source != "human" && !automatic) || (value.Verdict != "confirmed" && value.Verdict != "rejected" && !(automatic && value.Verdict == "inconclusive")) || len(value.Note) < 1 || len(value.Note) > 2000 || len(value.Evidence) < 1 || len(value.Evidence) > 20 {
+		return value, execution.ErrConflict
+	}
+	if automatic {
+		if value.RuleID == "" || value.RuleVersion == "" || len(value.RuleDigest) != 64 || value.OperationID == "" || len(value.CheckID) < 16 || len(value.CheckID) > 64 {
+			return value, execution.ErrConflict
+		}
+		// 仓库再次核验工具来源，客户端自报的输出不能伪装成自动核对。
+		record, err := d.GetOperation(ctx, value.TenantID, value.OperationID)
+		if err != nil || !record.ReadOnly || record.State != operation.Succeeded || record.ActorID != value.ActorID {
+			return value, execution.ErrConflict
+		}
+	} else if value.RuleID != "" || value.RuleVersion != "" || value.RuleDigest != "" || value.OperationID != "" || value.CheckID != "" {
 		return value, execution.ErrConflict
 	}
 	tx, err := d.db.BeginTx(ctx, nil)
@@ -40,7 +54,12 @@ func (d *DB) SaveVerification(ctx context.Context, value execution.Verification,
 		return value, execution.ErrConflict
 	}
 	// 事务内再次校验引用，避免授权校验到提交之间证据已被清理。
+	seen := map[string]bool{}
 	for _, item := range value.Evidence {
+		if item.ID == "" || seen[item.ID] {
+			return value, execution.ErrConflict
+		}
+		seen[item.ID] = true
 		var digest string
 		if err := tx.QueryRowContext(ctx, `SELECT digest FROM execution_artifacts WHERE tenant_id=? AND run_id=? AND id=? AND expires_at>?`, value.TenantID, value.RunID, item.ID, time.Now().UnixMilli()).Scan(&digest); err != nil || digest != item.SHA256 {
 			return value, execution.ErrConflict

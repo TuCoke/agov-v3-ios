@@ -12,6 +12,7 @@ import (
 )
 
 var ErrInvalid = errors.New("执行证据无效或不可访问")
+var ErrBlobNotFound = errors.New("共享证据内容不存在")
 
 type Metadata struct {
 	ID        string `json:"id"`
@@ -59,7 +60,8 @@ func (s Service) Save(ctx context.Context, metadata Metadata, body []byte) (Meta
 		return Metadata{}, err
 	}
 	if err := s.Repository.SaveArtifact(ctx, metadata); err != nil {
-		_ = s.Blobs.Delete(context.WithoutCancel(ctx), metadata.TenantID, metadata.ID)
+		// 提交报错不证明事务未提交，立即删除内容可能破坏已落库的证据。
+		// 共享后端通过宽限期后的孤儿回收处理真正未提交项；文件后端需保留待维护。
 		return Metadata{}, err
 	}
 	return metadata, nil

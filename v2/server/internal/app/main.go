@@ -860,8 +860,10 @@ func Run() {
 	route("/api/devices/receipt", perm.DeviceAdmin, handleDeviceReceipt)
 	route("/api/credentials", perm.SettingsEdit, handleCredentials)
 	artifacts.Repository = db
+	artifacts.Blobs = artifactstore.SharedWithLegacy{Primary: store.ArtifactBlobs{DB: db}, Legacy: artifacts.Blobs}
 	route("/api/artifacts", perm.AuditView, handleArtifacts)
 	route("/api/runs/verifications", perm.AuditView, handleRunVerifications)
+	route("/api/runs/verifications/automatic", perm.AuditView, handleAutomaticVerifications)
 	route("/api/runs/cancel", perm.FlowRun, handleRunCancel)
 	route("/api/runs/stream", perm.DeviceView, handleRunStream)
 	route("/api/workflow/waits", perm.DeviceView, handleWorkflowWaits)

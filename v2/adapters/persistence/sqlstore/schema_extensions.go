@@ -39,6 +39,9 @@ func (d *DB) prepareSchema() error {
 	if err := d.initArtifacts(ctx); err != nil {
 		return err
 	}
+	if err := d.initArtifactBlobs(ctx); err != nil {
+		return err
+	}
 	if err := d.initWorkflowWaits(ctx); err != nil {
 		return err
 	}

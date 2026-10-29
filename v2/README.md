@@ -44,6 +44,8 @@ Android 构建需要 `ANDROID_NDK_HOME`、`ANDROID_SDK_ROOT`、`OPENCV_ANDROID_H
 
 新版配置采用 `AUTOGO_V2_` 前缀，包括 `AUTOGO_V2_MYSQL_DSN`、`AUTOGO_V2_DATA_DIR`、`AUTOGO_V2_TOKEN_KEY` 和 `AUTOGO_V2_INTEGRATIONS_FILE`。SDK 的 `AGOV_*` 与单机产品的 `GOMATON_*` 配置保持各自用途。
 
+`AUTOGO_V2_VERIFIERS_FILE` 可配置固定版本的业务核对规则：任务页通过已注册只读工具查询并判定结果，保存独立结论、共享加密证据和审计。配置、接口与尚未实现的边界见 [业务核对契约](docs/contracts/business-verification.md)。
+
 准备独立数据库后，可手动启动：
 
 ```powershell

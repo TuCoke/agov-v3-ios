@@ -106,6 +106,9 @@ func initOperations() error {
 			return err
 		}
 	}
+	if err := initVerificationRules(); err != nil {
+		return err
+	}
 	flows.InvokeTool = func(ctx context.Context, req operation.Request) (operation.Result, error) {
 		p, ok := operation.PrincipalFromContext(ctx)
 		if !ok {

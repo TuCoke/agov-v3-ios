@@ -27,6 +27,11 @@ func startArtifactRetention(ctx context.Context) <-chan struct{} {
 					break
 				}
 			}
+			orphanCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			if err := db.SweepOrphanArtifactBlobs(orphanCtx); err != nil && ctx.Err() == nil {
+				log.Print("共享证据孤儿清理未完成，将在下一轮重试")
+			}
+			cancel()
 			select {
 			case <-ctx.Done():
 				return
