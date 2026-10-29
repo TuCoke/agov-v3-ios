@@ -13,10 +13,10 @@
       "cat": "m",
       "icon": "🪟",
       "name": "Windows 控制台",
-      "ver": "v0.1.0",
+      "ver": "v0.1.1",
       "desc": "Win10 / 11 (x64) · 完整群控 + 装机功能。下载的是压缩包，请【整个文件夹解压】后双击里面的 exe —— 只拷 exe 会提示「安装包不完整」。",
       "fmt": ".zip",
-      "size": "209 MB",
+      "size": "215.1 MB",
       "url": "/exeApk/AutoAgent.zip",
       "pwd": "",
       "state": "ready"
@@ -83,10 +83,10 @@
       "ver": "v0.1.3",
       "desc": "装在要被操作的手机上。内含 arm64-v8a / x86_64 / x86 三套内核，插上电脑自动认架构，不用你判断机型。",
       "fmt": ".apk",
-      "size": "102.9 MB",
-      "url": "",
+      "size": "106.5 MB",
+      "url": "/exeApk/AutoAgent-0.1.3.apk",
       "pwd": "",
-      "state": "soon"
+      "state": "ready"
     },
     {
       "id": "flasher",

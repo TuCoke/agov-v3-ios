@@ -82,6 +82,16 @@ function Copy-Remote([string]$localPath, [string]$remotePath) {
   if ($LASTEXITCODE -ne 0) { throw "scp 失败: $localPath -> $remotePath" }
 }
 
+# Get-FileHash 在精简/受限的 PowerShell 会话里可能不存在（实测隐藏窗口里就没有）。
+# 自己用 .NET 算，哪儿都能跑。
+function Get-Sha256([string]$path) {
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    $fs = [System.IO.File]::OpenRead($path)
+    try { return ([BitConverter]::ToString($sha.ComputeHash($fs)) -replace '-', '').ToLower() }
+    finally { $fs.Dispose() }
+  } finally { $sha.Dispose() }
+}
 # ---------- 归档 ----------
 function Archive([string[]]$files) {
   Step "归档到 dist-release\v$Version"
@@ -90,7 +100,7 @@ function Archive([string[]]$files) {
   foreach ($f in $files) {
     $name = Split-Path $f -Leaf
     Copy-Item $f (Join-Path $stage $name) -Force
-    $hash = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+    $hash = (Get-Sha256 $f)
     $mb = [math]::Round((Get-Item $f).Length / 1MB, 1)
     $sums += ("{0}  {1}" -f $hash, $name)
     Ok ("{0,-34} {1} MB  sha256={2}" -f $name, $mb, $hash.Substring(0, 12))
