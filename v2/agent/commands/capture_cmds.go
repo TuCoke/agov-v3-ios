@@ -3,6 +3,7 @@ package commands
 import (
 	"fmt"
 	"log"
+	"time"
 
 	"autogov1/v2/agent/core"
 	"autogov1/v2/agent/transport"
@@ -60,6 +61,23 @@ func init() {
 			// 这正是"闲久了再点经常连不上"的 agent 半:先把旧源+旧发布端彻底停掉,
 			// 保证下面 Start 的新 WriteSample 真正接上。首次投屏时这两下都是空操作(没在跑/Pub 为 nil),
 			// 不产生断流;只有重订阅时才闪一下,可接受。
+		// 【优先"只换消费者、不重启编码器"】。
+		// 原来无条件 Stop + Start:Java 侧 start 见 running 会走幂等分支回 ok,
+		// 而编码器其实正在被拆 —— 实测新 publisher 只收到约 20 帧就再也不出帧,
+		// 观感是"连上一秒然后黑屏/卡住"。先试 Rewire:流不断、编码器不动。
+		if ctx.Video.Running() {
+			if np, nerr := webrtc.NewPublisher(ctx.Conn, c.ICEServers, capture.VideoFPS); nerr == nil {
+				if ctx.Video.Rewire(np.WriteSample) {
+					if ctx.Pub != nil {
+						ctx.Pub.Close()
+					}
+					ctx.Pub = np
+					log.Printf("[video] 重订阅:复用现有编码器,只换发布端(不重启流)")
+					return
+				}
+				np.Close()
+			}
+		}
 			ctx.Video.Stop()
 			if ctx.Pub != nil {
 				ctx.Pub.Close()
@@ -153,4 +171,33 @@ func init() {
 			}
 		}()
 	})
+}
+
+// watchVideoStall 看住"发布端连上了却一帧都不出"。
+//
+// 【为什么需要】实测不少机型忽略 KEY_REPEAT_PREVIOUS_FRAME_AFTER:
+// 屏幕静止时虚拟屏不再产帧 → 编码器没有输入帧 → 新观众一帧都收不到(黑屏)。
+// 一旦有人动屏幕,帧就恢复 —— 所以"黑屏"和"卡顿"是同一个原因的两个表现。
+// 这里每 2 秒看一次已送帧数:连续 4 秒不涨就催关键帧
+// (RequestKeyFrame 在画面静止时会重起编码器,立刻对当前画面编出一个 IDR)。
+func watchVideoStall(ctx *core.Ctx, pub core.Publisher) {
+	go func() {
+		last := pub.Samples()
+		idle := 0
+		for {
+			time.Sleep(2 * time.Second)
+			cur := pub.Samples()
+			if cur != last {
+				last, idle = cur, 0
+				continue
+			}
+			idle++
+			if idle < 2 {
+				continue
+			}
+			idle = 0
+			log.Printf("[video] 4 秒没有新帧(画面静止),催一次关键帧")
+			ctx.Video.RequestKeyFrame()
+		}
+	}()
 }

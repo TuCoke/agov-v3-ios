@@ -175,9 +175,31 @@ func (g *Gateway) getOrMakeStream(deviceID string) (*deviceStream, bool, error) 
 	return ds, true, nil
 }
 
-// dropStreamIfEmpty 无观看端时拆掉发布连接、清掉流,并通知 agent 停止发布。
+// streamIdleGrace:最后一个观看端退订后,流先留着,过了这个宽限期还无人订阅才真拆。
+//
+// 【为什么要留】实测:控制台切设备 / 刷页面时,前端会先发 webrtc_stop 再发 webrtc_start,
+// 两次相差不到 1 秒。以前立刻拆流 → agent 收到 video_stop → 手机上的硬编码器要重开,
+// 老机型重开一次 1~2 秒,画面先黑一下再恢复;连着切就一直是卡的。
+// 留 15 秒后,快速重订直接复用同一条转发 track,手机端的编码器完全不用动。
+const streamIdleGrace = 15 * time.Second
+
+// dropStreamIfEmpty 无观看端时【延迟】拆流:宽限期内有人重新订阅就原地复用。
 func (g *Gateway) dropStreamIfEmpty(ds *deviceStream) {
 	// 与撤销一致按网关、流的顺序加锁；旧流回调不能删除同编号的新流。
+	g.mu.Lock()
+	ds.mu.Lock()
+	if g.streams[ds.deviceID] != ds || len(ds.subs) > 0 || ds.retired {
+		ds.mu.Unlock()
+		g.mu.Unlock()
+		return
+	}
+	ds.mu.Unlock()
+	g.mu.Unlock()
+	time.AfterFunc(streamIdleGrace, func() { g.teardownIfStillIdle(ds) })
+}
+
+// teardownIfStillIdle 宽限期到了再看一眼:这期间没人回来才真拆。
+func (g *Gateway) teardownIfStillIdle(ds *deviceStream) {
 	g.mu.Lock()
 	ds.mu.Lock()
 	if g.streams[ds.deviceID] != ds || len(ds.subs) > 0 || ds.retired {

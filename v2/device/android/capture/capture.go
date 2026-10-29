@@ -300,6 +300,10 @@ type VideoSource interface {
 	Stop()
 	// Running 是否正在出流(缩略图循环据此避让)。
 	Running() bool
+	// Rewire 在【不重启编码器】的前提下把帧换给新的消费者。
+	// 重订阅(换 publisher)必须走它:重启编码器会让硬编码器只吐约 20 帧就哑掉。
+	// 没在跑时返回 false,调用方据此走正常的 Start。
+	Rewire(onChunk ChunkFunc) bool
 	// SetBitrate 运行中改码率,返回是否生效。
 	//
 	// 【放进接口而不是类型断言】:调用方(video_cfg 命令)不该关心当前是哪种源;
@@ -374,6 +378,18 @@ func (a *autoSource) Stop() {
 	_ = cur
 }
 
+func (a *autoSource) Rewire(onChunk ChunkFunc) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.using == nil {
+		return false
+	}
+	if a.using == VideoSource(a.bridge) && a.bridge != nil {
+		return a.bridge.Rewire(onChunk)
+	}
+	return false
+}
+
 func (a *autoSource) Running() bool {
 	a.mu.Lock()
 	cur := a.using
@@ -424,6 +440,9 @@ func (s *H264Stream) isRunning() bool { s.mu.Lock(); defer s.mu.Unlock(); return
 
 // Running 报告是否正在投屏(缩略图循环据此避让)。
 func (s *H264Stream) Running() bool { return s.isRunning() }
+
+// Rewire screenrecord 源暂不支持换 sink(screenrecord 已停用,走不到这里)。
+func (s *H264Stream) Rewire(onChunk ChunkFunc) bool { return false }
 
 // SetBitrate 恒返回 false —— screenrecord 的 --bit-rate 是【启动参数】,运行中改不了。
 // 上层据此告诉用户"这台机器改不了码率"(而不是假装成功然后什么也没变)。

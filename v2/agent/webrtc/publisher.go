@@ -9,6 +9,8 @@
 package webrtc
 
 import (
+	"log"
+	"sync/atomic"
 	"encoding/json"
 	"time"
 
@@ -25,6 +27,10 @@ type Publisher struct {
 	track *pion.TrackLocalStaticSample
 	conn  *transport.Conn
 	fps   int
+	sentOnce bool
+	errOnce  bool
+	frames    int64
+	sentBytes int64
 
 	// H.264 access-unit(帧)累积。
 	// 【为什么必须按帧切】pion 的 WriteSample 要求每个 sample 是【一个完整帧】——它据此
@@ -100,6 +106,22 @@ func NewPublisher(conn *transport.Conn, iceServers []core.ICEServer, fps int) (*
 	}
 	// trickle:LocalDescription 立刻可用,不等 ICE 收集完。
 	_ = conn.WriteJSON(map[string]any{"type": "webrtc_offer", "sdp": offer.SDP})
+	// 每 5 秒报一次:连接状态 + 已送帧数。用于判断"送了但没发出去"和"根本没送"。
+	go func() {
+		t := time.NewTicker(5 * time.Second)
+		defer t.Stop()
+		var last int64
+		for range t.C {
+			cur := atomic.LoadInt64(&p.frames)
+			log.Printf("[video] 发布状态=%s 已送帧=%d(近5秒 +%d) 字节=%d",
+				p.pc.ConnectionState().String(), cur, cur-last, atomic.LoadInt64(&p.sentBytes))
+			last = cur
+			if p.pc.ConnectionState() == pion.PeerConnectionStateClosed {
+				return
+			}
+		}
+	}()
+
 	return p, nil
 }
 
@@ -173,7 +195,20 @@ func (p *Publisher) flushAU() {
 	if p.curPTS > 0 {
 		p.lastPTS = p.curPTS
 	}
-	_ = p.track.WriteSample(media.Sample{Data: data, Duration: dur})
+	// 只在第一次成功/失败时打一行:20fps 下每帧都打会把日志刷爆。
+	werr := p.track.WriteSample(media.Sample{Data: data, Duration: dur})
+	if werr == nil {
+		atomic.AddInt64(&p.frames, 1)
+		atomic.AddInt64(&p.sentBytes, int64(len(data)))
+	}
+	if !p.sentOnce && werr == nil {
+		p.sentOnce = true
+		log.Printf("[video] 首帧已送进 WebRTC track(%d 字节)%s", len(data), frameKind(data))
+	}
+	if werr != nil && !p.errOnce {
+		p.errOnce = true
+		log.Printf("[video] 送样失败(%d 字节): %v —— 协商还没完成时会这样,若一直报就是真问题", len(data), werr)
+	}
 	p.au = p.au[:0]
 	p.auHasIDR, p.auHasSPS = false, false
 }
@@ -221,3 +256,19 @@ func (p *Publisher) Close() {
 		_ = p.pc.Close()
 	}
 }
+
+// 帧类型:诊断日志用,一眼看出送出去的是不是关键帧。
+func frameKind(b []byte) string {
+	for _, nal := range splitNALs(b) {
+		switch nalType(nal) {
+		case 5:
+			return "(IDR 关键帧)"
+		case 7:
+			return "(SPS 打头)"
+		}
+	}
+	return "(非关键帧)"
+}
+
+// Samples 已送进 track 的帧数(frameKind/自愈逻辑用)。
+func (p *Publisher) Samples() int64 { return atomic.LoadInt64(&p.frames) }

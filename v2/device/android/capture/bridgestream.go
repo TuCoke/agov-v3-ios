@@ -56,6 +56,7 @@ type bridgeStream struct {
 	spec    ScreenSpec
 	bitRate int
 	onChunk ChunkFunc
+	lastFrame time.Time // 最近一帧到达时间,判断画面静止用
 }
 
 // LastErr 最近一次起流失败的原因。给 autoSource 打降级日志用 ——
@@ -168,11 +169,35 @@ func (s *bridgeStream) SetBitrate(bps int) bool {
 // 有了它,服务端那套"新观众要等下一个关键帧"和"静止画面 IDR 被扣留导致黑屏"
 // 两个老问题就从根上解决了(见 docs/memory/video-static-idr-hold.md)。
 func (s *bridgeStream) RequestKeyFrame() bool {
-	if !s.Running() {
+	s.mu.Lock()
+	running := s.running
+	idle := time.Since(s.lastFrame)
+	spec, br, sink := s.spec, s.bitRate, s.onChunk
+	s.mu.Unlock()
+	if !running {
 		return false
+	}
+	// 【画面静止时必须重起流,vid.key 不管用】。
+	// 实测这台机器会忽略 KEY_REPEAT_PREVIOUS_FRAME_AFTER:屏幕不动 → 虚拟屏不再产帧
+	// → 编码器没有输入帧 → setParameters 请求关键帧也编不出任何东西。
+	// 新观众正好赶上静止画面 → 一帧都收不到 → 黑屏(实测就是这么复现的)。
+	// 重起一次流,编码器立刻对当前屏幕编一个 IDR,新观众马上有画面。
+	if idle > 400*time.Millisecond {
+		log.Printf("[video] 画面已静止 %v,重起编码器以产出关键帧", idle.Round(time.Millisecond))
+		s.Stop()
+		time.Sleep(150 * time.Millisecond)
+		s.Start(spec, br, sink)
+		return true
 	}
 	_, ok := motion.UtilsExec("vid.key")
 	return ok
+}
+
+// noteFrame 记录一帧到达时间(RequestKeyFrame 据此判断画面是否静止)。
+func (s *bridgeStream) noteFrame() {
+	s.mu.Lock()
+	s.lastFrame = time.Now()
+	s.mu.Unlock()
 }
 
 // pump 读 [8 字节大端 PTS(微秒)][4 字节大端长度][H.264 数据],整段 + PTS 交给 onChunk。
@@ -206,8 +231,13 @@ func (s *bridgeStream) pump(conn net.Conn, stop <-chan struct{}, onChunk ChunkFu
 			s.dropped(err)
 			return
 		}
-		if onChunk != nil {
-			onChunk(buf, ptsUs)
+		// 【每帧现取 sink,不是启动时捕获的 onChunk 参数】。
+		// 重订阅时要换新的 publisher,但【不能】为此重启编码器:
+		// 实测重起后硬编码器只吐约 20 帧就再也不出帧,观感就是"连上一秒然后黑屏"。
+		// 这里每帧读一次当前 sink,Rewire 只换回调、流和编码器一直活着。
+		s.noteFrame()
+		if fn := s.currentSink(); fn != nil {
+			fn(buf, ptsUs)
 		}
 	}
 }
@@ -302,4 +332,27 @@ func (s *bridgeStream) restart(spec ScreenSpec) {
 		// running=false 之后,上层下次 Start 会重新探测,也可能直接回退 screenrecord。
 		log.Printf("[video] 转屏后重开桥编码流失败(%s),等上层重试", s.LastErr())
 	}
+}
+
+// currentSink 取当前帧回调(pump 每帧调用)。
+func (s *bridgeStream) currentSink() ChunkFunc {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.onChunk
+}
+
+// Rewire 在【不重启编码器】的前提下把帧换给新的消费者(publisher)。
+//
+// 【为什么需要它】video_start 原来先 Stop 再 Start,靠 Java 侧 running 标志做幂等;
+// 实测这条路上硬编码器起流后只吐约 20 帧就再也不出帧(Java 那边 start 命中幂等分支,
+// 编码器其实已经在拆),观感就是"连上一秒然后黑屏/卡住"。
+// Rewire 只换回调,编码器和虚拟屏一直活着,重订阅零中断。
+func (s *bridgeStream) Rewire(onChunk ChunkFunc) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.running {
+		return false
+	}
+	s.onChunk = onChunk
+	return true
 }

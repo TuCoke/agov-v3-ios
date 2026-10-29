@@ -28,6 +28,8 @@ type Publisher interface {
 	HandleICE(ice json.RawMessage) error
 	WriteSample(chunk []byte, ptsUs int64)
 	Close()
+	// Samples 返回已送进 track 的帧数,用于判断连上了却一帧没出(静止画面会这样)。
+	Samples() int64
 }
 
 // Ctx 是命令执行上下文:handler 通过它访问连接、设备信息、视频流。

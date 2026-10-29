@@ -191,6 +191,11 @@ func (g *Gateway) Subscribe(v Viewer, deviceID string) error {
 		_ = pc.Close()
 		return fmt.Errorf("加转发 track 失败: %w", err)
 	}
+	// 【新观众一进来就催一个关键帧】。浏览器要等到 IDR 才能出画,而桥的 GOP 是 10 秒:
+	// 不催的话,新观众最长要黑 10 秒才看到画面(控制台切一次设备黑一次,体感就是"黑屏")。
+	// 浏览器自己也会发 PLI,但那要等协商 + 首个包到达之后;这里在 AddTrack 后立刻催一次,
+	// requestKeyFrame 有 300ms 去抖,多观众/连点不会把 agent 刷爆。
+	g.requestKeyFrame(ds)
 
 	// 读该订阅端的 RTCP:遇到 PLI(要关键帧)→ 去抖后请求 agent 出关键帧。
 	go func() {
