@@ -19,7 +19,11 @@ func (d *DB) initKernelUpdates(ctx context.Context) error {
 	return d.ensureRuntimeIndex(ctx, "kernel_updates", "kernel_update_recovery", "state,updated_at")
 }
 func (d *DB) BeginKernelUpdate(ctx context.Context, input execution.KernelUpdate) error {
-	if input.TenantID == "" || input.RunID == "" || input.DeviceID == "" || len(input.SHA256) != 64 || input.OldSession == "" {
+	// 【OldSession 允许为空】= 设备是旧内核，没有连接代次。
+	// 连接代次是 v2 才有的握手字段，而升级正是要把旧内核换成会声明它的新内核 ——
+	// 在这里要求它非空，就成了第三处"用新版能力给升新版设门禁"（前两处：写入栅栏、DeviceOnline）。
+	// 空值在核对阶段的语义是"旧连接没有代次"，新连接只要带回任何代次就算换了内核。
+	if input.TenantID == "" || input.RunID == "" || input.DeviceID == "" || len(input.SHA256) != 64 {
 		return execution.ErrConflict
 	}
 	tx, err := d.db.BeginTx(ctx, nil)
