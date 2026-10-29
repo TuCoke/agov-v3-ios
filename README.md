@@ -1,83 +1,108 @@
-# AutoGo 云控(安卓,WebSocket + frp)
+# AutoGo 云控平台（安卓自动化）
 
-安卓群控 / 远程投屏。**传输用 WebSocket(不用 WebRTC),跨网用 frp 内网穿透。**
-三端:**设备端 Agent(手机)** ↔ **服务端 Server(PC/云)** ↔ **控制端 Web(浏览器)**。
-设计文档见 [design/](design/),入口读 [design/framework-overview.md](design/framework-overview.md)。
+跨网远程控制安卓设备，并在设备上执行自动化动作：点击 / 输入 / 截图 / OCR / 找图 / 固定流程 / AI 决策。
 
-## 目录
+**三端**：设备端 Agent（手机）↔ 服务端（云）↔ 控制台（浏览器 / 桌面客户端）。
+云端是**模块化单体**，不是微服务；只有"设备"这一层按机器分布。
+
+---
+
+## 仓库结构：v1 与 v2 并存
+
+| 目录 | 说明 | 状态 |
+|---|---|---|
+| **`v2/`** | 重构后的完整实现：协议契约 + 应用核心 + 适配器 + 服务端 + 设备程序 + 控制台 | **开发主线** |
+| `server/` `agent/` `agent-sdk/` `android-agent/` `locaAgent/` `local-kernel/` | v1 实现（线上当前跑的就是这套） | 遗留维护 |
+| `deploy-server/` `deploy-phone/` `deploy-rom/` `magisk-module/` `client-portable/` | v1 的部署与打包脚本 | 遗留 |
+| `design/` `handbook/` | v1 设计文档与历史记录 | 参考 |
+| `docs/v2/` | v2 的设计与**现状**文档 | 随代码更新 |
+
+> v2 的目标是把上面这些收拢成一套：`protocol`/`capability` 契约、`core` 运行核心、
+> `adapters` 技术实现、`device` 可复用设备能力、`apps` 各入口、`deploy` 交付。
+
+---
+
+## 从哪读起
+
+| 你想了解 | 去看 |
+|---|---|
+| **v2 架构图 + 实际目录树** | [v2/README.md](v2/README.md) |
+| v2 架构、目录、与目标的差异（更详细） | [v2/docs/architecture-and-layout.md](v2/docs/architecture-and-layout.md) |
+| v2 目标目录设计（应然） | [docs/v2/directory-structure.md](docs/v2/directory-structure.md) |
+| v2 实施状态与缺项 | [docs/v2/implementation-status.md](docs/v2/implementation-status.md) |
+| v2 端到端测试与缺陷记录 | [v2/docs/e2e-test-report.md](v2/docs/e2e-test-report.md) |
+| v1 设计文档 | [design/](design/) |
+
+## v2 一图流
 
 ```
-android-agent/    设备端 Agent —— AutoGo 插件工程(module app),经 GoLand 插件 Run 部署到手机
-  main.go         WS 客户端:拨出连服务端 + 注册 + 断线重连(默认服务端地址在此,部署前必改)
-  commands.go     执行命令:touch/tap/swipe/key/text/video_start/video_stop(motion/ime)
-  tasks.go        心跳 + 低频缩略图上报(images.CaptureScreen)
-  conn.go         线程安全 WS 写
-  protocol.go     消息协议
-  AutoGo/         AutoGo SDK(含 core 桩;真实 H.264 实现由手机上的 com.auto.go 运行时提供)
-  resources/      libs/*.so + assets + META-INF/Android.toml(插件打包用)
-server/           服务端 —— 纯 Go,直接编译运行
-  hub.go          设备注册表、订阅式视频、命令路由、二进制中转
-  main.go         /agent(设备)+ /client(浏览器)两个 WS 端点 + 静态网页
-  web/index.html  控制端网页:设备网格 + 详情(WebCodecs 解 H.264)+ 点击回传
-mock/e2e/         纯 Go 端到端自检(无需真机,验证服务端链路)
+入口层   控制台WS(/client)   MCP Server(/mcp)   HTTP API
+              ↓  身份与权限统一在 identity/access
+core/    identity devices operation execution workflow ai scheduling …
+              ↓  core 只定义接口，不依赖实现
+adapters/ agentws mcp persistence models media artifactstore credentials …
+              ↓  protocol 信封（注册/命令/回执/二进制帧）
+设备侧   agent/（连接·分发·回执）+ device/android（input capture ui ocr yolo …）+ ios/esp32
 ```
 
-## H.264 投屏链路(WebSocket)
+依赖方向只有一条：**入口 → core → 接口 ← adapters → 设备**。
+
+### 一条命令怎么走
 
 ```
-手机: core 硬编码 H.264(Annex-B) ──[0x00]+帧──> WS ──> Server
-Server ──[0x00][idLen][id]+帧──> 浏览器 ──> WebCodecs VideoDecoder ──> Canvas
-浏览器点击画面 ──归一化坐标──> Server ──> 手机 motion 注入
-```
-- 网格态:手机每 2s 上报一张低质量 JPEG 缩略图([0x01]),省流量。
-- 详情态:浏览器订阅某台 → Server 通知手机 `video_start` 开 H.264,退出 → `video_stop` 停。
-
-## 真机部署(按用户选择:AutoGo 插件 Run)
-
-**前置**:手机已装 `com.auto.go`,已用激活命令确认可运行:
-`adb shell sh /sdcard/Android/data/com.auto.go/files/run.sh`
-
-1. **同一局域网**:PC 和手机连同一个 WiFi(手机现在在 `192.168.10.x`)。用 `ipconfig` 查 PC 的局域网 IP。
-   > 注意:关掉 Clash/代理的 TUN 模式,否则局域网直连会被代理劫持。
-2. **改服务端地址**:编辑 [android-agent/main.go](android-agent/main.go) 顶部
-   `const defaultServer = "ws://<PC的局域网IP>:9091/agent"`。
-3. **启动服务端**(PC 上):
-   ```bash
-   cd server && go build -o ags.exe . && ./ags.exe -addr :9091 -web ./web
-   ```
-4. **GoLand 里 Run**:用 AutoGo 插件打开 `android-agent` 工程 → 连接设备(adb 已识别 63dfa249)→ 点插件 **Run**。
-   插件会交叉编译 arm64 并经 `com.auto.go/run.sh` 部署+启动 agent。
-5. **看投屏**:浏览器打开 `http://<PC的局域网IP>:9091/` → 设备出现在网格 → 点开看实时 H.264,画面上可点击操控。
-
-## frp 内网穿透(跨网远程时)
-
-服务端在内网时,用一台公网 VPS 跑 frps,PC 上 frpc 把 9091 映射出去:
-
-```ini
-# frpc.ini(PC 侧)
-[common]
-server_addr = <VPS公网IP>
-server_port = 7000
-token = <你的token>
-
-[autogo-cloud]
-type = tcp
-local_ip = 127.0.0.1
-local_port = 9091
-remote_port = 9091
-```
-然后:agent 的 `defaultServer` 改成 `ws://<VPS公网IP>:9091/agent`;浏览器访问 `http://<VPS公网IP>:9091/`。
-WebSocket 走 TCP,frp 直接透传,无需额外配置。生产务必加 token + 鉴权 + wss。
-
-## 本地自检(无需真机)
-
-```bash
-cd server && go build -o ags.exe . && ./ags.exe &      # 启动服务端
-cd mock/e2e && go run . -server 127.0.0.1:9091          # 期望: 6 通过, 0 失败
+控制台点击 / MCP 工具 / 流程步骤 / AI 决策
+  → operation.Execute
+      ├ ① 授权      谁能对这台设备做这个动作
+      ├ ② 目标独占   同一设备同时只允许一个操作
+      ├ ③ 控制权     人工 / 工具 / AI 谁在控制（同设备单写者）
+      ├ ④ 写入凭据   落库的 fence，防旧指令串进新执行
+      └ ⑤ 设备隔离   结果未确认时挡住后续写入，等人核对
+  → agentws.QueryContext（等回执）→ agent/kernel → device/android → 回执
 ```
 
-## 已验证 / 待真机确认
+实时输入帧（触摸按下/移动/抬起）走控制会话直发，不建操作记录、不等回执，
+移动帧可丢、按下/抬起必达 —— 否则抬起帧被挤掉，设备端就表现成长按。
 
-- ✅ 服务端控制平面(注册、设备列表、订阅式 video_start/stop、命令路由、缩略图/视频中转)—— e2e 6/6。
-- ✅ android-agent 主机编译 + android/arm64 交叉编译均通过。
-- ⏳ 真机:插件 Run 部署后,H.264 端到端投屏 + 点击操控(需 PC/手机同网 + 改好 IP)。
+---
+
+## 快速开始（v2）
+
+```powershell
+cd v2
+go build -mod=readonly ./server/cmd/...
+
+$env:AUTOGO_V2_DATA_DIR = "./data"
+$env:AUTOGO_V2_MYSQL_DSN = "file:./data/server.db"
+$env:AUTOGO_V2_ALLOW_ANONYMOUS = "1"      # 仅本地；公网必须设 AUTOGO_V2_STRICT=1
+./deploy/server/start.ps1                  # 默认 127.0.0.1:9092
+```
+
+首次启动会在日志里打印**初始租户 token** 与 **admin 密码**（只显示一次）。
+设备端构建、模型部署、配置项见 [v2/README.md](v2/README.md)。
+
+## 线上形态
+
+```
+单台 Linux
+├── autogov-server :9091  systemd 常驻（当前是 v1 二进制）
+│   ├── /agent   设备 WS      ├── /client  控制台 WS
+│   ├── /mcp     MCP 端点     └── /        官网 + /console/ 控制台
+├── MySQL 8.4（同机 docker，3306）
+└── TURN/STUN :3478 + WebRTC UDP :10000
+
+手机侧：agent（Go+cgo 静态二进制）+ AutoAgent APK 壳 / Magisk 模块
+```
+
+## 当前状态
+
+| 项 | 状态 |
+|---|---|
+| v2 编译 | ✅ 主模块 + 6 个独立模块，`go build` / `go vet` 通过 |
+| v2 测试 | 🟡 75 个单元测试；`tests/` 跨模块用例仍少 |
+| v2 真机验证 | 🟡 模拟器已验证投屏/点击/按键/OCR/YOLO/IME；**真机未验收** |
+| v2 上线 | 🟡 已用生产库副本在 `:9093` 完成启动与迁移验证（27→46 表） |
+| 线上 v1 | ✅ 稳定运行（`:9091`） |
+
+## 许可证
+
+见 [third_party/licenses](third_party/) 与各子目录内的许可说明。
