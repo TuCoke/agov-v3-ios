@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"time"
 
@@ -17,27 +18,48 @@ func (d *DB) initVerifications(ctx context.Context) error {
 
 // SaveVerification 将不可变核对版本和审计一同提交；并发修正必须重新读取版本。
 func (d *DB) SaveVerification(ctx context.Context, value execution.Verification, expected int64) (execution.Verification, error) {
-	automatic := value.Source == "tool_rule"
-	if value.TenantID == "" || value.RunID == "" || value.ActorID == "" || expected < 0 || expected >= 1000 || (value.Source != "human" && !automatic) || (value.Verdict != "confirmed" && value.Verdict != "rejected" && !(automatic && value.Verdict == "inconclusive")) || len(value.Note) < 1 || len(value.Note) > 2000 || len(value.Evidence) < 1 || len(value.Evidence) > 20 {
-		return value, execution.ErrConflict
-	}
-	if automatic {
-		if value.RuleID == "" || value.RuleVersion == "" || len(value.RuleDigest) != 64 || value.OperationID == "" || len(value.CheckID) < 16 || len(value.CheckID) > 64 {
-			return value, execution.ErrConflict
-		}
-		// 仓库再次核验工具来源，客户端自报的输出不能伪装成自动核对。
-		record, err := d.GetOperation(ctx, value.TenantID, value.OperationID)
-		if err != nil || !record.ReadOnly || record.State != operation.Succeeded || record.ActorID != value.ActorID {
-			return value, execution.ErrConflict
-		}
-	} else if value.RuleID != "" || value.RuleVersion != "" || value.RuleDigest != "" || value.OperationID != "" || value.CheckID != "" {
-		return value, execution.ErrConflict
+	if err := d.validateVerification(ctx, value, expected); err != nil {
+		return value, err
 	}
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return value, err
 	}
 	defer tx.Rollback()
+	if err := d.dispatchGuard(ctx, tx); err != nil {
+		return value, err
+	}
+	value, err = d.saveVerificationTx(ctx, tx, value, expected)
+	if err != nil {
+		return value, err
+	}
+	if err := stopSupersededVerificationJobsTx(ctx, tx, value); err != nil {
+		return value, err
+	}
+	return value, tx.Commit()
+}
+
+func (d *DB) validateVerification(ctx context.Context, value execution.Verification, expected int64) error {
+	automatic := value.Source == "tool_rule"
+	if value.TenantID == "" || value.RunID == "" || value.ActorID == "" || expected < 0 || expected >= 1000 || (value.Source != "human" && !automatic) || (value.Verdict != "confirmed" && value.Verdict != "rejected" && !(automatic && value.Verdict == "inconclusive")) || len(value.Note) < 1 || len(value.Note) > 2000 || len(value.Evidence) < 1 || len(value.Evidence) > 20 {
+		return execution.ErrConflict
+	}
+	if automatic {
+		if value.RuleID == "" || value.RuleVersion == "" || len(value.RuleDigest) != 64 || value.OperationID == "" || len(value.CheckID) < 16 || len(value.CheckID) > 64 {
+			return execution.ErrConflict
+		}
+		// 仓库再次核验工具来源，客户端自报的输出不能伪装成自动核对。
+		record, err := d.GetOperation(ctx, value.TenantID, value.OperationID)
+		if err != nil || !record.ReadOnly || record.State != operation.Succeeded || record.ActorID != value.ActorID {
+			return execution.ErrConflict
+		}
+	} else if value.RuleID != "" || value.RuleVersion != "" || value.RuleDigest != "" || value.OperationID != "" || value.CheckID != "" {
+		return execution.ErrConflict
+	}
+	return nil
+}
+
+func (d *DB) saveVerificationTx(ctx context.Context, tx *sql.Tx, value execution.Verification, expected int64) (execution.Verification, error) {
 	var state execution.State
 	var version int64
 	if err := tx.QueryRowContext(ctx, `SELECT state,version FROM execution_runs WHERE tenant_id=? AND id=?`, value.TenantID, value.RunID).Scan(&state, &version); err != nil {
@@ -85,7 +107,7 @@ func (d *DB) SaveVerification(ctx context.Context, value execution.Verification,
 	if _, err = tx.ExecContext(ctx, `INSERT INTO interaction_events(tenant_id,id,actor_id,source,action,target_kind,target_id,run_id,phase,at_ms) VALUES(?,?,?,?,?,?,?,?,?,?)`, value.TenantID, "ev"+rand.Text(), value.ActorID, "verification", "run.verify."+value.Verdict, "run", value.RunID, value.RunID, "returned", value.CreatedAt); err != nil {
 		return value, err
 	}
-	return value, tx.Commit()
+	return value, nil
 }
 
 func (d *DB) RunVerifications(ctx context.Context, tenant, runID string) ([]execution.Verification, error) {

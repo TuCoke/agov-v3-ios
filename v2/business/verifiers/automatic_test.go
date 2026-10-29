@@ -82,3 +82,21 @@ func TestAutomaticVerifierArrayAndEscapedKeys(t *testing.T) {
 		t.Fatal("必须拒绝非法路径转义")
 	}
 }
+
+func TestBackgroundVerificationPolicyIsBoundedAndPinned(t *testing.T) {
+	rule, _ := verifierFixture()
+	rule.Polling = &PollingPolicy{OnCompleted: true, IntervalSeconds: 10, MaxAttempts: 5, DeadlineSeconds: 600}
+	plan, err := rule.Plan()
+	if err != nil || plan.RuleDigest != rule.Digest() || plan.MaxAttempts != 5 {
+		t.Fatalf("后台策略没有固定: %+v %v", plan, err)
+	}
+	before := plan.RuleDigest
+	rule.Polling.MaxAttempts = 6
+	if rule.Digest() == before {
+		t.Fatal("改变轮询策略必须改变固定摘要")
+	}
+	rule.Polling.IntervalSeconds = 0
+	if rule.Validate() == nil {
+		t.Fatal("无间隔轮询未被拒绝")
+	}
+}

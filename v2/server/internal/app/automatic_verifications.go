@@ -3,8 +3,6 @@ package app
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +13,6 @@ import (
 	"time"
 
 	"autogov1/v2/business/verifiers"
-	"autogov1/v2/core/artifact"
 	"autogov1/v2/core/execution"
 	"autogov1/v2/core/identity/access"
 	"autogov1/v2/core/operation"
@@ -46,22 +43,56 @@ func initVerificationRules() error {
 		return fmt.Errorf("自动核对配置无效")
 	}
 	seen := map[string]bool{}
+	automatic := map[string]bool{}
 	for _, rule := range rules {
 		if err := rule.Validate(); err != nil {
 			return err
+		}
+		if rule.Polling != nil {
+			if _, err := rule.Plan(); err != nil {
+				return err
+			}
 		}
 		key := rule.TenantID + "\x00" + rule.ID
 		if seen[key] {
 			return fmt.Errorf("同一租户不能重复注册核对规则")
 		}
 		seen[key] = true
+		if rule.Polling != nil && rule.Polling.OnCompleted {
+			flowKey := rule.TenantID + "\x00" + rule.Flow + "\x00" + rule.FlowRevision
+			if automatic[flowKey] {
+				return fmt.Errorf("同一租户及流程版本只能配置一条完成后自动核对规则")
+			}
+			automatic[flowKey] = true
+		}
 		def, ok := operations.Registry.GetFor(rule.TenantID, rule.Capability)
 		if !ok || !def.ReadOnly || def.DynamicTarget || def.Version != rule.CapabilityVersion || def.TargetKind != rule.Target.Kind || def.TargetID != rule.Target.ID || rule.Target.Kind == "device" {
 			return fmt.Errorf("核对规则需要固定版本、只读且非设备目标的已注册工具")
 		}
 	}
 	verificationRules = rules
+	dispatchQ.PlanVerification = planDispatchVerification
 	return nil
+}
+
+func planDispatchVerification(p operation.Principal, run execution.Run) ([]execution.VerificationPlan, error) {
+	plans := []execution.VerificationPlan{}
+	run.State = execution.Completed
+	for _, rule := range verificationRules {
+		if rule.Polling == nil || !rule.Polling.OnCompleted || !rule.Matches(run, run.Snapshot) {
+			continue
+		}
+		def, ok := operations.Registry.GetFor(p.TenantID, rule.Capability)
+		if !ok || p.ActorID == "" || p.Anonymous || !p.Can(string(perm.AuditView)) || !p.Can(string(perm.DeviceView)) || !p.Can(string(perm.FlowRun)) || !p.Can(string(perm.DeviceControl)) || !p.Can(string(perm.ToolInvoke)) || !p.Can(def.Permission) {
+			return nil, fmt.Errorf("流程已配置完成后自动核对，需要实名用户及相应工具和审计权限")
+		}
+		plan, err := rule.Plan()
+		if err != nil {
+			return nil, err
+		}
+		plans = append(plans, plan)
+	}
+	return plans, nil
 }
 
 // handleAutomaticVerifications 不接收 URL、工具参数或预期结论，避免核对入口成为任意工具代理。
@@ -101,14 +132,15 @@ func handleAutomaticVerifications(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodGet {
 		type summary struct {
-			ID      string `json:"id"`
-			Version string `json:"version"`
+			ID         string `json:"id"`
+			Version    string `json:"version"`
+			Background bool   `json:"background"`
 		}
 		items := []summary{}
 		for _, rule := range verificationRules {
 			def, ok := operations.Registry.GetFor(actor.TenantID, rule.Capability)
 			if rule.Matches(run, snapshot) && ok && actor.Can(perm.Point(def.Permission)) {
-				items = append(items, summary{rule.ID, rule.Version})
+				items = append(items, summary{rule.ID, rule.Version, rule.Polling != nil})
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -144,24 +176,9 @@ func handleAutomaticVerifications(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rule := *chosen
-	// 工具预约使用确定性键；相同 checkId、规则及前置版本的请求重试复用操作。
-	keyBody, _ := json.Marshal([]any{actor.TenantID, run.ID, actor.UserID, rule.Digest(), input.Version, input.CheckID})
-	sum := sha256.Sum256(keyBody)
-	key := "verify:" + hex.EncodeToString(sum[:])
-	request, err := rule.Query(run, key)
-	if err != nil {
-		http.Error(w, "无法绑定核对参数", 400)
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	principal := actor.OperationPrincipal()
-	ctx = operation.WithPrincipal(ctx, principal)
-	def, ok := operations.Registry.GetFor(actor.TenantID, rule.Capability)
-	if !ok || !def.ReadOnly || def.Version != rule.CapabilityVersion {
-		http.Error(w, "工具版本已变化", 409)
-		return
-	}
 	// 先检查版本，防止已知过期的请求仍占用第三方查询预算。
 	previous, err := db.RunVerifications(ctx, actor.TenantID, run.ID)
 	if err != nil {
@@ -183,43 +200,16 @@ func handleAutomaticVerifications(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "核对版本已变化，请刷新", 409)
 		return
 	}
-	result, err := operations.Execute(ctx, principal, request)
-	if err != nil || result.Operation.State != operation.Succeeded {
-		http.Error(w, "查询尚未成功返回，未保存业务结论；请查看工具操作记录", 503)
-		return
-	}
-	if age := time.Now().UnixMilli() - result.Operation.UpdatedAt; age < 0 || age > int64(rule.MaxAgeSeconds)*1000 {
-		http.Error(w, "查询结果已超过规则有效期，请发起新的核对请求", 409)
-		return
-	}
-	verdict, err := rule.Judge(ctx, run, result.Output)
+	value, err := evaluateBusinessVerification(ctx, run, rule, principal, input.CheckID, input.Version)
 	if err != nil {
-		http.Error(w, "工具结果不符合核对契约，未保存业务结论", 422)
+		var failure *verificationQueryError
+		if errors.As(err, &failure) {
+			http.Error(w, failure.Error(), failure.Status)
+		} else {
+			http.Error(w, "业务核对暂不可用", 503)
+		}
 		return
 	}
-	// 查询结束后重新读取权限，不能使用请求开始时的权限签署延迟返回的结论。
-	fresh, err := currentPrincipal(ctx, principal)
-	if err != nil || !visibleRun(fresh, run) || !fresh.Can(perm.AuditView) || !fresh.Can(perm.FlowRun) || !fresh.Can(perm.DeviceControl) || !fresh.Can(perm.ToolInvoke) || !fresh.Can(perm.Point(def.Permission)) {
-		http.Error(w, "权限已变化", 403)
-		return
-	}
-	// 证据保存脱敏快照；原始工具输出仍由 Operation 加密存储，不复制凭据到文件。
-	evidence, err := execution.NewSnapshot("business_verification", rule, result.Output, map[string]string{"operationId": result.Operation.ID, "ruleDigest": rule.Digest(), "verdict": verdict})
-	if err != nil {
-		http.Error(w, "核对证据快照创建失败", 503)
-		return
-	}
-	body, err := json.Marshal(evidence)
-	if err != nil {
-		http.Error(w, "核对证据编码失败", 503)
-		return
-	}
-	metadata, err := artifacts.Save(ctx, artifact.Metadata{TenantID: actor.TenantID, ActorID: actor.UserID, RunID: run.ID, DeviceID: run.DeviceID, MediaType: "application/json"}, body)
-	if err != nil {
-		http.Error(w, "核对证据保存失败，未登记结论", 503)
-		return
-	}
-	value := execution.Verification{TenantID: actor.TenantID, RunID: run.ID, RunVersion: run.Version, ActorID: actor.UserID, Source: "tool_rule", Verdict: verdict, RuleID: rule.ID, RuleVersion: rule.Version, RuleDigest: rule.Digest(), OperationID: result.Operation.ID, CheckID: input.CheckID, Note: "已按固定版本规则核对工具查询结果", Evidence: []execution.VerificationEvidence{{ID: metadata.ID, SHA256: metadata.SHA256}}}
 	value, err = db.SaveVerification(ctx, value, input.Version)
 	if err != nil {
 		http.Error(w, "核对版本或证据已变化，未覆盖原记录；请刷新", 409)

@@ -18,6 +18,7 @@ import (
 // Rule 由服务端配置加载，调用方只能选择规则，不能提交预期结论或任意查询地址。
 // 流程版本与工具版本都必须固定，避免修改配置后旧任务被新规则静默解释。
 type Rule struct {
+	Polling           *PollingPolicy    `json:"polling,omitempty"`
 	ID                string            `json:"id"`
 	Version           string            `json:"version"`
 	TenantID          string            `json:"tenantId"`
@@ -34,6 +35,15 @@ type Rule struct {
 	Failure           []Assertion       `json:"failure"`
 }
 
+// PollingPolicy 限制后台查询次数和有效期，onCompleted 仅影响新提交的固定流程。
+type PollingPolicy struct {
+	OnCompleted     bool  `json:"onCompleted"`
+	IntervalSeconds int64 `json:"intervalSeconds"`
+	MaxAttempts     int   `json:"maxAttempts"`
+	DeadlineSeconds int64 `json:"deadlineSeconds"`
+	DelaySeconds    int64 `json:"delaySeconds"`
+}
+
 // Assertion 使用 JSON Pointer 定位标量，保持字符串、数字、布尔值的类型区别。
 type Assertion struct {
 	Pointer string          `json:"pointer"`
@@ -41,6 +51,9 @@ type Assertion struct {
 }
 
 func (r Rule) Validate() error {
+	if p := r.Polling; p != nil && (p.IntervalSeconds < 5 || p.IntervalSeconds > 3600 || p.MaxAttempts < 1 || p.MaxAttempts > 100 || p.DeadlineSeconds < 30 || p.DeadlineSeconds > 7*86400 || p.DelaySeconds < 0 || p.DelaySeconds >= p.DeadlineSeconds) {
+		return fmt.Errorf("后台核对轮询次数、间隔或有效期无效")
+	}
 	if r.MaxAgeSeconds < 1 || r.MaxAgeSeconds > 300 {
 		return fmt.Errorf("核对查询有效期必须在 1 至 300 秒之间")
 	}
@@ -97,6 +110,21 @@ func (r Rule) Validate() error {
 		}
 	}
 	return nil
+}
+
+func (r Rule) Plan() (execution.VerificationPlan, error) {
+	if err := r.Validate(); err != nil {
+		return execution.VerificationPlan{}, err
+	}
+	if r.Polling == nil {
+		return execution.VerificationPlan{}, fmt.Errorf("规则未开启后台核对")
+	}
+	body, err := json.Marshal(r)
+	p := r.Polling
+	if len(body) > 128<<10 {
+		return execution.VerificationPlan{}, fmt.Errorf("后台核对规则超过 128 KiB")
+	}
+	return execution.VerificationPlan{RuleID: r.ID, RuleDigest: r.Digest(), Rule: body, IntervalSeconds: p.IntervalSeconds, MaxAttempts: p.MaxAttempts, DeadlineSeconds: p.DeadlineSeconds, DelaySeconds: p.DelaySeconds}, err
 }
 
 func (r Rule) Digest() string {

@@ -864,6 +864,7 @@ func Run() {
 	route("/api/artifacts", perm.AuditView, handleArtifacts)
 	route("/api/runs/verifications", perm.AuditView, handleRunVerifications)
 	route("/api/runs/verifications/automatic", perm.AuditView, handleAutomaticVerifications)
+	route("/api/runs/verifications/jobs", perm.AuditView, handleVerificationJobs)
 	route("/api/runs/cancel", perm.FlowRun, handleRunCancel)
 	route("/api/runs/stream", perm.DeviceView, handleRunStream)
 	route("/api/workflow/waits", perm.DeviceView, handleWorkflowWaits)

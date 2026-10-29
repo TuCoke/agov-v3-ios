@@ -54,6 +54,7 @@ func serveApplication(addr string, handler http.Handler) error {
 	dispatchRecoveryDone := dispatchQ.StartRecovery(dispatchCtx)
 	sharedControlsDone := startSharedControls(dispatchCtx)
 	ownershipDone := h.StartOwnershipWatch(dispatchCtx)
+	verificationJobsDone := startVerificationJobs(dispatchCtx)
 	defer stopDispatchRecovery()
 	server := &http.Server{Addr: addr, Handler: httpTelemetry.Wrap(handler), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 1 << 20}
 	errorsCh := make(chan error, 1)
@@ -82,6 +83,14 @@ func serveApplication(addr string, handler http.Handler) error {
 		}()
 	}
 	closeStep("HTTP服务", server.Shutdown)
+	closeStep("后台业务核对", func(ctx context.Context) error {
+		select {
+		case <-verificationJobsDone:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
 	closeStep("证据保留清理", func(ctx context.Context) error {
 		select {
 		case <-retentionDone:

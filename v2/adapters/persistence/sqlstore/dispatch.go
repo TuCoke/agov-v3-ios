@@ -77,6 +77,14 @@ func (d *DB) insertDispatch(ctx context.Context, tx *sql.Tx, run execution.Run) 
 		return nil
 	}
 	spec := *run.Dispatch
+	if len(spec.Verifications) > 1 || (len(spec.Verifications) > 0 && (spec.Kind != "workflow" || spec.Principal.ActorID == "" || spec.Principal.Anonymous)) {
+		return execution.ErrConflict
+	}
+	for _, plan := range spec.Verifications {
+		if err := validateVerificationPlan(plan); err != nil {
+			return err
+		}
+	}
 	if spec.Principal.TenantID != run.TenantID || spec.Owner == "" || len(spec.Owner) > 96 || (spec.Kind != "workflow" && spec.Kind != "work" && spec.Kind != "ephemeral") || spec.ExpiresAt <= 0 || len(spec.Payload) > 4<<20 {
 		return execution.ErrConflict
 	}
@@ -385,6 +393,11 @@ func (d *DB) FinishDispatch(ctx context.Context, lease execution.DispatchLease, 
 	}
 	if err := d.transitionRunTx(ctx, tx, lease.TenantID, lease.RunID, state, step, &outcome); err != nil {
 		return err
+	}
+	if state == execution.Completed {
+		if err := d.enqueueDispatchVerificationsTx(ctx, tx, lease, now); err != nil {
+			return err
+		}
 	}
 	if state == execution.Interrupted {
 		if err := d.quarantineDispatchTx(ctx, tx, lease, now); err != nil {

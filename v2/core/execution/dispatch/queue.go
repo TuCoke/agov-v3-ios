@@ -83,6 +83,8 @@ type Batch struct {
 
 // Queue 派发队列。
 type Queue struct {
+	// PlanVerification 只作启动配置的内存匹配，不能在队列锁内访问数据库或网络。
+	PlanVerification  func(operation.Principal, execution.Run) ([]execution.VerificationPlan, error)
 	handlers          map[string]WorkHandler
 	owner             string
 	AuthorizeDispatch func(context.Context, operation.Principal, string) error
@@ -282,7 +284,16 @@ func (q *Queue) submit(tenantID, flowName string, jobs []Job, canExecute func(st
 					spec.Payload = payload
 				}
 			}
-			runs = append(runs, execution.Run{Dispatch: spec, Snapshot: snapshot, ID: item.ID, TenantID: tenantID, BatchID: b.ID, DeviceID: item.DeviceID, MaterialID: item.MaterialID, Title: item.Title, Flow: flowName, Steps: item.Steps})
+			run := execution.Run{Dispatch: spec, Snapshot: snapshot, ID: item.ID, TenantID: tenantID, BatchID: b.ID, DeviceID: item.DeviceID, MaterialID: item.MaterialID, Title: item.Title, Flow: flowName, Steps: item.Steps}
+			if spec != nil && spec.Kind == "workflow" && q.PlanVerification != nil {
+				plans, err := q.PlanVerification(spec.Principal, run)
+				if err != nil {
+					q.mu.Unlock()
+					return nil, err
+				}
+				spec.Verifications = plans
+			}
+			runs = append(runs, run)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		existing, created, err := q.Journal.CreateBatch(ctx, runs, key, fingerprint)

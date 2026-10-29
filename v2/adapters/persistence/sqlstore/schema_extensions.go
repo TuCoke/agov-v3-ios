@@ -51,5 +51,8 @@ func (d *DB) prepareSchema() error {
 	if err := d.initVerifications(ctx); err != nil {
 		return err
 	}
+	if err := d.initVerificationJobs(ctx); err != nil {
+		return err
+	}
 	return d.initSchedules(ctx)
 }

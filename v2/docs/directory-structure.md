@@ -22,7 +22,8 @@ agent-cgo/
     │   ├── operation/               统一动作、幂等、并发与加密结果存储契约
     │   ├── execution/
     │   │   ├── dispatch/            持久派发、租约、挂起等待接续及注册处理器
-    │   │   └── tasks/               迁入的旧任务编排
+    │   │   ├── tasks/               迁入的旧任务编排
+    │   │   └── verification_job.go  持久后台核对计划、预约及轮次关联
     │   ├── workflow/
     │   │   ├── engine/              流程执行、条件、工具、加密检查点与等待接续
     │   │   ├── revision.go          不可变内容版本
@@ -96,7 +97,7 @@ agent-cgo/
     │   ├── apps/                    原独立业务程序
     │   ├── workflows/               产品随包模板与注册
     │   ├── profiles/                应用别名、合法包标识与唯一安装匹配
-    │   └── verifiers/               人工签署、固定版本只读工具核对、业务关联与明确判定
+    │   └── verifiers/               人工签署、只读核对规则、业务关联及后台轮询策略
     ├── deploy/
     │   ├── build/                   新版统一构建
     │   ├── server/                  启动、Docker、Compose

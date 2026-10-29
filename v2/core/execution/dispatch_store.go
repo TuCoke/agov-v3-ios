@@ -15,11 +15,12 @@ var ErrDispatchCapacity = errors.New("派发队列已达到全局或租户容量
 // DispatchSpec 是私有执行信封，与 Run 同事务保存；禁止通过查询接口返回。
 // 固定流程可以恢复尚未开始的任务和持久等待边界；进程内闭包只能由原执行进程消费。
 type DispatchSpec struct {
-	Kind      string              `json:"kind"`
-	Owner     string              `json:"owner"`
-	Principal operation.Principal `json:"principal"`
-	Payload   json.RawMessage     `json:"payload,omitempty"`
-	ExpiresAt int64               `json:"expiresAt"`
+	Verifications []VerificationPlan  `json:"verifications,omitempty"`
+	Kind          string              `json:"kind"`
+	Owner         string              `json:"owner"`
+	Principal     operation.Principal `json:"principal"`
+	Payload       json.RawMessage     `json:"payload,omitempty"`
+	ExpiresAt     int64               `json:"expiresAt"`
 }
 
 type PendingDispatch struct {
