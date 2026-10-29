@@ -1,9 +1,11 @@
 package flows
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"strconv"
 	"strings"
@@ -166,12 +168,25 @@ func runTool(ctx context.Context, s Step, params map[string]string, key string) 
 			return fmt.Errorf("工具结果未保存，需核对历史操作 %s", result.Operation.ID)
 		}
 		params[s.Tool.SaveAs] = string(result.Output)
-		var value any
-		if err := json.Unmarshal(result.Output, &value); err != nil {
+		if err := bindOutput(params, s.Tool.SaveAs, result.Output); err != nil {
 			return err
 		}
-		flattenOutput(params, s.Tool.SaveAs, value)
 	}
+	return nil
+}
+
+// bindOutput 保留 JSON 大整数，业务编号不能先转成 float64 再保存到等待检查点。
+func bindOutput(params map[string]string, prefix string, body json.RawMessage) error {
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
+		return err
+	}
+	if decoder.Decode(new(any)) != io.EOF {
+		return fmt.Errorf("工具或等待输出必须是单一 JSON 值")
+	}
+	flattenOutput(params, prefix, value)
 	return nil
 }
 

@@ -26,8 +26,14 @@ export function RunEvidence({ runId, runState }: { runId: string; runState: stri
       if (!controller.signal.aborted) { setNodes(waits); setEvidence(files) }
     }
     load().catch((err) => { if (!controller.signal.aborted) setError(String(err)) })
-    return () => controller.abort()
-  }, [runId, canAudit, refresh])
+	let polling = false
+	const timer = ['working', 'suspended'].includes(runState) ? setInterval(() => {
+		if (polling) return
+		polling = true
+		load().catch((err) => { if (!controller.signal.aborted) setError(String(err)) }).finally(() => { polling = false })
+	}, 3000) : undefined
+    return () => { if (timer !== undefined) clearInterval(timer); controller.abort() }
+  }, [runId, runState, canAudit, refresh])
   const confirm = async (node: WaitNode) => {
     setBusy(true); setError('')
     try {

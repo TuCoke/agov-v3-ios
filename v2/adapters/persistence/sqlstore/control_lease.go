@@ -27,6 +27,9 @@ func (d *DB) AcquireControlLease(ctx context.Context, tenant, device, owner, ses
 	if err := d.requireDeviceOwnerTx(ctx, tx, tenant, device); err != nil {
 		return lease, err
 	}
+	if err := d.waitingReservationTx(ctx, tx, device, "", ""); err != nil {
+		return lease, err
+	}
 	now, err := d.dispatchNow(ctx, tx)
 	if err != nil {
 		return lease, err

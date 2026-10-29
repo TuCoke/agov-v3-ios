@@ -109,7 +109,11 @@ func (d *DB) PendingDispatches(ctx context.Context, owner, device string, limit 
 	if limit < 1 || limit > 100 {
 		limit = 20
 	}
-	rows, err := d.db.QueryContext(ctx, `SELECT q.tenant_id,q.run_id,q.body FROM execution_dispatches q JOIN execution_runs r ON r.tenant_id=q.tenant_id AND r.id=q.run_id WHERE q.device_id=? AND r.state=? AND q.token='' AND (q.kind IN ('workflow','work') OR q.origin=?) ORDER BY r.created_at,q.run_id LIMIT ?`, device, execution.Queued, owner, limit)
+	clock := `CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS SIGNED)`
+	if d.Driver() == "sqlite" {
+		clock = `CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)`
+	}
+	rows, err := d.db.QueryContext(ctx, `SELECT q.tenant_id,q.run_id,q.body FROM execution_dispatches q JOIN execution_runs r ON r.tenant_id=q.tenant_id AND r.id=q.run_id WHERE q.device_id=? AND (r.state='queued' OR (r.state='waiting' AND EXISTS(SELECT 1 FROM workflow_checkpoints c JOIN workflow_waits w ON w.tenant_id=c.tenant_id AND w.id=c.wait_id AND w.run_id=c.run_id WHERE c.tenant_id=r.tenant_id AND c.run_id=r.id AND c.phase='waiting' AND (w.state<>'pending' OR w.expires_at<=`+clock+`)))) AND q.token='' AND (q.kind IN ('workflow','work') OR q.origin=?) ORDER BY CASE WHEN r.state='waiting' THEN 0 ELSE 1 END,r.created_at,q.run_id LIMIT ?`, device, owner, limit)
 	if err != nil {
 		return items, err
 	}
@@ -148,7 +152,7 @@ func (d *DB) PendingDispatches(ctx context.Context, owner, device string, limit 
 		if err != nil {
 			return items, err
 		}
-		if run.State == execution.Queued {
+		if run.State == execution.Queued || run.State == execution.Waiting {
 			items = append(items, execution.PendingDispatch{Run: run, Spec: envelope.Spec})
 		}
 	}
@@ -191,8 +195,27 @@ func (d *DB) ClaimDispatch(ctx context.Context, tenant, runID, owner string, glo
 	if err != nil {
 		return lease, err
 	}
-	if run.State != execution.Queued || token != "" || (kind != "workflow" && kind != "work" && origin != owner) || expiry <= now {
+	if (run.State != execution.Queued && run.State != execution.Waiting) || token != "" || (kind != "workflow" && kind != "work" && origin != owner) || expiry <= now {
 		return lease, execution.ErrConflict
+	}
+	if err := d.waitingReservationTx(ctx, tx, device, tenant, runID); err != nil {
+		return lease, err
+	}
+	if run.State == execution.Waiting {
+		saved, err := readWorkflowCheckpoint(ctx, tx, tenant, runID)
+		if err != nil {
+			return lease, err
+		}
+		if kind != "workflow" || saved.Phase != "waiting" || saved.DeviceID != device {
+			return lease, execution.ErrConflict
+		}
+		var ready int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workflow_waits WHERE tenant_id=? AND id=? AND run_id=? AND (state<>'pending' OR expires_at<=?)`, tenant, saved.WaitID, runID, now).Scan(&ready); err != nil {
+			return lease, err
+		}
+		if ready != 1 {
+			return lease, execution.ErrDispatchBusy
+		}
 	}
 	var count int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM execution_device_leases WHERE token<>''`).Scan(&count); err != nil {
@@ -236,7 +259,7 @@ func (d *DB) ClaimDispatch(ctx context.Context, tenant, runID, owner string, glo
 	if _, err := tx.ExecContext(ctx, `UPDATE execution_dispatches SET owner=?,token=?,lease_until=? WHERE tenant_id=? AND run_id=?`, owner, lease.Token, lease.Until, tenant, runID); err != nil {
 		return lease, err
 	}
-	if err := d.transitionRunTx(ctx, tx, tenant, runID, execution.Running, 0, nil); err != nil {
+	if err := d.transitionRunTx(ctx, tx, tenant, runID, execution.Running, run.Step, nil); err != nil {
 		return lease, err
 	}
 	return lease, tx.Commit()
@@ -297,7 +320,7 @@ func (d *DB) checkDispatchAccessTx(ctx context.Context, tx *sql.Tx, device strin
 		if owns {
 			return execution.ErrDispatchLeaseLost
 		}
-		return nil
+		return d.waitingReservationTx(ctx, tx, device, "", "")
 	}
 	if err != nil {
 		return err
@@ -405,7 +428,7 @@ func (d *DB) quarantineDispatchTx(ctx context.Context, tx *sql.Tx, lease executi
 	return err
 }
 
-// ReapDispatches 处理失联及过期排队项；已经开始的任务永远不会重新置为 queued。
+// ReapDispatches 只接续等待边界；已经消费等待结果的动作失联仍须中断隔离。
 func (d *DB) ReapDispatches(ctx context.Context, limit int) error {
 	if limit < 1 || limit > 100 {
 		limit = 50
@@ -422,7 +445,7 @@ func (d *DB) ReapDispatches(ctx context.Context, limit int) error {
 	if err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT q.tenant_id,q.run_id,q.device_id,q.owner,q.token,q.lease_until FROM execution_dispatches q JOIN execution_runs r ON r.tenant_id=q.tenant_id AND r.id=q.run_id WHERE (q.token<>'' AND q.lease_until<=?) OR (q.token='' AND r.state=? AND q.expires_at<=?) ORDER BY q.expires_at,q.run_id LIMIT ?`, now, execution.Queued, now, limit)
+	rows, err := tx.QueryContext(ctx, `SELECT q.tenant_id,q.run_id,q.device_id,q.owner,q.token,q.lease_until FROM execution_dispatches q JOIN execution_runs r ON r.tenant_id=q.tenant_id AND r.id=q.run_id WHERE (q.token<>'' AND q.lease_until<=?) OR (q.token='' AND r.state IN ('queued','waiting') AND q.expires_at<=?) ORDER BY q.expires_at,q.run_id LIMIT ?`, now, now, limit)
 	if err != nil {
 		return err
 	}
@@ -445,10 +468,22 @@ func (d *DB) ReapDispatches(ctx context.Context, limit int) error {
 		if err != nil {
 			return err
 		}
+		if lease.Token != "" {
+			parked, err := d.reclaimWaitingTx(ctx, tx, lease, run)
+			if err != nil {
+				return err
+			}
+			if parked {
+				continue
+			}
+		}
 		if !execution.Terminal(run.State) {
 			state, reason := execution.Interrupted, "dispatch_lease_expired"
 			if lease.Token == "" {
 				state, reason = execution.Canceled, "queued_dispatch_expired"
+				if run.State == execution.Waiting {
+					reason = "waiting_dispatch_expired"
+				}
 			}
 			outcome := execution.Outcome{StopReason: reason, SuccessBy: "none"}
 			if err := d.transitionRunTx(ctx, tx, lease.TenantID, lease.RunID, state, run.Step, &outcome); err != nil {
@@ -507,7 +542,7 @@ func (d *DB) RequestCancelDispatch(ctx context.Context, tenant, runID, actor str
 		return nil
 	}
 	state := execution.Canceling
-	if run.State == execution.Queued {
+	if run.State == execution.Queued || run.State == execution.Waiting {
 		state = execution.Canceled
 	}
 	if err := d.transitionRunTx(ctx, tx, tenant, runID, state, run.Step, nil); err != nil {

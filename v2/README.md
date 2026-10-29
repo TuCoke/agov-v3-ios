@@ -46,6 +46,8 @@ Android 构建需要 `ANDROID_NDK_HOME`、`ANDROID_SDK_ROOT`、`OPENCV_ANDROID_H
 
 `AUTOGO_V2_VERIFIERS_FILE` 可配置固定版本的业务核对规则：任务页通过已注册只读工具查询并判定结果，保存独立结论、共享加密证据和审计。配置、接口与尚未实现的边界见 [业务核对契约](docs/contracts/business-verification.md)。
 
+固定流程的人工确认/回调等待已接入加密检查点和跨实例接续，等待期间释放执行槽并保留设备预约。此功能不重放在途动作，也不覆盖 AI 闭包和任意断点恢复，详见 [流程恢复契约](docs/contracts/workflow-recovery.md)。
+
 准备独立数据库后，可手动启动：
 
 ```powershell

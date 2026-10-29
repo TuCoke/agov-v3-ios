@@ -13,7 +13,7 @@ var ErrDispatchLeaseLost = errors.New("派发执行租约已失效")
 var ErrDispatchCapacity = errors.New("派发队列已达到全局或租户容量限制")
 
 // DispatchSpec 是私有执行信封，与 Run 同事务保存；禁止通过查询接口返回。
-// 固定流程可以恢复尚未开始的任务；进程内闭包只能由原执行进程消费。
+// 固定流程可以恢复尚未开始的任务和持久等待边界；进程内闭包只能由原执行进程消费。
 type DispatchSpec struct {
 	Kind      string              `json:"kind"`
 	Owner     string              `json:"owner"`
@@ -39,7 +39,7 @@ type DispatchLease struct {
 }
 
 // DurableDispatchStore 以显式领取替代幂等 Transition；领取失败者不得写入任务终态。
-// 已开始任务失联后只能中断并隔离设备，不能按租约超时自动重播副作用。
+// 等待边界以外的已开始任务失联后必须中断隔离，不能按租约超时自动重播副作用。
 type DurableDispatchStore interface {
 	PendingDispatches(context.Context, string, string, int) ([]PendingDispatch, error)
 	ClaimDispatch(context.Context, string, string, string, int, int) (DispatchLease, error)

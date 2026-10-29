@@ -24,6 +24,7 @@ type secretColumn struct {
 
 // 列名来自编译期固定清单，禁止从 HTTP、环境变量或命令行拼接任意表名。
 var secretColumns = []secretColumn{
+	{"workflow_checkpoints", "body", []string{"tenant_id", "run_id"}},
 	{"execution_artifact_blobs", "body", []string{"tenant_id", "id"}},
 	{"material_items", "body", []string{"tenant_id", "id"}},
 	{"material_images", "body", []string{"tenant_id", "name"}},

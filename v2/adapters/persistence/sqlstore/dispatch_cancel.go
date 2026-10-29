@@ -20,7 +20,7 @@ func (d *DB) CancelDispatchesForDevice(ctx context.Context, tenant, device, acto
 	if err := d.dispatchGuard(ctx, tx); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.state,r.step_no FROM execution_runs r JOIN execution_dispatches q ON q.tenant_id=r.tenant_id AND q.run_id=r.id WHERE r.tenant_id=? AND r.device_id=? AND r.state IN ('queued','running') LIMIT 500`, tenant, device)
+	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.state,r.step_no FROM execution_runs r JOIN execution_dispatches q ON q.tenant_id=r.tenant_id AND q.run_id=r.id WHERE r.tenant_id=? AND r.device_id=? AND r.state IN ('queued','running','waiting') LIMIT 500`, tenant, device)
 	if err != nil {
 		return err
 	}
@@ -45,7 +45,7 @@ func (d *DB) CancelDispatchesForDevice(ctx context.Context, tenant, device, acto
 	}
 	for _, item := range items {
 		state := execution.Canceling
-		if item.state == execution.Queued {
+		if item.state == execution.Queued || item.state == execution.Waiting {
 			state = execution.Canceled
 		}
 		if err := d.transitionRunTx(ctx, tx, tenant, item.id, state, item.step, nil); err != nil {

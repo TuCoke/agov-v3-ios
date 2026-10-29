@@ -1,6 +1,7 @@
 package flows
 
 import (
+	"autogov1/v2/core/execution"
 	"autogov1/v2/core/operation"
 	"context"
 	"crypto/rand"
@@ -47,7 +48,16 @@ func RunContext(ctx context.Context, h hub.Driver, f *Flow, deviceID string, par
 		values[k] = v
 	}
 	params = values
+	var start int
+	var restoreErr error
+	ctx, start, params, restoreErr = restoreCheckpoint(ctx, f, deviceID, params)
+	if restoreErr != nil {
+		return restoreErr
+	}
 	runKey := "f" + rand.Text()
+	if runtime, ok := ctx.Value(checkpointKey{}).(*checkpointRuntime); ok {
+		runKey = "flow:" + runtime.lease.RunID
+	}
 	if AuthorizeRun != nil {
 		if err := AuthorizeRun(ctx, deviceID); err != nil {
 			return err
@@ -75,6 +85,13 @@ func RunContext(ctx context.Context, h hub.Driver, f *Flow, deviceID string, par
 	// 39 条逐步细节仍留在「本机日志」,不刷屏。
 	h.Logf(deviceID, "info", "🧠 ▶ 回放「%s」开始(%d 步)", f.Name, len(f.Steps))
 	for i, s := range f.Steps {
+		if i < start {
+			continue
+		}
+		resuming := false
+		if runtime, ok := ctx.Value(checkpointKey{}).(*checkpointRuntime); ok && runtime.resume != nil && runtime.resume.Step == i {
+			resuming = true
+		}
 		if AuthorizeRun != nil {
 			if err := AuthorizeRun(ctx, deviceID); err != nil {
 				return err
@@ -85,11 +102,14 @@ func RunContext(ctx context.Context, h hub.Driver, f *Flow, deviceID string, par
 		}
 		// 禁用的步骤整步跳过,连试都不试。发布这类不可逆动作靠它兜底 ——
 		// 「可选」只是"失败不中断",拦不住任何事。
-		if s.Off {
+		if s.Off && !resuming {
 			h.Logf(deviceID, "info", "  [%d/%d] %s 已禁用,跳过", i+1, len(f.Steps), s.Do)
 			continue
 		}
-		matches, conditionErr := Evaluate(s.When, params)
+		matches, conditionErr := true, error(nil)
+		if !resuming {
+			matches, conditionErr = Evaluate(s.When, params)
+		}
 		if conditionErr != nil {
 			return conditionErr
 		}
@@ -99,7 +119,7 @@ func RunContext(ctx context.Context, h hub.Driver, f *Flow, deviceID string, par
 		}
 		// 概率步:掷一次决定做不做。种草这类互动必须这样 ——
 		// 见帖就赞、逢帖必评不是真人行为,几十台设备做出一样的动作组合更是明摆着。
-		if !shouldRun(s.Prob) {
+		if !resuming && !shouldRun(s.Prob) {
 			h.Logf(deviceID, "info", "  [%d/%d] %s 按概率 %.0f%% 跳过", i+1, len(f.Steps), s.Do, s.Prob*100)
 			continue
 		}
@@ -169,6 +189,9 @@ func RunContext(ctx context.Context, h hub.Driver, f *Flow, deviceID string, par
 					return fmt.Errorf("设备不在线，停止执行")
 				}
 				err = runStepContext(ctx, h, deviceID, s, params)
+			}
+			if errors.Is(err, execution.ErrWorkflowWaiting) {
+				return err
 			}
 			if RecordStep != nil {
 				phase := "returned"

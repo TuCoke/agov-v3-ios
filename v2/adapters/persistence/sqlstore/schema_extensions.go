@@ -45,6 +45,9 @@ func (d *DB) prepareSchema() error {
 	if err := d.initWorkflowWaits(ctx); err != nil {
 		return err
 	}
+	if err := d.initWorkflowCheckpoints(ctx); err != nil {
+		return err
+	}
 	if err := d.initVerifications(ctx); err != nil {
 		return err
 	}

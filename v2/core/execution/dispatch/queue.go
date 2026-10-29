@@ -40,6 +40,7 @@ const (
 	Canceled    ItemState = "canceled"
 	Interrupted ItemState = "interrupted"
 	Completed   ItemState = "completed" // 执行结束，业务效果待验证
+	Suspended   ItemState = "suspended" // 等待已保存，可由任一实例接续。
 )
 
 // Item 队列里的一份活 = 一条素材发到一台设备。
@@ -419,7 +420,11 @@ func (q *Queue) runFlow(it *Item) error {
 		q.changed()
 		return nil
 	}
-	return flows.RunContext(it.ctx, q.h, f, it.DeviceID, it.params, gate)
+	ctx := it.ctx
+	if store, ok := q.Journal.(execution.WorkflowCheckpointStore); ok && it.lease != nil {
+		ctx = flows.WithCheckpoints(ctx, store)
+	}
+	return flows.RunContext(ctx, q.h, f, it.DeviceID, it.params, gate)
 }
 
 func (q *Queue) run(it *Item) {
@@ -441,7 +446,7 @@ func (q *Queue) run(it *Item) {
 	var err error
 	if q.isCanceled(it) {
 		err = fmt.Errorf("任务已取消")
-	} else if recordErr := q.record(it, execution.Running, 0); recordErr != nil {
+	} else if recordErr := q.record(it, execution.Running, it.Step); recordErr != nil {
 		err = fmt.Errorf("运行领取失败，禁止执行: %w", recordErr)
 	} else if it.canExecute != nil && !it.canExecute(it.DeviceID) {
 		err = fmt.Errorf("设备授权已变化，禁止执行")
@@ -459,6 +464,10 @@ func (q *Queue) run(it *Item) {
 		}
 	}
 	stopHeartbeat()
+	if errors.Is(err, execution.ErrWorkflowWaiting) {
+		q.finishWaiting(it)
+		return
+	}
 
 	// 终态写入成功后才能登记业务成功，避免数据库失败被当成完成。
 	q.mu.Lock()
@@ -649,9 +658,9 @@ func (q *Queue) CancelFor(actor perm.Identity, resolve func(string) (string, str
 			continue
 		}
 		for _, item := range batch.Items {
-			if item.State == Waiting || item.State == Working {
+			if item.State == Waiting || item.State == Working || item.State == Suspended {
 				state := execution.Canceling
-				if item.State == Waiting {
+				if item.State == Waiting || item.State == Suspended {
 					state = execution.Canceled
 				}
 				var cancelErr error

@@ -21,10 +21,10 @@ agent-cgo/
     │   ├── devices/                 控制会话、设备驱动接口及未知隔离契约
     │   ├── operation/               统一动作、幂等、并发与加密结果存储契约
     │   ├── execution/
-    │   │   ├── dispatch/            持久派发、整趟设备租约、恢复及注册处理器
+    │   │   ├── dispatch/            持久派发、租约、挂起等待接续及注册处理器
     │   │   └── tasks/               迁入的旧任务编排
     │   ├── workflow/
-    │   │   ├── engine/              流程执行、条件、工具和等待节点
+    │   │   ├── engine/              流程执行、条件、工具、加密检查点与等待接续
     │   │   ├── revision.go          不可变内容版本
     │   │   └── wait.go              人工/回调等待服务
     │   ├── scheduling/              调度定义、cron、时区和工作日历

@@ -70,7 +70,7 @@ func (d *DB) CreateBatch(ctx context.Context, runs []execution.Run, key, fingerp
 			return "", false, err
 		}
 		var total, owned int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(CASE WHEN q.tenant_id=? THEN 1 ELSE 0 END),0) FROM execution_dispatches q JOIN execution_runs r ON r.tenant_id=q.tenant_id AND r.id=q.run_id WHERE r.state IN ('queued','running','canceling')`, tenant).Scan(&total, &owned); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(CASE WHEN q.tenant_id=? THEN 1 ELSE 0 END),0) FROM execution_dispatches q JOIN execution_runs r ON r.tenant_id=q.tenant_id AND r.id=q.run_id WHERE r.state IN ('queued','running','canceling','waiting')`, tenant).Scan(&total, &owned); err != nil {
 			return "", false, err
 		}
 		if total+managed > 2000 || owned+managed > 500 {
@@ -95,7 +95,7 @@ func (d *DB) CreateBatch(ctx context.Context, runs []execution.Run, key, fingerp
 		// 不同幂等键也不能同时预约同一素材和设备；终态后可由用户显式再次发起。
 		if run.MaterialID != "" {
 			var active int
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM execution_runs WHERE tenant_id=? AND device_id=? AND material_id=? AND state IN ('queued','running','canceling')`, tenant, run.DeviceID, run.MaterialID).Scan(&active); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM execution_runs WHERE tenant_id=? AND device_id=? AND material_id=? AND state IN ('queued','running','canceling','waiting')`, tenant, run.DeviceID, run.MaterialID).Scan(&active); err != nil {
 				return "", false, err
 			}
 			if active > 0 {
@@ -216,6 +216,20 @@ func (d *DB) transitionRun(ctx context.Context, tenant, id string, to execution.
 	if dispatchErr != nil && !errors.Is(dispatchErr, sql.ErrNoRows) {
 		return dispatchErr
 	}
+	if dispatchErr == nil && token == "" {
+		if _, owned := execution.DispatchLeaseFromContext(ctx); owned {
+			return execution.ErrDispatchLeaseLost
+		}
+		if to == execution.Running {
+			var current execution.State
+			if err := tx.QueryRowContext(ctx, `SELECT state FROM execution_runs WHERE tenant_id=? AND id=?`, tenant, id).Scan(&current); err != nil {
+				return err
+			}
+			if current == execution.Waiting {
+				return execution.ErrDispatchLeaseLost
+			}
+		}
+	}
 	if token != "" {
 		lease, ok := execution.DispatchLeaseFromContext(ctx)
 		if !ok || lease.TenantID != tenant || lease.RunID != id || execution.Terminal(to) {
@@ -304,7 +318,7 @@ func (d *DB) RunEvents(ctx context.Context, tenant, id string) ([]execution.Even
 
 // InterruptRuns 用于单实例启动恢复；多实例必须先引入执行者租约，不能复用本方法全局扫描。
 func (d *DB) InterruptRuns(ctx context.Context) error {
-	rows, err := d.db.QueryContext(ctx, `SELECT tenant_id,id,step_no FROM execution_runs WHERE state IN (?,?,?) AND NOT EXISTS (SELECT 1 FROM execution_dispatches q WHERE q.tenant_id=execution_runs.tenant_id AND q.run_id=execution_runs.id)`, execution.Queued, execution.Running, execution.Canceling)
+	rows, err := d.db.QueryContext(ctx, `SELECT tenant_id,id,step_no FROM execution_runs WHERE state IN (?,?,?,?) AND NOT EXISTS (SELECT 1 FROM execution_dispatches q WHERE q.tenant_id=execution_runs.tenant_id AND q.run_id=execution_runs.id)`, execution.Queued, execution.Running, execution.Canceling, execution.Waiting)
 	if err != nil {
 		return err
 	}

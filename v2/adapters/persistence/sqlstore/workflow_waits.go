@@ -1,6 +1,7 @@
 package store
 
 import (
+	"autogov1/v2/core/execution"
 	"autogov1/v2/core/workflow"
 	"context"
 	"crypto/rand"
@@ -16,15 +17,35 @@ func (d *DB) initWorkflowWaits(ctx context.Context) error {
 	return err
 }
 func (d *DB) CreateWait(ctx context.Context, w workflow.Wait, tokenHash string) error {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := d.dispatchGuard(ctx, tx); err != nil {
+		return err
+	}
+	if lease, ok := execution.DispatchLeaseFromContext(ctx); ok {
+		now, err := d.dispatchNow(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if lease.TenantID != w.TenantID || lease.RunID != w.RunID {
+			return workflow.ErrWait
+		}
+		if err := d.validateDispatchLease(ctx, tx, lease, now); err != nil {
+			return err
+		}
+	}
 	var state string
-	if err := d.db.QueryRowContext(ctx, `SELECT state FROM execution_runs WHERE tenant_id=? AND id=?`, w.TenantID, w.RunID).Scan(&state); err != nil || state != "running" {
+	if err := tx.QueryRowContext(ctx, `SELECT state FROM execution_runs WHERE tenant_id=? AND id=?`, w.TenantID, w.RunID).Scan(&state); err != nil || state != "running" {
 		return workflow.ErrWait
 	}
-	_, err := d.db.ExecContext(ctx, `INSERT INTO workflow_waits(tenant_id,id,run_id,step_no,kind,state,version,expires_at,token_hash,body) VALUES(?,?,?,?,?,?,?,?,?,?)`, w.TenantID, w.ID, w.RunID, w.Step, w.Kind, w.State, w.Version, w.ExpiresAt, tokenHash, []byte{})
+	_, err = tx.ExecContext(ctx, `INSERT INTO workflow_waits(tenant_id,id,run_id,step_no,kind,state,version,expires_at,token_hash,body) VALUES(?,?,?,?,?,?,?,?,?,?)`, w.TenantID, w.ID, w.RunID, w.Step, w.Kind, w.State, w.Version, w.ExpiresAt, tokenHash, []byte{})
 	if err != nil {
 		return workflow.ErrWait
 	}
-	return nil
+	return tx.Commit()
 }
 
 const waitColumns = `tenant_id,id,run_id,step_no,kind,state,version,expires_at,body`
@@ -81,12 +102,19 @@ func (d *DB) ResolveWait(ctx context.Context, tenant, id string, expected int64,
 		return workflow.Wait{}, err
 	}
 	defer tx.Rollback()
+	if err := d.dispatchGuard(ctx, tx); err != nil {
+		return workflow.Wait{}, err
+	}
+	now, err := d.dispatchNow(ctx, tx)
+	if err != nil {
+		return workflow.Wait{}, err
+	}
 	w, err := scanWait(tx.QueryRowContext(ctx, `SELECT `+waitColumns+` FROM workflow_waits WHERE tenant_id=? AND id=?`+d.forUpdate(), tenant, id))
-	if err != nil || w.State != "pending" || w.Version != expected || time.Now().UnixMilli() >= w.ExpiresAt {
+	if err != nil || w.State != "pending" || w.Version != expected || now >= w.ExpiresAt {
 		return w, workflow.ErrWait
 	}
 	var state string
-	if err = tx.QueryRowContext(ctx, `SELECT state FROM execution_runs WHERE tenant_id=? AND id=?`, tenant, w.RunID).Scan(&state); err != nil || state != "running" {
+	if err = tx.QueryRowContext(ctx, `SELECT state FROM execution_runs WHERE tenant_id=? AND id=?`, tenant, w.RunID).Scan(&state); err != nil || (state != "running" && state != "waiting") {
 		return w, workflow.ErrWait
 	}
 	body, _ := json.Marshal(struct {

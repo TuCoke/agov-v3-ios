@@ -11,6 +11,7 @@ type State string
 const (
 	Queued      State = "queued"
 	Running     State = "running"
+	Waiting     State = "waiting" // 等待节点已持久挂起，不占用执行并发槽。
 	Canceling   State = "canceling"
 	Succeeded   State = "succeeded"
 	Completed   State = "completed"
@@ -86,7 +87,9 @@ func CanTransition(from, to State) bool {
 	case Queued:
 		return to == Running || to == Canceled || to == Failed || to == Interrupted
 	case Running:
-		return to == Succeeded || to == Completed || to == Failed || to == Canceling || to == Canceled || to == Interrupted
+		return to == Waiting || to == Succeeded || to == Completed || to == Failed || to == Canceling || to == Canceled || to == Interrupted
+	case Waiting:
+		return to == Running || to == Canceled || to == Failed || to == Interrupted
 	case Canceling:
 		return to == Canceled || to == Interrupted
 	}

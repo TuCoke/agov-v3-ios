@@ -10,7 +10,7 @@ import { Schedules } from '../schedules/Schedules'
 // 一次派发可能是 3 条素材 × 2 台设备 = 6 份活,跑上好几分钟,期间必须能回答:
 // 哪份在跑、跑到第几步、哪份排着队、哪份失败了、为什么失败。
 
-type ItemState = 'waiting' | 'working' | 'done' | 'completed' | 'failed' | 'canceled' | 'canceling' | 'interrupted'
+type ItemState = 'waiting' | 'working' | 'suspended' | 'done' | 'completed' | 'failed' | 'canceled' | 'canceling' | 'interrupted'
 type Item = {
 	 outcome?: { stopReason: string; success?: boolean; successBy: string }
   id: string
@@ -28,12 +28,13 @@ type Item = {
 type Batch = { id: string; flow: string; createdAt: number; jobs: Item[]; live?: boolean }
 type SavedRun = Omit<Item, 'state' | 'queuedAt'> & {
   batchId: string; createdAt: number
-  state: 'queued' | 'running' | 'succeeded' | 'completed' | 'failed' | 'canceled' | 'canceling' | 'interrupted'
+  state: 'queued' | 'running' | 'waiting' | 'succeeded' | 'completed' | 'failed' | 'canceled' | 'canceling' | 'interrupted'
 }
 type RunEvent = { runId: string; sequence: number; state: SavedRun['state']; step: number; at: number }
 type EventPage = { items: RunEvent[]; nextSequence: number; throughSequence: number; hasMore: boolean }
 const EVENT_LABEL: Record<SavedRun['state'], string> = {
   queued: '已入队', running: '执行进度', succeeded: '已完成', failed: '执行失败',
+  waiting: '等待人工确认或回调，进度已保存',
   completed: '执行结束，结果待验证',
   canceled: '已取消', canceling: '请求取消', interrupted: '执行中断，需核对',
 }
@@ -44,6 +45,7 @@ const verifiedUpgrade = (item: Item) => item.state === 'completed' && item.outco
 
 const LABEL: Record<ItemState, string> = {
   waiting: '排队中', working: '执行中', done: '完成', failed: '失败', canceled: '已取消',
+  suspended: '等待确认或回调',
   canceling: '正在取消', interrupted: '已中断，需核对',
   completed: '待验证',
 }
@@ -57,6 +59,7 @@ const STOP_REASON: Record<string, string> = {
   flow_returned: '流程执行结束，业务效果待验证',
   dispatch_lease_expired: '执行者失联，已中断并隔离设备',
   queued_dispatch_expired: '排队超过有效期，未执行',
+  waiting_dispatch_expired: '等待及恢复宽限期已过，任务已取消',
   execution_failed: '执行未正常结束',
   update_acknowledged: '设备返回更新回执，重连及实际版本待验证',
   kernel_runtime_verified: '新版内核已稳定重连，运行版本与 SHA256 已核对',
@@ -139,6 +142,7 @@ export function Tasks() {
       const merged = new Map<string, Batch>((current || []).map((batch) => [batch.id, { ...batch, live: true }]))
       const states: Record<SavedRun['state'], ItemState> = {
         queued: 'waiting', running: 'working', succeeded: 'done', failed: 'failed',
+        waiting: 'suspended',
         completed: 'completed',
         canceled: 'canceled', canceling: 'canceling', interrupted: 'interrupted',
       }
@@ -216,7 +220,7 @@ export function Tasks() {
 				{stopping[b.id] ? '正在停止…' : '停止批次'}
 			  </button>}
             </div>
-            {!b.live && <p className="hint">此批次来自持久记录，可能由其他实例执行；仅尚未开始的固定流程会被重新领取。</p>}
+            {!b.live && <p className="hint">此批次来自持久记录，可能由其他实例执行；未开始任务和已保存的等待节点可被重新领取，在途动作不会自动重放。</p>}
 
             {b.jobs.map((it) => {
               const pct = it.steps > 0 ? Math.round((it.step / it.steps) * 100) : 0
@@ -237,7 +241,8 @@ export function Tasks() {
                   {b.live && it.state === 'waiting' && <span className="hint">等前面的跑完</span>}
                   {it.error && <span className="tk-err" title={it.error}>{it.error}</span>}
                   {it.outcome && <span className="hint">{STOP_REASON[it.outcome.stopReason] || it.outcome.stopReason}</span>}
-                  {canControl && canRun && ['waiting', 'working'].includes(it.state) && <button className="btn" disabled={stopping[it.id]} onClick={() => void stopRun(it.id)}>
+                  {it.state === 'suspended' && <p className="hint">进度已保存，等待返回后会重新检查权限并接续。此设备保留给当前流程；如需人工操作，请先停止任务。</p>}
+                  {canControl && canRun && ['waiting', 'working', 'suspended'].includes(it.state) && <button className="btn" disabled={stopping[it.id]} onClick={() => void stopRun(it.id)}>
                     {stopping[it.id] ? '正在请求…' : '请求取消运行'}
                   </button>}
                   <button className="btn" aria-expanded={expanded === it.id} onClick={() => showEvents(it.id)}>

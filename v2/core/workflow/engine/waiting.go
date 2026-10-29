@@ -5,8 +5,8 @@ import (
 	"autogov1/v2/core/operation"
 	"autogov1/v2/core/workflow"
 	"context"
-	"encoding/json"
 	"fmt"
+	"time"
 )
 
 var Waits *workflow.WaitService
@@ -18,7 +18,12 @@ func runWaitingStep(ctx context.Context, s Step, params map[string]string, index
 		return fmt.Errorf("等待节点缺少持久运行上下文")
 	}
 	id := params[s.Await.Reference+".id"]
-	if s.Do == "创建等待" || s.Do == "人工确认" {
+	resuming := false
+	if runtime, ok := ctx.Value(checkpointKey{}).(*checkpointRuntime); ok && runtime.resume != nil && runtime.resume.Step == index {
+		id = runtime.resume.WaitID
+		resuming = true
+	}
+	if !resuming && (s.Do == "创建等待" || s.Do == "人工确认") {
 		spec := *s.Await
 		if s.Do == "人工确认" {
 			spec.Kind = "human"
@@ -41,15 +46,27 @@ func runWaitingStep(ctx context.Context, s Step, params map[string]string, index
 	if id == "" {
 		return fmt.Errorf("等待引用不存在")
 	}
+	if runtime, ok := ctx.Value(checkpointKey{}).(*checkpointRuntime); ok {
+		node, err := Waits.Repository.GetWait(ctx, run.TenantID, id)
+		if err != nil || node.RunID != run.RunID {
+			return workflow.ErrWait
+		}
+		if node.State == "pending" && time.Now().UnixMilli() < node.ExpiresAt {
+			return parkWaiting(ctx, runtime.lease.DeviceID, index, id, params)
+		}
+		// 返回或超时后的等待结果先标记已消费，后续副作用不能从旧等待边界重放。
+		if err := consumeWaiting(ctx); err != nil {
+			return err
+		}
+	}
 	output, err := Waits.Await(ctx, run.TenantID, run.RunID, id)
 	if err != nil {
 		return err
 	}
 	if s.Await.SaveAs != "" {
 		params[s.Await.SaveAs] = string(output)
-		var value any
-		if json.Unmarshal(output, &value) == nil {
-			flattenOutput(params, s.Await.SaveAs, value)
+		if err := bindOutput(params, s.Await.SaveAs, output); err != nil {
+			return err
 		}
 	}
 	return nil

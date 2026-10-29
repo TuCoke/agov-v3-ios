@@ -12,7 +12,7 @@ import (
 	"autogov1/v2/core/operation"
 )
 
-// StartRecovery 只恢复尚未领取的固定流程；活跃闭包不跨进程重建。
+// StartRecovery 恢复未开始任务和已经持久挂起的等待节点，活跃副作用不自动重放。
 // 在线设备轮转查询，离线设备积压不能挡住其他设备；关闭时由调用方取消 ctx 并等待返回通道。
 func (q *Queue) StartRecovery(ctx context.Context) <-chan struct{} {
 	done := make(chan struct{})
@@ -92,7 +92,7 @@ func (q *Queue) recoverDevice(ctx context.Context, store execution.DurableDispat
 		// 还原的身份只是执行归属，权限在开始和每一步均由当前授权服务重新核对。
 		base := operation.WithPrincipal(context.Background(), saved.Spec.Principal)
 		base = execution.WithRun(base, saved.Run.TenantID, saved.Run.ID)
-		it := &Item{Revision: job.Revision, tenantID: saved.Run.TenantID, ID: saved.Run.ID, DeviceID: job.DeviceID, MaterialID: job.MaterialID, Title: job.Title, Flow: saved.Run.Flow, State: Waiting, Steps: len(job.Steps), Queued: saved.Run.CreatedAt, steps: job.Steps, params: job.Params}
+		it := &Item{Revision: job.Revision, tenantID: saved.Run.TenantID, ID: saved.Run.ID, DeviceID: job.DeviceID, MaterialID: job.MaterialID, Title: job.Title, Flow: saved.Run.Flow, State: Waiting, Step: saved.Run.Step, Steps: len(job.Steps), Queued: saved.Run.CreatedAt, steps: job.Steps, params: job.Params}
 		if registered != nil {
 			it.work = registered
 			it.Steps = registered.Steps
@@ -115,12 +115,14 @@ func (q *Queue) recoverDevice(ctx context.Context, store execution.DurableDispat
 				batch = value
 			}
 			for _, value := range value.Items {
-				if value.ID == it.ID && value.tenantID == it.tenantID {
+				if value.ID == it.ID && value.tenantID == it.tenantID && (value.State == Waiting || value.State == Working) {
 					known = true
 				}
 			}
 		}
-		if q.closed || known || queued >= q.limits.MaxQueued || tenantQueued >= q.limits.MaxTenantQueued {
+		// 等待已经计入数据库总容量；优先恢复，避免本机队列被同设备后续任务填满后互相阻塞。
+		capacityReached := saved.Run.State != execution.Waiting && (queued >= q.limits.MaxQueued || tenantQueued >= q.limits.MaxTenantQueued)
+		if q.closed || known || capacityReached {
 			q.mu.Unlock()
 			it.cancel()
 			continue
@@ -129,8 +131,22 @@ func (q *Queue) recoverDevice(ctx context.Context, store execution.DurableDispat
 			batch = &Batch{TenantID: it.tenantID, ID: saved.Run.BatchID, Flow: it.Flow, Created: it.Queued}
 			q.batches = append(q.batches, batch)
 		}
-		batch.Items = append(batch.Items, it)
-		q.pending[device] = append(q.pending[device], it)
+		replaced := false
+		for i, previous := range batch.Items {
+			if previous.ID == it.ID && previous.tenantID == it.tenantID {
+				batch.Items[i] = it
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			batch.Items = append(batch.Items, it)
+		}
+		if saved.Run.State == execution.Waiting {
+			q.pending[device] = append([]*Item{it}, q.pending[device]...)
+		} else {
+			q.pending[device] = append(q.pending[device], it)
+		}
 		q.trimHistory()
 		q.mu.Unlock()
 		q.changed()
@@ -212,7 +228,11 @@ func (q *Queue) deferUnclaimed(it *Item, err error) {
 		}
 	} else {
 		it.State, it.Started = Waiting, 0
-		q.pending[it.DeviceID] = append([]*Item{it}, q.pending[it.DeviceID]...)
+		if errors.Is(err, execution.ErrWorkflowReserved) {
+			q.pending[it.DeviceID] = append(q.pending[it.DeviceID], it)
+		} else {
+			q.pending[it.DeviceID] = append([]*Item{it}, q.pending[it.DeviceID]...)
+		}
 	}
 	q.mu.Unlock()
 	q.changed()

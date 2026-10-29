@@ -3,6 +3,7 @@ package app
 import (
 	"autogov1/v2/core/identity/access"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 )
@@ -41,7 +42,7 @@ func handleWorkflowWaits(w http.ResponseWriter, r *http.Request) {
 	}
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&request) != nil {
+	if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF {
 		http.Error(w, "确认参数无效", 400)
 		return
 	}
@@ -65,7 +66,8 @@ func handleWorkflowCallback(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	var output json.RawMessage
-	if json.NewDecoder(r.Body).Decode(&output) != nil {
+	decoder := json.NewDecoder(r.Body)
+	if decoder.Decode(&output) != nil || decoder.Decode(new(any)) != io.EOF {
 		http.Error(w, "回调内容无效", 400)
 		return
 	}
