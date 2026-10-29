@@ -238,6 +238,10 @@ func splitSDP(sdp string) []string {
 
 func newPC(iceIn chan webrtc.ICECandidateInit) (*webrtc.PeerConnection, error) {
 	cfg := webrtc.Configuration{
+		// PROBE_NOTURN=1:不带 TURN,只测"直连(host/srflx)"这条腿通不通。
+		ICETransportPolicy: icePolicy(),
+		// 环境变量 PROBE_RELAY=1 时强制只走 TURN 中继:
+		// 用来单独判定"中继端口段通不通"——直连被云安全组挡掉时,只有中继能用。
 		ICEServers: []webrtc.ICEServer{
 			// 和浏览器拿到的 /api/rtcconfig 保持一致(stun + turn/udp + turn/tcp)。
 			// 只配 turn/udp 会把"UDP 中继端口段没全开"这种环境问题误当成产品问题:
@@ -246,6 +250,9 @@ func newPC(iceIn chan webrtc.ICECandidateInit) (*webrtc.PeerConnection, error) {
 			{URLs: []string{"turn:49.235.187.13:3478?transport=udp"}, Username: "autogov", Credential: "eQ5ZE7Kj4UGpThC1b0SC"},
 			{URLs: []string{"turn:49.235.187.13:3478?transport=tcp"}, Username: "autogov", Credential: "eQ5ZE7Kj4UGpThC1b0SC"},
 		},
+	}
+	if os.Getenv("PROBE_NOTURN") == "1" {
+		cfg.ICEServers = nil
 	}
 	pc, err := webrtc.NewPeerConnection(cfg)
 	if err != nil {
@@ -276,6 +283,13 @@ func newPC(iceIn chan webrtc.ICECandidateInit) (*webrtc.PeerConnection, error) {
 		}
 	})
 	return pc, nil
+}
+
+func icePolicy() webrtc.ICETransportPolicy {
+	if os.Getenv("PROBE_RELAY") == "1" {
+		return webrtc.ICETransportPolicyRelay
+	}
+	return webrtc.ICETransportPolicyAll
 }
 
 func max(a, b int) int {

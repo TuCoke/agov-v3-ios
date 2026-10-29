@@ -282,7 +282,8 @@ func (g *Gateway) subscribe(v Viewer, deviceID string, attempt int) error {
 		return fmt.Errorf("媒体流已撤销")
 	}
 	old := ds.subs[v]
-	ds.subs[v] = &subscriber{pc: pc, v: v}
+	// 记下此刻已转发多少包:看门狗用它判断这一路到底有没有媒体在流。
+	ds.subs[v] = &subscriber{pc: pc, v: v, baseFrames: ds.framesSent}
 	ds.mu.Unlock()
 	if old != nil {
 		_ = old.pc.Close()
@@ -309,6 +310,13 @@ func (g *Gateway) watchViewerICE(v Viewer, deviceID string, pc *pion.PeerConnect
 	if ds == nil {
 		return
 	}
+	// 【判据是"有没有媒体",不是 PC 状态】。
+	// 之前只看 pc.ConnectionState():ICE 常常停在 connecting 而媒体其实已经在流
+	// (探针同一时刻在收包),看门狗于是把好会话拆了重建 —— 日志里每 25 秒一条
+	// "重协商 1/3",用户看到的就是周期性卡顿。现在:
+	//   ① 已经收到过新包 → 什么都不做
+	//   ② 同一次订阅只允许重试一次 → 不会无限重建
+	//
 	// 【这里曾经漏了 Unlock,把整个媒体网关锁死过一次】
 	// 之前写成 "ds.mu.Lock() … if !mine { return }",return 时没解锁。
 	// 持锁的协程随后退出,于是这把锁永远没人释放,而且协程栈里【看不到持有者】
@@ -316,10 +324,20 @@ func (g *Gateway) watchViewerICE(v Viewer, deviceID string, pc *pion.PeerConnect
 	// 之后所有 subscribe 全部堵在 ds.mu 上,只有重启服务才恢复。
 	//
 	// 现在用带 defer 的独立函数读取,结构上不可能再漏。
-	if !g.isCurrentSub(ds, v, pc) {
-		return // 已经被换掉了,不用管
+	// 一次取全:是不是当前订阅、有没有收到新包、是否已经重试过。
+	dsLock(ds)
+	cur := ds.subs[v]
+	mine := cur != nil && cur.pc == pc
+	advanced := cur != nil && ds.framesSent > cur.baseFrames
+	already := cur != nil && cur.retried
+	if mine && cur != nil && !advanced && !already {
+		cur.retried = true
 	}
-	g.bridge.Logf(deviceID, "warn", "观看端 ICE 6 秒未连通(状态 %s),重协商 %d/3", st.String(), attempt+1)
+	ds.mu.Unlock()
+	if !mine || advanced || already {
+		return
+	}
+	g.bridge.Logf(deviceID, "warn", "观看端 6 秒没有任何媒体(状态 %s),重协商 %d/3", st.String(), attempt+1)
 	_ = g.subscribe(v, deviceID, attempt+1)
 }
 

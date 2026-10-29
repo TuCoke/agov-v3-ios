@@ -80,7 +80,7 @@ type deviceStream struct {
 	subs    map[Viewer]*subscriber    // 观看端 -> 订阅
 
 	lastKeyReq time.Time // 关键帧请求去抖(多观众加入不刷屏 agent)
-	framesSent  int64    // 已从 agent 收到的视频包数;新观众据此判断"到底有没有画面"
+	framesSent int64     // 已从 agent 收到的视频包数;新观众据此判断"到底有没有画面"
 	lastPubReq time.Time // 发布端(video_start)请求去抖:见 Subscribe / publishDebounce
 }
 
@@ -99,6 +99,11 @@ type subscriber struct {
 	pmu       sync.Mutex
 	pending   []pion.ICECandidateInit
 	remoteSet bool
+	// baseFrames / retried 给 ICE 看门狗用:只有【真的没有媒体在流】才重协商;
+	// 同一次订阅最多重试一次。之前只看 PC 状态,ICE 停在 connecting 但媒体已在流,
+	// 看门狗会把好会话拆了重建 —— 那个周期性抖动就是这么来的。
+	baseFrames int64
+	retried    bool
 }
 
 // NewGateway 按配置建 API:H.264 编解码 + 默认 interceptor(NACK/TWCC) +
