@@ -341,12 +341,13 @@ func (d *DB) checkDispatchAccessTx(ctx context.Context, tx *sql.Tx, device strin
 		return execution.ErrDispatchLeaseLost
 	}
 	if strings.HasPrefix(run, "control:") {
-		if canceled != 0 {
-			// 这里原来返回 context.Canceled —— 语义完全错位:它不是 Go 上下文过期,
-			// 而是"这张控制租约被标记了取消"。用 ctx 错误冒充业务状态,会让日志、
-			// 外层包装和排查的人全都往"谁 cancel 了 ctx"的方向查(实测踩过)。
-			return fmt.Errorf("%w: 控制租约已被标记取消", execution.ErrDispatchLeaseLost)
-		}
+		// 控制会话的取消交给续租循环:它观察到 cancel_requested 后会结束会话
+		// (CancelSession),之后写入自然拿不到控制权。
+		//
+		// 【这里不能再拿这个标志拒绝写入】
+		// 一是原来它返回 context.Canceled,把"被取消"伪装成上下文过期,排查方向全错;
+		// 二是标志一旦残留(例如人工接管误标),该设备所有写入会被永久拒绝且无法自愈。
+		_ = canceled
 		return nil
 	}
 	var state execution.State

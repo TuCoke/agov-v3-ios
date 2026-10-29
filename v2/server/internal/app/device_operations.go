@@ -125,11 +125,25 @@ func registerDeviceOperations() error {
 			}
 			reply, err := h.QueryContext(controlled, record.Target.ID, &cmd, 150*time.Second)
 			if err == nil && !reply.OK {
-				if reply.State == "rejected" || reply.State == "canceled" {
-					err = operation.ErrNotExecuted
-				} else {
+				// 【设备明确回了失败 = 确定失败,不是"结果未知"】。
+				// agent 的正常回执 state 一律是 "returned"(失败也用它),只有拒绝类
+				// 才带 rejected/canceled。原来把"returned + ok=false"也归成未知并隔离
+				// 设备,后果是:任何一条失败命令(例如开 IME 失败)都会把设备锁死,
+				// 后续所有写操作被拒 —— 现象是"点了没反应",原因却记成"结果未知"。
+				// 只有回执自己声明未知/未完成时才算未知。
+				switch reply.State {
+				case "unknown", "running", "queued":
 					err = hub.ErrExecutionUnknown
 					_ = h.HoldDevice(controlled, record.Target.ID)
+				default:
+					if reply.Msg == "" {
+						reply.Msg = "设备回报失败"
+					}
+					// 设备给的失败原因要让人看见:Operation 记录只存状态码,
+					// 具体原因(例如"开 IME 会话失败: 未安装 ADBKeyboard")
+					// 不推出来就等于又丢一次。
+					h.Logf(record.Target.ID, "warn", "操作失败: %s", reply.Msg)
+					err = fmt.Errorf("%w: %s", operation.ErrNotExecuted, reply.Msg)
 				}
 			}
 			phase := "returned"

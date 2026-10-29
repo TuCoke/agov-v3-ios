@@ -34,13 +34,18 @@ func (d *DB) AcquireControlLease(ctx context.Context, tenant, device, owner, ses
 	if err != nil {
 		return lease, err
 	}
+	// 【过期租约必须能被接管】。原来这里只看 token 非空就判"忙",不看 lease_until,
+	// 结果一个被中断的任务(或崩掉的实例)留下的租约会把设备永久锁死:后来的
+	// 控制会话永远拿不到租约、所有写命令都失败,而且没有任何自愈路径 ——
+	// 实测就是这样把整台设备卡住的。租约到点即失效,与 token 是否清空无关。
 	var previous string
-	err = tx.QueryRowContext(ctx, `SELECT token FROM execution_device_leases WHERE device_id=?`, device).Scan(&previous)
+	var previousUntil int64
+	err = tx.QueryRowContext(ctx, `SELECT token,lease_until FROM execution_device_leases WHERE device_id=?`, device).Scan(&previous, &previousUntil)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return lease, err
 	}
 	exists := err == nil
-	if previous != "" {
+	if previous != "" && previousUntil > now {
 		return lease, execution.ErrDispatchBusy
 	}
 	var hold string

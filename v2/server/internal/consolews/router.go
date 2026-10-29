@@ -4,6 +4,7 @@ package router
 
 import (
 	"context"
+	"errors"
 	"log"
 	"sort"
 	"time"
@@ -306,7 +307,14 @@ func (r *Router) sendClientCommand(c *hub.Client, device string, cmd *proto.Cmd)
 	}
 	reply, err := r.h.CommandContext(ctx, device, cmd, 145*time.Second)
 	if err != nil {
-		c.Deny(device, "操作未确认完成: %v", err)
+		// "结果未知"和"确定失败"必须分开说:前者要人去核对设备现场,
+		// 后者只要看原因重试。混成一句"未确认完成"会让人对着已经明确的
+		// 失败去怀疑设备状态。
+		if errors.Is(err, hub.ErrExecutionUnknown) {
+			c.Deny(device, "操作结果未知(需核对设备现场): %v", err)
+		} else {
+			c.Deny(device, "操作失败: %v", err)
+		}
 		return false
 	}
 	_ = c.Send(proto.ServerMsg{Type: "op_result", DeviceID: device, OK: reply.OK, Msg: reply.Msg, Data: reply.Data})
