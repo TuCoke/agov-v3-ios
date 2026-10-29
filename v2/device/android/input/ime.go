@@ -164,10 +164,20 @@ func IMEBegin() error {
 	if out, err := shell.Out("ime set " + adbIMEID); err != nil {
 		return fmt.Errorf("切到 ADBKeyBoard 失败: %v %s", err, strings.TrimSpace(out))
 	}
-	if !waitIMEReady(1500 * time.Millisecond) {
-		return fmt.Errorf("ADBKeyBoard 切换后未就绪")
+	// 【给足时间 + 幂等重试】切输入法后系统要把 ADBKeyBoard 的 InputService 拉起来,
+	// 首次切换(刚开机、刚拉起 App、模拟器负载高)经常超过 1.5 秒。原来等 1.5 秒就放弃,
+	// 后果不只是这一次输入失败:orchestrator 会整段任务降级成"粘贴模式",
+	// 而人看到的第一个现象是"输入法怎么没切"。
+	if waitIMEReady(4 * time.Second) {
+		return nil
 	}
-	return nil
+	// 重复下发是幂等的;有时 service 刚起来,再 set 一次就生效。
+	_, _ = shell.Out("ime enable " + adbIMEID)
+	_, _ = shell.Out("ime set " + adbIMEID)
+	if waitIMEReady(4 * time.Second) {
+		return nil
+	}
+	return fmt.Errorf("ADBKeyBoard 切换后未就绪(等待 8 秒仍未生效;设备刚开机或负载高时请重试)")
 }
 
 // IMEEnd 结束 IME 会话:切回记住的原输入法,清掉标记文件。
