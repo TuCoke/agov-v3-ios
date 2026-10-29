@@ -75,6 +75,16 @@ func NormalizeCommands(values []string) []string {
 	return out
 }
 
+// IsInputFrame 标记实时输入帧:按下/移动/抬起是同一个手势的三段,不是三个动作。
+//
+// 【为什么必须单独一类】。手势帧没有"请求标识"可说 —— 它不是一次可重放的业务动作,
+// 而是"手现在在哪"的连续采样。若按动作处理(要求标识、写回执、进动作队列),帧与帧
+// 之间会互相排队,抬手指那一帧一旦被挤掉,设备端就会一直按着,表现为长按/拖拽。
+// 服务端与设备端必须共用这一个判定,两边的理解不一致就会各拒一半。
+func IsInputFrame(c Cmd) bool {
+	return c.Cmd == "touch"
+}
+
 // IsControlSignal 只允许传输和观察维护信令绕过动作执行队列。
 func IsControlSignal(command string) bool {
 	switch command {

@@ -3,18 +3,19 @@
 package router
 
 import (
-	"autogov1/v2/core/operation"
-	"autogov1/v2/protocol"
 	"context"
 	"log"
 	"sort"
 	"time"
 
 	"autogov1/v2/adapters/agentws"
+	"autogov1/v2/capability"
 	"autogov1/v2/core/ai"
 	"autogov1/v2/core/execution/dispatch"
 	"autogov1/v2/core/execution/tasks"
 	"autogov1/v2/core/identity/access"
+	"autogov1/v2/core/operation"
+	"autogov1/v2/protocol"
 	"autogov1/v2/protocol/compat"
 )
 
@@ -25,11 +26,14 @@ type Router struct {
 	// AuthorizeClient 在等待控制权之后重新核对连接身份，由云端装配注入。
 	AuthorizeClient func(context.Context, *hub.Client) bool
 	RecordRequest   func(context.Context, *hub.Client, *proto.ClientMsg) error
-	Queue           *dispatch.Queue
-	h               *hub.Hub
-	routes          map[string]handler
-	bm              *brain.Manager // MCP 执行(brain)任务的启动/停止/暂停
-	tm              *tasks.Manager // 任务编排(脚本 × 内容 × 设备)
+	// ClassOf 查能力的执行类别,由云端装配注入(读能力契约)。
+	// 未注入或未登记时按旧规则推导,不能让新命令落到错误的通道上。
+	ClassOf func(command string) capability.Class
+	Queue   *dispatch.Queue
+	h       *hub.Hub
+	routes  map[string]handler
+	bm      *brain.Manager // MCP 执行(brain)任务的启动/停止/暂停
+	tm      *tasks.Manager // 任务编排(脚本 × 内容 × 设备)
 }
 
 func New(h *hub.Hub) *Router {
@@ -257,7 +261,13 @@ func (r *Router) fanout(c *hub.Client, m *proto.ClientMsg, cmd *proto.Cmd) int {
 	return n
 }
 
-// sendClientCommand 将人工写命令接入统一 Operation；传输维护信令保留直接驱动。
+// sendClientCommand 按命令的执行类别分流:只读/信令直发,实时输入走输入通道,
+// 业务动作接入统一 Operation。
+//
+// 【为什么不再用一串 if 判类型】类别是命令的固有属性,写在能力契约里
+// (capability.Definition.Class),入口只负责按类别派发。以前这里同时判断权限点、
+// 控制信号和观察命令,结果"触摸帧"落在哪条通道全靠这几个条件碰巧不命中 ——
+// 触摸帧走了动作通道,抬起帧被前一个动作的目标独占挤掉,设备端就变成长按。
 func (r *Router) sendClientCommand(c *hub.Client, device string, cmd *proto.Cmd) bool {
 	if cmd == nil || !allowInner(c, device, cmd.Cmd) {
 		return false
@@ -266,13 +276,15 @@ func (r *Router) sendClientCommand(c *hub.Client, device string, cmd *proto.Cmd)
 		c.Deny(device, "命令参数无效: %v", err)
 		return false
 	}
-	point := perm.DeviceCommand[cmd.Cmd]
-	if point == perm.DeviceView || protocol.IsControlSignal(cmd.Cmd) || protocol.IsObservation(*cmd) {
+	switch r.classOf(cmd) {
+	case capability.ClassObservation, capability.ClassControl:
 		if err := r.h.SendCmdResult(device, cmd); err != nil {
 			c.Deny(device, "设备下发失败")
 			return false
 		}
 		return true
+	case capability.ClassInput:
+		return r.sendInput(c, device, cmd)
 	}
 	ctx, cancel := context.WithTimeout(operation.WithPrincipal(context.Background(), c.Identity().OperationPrincipal()), 150*time.Second)
 	defer cancel()
@@ -299,4 +311,50 @@ func (r *Router) sendClientCommand(c *hub.Client, device string, cmd *proto.Cmd)
 	}
 	_ = c.Send(proto.ServerMsg{Type: "op_result", DeviceID: device, OK: reply.OK, Msg: reply.Msg, Data: reply.Data})
 	return reply.OK
+}
+
+// classOf 取命令的执行类别。优先读能力契约(单一事实来源),未登记的按旧规则推导,
+// 保证新增命令在分类表补齐之前不会走上错误的通道。
+func (r *Router) classOf(cmd *proto.Cmd) capability.Class {
+	if r.ClassOf != nil {
+		if class := r.ClassOf(cmd.Cmd); class.Valid() {
+			return class
+		}
+	}
+	if point, ok := perm.DeviceCommand[cmd.Cmd]; !ok {
+		return capability.ClassAction
+	} else if point == perm.DeviceView {
+		return capability.ClassObservation
+	}
+	if protocol.IsControlSignal(cmd.Cmd) || protocol.IsObservation(*cmd) {
+		return capability.ClassControl
+	}
+	return capability.ClassAction
+}
+
+// sendInput 下发实时输入帧。
+//
+// 两道检查缺一不可:
+//  1. 必须有该设备的人工控制会话 —— 输入帧绕过了 Operation,但绝不能绕过控制权,
+//     否则 AI/流程正在跑的时候也能被注入触摸,"人工优先"就成了空话;
+//  2. 只发帧、不建操作、不等回执 —— 帧没有回执语义,等回执等于把 60Hz 串行化。
+//
+// 控制会话已失效但设备上还留着按下的指针时,补发抬起:丢了抬起帧,下一次点击
+// 就会被设备判成长按,而现象和原因完全对不上。
+func (r *Router) sendInput(c *hub.Client, device string, cmd *proto.Cmd) bool {
+	if r.h.Controls != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, err := r.h.Controls.ManualContext(ctx, device, c.Tenant(), c.ControlID())
+		cancel()
+		if err != nil {
+			r.h.ReleaseInputs(device)
+			c.Deny(device, "人工控制会话已失效，输入未发送")
+			return false
+		}
+	}
+	if err := r.h.SendInput(device, cmd); err != nil {
+		c.Deny(device, "设备输入下发失败: %v", err)
+		return false
+	}
+	return true
 }

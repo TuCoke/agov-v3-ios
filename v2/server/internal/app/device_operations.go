@@ -38,6 +38,23 @@ func authorizeDeviceTarget(ctx context.Context, p operation.Principal, d capabil
 	return nil
 }
 
+// deviceCommandClass 决定一条设备命令走哪条执行通道。
+//
+// 这里是"命令 → 通道"的唯一判定处,权限点只回答"谁能做",不回答"怎么做"。
+// 两者混在一起就会出现"触摸帧被当成业务动作":帧要的是低延迟直发,
+// 动作要的是独占、幂等、审计 —— 用同一套机制处理,抬起帧必然被挤掉。
+func deviceCommandClass(command string, point perm.Point) capability.Class {
+	switch command {
+	case "touch":
+		// 按下/移动/抬起是同一个手势的三段,不是三个动作。
+		return capability.ClassInput
+	}
+	if point == perm.DeviceView {
+		return capability.ClassObservation
+	}
+	return capability.ClassAction
+}
+
 // registerDeviceOperations 把设备写命令登记为能力，目标设备由受授权的 Target 指定。
 func registerDeviceOperations() error {
 	operations.AuthorizeTarget = authorizeDeviceTarget
@@ -65,11 +82,16 @@ func registerDeviceOperations() error {
 		}
 		name, point := command, permission
 		definition := definitions.Device(name, string(point))
+		definition.Class = deviceCommandClass(name, point)
 		validator, err := integration.Validator(definition.InputSchema)
 		if err != nil {
 			return err
 		}
-		if err := operations.Register(definition, validator, func(ctx context.Context, p operation.Principal, input json.RawMessage) (json.RawMessage, error) {
+		if err := operations.Register(definition, validator, func(ctx context.Context, p operation.Principal, input json.RawMessage) (out json.RawMessage, outErr error) {
+			defer func() {
+				if outErr != nil {
+				}
+			}()
 			record, ok := operation.RecordFromContext(ctx)
 			if !ok {
 				return nil, operation.ErrNotExecuted
@@ -172,7 +194,9 @@ func registerDeviceOperations() error {
 			return hub.OpReply{}, err
 		}
 		if result.Operation.State != operation.Succeeded {
-			return hub.OpReply{}, fmt.Errorf("设备命令未执行")
+			// 原来只返回"设备命令未执行",把 target_busy / canceled_before_start /
+			// authorization_revoked 这些真实原因全丢了,排查只能靠猜。
+			return hub.OpReply{}, fmt.Errorf("设备命令未执行(%s)", result.Operation.ErrorCode)
 		}
 		var reply hub.OpReply
 		if json.Unmarshal(result.Output, &reply) != nil {

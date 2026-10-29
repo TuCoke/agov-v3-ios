@@ -2,6 +2,7 @@ package hub
 
 import (
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 
@@ -77,6 +78,36 @@ func (s *SafeConn) WriteJSONTimeout(v interface{}, d time.Duration) error {
 	_ = s.conn.SetWriteDeadline(time.Now().Add(d))
 	err = s.conn.WriteMessage(websocket.TextMessage, data)
 	_ = s.conn.SetWriteDeadline(time.Time{}) // 清掉,别影响后续普通写
+	return err
+}
+
+// ErrWriteBusy 表示连接当前正在写,非阻塞写把这次机会让给了别人。
+var ErrWriteBusy = errors.New("连接写通道忙")
+
+// TryWriteJSON 非阻塞写:拿不到写锁就立即返回 ErrWriteBusy,不排队。
+//
+// 【为什么需要】实时输入的移动帧描述的是"当前位置",后面还有更新的帧;
+// 让它排在视频/日志写后面,只会把抬起那一帧一起拖住 —— 设备端看到的就是
+// "按下去很久没抬",于是判成长按。移动帧丢最新的没关系,按下和抬起一帧都不能丢,
+// 所以只有移动帧走这条"忙就跳过"的路径。
+func (s *SafeConn) TryWriteJSON(v interface{}) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if !s.writeMu.TryLock() {
+		return ErrWriteBusy
+	}
+	defer s.writeMu.Unlock()
+	s.closeMu.RLock()
+	closed := s.closed
+	s.closeMu.RUnlock()
+	if closed {
+		return websocket.ErrCloseSent
+	}
+	_ = s.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	err = s.conn.WriteMessage(websocket.TextMessage, data)
+	_ = s.conn.SetWriteDeadline(time.Time{})
 	return err
 }
 

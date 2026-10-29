@@ -49,7 +49,11 @@ func installDeviceHolds() {
 		if record, ok := operation.RecordFromContext(ctx); ok && record.TenantID == tenant {
 			operationID = record.ID
 		}
-		beginCtx, beginCancel := context.WithTimeout(ctx, 3*time.Second)
+		// 【写入预约不被业务取消打断】登记"这台设备现在有一次写"是落事实,不是可取消的
+		// 业务动作。实测故障:调用方的 ctx 在调用期间被取消,预约没写成、命令也没发出,
+		// 而外层只看到一个 context canceled —— 阶段和原因全丢了。
+		// 取消只决定"还要不要发命令",由发送阶段另外检查。
+		beginCtx, beginCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		hold, err := db.BeginDeviceCommand(beginCtx, tenant, device, command, runID, operationID)
 		beginCancel()
 		if err != nil {

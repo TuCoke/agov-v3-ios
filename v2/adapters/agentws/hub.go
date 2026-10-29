@@ -51,6 +51,12 @@ type Device struct {
 
 	conn *SafeConn
 
+	// 实时输入的指针状态:哪几个指针当前按在屏幕上。
+	// 只用于【异常收尾】——会话失效或连接被换掉时,按下没抬的手指必须补一个抬起,
+	// 否则设备端会一直处于按住状态,下一次触摸进来就变成拖拽/长按。
+	inputMu sync.Mutex
+	pressed map[int]bool
+
 	subscribers map[*Client]bool // 正在看该设备视频的客户端;空=无人看,停编码
 
 	// 视频 GOP 缓存:中途加入的观看者靠它秒开且不花屏。

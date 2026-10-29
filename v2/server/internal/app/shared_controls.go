@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
 	"sync"
 	"time"
 
@@ -16,7 +17,17 @@ type sharedControl struct {
 	err       error
 	lost      bool
 	lastRenew time.Time
+	// failures 是连续续期失败次数。一次数据库抖动就把设备隔离、并把用户正在按的
+	// 动作取消掉,是实测过的故障形态;只有连续失败到阈值才认定租约真的丢了。
+	failures int
 }
+
+// controlRenewFailures 连续续期失败多少次才判定租约丢失。3 次约等于 3 秒,
+// 足够扛过一次抖动,又不至于让过期租约长期被当成有效。
+const controlRenewFailures = 3
+
+// controlLeasePrepareTimeout 认领租约这次数据库写的独立上限。
+const controlLeasePrepareTimeout = 5 * time.Second
 
 var sharedControls = struct {
 	sync.Mutex
@@ -26,6 +37,13 @@ var sharedControls = struct {
 
 // ensureSharedControl 用准备通道合并同一会话的并发认领，数据库调用期间不持有进程全局锁。
 func ensureSharedControl(ctx context.Context, session devices.ControlSession) (context.Context, error) {
+	// 【凭据登记不被业务取消打断】认领租约是"落一个事实"的写操作,不是可取消的业务动作。
+	// 实测故障:调用方的 ctx 在准备阶段被取消,租约没登记、命令也没发出,而错误只有一个
+	// context canceled —— 排查时完全看不出是"凭据没准备好"还是"命令发失败"。
+	// 这里给它独立的超时边界:取消只决定"还要不要发命令",由后续发送阶段检查。
+	workCtx, cancelWork := context.WithTimeout(context.WithoutCancel(ctx), controlLeasePrepareTimeout)
+	defer cancelWork()
+
 	sharedControls.Lock()
 	entry := sharedControls.entries[session.ID]
 	create := entry == nil
@@ -35,7 +53,7 @@ func ensureSharedControl(ctx context.Context, session devices.ControlSession) (c
 	}
 	sharedControls.Unlock()
 	if create {
-		lease, err := db.AcquireControlLease(ctx, session.TenantID, session.DeviceID, sharedControls.owner, session.ID)
+		lease, err := db.AcquireControlLease(workCtx, session.TenantID, session.DeviceID, sharedControls.owner, session.ID)
 		sharedControls.Lock()
 		entry.lease, entry.err, entry.lastRenew = lease, err, time.Now()
 		close(entry.ready)
@@ -45,8 +63,8 @@ func ensureSharedControl(ctx context.Context, session devices.ControlSession) (c
 		sharedControls.Unlock()
 	}
 	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	case <-workCtx.Done():
+		return nil, fmt.Errorf("设备写入凭据准备超时: %w", workCtx.Err())
 	case <-entry.ready:
 	}
 	sharedControls.Lock()
@@ -161,23 +179,35 @@ func startSharedControls(ctx context.Context) <-chan struct{} {
 						requested, err = db.RenewControlLease(workCtx, item.lease)
 					}
 					cancel()
+					lost := false
 					sharedControls.Lock()
 					if sharedControls.entries[item.id] == item.entry {
-						if item.release {
+						switch {
+						case item.release:
 							delete(sharedControls.entries, item.id)
-						} else if err != nil {
-							item.entry.lost = true
-						} else {
+						case err != nil:
+							// 续期失败只记账,不立刻判死:一次抖动不该让设备被隔离、
+							// 更不该把用户正在按的动作取消掉(那会表现为"点了没反应",
+							// 且只有一个 context canceled 可查)。
+							item.entry.failures++
+							if item.entry.failures >= controlRenewFailures {
+								item.entry.lost = true
+								lost = true
+							}
+						default:
+							item.entry.failures = 0
 							item.entry.lastRenew = time.Now()
 						}
 					}
 					sharedControls.Unlock()
 					if requested && !item.release {
+						// 明确的取消请求(操作者点了停止)才掐断会话。
 						h.Controls.CancelSession(item.lease.DeviceID, item.id)
 					}
-					if err != nil && !item.release && ctx.Err() == nil {
-						h.Controls.Block(item.lease.DeviceID)
-						h.Controls.CancelSession(item.lease.DeviceID, item.id)
+					if lost {
+						// 租约确实丢了:只让后续写命令拿到明确错误,不隔离设备、
+						// 不取消在途命令 —— 已经发出去的写持有栅栏,让它自己收敛。
+						h.Logf(item.lease.DeviceID, "warn", "设备控制凭据已失效，后续操作需要重新连接后再试")
 					}
 				}(item)
 			}

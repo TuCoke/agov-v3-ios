@@ -86,7 +86,8 @@ func (h *Hub) QueryContext(ctx context.Context, deviceID string, cmd *proto.Cmd,
 		}
 		reservation, err := h.BeginDeviceWrite(ctx, deviceID, cmd.Cmd)
 		if err != nil {
-			return OpReply{}, err
+			// 阶段写进错误里:凭据准备失败和命令发送失败是两回事,排查方向完全不同。
+			return OpReply{}, fmt.Errorf("设备写入凭据准备失败: %w", err)
 		}
 		request.Fence = reservation.Fence
 		finish := reservation.Finish

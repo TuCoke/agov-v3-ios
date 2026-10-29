@@ -77,7 +77,7 @@ try {
   $d8 = Join-Path $SDK "build-tools/$BuildTools/d8.bat"
   if (-not (Test-Path -LiteralPath $androidJar) -or -not (Test-Path -LiteralPath $d8)) { throw "Android SDK 平台或 build-tools 不完整" }
   $javaSources = @(Get-ChildItem -LiteralPath $bridge -Filter *.java | ForEach-Object FullName)
-  Invoke-Checked "javac" (@("-source", "8", "-target", "8", "-classpath", $androidJar, "-d", $classes) + $javaSources)
+  Invoke-Checked "javac" (@("-encoding", "UTF-8", "-source", "8", "-target", "8", "-classpath", $androidJar, "-d", $classes) + $javaSources)
   $jarFile = Join-Path $bridgeBuild "bridge.jar"
   Invoke-Checked "jar" @("cf", $jarFile, "-C", $classes, ".")
   Invoke-Checked $d8 @("--lib", $androidJar, "--output", $bridgeBuild, $jarFile)

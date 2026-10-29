@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"autogov1/v2/agent/kernel"
 	"autogov1/v2/agent/transport"
 	"autogov1/v2/device/android/capture"
 	"autogov1/v2/device/android/info"
@@ -366,6 +365,20 @@ func (s *Session) Run() error {
 			continue
 		}
 		if protocol.IsControlSignal(c.Cmd) || protocol.IsObservation(c) {
+			dispatch(ctx, c)
+			continue
+		}
+		// 实时输入帧(手势流):没有请求标识就是"手现在在哪"的连续采样,
+		// 直接分发,不写回执、不进动作队列。带标识的说明是一次受控动作
+		// (工具/MCP 调 device.touch),仍走下面的完整回执路径。
+		//
+		// 连接代次仍然要校验:旧连接的触摸帧不能进新会话,否则重连瞬间
+		// 会把"按下"打到新会话里,没人再发"抬起"。
+		if protocol.IsInputFrame(c) && c.ID == "" {
+			if c.SessionID != sessionID {
+				writeReceipt(ctx, protocol.CommandReceipt{ID: c.ID, State: "rejected", Msg: "输入帧连接代次过期"})
+				continue
+			}
 			dispatch(ctx, c)
 			continue
 		}

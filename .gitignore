@@ -216,3 +216,6 @@ local.properties
 /locaAgent/app/src/main/assets/*/*.bin
 # localserver 运行时数据(SQLite 库 + token.key + 日志,含真实数据不入库)
 /server/cmd/localserver/data/
+
+# v2 本地联调数据目录(服务端运行时生成)
+v2-local/

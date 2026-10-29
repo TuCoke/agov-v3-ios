@@ -57,7 +57,14 @@ func (d *DB) CancelDispatchesForDevice(ctx context.Context, tenant, device, acto
 			}
 		}
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE execution_device_leases SET cancel_requested=1 WHERE tenant_id=? AND device_id=? AND run_id LIKE 'control:%' AND token<>'' AND cancel_requested=0`, tenant, device)
+	// 【只取消自动任务的控制租约，不碰控制会话自己的】。
+	//
+	// 这张表里 run_id 有两种：自动派发的 run(普通 run id)，以及控制会话租约
+	// (control:<session>)。人工接管要停的是"跑在设备上的自动任务"，
+	// 不能把控制会话自己的租约也标记成取消 —— 那样下一条人工指令进来时
+	// checkDispatchAccessTx 会直接拒绝，而错误还是 context.Canceled，
+	// 表现为"第一个动作能用、之后全废"，且排查方向完全被带偏(实测)。
+	result, err := tx.ExecContext(ctx, `UPDATE execution_device_leases SET cancel_requested=1 WHERE tenant_id=? AND device_id=? AND run_id NOT LIKE 'control:%' AND token<>'' AND cancel_requested=0`, tenant, device)
 	if err != nil {
 		return err
 	}

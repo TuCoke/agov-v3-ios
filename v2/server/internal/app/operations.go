@@ -62,6 +62,14 @@ func initOperations() error {
 	if err := registerDeviceOperations(); err != nil {
 		return err
 	}
+	// 控制端按能力契约的执行类别分流。这是"能力类别"唯一的对外出口:
+	// 入口不再自己判断某条命令算只读、信令、输入帧还是业务动作。
+	rtr.ClassOf = func(command string) capability.Class {
+		if d, ok := operations.Registry.Get("device." + command); ok {
+			return d.Class
+		}
+		return ""
+	}
 	if err := registerKernelWork(); err != nil {
 		return err
 	}

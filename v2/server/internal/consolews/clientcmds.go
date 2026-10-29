@@ -77,7 +77,11 @@ func (r *Router) registerAll() {
 			if isManualAction(m.Cmd.Cmd) {
 				r.tm.TakeOver(m.DeviceID)
 			}
-			r.sendClientCommand(c, m.DeviceID, m.Cmd)
+			// 只有真正发出去的才记"下发"。原来无论成败都记,失败的命令在日志里
+			// 和成功的长得一样,排查时会被引到设备侧去找一个根本没到设备的命令。
+			if !r.sendClientCommand(c, m.DeviceID, m.Cmd) {
+				return
+			}
 			// 手动拖动会高频发 touch 移动事件(action=2),不刷进日志,避免刷屏;其它命令照记。
 			if m.Cmd.Cmd != "touch" || m.Cmd.Action != 2 {
 				h.Logf(m.DeviceID, "info", "下发 %s", describeCmd(m.Cmd))

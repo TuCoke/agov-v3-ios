@@ -342,7 +342,10 @@ func (d *DB) checkDispatchAccessTx(ctx context.Context, tx *sql.Tx, device strin
 	}
 	if strings.HasPrefix(run, "control:") {
 		if canceled != 0 {
-			return context.Canceled
+			// 这里原来返回 context.Canceled —— 语义完全错位:它不是 Go 上下文过期,
+			// 而是"这张控制租约被标记了取消"。用 ctx 错误冒充业务状态,会让日志、
+			// 外层包装和排查的人全都往"谁 cancel 了 ctx"的方向查(实测踩过)。
+			return fmt.Errorf("%w: 控制租约已被标记取消", execution.ErrDispatchLeaseLost)
 		}
 		return nil
 	}
@@ -351,7 +354,7 @@ func (d *DB) checkDispatchAccessTx(ctx context.Context, tx *sql.Tx, device strin
 		return err
 	}
 	if state != execution.Running {
-		return context.Canceled
+		return fmt.Errorf("%w: 关联运行已不在执行中(%s)", execution.ErrDispatchLeaseLost, state)
 	}
 	return nil
 }
