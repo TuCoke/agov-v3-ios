@@ -165,18 +165,20 @@ v2/
 
 **Go 代码合计 66,052 行**（`go` 源码行；不含 `dist/`、`work/` 等构建产物）。
 
-## 5. 七个 Go 模块
+## 5. Go 模块划分
 
-`go.work` 纳管：
+`go.work` 只有 `use .`：主产品是**一个模块** `autogov1/v2`
+（含 `server` `core` `adapters` `agent` `device` `business`）。
+
+另有 6 个**独立发布**的模块，不在工作区里，各自维护 `go.mod`：
 
 ```
-v2/                      主模块（server/core/adapters/agent/device/business）
-v2/apps/sdk/go
-v2/apps/sdk/stub
-v2/apps/sdk/cli
-v2/apps/sdk/examples
-v2/business/apps
-v2/device/ios/activator
+apps/sdk/go          Go SDK 真实实现
+apps/sdk/stub        自动生成的开发空壳
+apps/sdk/cli         初始化/构建/部署 CLI
+apps/sdk/examples    用户项目示例
+business/apps        独立业务程序
+device/ios/activator iOS 激活工具
 ```
 
 ## 6. 与目标设计的差异
