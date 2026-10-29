@@ -1,6 +1,7 @@
 package materials
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -11,10 +12,13 @@ import (
 
 // Library 的目录在创建时固定，请求间不通过修改全局目录切换租户。
 type Library struct {
-	dirMu   sync.RWMutex
-	mu      *sync.Mutex
-	dataDir string
-	tenant  string
+	strictRead bool
+	dirMu      sync.RWMutex
+	mu         *sync.Mutex
+	dataDir    string
+	tenant     string
+	repository Repository
+	ctx        context.Context
 }
 
 var defaultLibrary = &Library{mu: &sync.Mutex{}, dataDir: "./data/materials"}
@@ -50,9 +54,9 @@ func ForTenant(tenant string) (*Library, error) {
 	}
 	defaultLibrary.dirMu.RLock()
 	root := defaultLibrary.dataDir
+	repo := defaultLibrary.repository
 	defaultLibrary.dirMu.RUnlock()
-	digest := sha256.Sum256([]byte(tenant))
-	return &Library{dataDir: filepath.Join(root, "tenants", hex.EncodeToString(digest[:])), mu: defaultLibrary.mu, tenant: tenant}, nil
+	return &Library{dataDir: tenantDir(root, tenant), mu: defaultLibrary.mu, tenant: tenant, repository: repo}, nil
 }
 
 // 以下兼容函数只供原单机入口和历史数据维护使用，云端请求必须绑定租户视图。
@@ -66,3 +70,8 @@ func Publications() ([]Publication, error)                    { return defaultLi
 func AddPublication(p Publication) error                      { return defaultLibrary.AddPublication(p) }
 func SentCount() (map[string]int, map[string][]string, error) { return defaultLibrary.SentCount() }
 func SaveImage(name string, data []byte) (string, error)      { return defaultLibrary.SaveImage(name, data) }
+
+func tenantDir(root, tenant string) string {
+	digest := sha256.Sum256([]byte(tenant))
+	return filepath.Join(root, "tenants", hex.EncodeToString(digest[:]))
+}

@@ -20,8 +20,9 @@ const (
 )
 
 var (
-	ErrNotFound = errors.New("运行不存在或无权访问")
-	ErrConflict = errors.New("运行状态或幂等参数冲突")
+	ErrMaterialBusy = errors.New("同一素材和设备已有未结束任务")
+	ErrNotFound     = errors.New("运行不存在或无权访问")
+	ErrConflict     = errors.New("运行状态或幂等参数冲突")
 )
 
 // Run 保存可查询的运行元数据；凭据和带令牌的素材地址不能放进此记录。

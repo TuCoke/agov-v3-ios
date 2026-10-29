@@ -20,15 +20,16 @@ type AgentMsg struct {
 	Type string `json:"type"` // register | heartbeat | result | *_result
 
 	// register
-	DeviceID   string   `json:"deviceId,omitempty"`
-	Name       string   `json:"name,omitempty"`
-	Model      string   `json:"model,omitempty"`
-	Width      int      `json:"w,omitempty"`
-	Height     int      `json:"h,omitempty"`
-	AndroidVer string   `json:"androidVer,omitempty"`
-	Features   []string `json:"features,omitempty"`
-	SessionID  string   `json:"sessionId,omitempty"`
-	Commands   []string `json:"commands,omitempty"`
+	Kernel     *KernelIdentity `json:"kernel,omitempty"`
+	DeviceID   string          `json:"deviceId,omitempty"`
+	Name       string          `json:"name,omitempty"`
+	Model      string          `json:"model,omitempty"`
+	Width      int             `json:"w,omitempty"`
+	Height     int             `json:"h,omitempty"`
+	AndroidVer string          `json:"androidVer,omitempty"`
+	Features   []string        `json:"features,omitempty"`
+	SessionID  string          `json:"sessionId,omitempty"`
+	Commands   []string        `json:"commands,omitempty"`
 
 	// heartbeat
 	Battery int    `json:"battery,omitempty"`

@@ -460,7 +460,7 @@ func Run() {
 			return
 		}
 		if err := lib.AddPublication(materials.Publication{
-			MaterialID: it.MaterialID, DeviceID: it.DeviceID, Status: "done", Note: it.Flow,
+			MaterialID: it.MaterialID, DeviceID: it.DeviceID, Status: "done", Note: it.Flow, RunID: it.ID,
 		}); err != nil {
 			log.Printf("发布记录保存失败: %v", err)
 		}
@@ -592,6 +592,10 @@ func Run() {
 	rtr.Queue = dispatchQ
 	rtr.TaskManager().Journal = db
 	rtr.BrainManager().Journal = db
+	materials.UseRepository(db)
+	if entries, err := os.ReadDir(filepath.Join(dataDir, "materials", "tenants")); err == nil && len(entries) > 0 {
+		log.Printf("检测到旧文件素材目录；新版只读取共享数据库，请先使用 material-import 查看并迁入，源文件不会自动删除")
+	}
 	if err := initOperations(); err != nil {
 		log.Fatalf("初始化工具服务失败: %v", err)
 	}
@@ -663,7 +667,11 @@ func Run() {
 	h.ValidateClient = rtr.AuthorizeClient
 	h.ValidateDevice = func(ctx context.Context, d *hub.Device) bool {
 		fresh, err := currentPrincipal(ctx, d.AuthIdentity.OperationPrincipal())
-		return err == nil && fresh.TenantID == d.AuthTenant && fresh.Can(perm.DeviceControl)
+		if err != nil || fresh.TenantID != d.AuthTenant || !fresh.Can(perm.DeviceControl) {
+			return false
+		}
+		profile, err := db.GetDevice(ctx, d.AuthTenant, d.ID)
+		return err == nil && fresh.CanTouchDevice(d.AuthTenant, profile.Group)
 	}
 
 	// 把代码里的权限矩阵(perm.Matrix)同步进库。每次启动都跑,幂等。
@@ -864,8 +872,10 @@ func Run() {
 	routeRW("/api/operations", perm.ToolView, perm.ToolInvoke, perm.ToolInvoke, handleOperations)
 	route("/api/operations/reconcile", perm.ToolReconcile, handleOperationReconcile)
 	route("/api/dispatch/stop", perm.DeviceControl, handleDispatchStop)
+	http.HandleFunc("/api/kernels/download", handleKernelDownload)
 	route("/api/kernels", perm.DeviceView, handleKernels)
 	route("/api/kernels/push", perm.DeviceAdmin, handleKernelPush)
+	route("/api/kernels/updates", perm.DeviceAdmin, handleKernelUpdates)
 	route("/api/shell", perm.DeviceAdmin, handleShell)
 	route("/api/members", perm.MemberManage, handleMembers)
 	route("/api/audit", perm.AuditView, handleAudit)
@@ -1017,6 +1027,10 @@ func forwardedAddr(r *http.Request) string {
 
 // handleAgent 设备端连接:首帧 register,之后持续收心跳/结果/二进制流。
 func handleAgent(w http.ResponseWriter, r *http.Request) {
+	if !identityOf(r.Context()).Can(perm.DeviceControl) {
+		http.Error(w, "无权接入设备执行器", 403)
+		return
+	}
 	raw, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("agent 升级失败: %v", err)
@@ -1037,6 +1051,21 @@ func handleAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	if protocol.ValidateRegistration(reg) != nil || tenantOf(r.Context()) == "" {
 		conn.CloseReason(4003, "设备注册身份或协议元数据无效")
+		return
+	}
+
+	actor := identityOf(r.Context())
+	profile, profileErr := db.GetDevice(r.Context(), actor.TenantID, reg.DeviceID)
+	if profileErr == nil && !actor.CanTouchDevice(actor.TenantID, profile.Group) {
+		conn.CloseReason(4003, "设备不在当前身份范围内")
+		return
+	}
+	if profileErr != nil && !errors.Is(profileErr, store.ErrNotFound) {
+		conn.CloseReason(1011, "设备范围暂不可核对")
+		return
+	}
+	if errors.Is(profileErr, store.ErrNotFound) && actor.Scope != perm.ScopeAll && !actor.PlatformAdmin {
+		conn.CloseReason(4003, "当前身份不能注册新设备")
 		return
 	}
 
@@ -1104,6 +1133,11 @@ func handleAgent(w http.ResponseWriter, r *http.Request) {
 	if a := forwardedAddr(r); a != "" {
 		dev.Addr = a
 		dev.Conn = hub.ClassifyConn(a)
+	}
+	if protocol.WantsRegistrationAck(reg) {
+		if err := conn.WriteJSONTimeout(protocol.RegistrationAck{Type: "register_ack", DeviceID: reg.DeviceID, SessionID: reg.SessionID}, 5*time.Second); err != nil {
+			return
+		}
 	}
 	h.AddDevice(dev)
 	defer h.RemoveDevice(dev)
@@ -1337,7 +1371,7 @@ func handleFlows(w http.ResponseWriter, r *http.Request) {
 // 返回列表时一并带上「已派发」统计,前端要用它显示 N 并在派发面板里灰掉重复组合 ——
 // 分两个请求拿会出现列表和统计不同步的瞬间。
 func handleMaterials(w http.ResponseWriter, r *http.Request) {
-	lib, libErr := materials.ForTenant(tenantOf(r.Context()))
+	lib, libErr := materials.ForTenantContext(operation.WithPrincipal(r.Context(), identityOf(r.Context()).OperationPrincipal()), tenantOf(r.Context()))
 	if libErr != nil {
 		http.Error(w, libErr.Error(), http.StatusForbidden)
 		return
@@ -1349,7 +1383,7 @@ func handleMaterials(w http.ResponseWriter, r *http.Request) {
 		if id := r.URL.Query().Get("id"); id != "" {
 			m, err := lib.Get(id)
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusNotFound)
+				materialError(w, err)
 				return
 			}
 			_ = json.NewEncoder(w).Encode(m)
@@ -1357,31 +1391,56 @@ func handleMaterials(w http.ResponseWriter, r *http.Request) {
 		}
 		list, err := lib.List(r.URL.Query().Get("platform"))
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			materialError(w, err)
 			return
 		}
 		sent, sentTo, err := lib.SentCount()
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			materialError(w, err)
 			return
+		}
+		// 汇总只显示当前可见设备，按一次范围查询过滤，避免每条发布记录再查数据库。
+		actor := identityOf(r.Context())
+		visibleDevices := map[string]bool{}
+		if actor.Can(perm.DeviceView) {
+			profiles, err := db.ListDevicesFor(r.Context(), actor)
+			if err != nil {
+				http.Error(w, "设备范围暂不可核对", 503)
+				return
+			}
+			for _, profile := range profiles {
+				if profile.TenantID == actor.TenantID {
+					visibleDevices[profile.ID] = true
+				}
+			}
+		}
+		for id, devices := range sentTo {
+			visible := []string{}
+			for _, device := range devices {
+				if visibleDevices[device] {
+					visible = append(visible, device)
+				}
+			}
+			sentTo[id] = visible
+			sent[id] = len(visible)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"items": list, "sent": sent, "sentTo": sentTo})
 	case http.MethodPost:
 		var m materials.Material
-		if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&m); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		saved, err := lib.Save(&m)
 		if err != nil {
-			// 标题为空/没选平台属于用户输入问题,给 400 而不是 500,前端才能如实提示
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			materialError(w, err)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(saved)
 	case http.MethodDelete:
-		if err := lib.Delete(r.URL.Query().Get("id")); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+		revision, _ := strconv.ParseInt(r.URL.Query().Get("revision"), 10, 64)
+		if err := lib.DeleteRevision(r.URL.Query().Get("id"), revision); err != nil {
+			materialError(w, err)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
@@ -1558,7 +1617,7 @@ func handleModelTest(w http.ResponseWriter, r *http.Request) {
 // handleMaterialUpload 图片上传(multipart,字段名 file,可多选)。
 // 返回 {urls:[...]},前端把它填进素材的 images。
 func handleMaterialUpload(w http.ResponseWriter, r *http.Request) {
-	lib, libErr := materials.ForTenant(tenantOf(r.Context()))
+	lib, libErr := materials.ForTenantContext(operation.WithPrincipal(r.Context(), identityOf(r.Context()).OperationPrincipal()), tenantOf(r.Context()))
 	if libErr != nil {
 		http.Error(w, libErr.Error(), http.StatusForbidden)
 		return
@@ -1576,24 +1635,31 @@ func handleMaterialUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer r.MultipartForm.RemoveAll()
+	files := r.MultipartForm.File["file"]
+	if len(files) == 0 || len(files) > 100 {
+		http.Error(w, "每次需要上传1到100张图片", 400)
+		return
+	}
 	var urls []string
-	for _, fh := range r.MultipartForm.File["file"] {
+	for _, fh := range files {
 		f, err := fh.Open()
 		if err != nil {
-			continue
+			http.Error(w, "上传文件暂不可读取", 503)
+			return
 		}
-		data, err := io.ReadAll(io.LimitReader(f, (16<<20)+1))
+		data, err := io.ReadAll(io.LimitReader(f, (10<<20)+1))
 		_ = f.Close()
-		if len(data) > 16<<20 {
-			http.Error(w, "单张素材图片不能超过16MB", http.StatusRequestEntityTooLarge)
+		if len(data) > 10<<20 {
+			http.Error(w, "单张素材图片不能超过10MiB", http.StatusRequestEntityTooLarge)
 			return
 		}
 		if err != nil {
-			continue
+			http.Error(w, "图片上传不完整", 400)
+			return
 		}
 		url, err := lib.SaveImage(fh.Filename, data)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			materialError(w, err)
 			return
 		}
 		urls = append(urls, url)
@@ -2028,7 +2094,7 @@ func handleDispatch(w http.ResponseWriter, r *http.Request) {
 
 	// credOf 而非 tokenOf:浏览器 cookie 登录的人 tokenOf 是空的,拼不出设备下载图要带的
 	// ?token=,真素材图会 401(见 absURL)。credOf 会退到会话 id,cookie 用户也给得出。
-	plan, err := campaign.BuildPlanFor(actor.TenantID, req, base, credOf(r))
+	plan, err := campaign.BuildPlanForContext(r.Context(), actor.TenantID, req, base, credOf(r))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -2054,7 +2120,9 @@ func handleDispatch(w http.ResponseWriter, r *http.Request) {
 	digest := sha256.Sum256(requestBytes)
 	batch, err := dispatchQ.SubmitForKey(actor, hub.DeviceScopeResolver, plan.Flow, plan.Jobs, idempotencyKey, hex.EncodeToString(digest[:]))
 	if err != nil {
-		if errors.Is(err, execution.ErrConflict) {
+		if errors.Is(err, execution.ErrMaterialBusy) {
+			http.Error(w, "同一素材和设备已有未结束任务，请先核对原任务", 409)
+		} else if errors.Is(err, execution.ErrConflict) {
 			http.Error(w, "幂等键已用于不同请求，请核对原批次", http.StatusConflict)
 		} else if errors.Is(err, dispatch.ErrOverloaded) {
 			w.Header().Set("Retry-After", "3")
@@ -2284,6 +2352,14 @@ func handleKernelPush(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		http.Error(w, "找不到对应的内核包", http.StatusNotFound)
+		return
+	}
+	if k.Size < 1 || k.Size > 128<<20 {
+		http.Error(w, "内核制品必须大于0且不超过128MiB", 400)
+		return
+	}
+	if _, err := protocol.CompareKernelVersions(k.Version, k.Version); err != nil {
+		http.Error(w, "制品版本格式不受支持，请使用时间版本或语义版本", 400)
 		return
 	}
 	info := kernelJSON(r, k)

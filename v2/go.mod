@@ -3,6 +3,7 @@ module autogov1/v2
 go 1.25.1
 
 require (
+	golang.org/x/mod v0.38.0
 	github.com/go-sql-driver/mysql v1.10.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/mark3labs/mcp-go v0.48.0

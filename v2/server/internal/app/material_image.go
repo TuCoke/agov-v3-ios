@@ -1,10 +1,10 @@
 package app
 
 import (
+	"bytes"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
+	"time"
 
 	"autogov1/v2/core/artifact/materials"
 	"autogov1/v2/core/identity/access"
@@ -21,7 +21,7 @@ func handleMaterialImage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "无权读取素材", http.StatusForbidden)
 		return
 	}
-	lib, err := materials.ForTenant(actor.TenantID)
+	lib, err := materials.ForTenantContext(r.Context(), actor.TenantID)
 	if err != nil {
 		http.Error(w, "无权读取素材", http.StatusForbidden)
 		return
@@ -31,18 +31,15 @@ func handleMaterialImage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	f, err := os.Open(filepath.Join(lib.ImageDir(), name))
+	image, err := lib.ReadImage(name)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		http.NotFound(w, r)
-		return
+	if image.ContentType != "" {
+		w.Header().Set("Content-Type", image.ContentType)
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	http.ServeContent(w, r, name, info.ModTime(), f)
+	http.ServeContent(w, r, name, time.UnixMilli(image.ModifiedAt), bytes.NewReader(image.Data))
 }

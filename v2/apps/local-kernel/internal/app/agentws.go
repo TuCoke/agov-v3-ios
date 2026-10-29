@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"time"
 
 	"autogov1/v2/adapters/agentws"
 	"autogov1/v2/adapters/localdevice"
@@ -63,6 +64,11 @@ func (k *kernel) handleAgent(w http.ResponseWriter, r *http.Request) {
 
 	dev := hub.NewDevice(reg, conn)
 	dev.AuthTenant = localdevice.Principal(reg.DeviceID).TenantID
+	if protocol.WantsRegistrationAck(reg) {
+		if err := conn.WriteJSONTimeout(protocol.RegistrationAck{Type: "register_ack", DeviceID: reg.DeviceID, SessionID: reg.SessionID}, 5*time.Second); err != nil {
+			return
+		}
+	}
 	k.h.AddDevice(dev)
 	defer k.h.RemoveDevice(dev)
 	log.Printf("[agent] 本机设备已注册: %s (%dx%d)", reg.DeviceID, reg.Width, reg.Height)

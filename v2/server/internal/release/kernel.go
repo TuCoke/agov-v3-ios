@@ -10,6 +10,7 @@
 package kernel
 
 import (
+	"autogov1/v2/protocol"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -80,7 +81,26 @@ func List() ([]Info, error) {
 		}
 		out = append(out, Info{Version: ver, Arch: arch, Size: st.Size(), SHA256: sum, File: full})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Version > out[j].Version })
+	sort.Slice(out, func(i, j int) bool {
+		compared, err := protocol.CompareKernelVersions(out[i].Version, out[j].Version)
+		if err != nil {
+			family := func(value string) int {
+				if _, e := protocol.CompareKernelVersions(value, "20000101"); e == nil {
+					return 2
+				}
+				if _, e := protocol.CompareKernelVersions(value, value); e == nil {
+					return 1
+				}
+				return 0
+			}
+			left, right := family(out[i].Version), family(out[j].Version)
+			if left != right {
+				return left > right
+			}
+			return out[i].Version > out[j].Version
+		}
+		return compared > 0
+	})
 	return out, nil
 }
 
@@ -90,12 +110,29 @@ func Latest(arch string) (Info, bool) {
 	if err != nil {
 		return Info{}, false
 	}
-	for _, k := range all {
-		if k.Arch == arch {
-			return k, true
+	var latest Info
+	found := false
+	for _, candidate := range all {
+		if candidate.Arch != arch {
+			continue
+		}
+		if _, err := protocol.CompareKernelVersions(candidate.Version, candidate.Version); err != nil {
+			return Info{}, false
+		}
+		if !found {
+			latest = candidate
+			found = true
+			continue
+		}
+		compared, err := protocol.CompareKernelVersions(candidate.Version, latest.Version)
+		if err != nil {
+			return Info{}, false
+		}
+		if compared > 0 {
+			latest = candidate
 		}
 	}
-	return Info{}, false
+	return latest, found
 }
 
 // Get 按版本+架构取包。

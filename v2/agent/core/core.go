@@ -261,7 +261,15 @@ func (s *Session) Run() error {
 	defer conn.Close()
 	defer s.video.Stop()
 
-	features := []string{protocol.ActionAcknowledgmentV1, protocol.CommandJournalV1}
+	features := []string{protocol.ActionAcknowledgmentV1, protocol.CommandJournalV1, protocol.RegistrationAckV1}
+	var kernelIdentity *protocol.KernelIdentity
+	if KernelIdentity != nil {
+		identity := KernelIdentity()
+		if identity.SHA256 != "" {
+			kernelIdentity = &identity
+			features = append(features, protocol.KernelIdentityV1)
+		}
+	}
 	if s.RequireFence {
 		features = append(features, protocol.CommandFenceV1)
 	}
@@ -272,8 +280,18 @@ func (s *Session) Run() error {
 		"features":   features,
 		"sessionId":  sessionID,
 		"commands":   registeredCommands(),
+		"kernel":     kernelIdentity,
 	}); err != nil {
 		return err
+	}
+	// 写出 register 不等于服务端已接受，只有绑定本次会话的确认才能清除回滚标记。
+	acknowledgement, err := conn.ReadRegistration(15 * time.Second)
+	if err != nil {
+		return fmt.Errorf("注册确认失败: %w", err)
+	}
+	var ack protocol.RegistrationAck
+	if json.Unmarshal(acknowledgement, &ack) != nil || ack.Type != "register_ack" || ack.DeviceID != s.ID || ack.SessionID != sessionID {
+		return fmt.Errorf("注册确认身份或连接代次无效")
 	}
 	log.Printf("已连接并注册: %s", s.ID)
 	SetConnected(true, s.Server)        // 供 APK 壳读状态文件显示"连到 X"
@@ -462,3 +480,6 @@ func VideoSize(w, h, target int) string {
 	sh -= sh % 2
 	return fmt.Sprintf("%dx%d", sw, sh)
 }
+
+// KernelIdentity 在启动装配阶段注入，返回实际运行二进制的身份而非磁盘待启动版本。
+var KernelIdentity func() protocol.KernelIdentity

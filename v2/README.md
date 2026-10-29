@@ -17,6 +17,9 @@
 | 单机内核启动 | `apps/local-kernel/cmd/kernel` |
 | 控制台 | `apps/console` |
 | 数据库迁移计划 | `server/cmd/migrate` |
+| 旧文件素材迁入计划 | `server/cmd/material-import` |
+| 内核升级说明 | [docs/operations/kernel-update.md](docs/operations/kernel-update.md) |
+| 共享素材契约 | [docs/contracts/material-storage.md](docs/contracts/material-storage.md) |
 | 新旧源码对应表 | [docs/source-map.json](docs/source-map.json) |
 
 ## 开发与构建
@@ -54,6 +57,6 @@ $env:AUTOGO_V2_MYSQL_DSN = "file:./data/server.db"
 
 已经建立真实源码目录并迁入已有实现，同时补充了设备命令日志/查询/执行前取消、操作结果持久化、凭据引用与更新、证据存储、事件续传、cron 日历调度和人工/回调等待逻辑。
 
-本批继续编写了跨实例设备租约、排队任务恢复、Agent 写入栅栏、工具调用预算、主密钥轮换、设备归属变更隔离和历史诊断日志。上述新代码未编译或运行验证；只能恢复明确允许恢复且尚未开始的任务，不能自动重播已经开始的业务动作。完整业务验证/补偿、流程断点接续和素材多进程存储等仍见实施清单。Android/iOS 原生制品及真机也尚未验收。
+本批继续编写了跨实例设备租约、排队任务恢复、Agent 写入栅栏、工具调用预算、主密钥轮换、设备归属变更隔离和历史诊断日志。上述新代码未编译或运行验证；只能恢复明确允许恢复且尚未开始的任务，不能自动重播已经开始的业务动作。共享素材及图片数据库、编辑版本控制和内核重连核对也已编写。完整业务验证/补偿、流程断点接续、图片生命周期与发布治理等仍见实施清单。Android/iOS 原生制品及真机也尚未验收。
 
 本批新增了部分测试源码，但遵照用户要求没有运行编译、构建或测试。历史批次的通过结果不能代表当前代码已通过。旧版不会被自动删除，数据库及设备也不会被自动迁移。

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -246,7 +247,7 @@ func selfUpdate(ctx *core.Ctx, c core.Cmd) {
 		opResult(ctx, c.ID, false, "self_update 需要 val(包地址)", nil)
 		return
 	}
-	ver, err := selfupdate.Apply(selfupdate.Pkg{URL: c.Val, SHA256: c.Text, Version: c.Path})
+	ver, err := selfupdate.ApplyContext(ctx.Context, selfupdate.Pkg{Arch: runtime.GOARCH, URL: c.Val, SHA256: c.Text, Version: c.Path})
 	if err != nil {
 		opResult(ctx, c.ID, false, "更新失败: "+err.Error(), nil)
 		return
@@ -269,14 +270,11 @@ func selfUpdate(ctx *core.Ctx, c core.Cmd) {
 // kernelInfo 上报当前内核状态,供控制台展示"哪台在什么版本"。
 func kernelInfo(ctx *core.Ctx, c core.Cmd) {
 	bin := selfupdate.BinPath()
-	var size int64
-	if fi, e := os.Stat(bin); e == nil {
-		size = fi.Size()
-	}
 	opResult(ctx, c.ID, true, "内核信息", map[string]any{
 		"bin":     bin,
-		"version": selfupdate.CurrentVersion(),
-		"size":    size,
+		"version": selfupdate.RunningIdentity().Version,
+		"sha256":  selfupdate.RunningIdentity().SHA256,
+		"size":    selfupdate.RunningIdentity().Size,
 	})
 }
 

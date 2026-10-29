@@ -181,21 +181,43 @@ func Run() {
 		log.Printf("[singleton] 抢锁异常(非地址占用),忽略并继续运行: %v", err)
 	}
 
-	// 自更新回滚检查:上一次切槽后没能走到「确认成功」,说明新内核没活下来 → 切回旧槽。
+	// 自更新回滚检查：新版连续未获注册确认时恢复备份，并立即执行恢复后的内核。
 	//
 	// 放在这么靠前的位置是有意的:越往后越可能卡在某个初始化里(so 加载、
 	// OpenCV 初始化都可能因为版本不配套直接崩),那样这段代码根本执行不到,
 	// 设备就永远停在起不来的新内核上了。抢完单例锁就检查,是能保证跑到的最早时机。
 	//
-	// 注意:回滚只把 .bak 换回 agent.bin,本进程仍在跑刚更新的那个内核 ——
-	// 真正切回旧版要等下次被拉起。这没问题:能跑到这儿说明进程起来了,让它继续服务。
-	if rolled, back := selfupdate.RollbackIfPending(); rolled {
-		log.Printf("[update] 新内核连续 %d 次未能确认成功,已回滚到旧版 %s(下次启动生效)", 2, back)
+	// 在改变版本文件之前记录本进程实际映像，不能冒称已运行磁盘上的新版本。
+	_ = selfupdate.RunningIdentity()
+	core.KernelIdentity = selfupdate.RunningIdentity
+	rolled, back, err := selfupdate.RollbackIfPendingDetailed()
+	if err != nil {
+		log.Printf("[update] 回滚状态无法安全处理: %v", err)
+		os.Exit(1)
 	}
-	// 连上服务端并注册成功 = 这次更新真的活下来了,清掉回滚标记让它落定。
+	if rolled {
+		log.Printf("[update] 已恢复旧版 %s，立即切换到恢复后的内核", back)
+		if err := selfupdate.Restart(); err != nil {
+			log.Printf("[update] 启动恢复内核失败: %v", err)
+			os.Exit(1)
+		}
+	}
+	stopUpdateDeadline, err := selfupdate.StartPendingDeadline(3*time.Minute, func() {
+		log.Printf("[update] 新内核未在期限内获得注册确认，重新启动以推进回滚检查")
+		if err := selfupdate.Restart(); err != nil {
+			log.Printf("[update] 重启失败: %v", err)
+			os.Exit(1)
+		}
+	})
+	if err != nil {
+		log.Printf("[update] 安装确认期限失败: %v", err)
+		os.Exit(1)
+	}
 	core.OnUpdateConfirmed = func() {
 		if err := selfupdate.Confirm(); err != nil {
-			log.Printf("[update] 确认更新落定失败(下次启动会回滚): %v", err)
+			log.Printf("[update] 确认更新落盘失败: %v", err)
+		} else {
+			stopUpdateDeadline()
 		}
 	}
 

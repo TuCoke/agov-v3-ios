@@ -18,6 +18,12 @@ func (d *DB) prepareSchema() error {
 	if err := d.initInteractionAudit(ctx); err != nil {
 		return err
 	}
+	if err := d.initKernelUpdates(ctx); err != nil {
+		return err
+	}
+	if err := d.initMaterials(ctx); err != nil {
+		return err
+	}
 	if err := d.initRuntimeLogs(ctx); err != nil {
 		return err
 	}

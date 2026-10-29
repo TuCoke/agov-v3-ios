@@ -100,9 +100,9 @@ type Interaction = {
 }
 type EventPage = { items: Interaction[]; beforeAt?: number; beforeId?: string }
 const PHASE: Record<string, string> = {
-  requested: '请求已接收', returned: '工具或步骤已返回', failed: '执行报告失败', unknown: '结果未知，需核对',
+  verified: '已核对', starting: '开始处理', acknowledged: '设备已受理', requested: '请求已接收', returned: '工具或步骤已返回', failed: '执行报告失败', unknown: '结果未知，需核对',
 }
-const SOURCE: Record<string, string> = { console: '控制台', workflow: '流程', mcp: '工具', admin: '设备管理' }
+const SOURCE: Record<string, string> = { materials: '素材管理', kernel_update: '内核升级', provisioning: '装机与归属', console: '控制台', workflow: '流程', mcp: '工具', admin: '设备管理' }
 
 function InteractionEvents() {
   const [page, setPage] = useState<EventPage>({ items: [] })

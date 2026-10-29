@@ -24,6 +24,9 @@ type secretColumn struct {
 
 // 列名来自编译期固定清单，禁止从 HTTP、环境变量或命令行拼接任意表名。
 var secretColumns = []secretColumn{
+	{"material_items", "body", []string{"tenant_id", "id"}},
+	{"material_images", "body", []string{"tenant_id", "name"}},
+	{"material_publications", "body", []string{"tenant_id", "material_id", "platform", "device_id"}},
 	{"runtime_logs", "body", []string{"tenant_id", "id"}},
 	{"tokens", "secret", []string{"key_hash"}},
 	{"llm_models", "api_key", []string{"id"}},
@@ -68,7 +71,11 @@ func (d *DB) RotateSecrets(ctx context.Context, apply bool, maxUpdates int) (Sec
 				}
 				where += ` AND (` + strings.Join(parts, ` OR `) + `)`
 			}
-			query := `SELECT ` + strings.Join(target.keys, ",") + `,` + target.column + ` FROM ` + target.table + ` WHERE ` + where + ` ORDER BY ` + strings.Join(target.keys, ",") + ` LIMIT 100`
+			batchLimit := "100"
+			if target.table == "material_images" {
+				batchLimit = "1"
+			}
+			query := `SELECT ` + strings.Join(target.keys, ",") + `,` + target.column + ` FROM ` + target.table + ` WHERE ` + where + ` ORDER BY ` + strings.Join(target.keys, ",") + ` LIMIT ` + batchLimit
 			rows, err := d.db.QueryContext(ctx, query, args...)
 			if err != nil {
 				return report, fmt.Errorf("密文轮换清单读取失败: %s", target.table)

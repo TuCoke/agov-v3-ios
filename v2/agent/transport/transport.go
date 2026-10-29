@@ -160,3 +160,15 @@ func (t *Conn) ReadText() ([]byte, error) {
 }
 
 func (t *Conn) Close() { _ = t.c.Close() }
+
+// ReadRegistration 限时读取注册确认；超时后的连接必须关闭，不能继续沿用。
+func (t *Conn) ReadRegistration(timeout time.Duration) ([]byte, error) {
+	if err := t.c.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+		return nil, err
+	}
+	data, err := t.ReadText()
+	if err == nil {
+		err = t.c.SetReadDeadline(time.Now().Add(pongWait))
+	}
+	return data, err
+}

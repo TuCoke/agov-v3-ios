@@ -6,9 +6,23 @@ param(
   [string]$OpenCV = $env:OPENCV_ANDROID_HOME,
   [string]$SDK = $env:ANDROID_SDK_ROOT,
   [string]$BuildTools = "35.0.0",
-  [string]$Platform = "android-34"
+  [string]$Platform = "android-34",
+  [ValidatePattern("^[0-9A-Za-z.+-]{1,96}$")][string]$Version = ([DateTime]::UtcNow.ToString("yyyyMMddHHmmss"))
 )
 $ErrorActionPreference = "Stop"
+if ($Target -eq "agent") {
+  if ($Version -match '^\d{8}(?:\d{4}(?:\d{2})?)?$') {
+    $parsedReleaseTime = [DateTime]::MinValue
+    $formats = [string[]]@("yyyyMMdd", "yyyyMMddHHmm", "yyyyMMddHHmmss")
+    if (-not [DateTime]::TryParseExact($Version, $formats, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$parsedReleaseTime)) { throw "内核时间版本无效" }
+  } else {
+    $number = '(?:0|[1-9][0-9]*)'
+    $identifier = '(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+    $versionPattern = '^v?' + $number + '\.' + $number + '\.' + $number + '(?:-' + $identifier + '(?:\.' + $identifier + ')*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$'
+    if ($Version -notmatch $versionPattern) { throw "内核版本必须为有效时间版本或语义版本" }
+  }
+}
+
 $v2Root = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
 $nativeRoot = Join-Path $v2Root "device/android"
 $outputRoot = Join-Path $v2Root "dist"
@@ -79,7 +93,22 @@ try {
   $env:CGO_LDFLAGS = "-L`"$opencvLibs`" -lopencv_java4 -L`"$($libs.Replace('\', '/'))`" -lyolo -lppocr -llog"
   $entry = if ($Target -eq "agent") { "./agent/cmd/agent" } else { "./apps/local-kernel/cmd/kernel" }
   $fileName = if ($Target -eq "agent") { "agent-$suffix.bin" } else { "kernel-$suffix.bin" }
-  Invoke-Checked "go" @("build", "-mod=readonly", "-trimpath", "-ldflags", "-s -w -checklinkname=0", "-o", (Join-Path $outputRoot $fileName), $entry)
+  $linkFlags = "-s -w -checklinkname=0"
+  if ($Target -eq "agent") { $linkFlags += " -X autogov1/v2/agent/selfupdate.BuildVersion=$Version" }
+  Invoke-Checked "go" @("build", "-mod=readonly", "-trimpath", "-ldflags", $linkFlags, "-o", (Join-Path $outputRoot $fileName), $entry)
+  if ($Target -eq "agent") {
+    # 保留安装器使用的文件名，同时输出服务端可直接识别的内核制品及摘要清单。
+    $releaseFile = Join-Path $outputRoot "kernel-$Version-$arch.bin"
+    if (Test-Path -LiteralPath $releaseFile) {
+      $existingDigest = (Get-FileHash -Algorithm SHA256 -LiteralPath $releaseFile).Hash
+      $builtDigest = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $outputRoot $fileName)).Hash
+      if ($existingDigest -ne $builtDigest) { throw "同一版本和架构已有不同内容的制品，请使用新版本号" }
+    }
+    Copy-Item -LiteralPath (Join-Path $outputRoot $fileName) -Destination $releaseFile -Force
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $releaseFile).Hash.ToLowerInvariant()
+    $manifest = [ordered]@{ version=$Version; arch=$arch; abi=$Abi; sha256=$hash; size=(Get-Item -LiteralPath $releaseFile).Length; scope="agent.bin" }
+    [IO.File]::WriteAllText("$releaseFile.manifest.json", ($manifest | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+  }
 } finally {
   Pop-Location
   foreach ($name in $environmentNames) { [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name], "Process") }

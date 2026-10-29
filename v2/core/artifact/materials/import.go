@@ -11,6 +11,12 @@ import (
 
 // ImportIfAbsent 只创建不存在的素材；通过同目录临时文件和原子建链接避免覆盖与半份内容。
 func (l *Library) ImportIfAbsent(m *Material) (bool, error) {
+	if l.repository != nil {
+		ctx, cancel := l.callContext()
+		defer cancel()
+		_, created, err := l.repository.SaveMaterial(ctx, l.tenant, m, true)
+		return created, err
+	}
 	if m == nil || m.ID == "" || strings.TrimSpace(m.Title) == "" || len(m.Platforms) == 0 {
 		return false, fmt.Errorf("旧素材缺少必要字段")
 	}

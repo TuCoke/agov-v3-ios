@@ -12,6 +12,7 @@ package campaign
 
 import (
 	queue "autogov1/v2/core/execution/dispatch"
+	"context"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -128,11 +129,15 @@ type planSource struct {
 
 // BuildPlanFor 将流程、素材读取固定到同一租户，不能从请求体读取归属。
 func BuildPlanFor(tenant string, req Request, baseURL, token string) (*Plan, error) {
+	return BuildPlanForContext(context.Background(), tenant, req, baseURL, token)
+}
+
+func BuildPlanForContext(ctx context.Context, tenant string, req Request, baseURL, token string) (*Plan, error) {
 	f, err := flows.ForTenant(tenant)
 	if err != nil {
 		return nil, err
 	}
-	m, err := materials.ForTenant(tenant)
+	m, err := materials.ForTenantContext(ctx, tenant)
 	if err != nil {
 		return nil, err
 	}

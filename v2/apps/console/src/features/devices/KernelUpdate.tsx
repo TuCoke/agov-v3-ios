@@ -1,12 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useStore, usePerm } from '../../app/store'
 
-// 内核更新面板:看哪台在什么版本、把新内核推给选中的设备。
-//
-// 内核 = agent.bin + so + 模型,设备侧按 A/B 双槽装:整包下到备槽、校验、切指针,
-// 新内核连不上服务端会自动退回旧槽。所以这里点下去是【不可逆但可自愈】的操作 ——
-// 界面上不做二次确认弹窗,但默认只勾一台(见下面"先更一台"的提示)。
-
+// 内核在线更新只替换 agent.bin，原生库和模型通过独立发布链路管理。
+// ACK 表示已受理；升级记录需等待新连接、运行版本和摘要核对。
 type Kernel = { version: string; arch: string; size: number; sha256: string; url: string }
 
 export function KernelUpdate({ onClose }: { onClose: () => void }) {
@@ -25,7 +21,7 @@ export function KernelUpdate({ onClose }: { onClose: () => void }) {
       .then((d: Kernel[]) => {
         const list = d || []
         setKernels(list)
-        setVer((v) => v || list[0]?.version || '')
+        setVer((v) => v || (list[0] ? `${list[0].version}|${list[0].arch}` : ''))
       })
       .catch((e) => setErr('读取内核包失败: ' + (e.message || e)))
   }, [])
@@ -34,19 +30,19 @@ export function KernelUpdate({ onClose }: { onClose: () => void }) {
     setSel((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n })
 
   const push = async () => {
-    if (!canRun || !ver || !sel.size) return
+    if (!canRun || !cur || !sel.size) return
     setBusy(true); setErr(''); setMsg('')
     try {
       const r = await fetch('/api/kernels/push', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
-        body: JSON.stringify({ deviceIds: [...sel], version: ver, arch: 'arm64' }),
+        body: JSON.stringify({ deviceIds: [...sel], version: cur?.version, arch: cur?.arch }),
       })
       if (!r.ok) throw new Error((await r.text()).trim() || 'HTTP ' + r.status)
       const d = await r.json()
-      // 设备要下载十几 MB 再切槽重启,不是点完就好了 —— 说清楚接下来会发生什么,
+      // 设备要下载十几 MB 再替换并重启,不是点完就好了 —— 说清楚接下来会发生什么,
       // 免得看到设备短暂离线以为出了问题
-      setMsg(`版本 ${d.version}：已预约 ${d.count} 台，批次 ${d.batchId}。请在任务页查看逐台结果；更新完成仍需检查设备重连及实际版本。`)
+      setMsg(`版本 ${d.version}：已预约 ${d.count} 台，批次 ${d.batchId}。请在任务页查看逐台结果；可在本面板的升级记录中查看重连、版本和摘要核对结果。`)
       setSel(new Set())
     } catch (e: any) {
       setErr(String(e.message || e))
@@ -56,7 +52,7 @@ export function KernelUpdate({ onClose }: { onClose: () => void }) {
   }
 
   const online = devices.filter((d) => d.online)
-  const cur = kernels.find((k) => k.version === ver)
+  const cur = kernels.find((k) => `${k.version}|${k.arch}` === ver)
 
   return (
     <div className="overlay" onClick={onClose}>
@@ -69,8 +65,8 @@ export function KernelUpdate({ onClose }: { onClose: () => void }) {
 
         {!kernels.length && !err && (
           <p className="hint">
-            还没有内核包。把 <b>kernel-&lt;版本&gt;-arm64.tar.gz</b> 放进服务端的
-            <b> data/kernels/ </b>目录即可(包里平铺 agent.bin + so + 模型)。
+            还没有内核包。把 <b>kernel-&lt;版本&gt;-&lt;架构&gt;.bin</b> 放进服务端的
+            <b> data/kernels/ </b>目录，文件内容为对应架构的裸 agent.bin。
           </p>
         )}
 
@@ -79,12 +75,12 @@ export function KernelUpdate({ onClose }: { onClose: () => void }) {
             <label>目标版本</label>
             <select className="search" style={{ width: '100%' }} value={ver} onChange={(e) => setVer(e.target.value)}>
               {kernels.map((k) => (
-                <option key={k.version + k.arch} value={k.version}>
+                <option key={k.version + k.arch} value={`${k.version}|${k.arch}`}>
                   {k.version} · {k.arch} · {(k.size / 1048576).toFixed(1)} MB
                 </option>
               ))}
             </select>
-            {cur && <p className="hint">sha256 {cur.sha256.slice(0, 16)}… · 设备下载后会逐字节校验,对不上直接丢弃、不切槽</p>}
+            {cur && <p className="hint">sha256 {cur.sha256.slice(0, 16)}… · 设备下载后会逐字节校验,对不上直接丢弃、不替换</p>}
           </div>
         )}
 
@@ -99,16 +95,18 @@ export function KernelUpdate({ onClose }: { onClose: () => void }) {
             ))}
           </div>
           {sel.size > 1 && (
-            // 有 A/B 回滚兜底,但回滚要靠设备自己起得来才行。
+            // 回滚依赖启动逻辑和备份可用，先更新一台再核对。
             // 万一是"能启动却连不上服务端",连推回滚的通道都没有 —— 所以先更一台。
             <p className="hint" style={{ color: 'var(--warn)' }}>
-              建议先更 1 台、确认正常后再推其余。新内核万一起不来会自动回滚,但"能起来却连不上"的情况只能靠设备自己退回去。
+              建议先更 1 台，核对运行版本后再更新其他设备。回滚依赖备份和启动逻辑可运行，不能保证所有故障都能自动恢复。
             </p>
           )}
         </div>
 
         {msg && <p className="hint" style={{ color: 'var(--ok, #4caf50)' }}>{msg}</p>}
         {err && <div className="mat-err">{err}</div>}
+
+        <KernelUpgradeHistory enabled={canRun} />
 
         <div className="row" style={{ justifyContent: 'flex-end' }}>
           <button className="btn" onClick={onClose}>取消</button>
@@ -119,4 +117,46 @@ export function KernelUpdate({ onClose }: { onClose: () => void }) {
       </div>
     </div>
   )
+}
+
+type UpgradeRecord = { runId: string; deviceId: string; version: string; state: string; updatedAt: number }
+const UPGRADE_STATE: Record<string, string> = { starting: '正在下发', acknowledged: '等待新版重连', verified: '运行版本和摘要已核对', unknown: '结果待核对' }
+function KernelUpgradeHistory({ enabled }: { enabled: boolean }) {
+  const [records, setRecords] = useState<UpgradeRecord[]>([])
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const refresh = async (signal?: AbortSignal) => {
+    try {
+      const response = await fetch('/api/kernels/updates', { signal })
+      if (!response.ok) throw new Error(await response.text())
+      const result = await response.json() as UpgradeRecord[]
+      if (!signal?.aborted) { setRecords(result); setError('') }
+    } catch (reason) { if (!signal?.aborted) setError(String(reason)) }
+  }
+  useEffect(() => {
+    if (!enabled) return
+    const controller = new AbortController()
+    void refresh(controller.signal)
+    return () => controller.abort()
+  }, [enabled])
+  const reconcile = async (runId: string) => {
+    setBusy(true)
+    try {
+      const response = await fetch('/api/kernels/updates?runId=' + encodeURIComponent(runId), { method: 'POST' })
+      if (!response.ok) throw new Error(await response.text())
+      await refresh()
+    } catch (reason) { setError(String(reason)) } finally { setBusy(false) }
+  }
+  if (!enabled) return null
+  return <div className="setgroup">
+    <label>最近升级记录 <button className="btn" disabled={busy} onClick={() => void refresh()}>刷新</button></label>
+    {error && <p role="alert" className="mat-err">{error}</p>}
+    <div style={{ maxHeight: 240, overflow: 'auto' }}>
+      {records.map(record => <div key={record.runId} style={{ marginBottom: 8 }}>
+        <b>{record.deviceId}</b> · {record.version} · {UPGRADE_STATE[record.state] || record.state}
+        {record.state !== 'verified' && <button className="btn" disabled={busy} onClick={() => void reconcile(record.runId)}>只读核对</button>}
+      </div>)}
+      {!records.length && <p className="hint">暂无升级核对记录</p>}
+    </div>
+  </div>
 }

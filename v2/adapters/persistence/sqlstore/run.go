@@ -29,6 +29,9 @@ func (d *DB) InitRuns(ctx context.Context) error {
 	if err := d.initDispatches(ctx); err != nil {
 		return err
 	}
+	if err := d.ensureRuntimeIndex(ctx, "execution_runs", "execution_material_active", "tenant_id,device_id,material_id,state"); err != nil {
+		return err
+	}
 	return d.ensureRuntimeIndex(ctx, "execution_runs", "execution_state_created", "state,tenant_id,created_at")
 }
 
@@ -74,10 +77,30 @@ func (d *DB) CreateBatch(ctx context.Context, runs []execution.Run, key, fingerp
 			return "", false, execution.ErrDispatchCapacity
 		}
 	}
+	if managed == 0 {
+		for _, run := range runs {
+			if run.MaterialID != "" {
+				if err := d.dispatchGuard(ctx, tx); err != nil {
+					return "", false, err
+				}
+				break
+			}
+		}
+	}
 	now := time.Now().UnixMilli()
 	for _, run := range runs {
 		if run.TenantID != tenant || run.BatchID != batch || run.ID == "" || run.DeviceID == "" || run.Steps < 0 {
 			return "", false, execution.ErrConflict
+		}
+		// 不同幂等键也不能同时预约同一素材和设备；终态后可由用户显式再次发起。
+		if run.MaterialID != "" {
+			var active int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM execution_runs WHERE tenant_id=? AND device_id=? AND material_id=? AND state IN ('queued','running','canceling')`, tenant, run.DeviceID, run.MaterialID).Scan(&active); err != nil {
+				return "", false, err
+			}
+			if active > 0 {
+				return "", false, execution.ErrMaterialBusy
+			}
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO execution_runs(tenant_id,id,batch_id,device_id,material_id,title,flow_name,state,step_no,total_steps,version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, tenant, run.ID, batch, run.DeviceID, run.MaterialID, run.Title, run.Flow, execution.Queued, 0, run.Steps, 1, now, now)
 		if err != nil {

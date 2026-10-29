@@ -34,7 +34,7 @@ func handleAIPublish(w http.ResponseWriter, r *http.Request, req campaign.Reques
 		http.Error(w, "幂等键过长", 400)
 		return
 	}
-	matLib, err := materials.ForTenant(actor.TenantID)
+	matLib, err := materials.ForTenantContext(r.Context(), actor.TenantID)
 	if err != nil {
 		http.Error(w, "素材库不可用", 503)
 		return
@@ -118,7 +118,10 @@ func handleAIPublish(w http.ResponseWriter, r *http.Request, req campaign.Reques
 			http.Error(w, "任务队列已满，请稍后重试", http.StatusTooManyRequests)
 			return
 		}
-		if errors.Is(err, execution.ErrConflict) {
+		if errors.Is(err, execution.ErrMaterialBusy) {
+			http.Error(w, "同一素材和设备已有未结束任务，请先核对原任务", 409)
+			return
+		} else if errors.Is(err, execution.ErrConflict) {
 			http.Error(w, "幂等键已用于其他请求", http.StatusConflict)
 			return
 		}

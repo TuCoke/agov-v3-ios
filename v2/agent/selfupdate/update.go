@@ -1,11 +1,15 @@
 package selfupdate
 
 import (
+	"autogov1/v2/protocol"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -14,6 +18,7 @@ import (
 
 // Pkg 是一次更新的输入。热更包就是一个裸 agent.bin(不是 tar,不含 .so)。
 type Pkg struct {
+	Arch    string // 实际设备执行器指定的架构，不能来自未经验证的下载包
 	URL     string // 新 agent.bin 的地址
 	SHA256  string // bin 的校验和(小写十六进制)
 	Version string // 新版本号(时间戳定长串),写进 .ver 备查/比较
@@ -22,7 +27,9 @@ type Pkg struct {
 // Apply 执行一次更新:下载新 bin → 校验 → 备份旧 bin → 原子替换。
 //
 // 不负责重启。重启由调用方决定时机(见 Restart)。
-func Apply(p Pkg) (string, error) {
+func Apply(p Pkg) (string, error) { return ApplyContext(context.Background(), p) }
+
+func ApplyContext(ctx context.Context, p Pkg) (string, error) {
 	if p.URL == "" {
 		return "", fmt.Errorf("更新包地址为空")
 	}
@@ -30,17 +37,35 @@ func Apply(p Pkg) (string, error) {
 		// 不接受"不校验"的更新:内核跑在设备最底层,装错一次就等于失联。
 		return "", fmt.Errorf("缺少 sha256,拒绝更新(内核必须校验)")
 	}
-	// 拒绝降级(anti-rollback):目标必须比当前新。版本是定长时间戳串,字符串比较即时间序。
-	// 防的是"被塞一个已知有问题的旧版"以及重复推同一版空跑。
-	if cur := CurrentVersion(); cur != "" && p.Version != "" && p.Version <= cur {
-		return "", fmt.Errorf("目标版本 %s 不高于当前 %s,跳过", p.Version, cur)
+	digest, err := hex.DecodeString(p.SHA256)
+	if err != nil || len(digest) != sha256.Size {
+		return "", fmt.Errorf("内核 SHA256 格式无效")
+	}
+	if len(p.Version) > 96 {
+		return "", fmt.Errorf("内核版本无效")
+	}
+	if _, err := protocol.CompareKernelVersions(p.Version, p.Version); err != nil {
+		return "", err
+	}
+	current := CurrentVersion()
+	if BuildVersion != "" {
+		current = BuildVersion
+	}
+	if cur := current; cur != "" {
+		compared, err := protocol.CompareKernelVersions(p.Version, cur)
+		if err != nil {
+			return "", err
+		}
+		if compared <= 0 {
+			return "", fmt.Errorf("目标版本不高于当前版本，拒绝安装")
+		}
 	}
 
 	bin := BinPath()
 	stage := stagePath()
 	defer os.Remove(stage)
 
-	sum, err := download(p.URL, stage)
+	sum, err := downloadContext(ctx, p.URL, stage)
 	if err != nil {
 		return "", err
 	}
@@ -49,6 +74,11 @@ func Apply(p Pkg) (string, error) {
 	}
 	if st, err := os.Stat(stage); err != nil || st.Size() == 0 {
 		return "", fmt.Errorf("下载到的 bin 为空,拒绝替换")
+	}
+	if p.Arch != "" {
+		if err := validateExecutable(stage, p.Arch); err != nil {
+			return "", err
+		}
 	}
 	if err := os.Chmod(stage, 0755); err != nil {
 		return "", fmt.Errorf("agent.bin 加执行权限失败: %w", err)
@@ -62,7 +92,7 @@ func Apply(p Pkg) (string, error) {
 
 	// 先立 pending 再替换:顺序反了的话,替换完还没写标记就断电,
 	// 新版起不来也没人回滚,设备就永久失联。
-	if err := markPending(CurrentVersion()); err != nil {
+	if err := markPending(current); err != nil {
 		return "", fmt.Errorf("写回滚标记失败,放弃更新: %w", err)
 	}
 
@@ -73,7 +103,9 @@ func Apply(p Pkg) (string, error) {
 		return "", fmt.Errorf("替换内核失败: %w", err)
 	}
 	if p.Version != "" {
-		_ = os.WriteFile(versionPath(), []byte(p.Version), 0644)
+		if err := writeState(versionPath(), []byte(p.Version), 0644); err != nil {
+			return "", fmt.Errorf("内核已替换但版本状态落盘失败，结果需核对: %w", err)
+		}
 	}
 	return p.Version, nil
 }
@@ -87,18 +119,23 @@ const maxTries = 2
 
 // pendingFile 内容:第一行=更新前的版本号(回滚时恢复),第二行=已尝试次数,第三行=时间。
 func markPending(fromVer string) error {
-	return os.WriteFile(pendingPath(),
+	return writeState(pendingPath(),
 		[]byte(fromVer+"\n0\n"+time.Now().Format(time.RFC3339)), 0644)
 }
 
-func bumpTries(fromVer string, n int) int {
+func bumpTries(fromVer string, n int) (int, error) {
 	n++
-	_ = os.WriteFile(pendingPath(),
+	err := writeState(pendingPath(),
 		[]byte(fmt.Sprintf("%s\n%d\n%s", fromVer, n, time.Now().Format(time.RFC3339))), 0644)
-	return n
+	return n, err
 }
 
-func clearPending() error { return os.Remove(pendingPath()) }
+func clearPending() error {
+	if err := os.Remove(pendingPath()); err != nil {
+		return err
+	}
+	return syncUpdateDirectory(pendingPath())
+}
 
 // Confirm 由新版内核在【确认自己能正常工作】之后调用(连上服务端算数)。
 // 清掉标记 = 这次更新落定,下次启动不会再回滚。
@@ -119,44 +156,78 @@ func Confirm() error {
 //
 // 放在启动早期:越往后越可能卡在初始化(so 不配套会崩在加载阶段),那样这段根本
 // 执行不到,设备就永久停在坏内核上了。
+// RollbackIfPending 保留原调用契约；启动入口必须使用带错误的严格版本。
 func RollbackIfPending() (bool, string) {
+	rolled, version, _ := RollbackIfPendingDetailed()
+	return rolled, version
+}
+
+func RollbackIfPendingDetailed() (bool, string, error) {
 	b, err := os.ReadFile(pendingPath())
+	if os.IsNotExist(err) {
+		return false, "", nil
+	}
 	if err != nil {
-		return false, "" // 没有更新在途,正常启动
+		return false, "", err
 	}
 	lines := strings.Split(string(b), "\n")
+	if len(lines) < 3 {
+		return false, "", fmt.Errorf("回滚状态损坏，拒绝清除标记")
+	}
 	fromVer := strings.TrimSpace(lines[0])
-	tries := 0
-	if len(lines) > 1 {
-		tries, _ = strconv.Atoi(strings.TrimSpace(lines[1]))
+	tries, err := strconv.Atoi(strings.TrimSpace(lines[1]))
+	if err != nil || tries < 0 {
+		return false, "", fmt.Errorf("回滚计数损坏")
 	}
 	if tries < maxTries {
-		bumpTries(fromVer, tries)
-		return false, "" // 还有机会,继续跑当前内核
+		_, err := bumpTries(fromVer, tries)
+		return false, "", err
 	}
-	// 用满机会仍没确认成功 → 回滚:把 .bak 换回 bin。
-	// 没有备份可回滚就只能清标记接着跑(总比据坏标记乱动强)。
 	if _, err := os.Stat(bakPath()); err != nil {
-		_ = clearPending()
-		return false, ""
+		return false, "", fmt.Errorf("回滚备份不可用，保留待处理标记: %w", err)
 	}
-	// rename 覆盖当前(坏的)bin:当前进程续用旧 inode,文件名指回旧好版;
-	// 下次拉起就是旧好版。
-	if err := os.Rename(bakPath(), BinPath()); err != nil {
-		_ = clearPending()
-		return false, ""
+	rollback := BinPath() + ".rollback"
+	defer os.Remove(rollback)
+	if err := copyFile(bakPath(), rollback); err != nil {
+		return false, "", err
+	}
+	if err := os.Rename(rollback, BinPath()); err != nil {
+		return false, "", err
+	}
+	if err := syncUpdateDirectory(BinPath()); err != nil {
+		return false, "", err
 	}
 	if fromVer != "" {
-		_ = os.WriteFile(versionPath(), []byte(fromVer), 0644)
+		if err := writeState(versionPath(), []byte(fromVer), 0644); err != nil {
+			return false, "", err
+		}
+	} else {
+		if err := os.Remove(versionPath()); err != nil && !os.IsNotExist(err) {
+			return false, "", err
+		}
 	}
-	_ = clearPending()
-	return true, fromVer
+	if err := clearPending(); err != nil {
+		return false, "", err
+	}
+	return true, fromVer, nil
 }
 
 func download(url, dst string) (string, error) {
-	cli := &http.Client{Timeout: 10 * time.Minute} // 内核包 ~7MB,弱网要给足
-	resp, err := cli.Get(url)
+	return downloadContext(context.Background(), url, dst)
+}
+
+func downloadContext(ctx context.Context, address, dst string) (string, error) {
+	cli := &http.Client{Timeout: 120 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return fmt.Errorf("内核下载不允许重定向") }}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
+		return "", fmt.Errorf("内核下载地址无效")
+	}
+	resp, err := cli.Do(request)
+	if err != nil {
+		var urlError *url.Error
+		if errors.As(err, &urlError) {
+			err = urlError.Err
+		}
 		return "", fmt.Errorf("下载失败: %w", err)
 	}
 	defer resp.Body.Close()
@@ -169,8 +240,15 @@ func download(url, dst string) (string, error) {
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(f, h), resp.Body); err != nil {
+	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, (128<<20)+1))
+	if err != nil {
 		return "", fmt.Errorf("下载中断: %w", err)
+	}
+	if n < 1 || n > 128<<20 {
+		return "", fmt.Errorf("内核包为空或超过128MiB")
+	}
+	if err := f.Sync(); err != nil {
+		return "", fmt.Errorf("暂存内核落盘失败: %w", err)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

@@ -60,7 +60,7 @@ func TestApplyHappyPath(t *testing.T) {
 func TestApplyRejectsBadChecksum(t *testing.T) {
 	bin := useBin(t)
 	url, _ := servePkg(t, "TAMPERED")
-	_, err := Apply(Pkg{URL: url, SHA256: "deadbeef00000000000000000000000000000000000000000000000000000000"})
+	_, err := Apply(Pkg{URL: url, Version: "202601010000", SHA256: "deadbeef00000000000000000000000000000000000000000000000000000000"})
 	if err == nil {
 		t.Fatal("校验不通过时必须报错")
 	}

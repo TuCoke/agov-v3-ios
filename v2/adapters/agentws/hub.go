@@ -21,6 +21,8 @@ import (
 
 // Device 代表一台已连接的 Agent(手机)。
 type Device struct {
+	ConnectedAt time.Time
+	Kernel      *protocol.KernelIdentity
 	// opClosed 由 opMu 保护，阻止断线清理之后新增等待者。
 	opClosed bool
 	// AuthTenant 在认证注册时绑定，连接存活期间不可更改。
@@ -87,7 +89,7 @@ func (h *Hub) Controller() *devices.Controller { return h.Controls }
 func NewDevice(reg proto.AgentMsg, conn *SafeConn) *Device {
 	addr := conn.RemoteAddr()
 	return &Device{
-		ID: reg.DeviceID, Name: reg.Name, Model: reg.Model,
+		ID: reg.DeviceID, Name: reg.Name, Model: reg.Model, Kernel: reg.Kernel,
 		Width: reg.Width, Height: reg.Height, AndroidVer: reg.AndroidVer, Features: protocol.NormalizeFeatures(reg.Features),
 		SessionID: reg.SessionID, Commands: protocol.NormalizeCommands(reg.Commands),
 		conn: conn,
@@ -493,6 +495,7 @@ func (h *Hub) AddDevice(d *Device) {
 	}
 	d.subscribers = make(map[*Client]bool)
 	d.LastSeen = time.Now()
+	d.ConnectedAt = d.LastSeen
 	h.devices[d.ID] = d
 	// 重连恢复:仍想看该设备的客户端(c.subs 里还记着)重新挂进新连接的订阅表,
 	// 下面据此补发 video_start —— 否则重连(如切换连接方式)后画面不再刷新(点击仍可,命令即发即走)。

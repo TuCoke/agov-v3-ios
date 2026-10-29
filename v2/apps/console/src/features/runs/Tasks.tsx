@@ -38,6 +38,10 @@ const EVENT_LABEL: Record<SavedRun['state'], string> = {
   canceled: '已取消', canceling: '请求取消', interrupted: '执行中断，需核对',
 }
 
+// 只把专门核对过的内核运行身份展示为升级已核对，不提升普通业务流程的成功状态。
+const verifiedUpgrade = (item: Item) => item.state === 'completed' && item.outcome?.success === true
+  && item.outcome.stopReason === 'kernel_runtime_verified' && item.outcome.successBy === 'new_session_runtime_sha256'
+
 const LABEL: Record<ItemState, string> = {
   waiting: '排队中', working: '执行中', done: '完成', failed: '失败', canceled: '已取消',
   canceling: '正在取消', interrupted: '已中断，需核对',
@@ -55,6 +59,7 @@ const STOP_REASON: Record<string, string> = {
   queued_dispatch_expired: '排队超过有效期，未执行',
   execution_failed: '执行未正常结束',
   update_acknowledged: '设备返回更新回执，重连及实际版本待验证',
+  kernel_runtime_verified: '新版内核已稳定重连，运行版本与 SHA256 已核对',
   update_unconfirmed: '尚未取得更新回执',
 }
 
@@ -185,11 +190,11 @@ export function Tasks() {
       {!batches.length && !err && <p className="hint">还没有派发过任务。去素材库选素材 → 派发到设备。</p>}
 
       {batches.map((b) => {
-        const done = b.jobs.filter((t) => t.state === 'done').length
+        const done = b.jobs.filter((t) => t.state === 'done' || verifiedUpgrade(t)).length
         const failed = b.jobs.filter((t) => t.state === 'failed').length
 		const canceled = b.jobs.filter((t) => t.state === 'canceled').length
         const interrupted = b.jobs.filter((t) => t.state === 'interrupted').length
-        const completed = b.jobs.filter((t) => t.state === 'completed').length
+        const completed = b.jobs.filter((t) => t.state === 'completed' && !verifiedUpgrade(t)).length
         const active = b.jobs.length - done - failed - canceled - interrupted - completed
         return (
           <div key={b.id} className="tk-batch">
@@ -220,7 +225,7 @@ export function Tasks() {
                 <div className={'tk-item ' + it.state}>
                   <span className="tk-dev">{nameOf(it.deviceId)}</span>
                   <span className="tk-mat">{it.title}</span>
-                  <span className={'tk-state ' + it.state}>{LABEL[it.state]}</span>
+                  <span className={'tk-state ' + it.state}>{verifiedUpgrade(it) ? '内核已核对' : LABEL[it.state]}</span>
                   {/* 进度条只在跑起来之后才有意义;排队中显示 0 会让人以为卡在第一步 */}
                   {it.state === 'working' && (
                     <>

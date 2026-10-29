@@ -25,10 +25,13 @@ foreach($source in $models.Keys){if(-not(Test-Path -LiteralPath (Join-Path $v2Ro
 if($Start -and ($Server -notmatch '^wss?://' -or [string]::IsNullOrEmpty($env:AUTOGO_V2_AGENT_TOKEN))){throw "启动需要服务端 URL 和 AUTOGO_V2_AGENT_TOKEN"}
 function Invoke-Adb([string[]]$Arguments){& $Adb -s $Device @Arguments;if($LASTEXITCODE -ne 0){throw "ADB 操作失败，已停止后续步骤"}}
 Invoke-Adb @("shell","mkdir","-p",$RemoteDirectory)
+Invoke-Adb @("shell","chmod","700",$RemoteDirectory)
 Invoke-Adb @("push",$binary,"$RemoteDirectory/agent.bin")
 foreach($file in $files | Select-Object -Skip 1){Invoke-Adb @("push",$file,"$RemoteDirectory/$(Split-Path -Leaf $file)")}
 foreach($source in $models.Keys){Invoke-Adb @("push",(Join-Path $v2Root "device/android/resources/models/$source"),"$RemoteDirectory/$($models[$source])")}
 Invoke-Adb @("shell","chmod","700","$RemoteDirectory/agent.bin")
+Invoke-Adb @("push",(Join-Path $PSScriptRoot "watchdog.sh"),"$RemoteDirectory/watchdog.sh")
+Invoke-Adb @("shell","chmod","700","$RemoteDirectory/watchdog.sh")
 if($Start){
   # 设备端 shell 参数逐项引用，不允许 URL 或口令成为额外 shell 命令。
   function Quote-Remote([string]$Value){
@@ -39,6 +42,7 @@ if($Start){
   $remote=Quote-Remote $RemoteDirectory
   $url=Quote-Remote $Server
   $token=Quote-Remote $env:AUTOGO_V2_AGENT_TOKEN
-  Invoke-Adb @("shell","cd $remote && LD_LIBRARY_PATH=$remote nohup ./agent.bin -server $url -token $token >agent.log 2>&1 </dev/null &")
+  Invoke-Adb @("shell","command -v flock >/dev/null 2>&1")
+  Invoke-Adb @("shell","cd $remote && nohup sh ./watchdog.sh $remote -server $url -token $token >watchdog.log 2>&1 </dev/null &")
 }
 Write-Host "v2 安装完成：$RemoteDirectory；旧版目录保留。"

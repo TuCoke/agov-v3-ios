@@ -13,6 +13,8 @@
 package selfupdate
 
 import (
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,9 +65,27 @@ func CurrentVersion() string {
 
 // copyFile 复制文件(带可执行权限)。备份当前 bin 到 .bak 用。
 func copyFile(src, dst string) error {
-	in, err := os.ReadFile(src)
+	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(dst, in, 0755)
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0755)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(out, io.LimitReader(in, (128<<20)+1))
+	if err != nil {
+		out.Close()
+		return err
+	}
+	if n < 1 || n > 128<<20 {
+		out.Close()
+		return fmt.Errorf("备份内核大小无效")
+	}
+	if err := out.Sync(); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }

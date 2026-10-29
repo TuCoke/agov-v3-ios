@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"time"
 
 	"autogov1/v2/adapters/agentws"
@@ -74,15 +75,54 @@ func registerKernelWork() error {
 		if err := gate(0, 1); err != nil {
 			return outcome, err
 		}
-		reply, err := h.CommandContext(ctx, input.Device, &proto.Cmd{Cmd: "self_update", Val: input.URL, Text: input.SHA256, Path: input.Version}, 150*time.Second)
+		oldSession, online := h.DeviceSession(p.TenantID, input.Device)
+		if !online {
+			return outcome, fmt.Errorf("设备没有可核对的当前连接，请重新接入")
+		}
+		run, ok := execution.RunFromContext(ctx)
+		if !ok || run.TenantID != p.TenantID {
+			return outcome, fmt.Errorf("升级缺少持久运行标识")
+		}
+		downloadURL, err := kernelDownloadURL(p, input)
+		if err != nil {
+			return outcome, err
+		}
+		record := execution.KernelUpdate{TenantID: p.TenantID, RunID: run.RunID, DeviceID: input.Device, OldSession: oldSession, Version: input.Version, Arch: input.Arch, SHA256: input.SHA256}
+		if err := db.BeginKernelUpdate(ctx, record); err != nil {
+			return outcome, err
+		}
+		verified := false
+		defer func() {
+			if !verified {
+				saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+				defer cancel()
+				if err := db.FinishKernelUpdate(saveCtx, p.TenantID, run.RunID, "unknown", ""); err != nil {
+					log.Printf("升级未确认状态保存失败，运行 %s 需要核对", run.RunID)
+				}
+			}
+		}()
+		reply, err := h.CommandContext(ctx, input.Device, &proto.Cmd{Cmd: "self_update", Val: downloadURL, Text: input.SHA256, Path: input.Version}, 150*time.Second)
 		if err != nil {
 			return outcome, err
 		}
 		if !reply.OK {
 			return outcome, fmt.Errorf("设备报告内核更新失败，请检查设备日志")
 		}
-		outcome.StopReason = "update_acknowledged"
-		outcome.SuccessBy = "agent_ack"
+		if err := db.FinishKernelUpdate(ctx, p.TenantID, run.RunID, "acknowledged", ""); err != nil {
+			return outcome, err
+		}
+		session, err := waitKernelRuntime(ctx, record)
+		if err != nil {
+			return outcome, fmt.Errorf("内核重连核对未完成: %w", hub.ErrExecutionUnknown)
+		}
+		if err := db.FinishKernelUpdate(ctx, p.TenantID, run.RunID, "verified", session); err != nil {
+			return outcome, err
+		}
+		verified = true
+		success := true
+		outcome.Success = &success
+		outcome.StopReason = "kernel_runtime_verified"
+		outcome.SuccessBy = "new_session_runtime_sha256"
 		if err := gate(1, 1); err != nil {
 			return outcome, err
 		}

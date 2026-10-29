@@ -15,6 +15,7 @@ import { PLATFORMS, fieldsOf, labelOf, platformOf } from '../../shared/platforms
 
 // 与服务端 materials.Material 对应
 interface Material {
+  revision?: number
   id: string
   title: string
   body: string
@@ -142,9 +143,15 @@ export function Materials() {
   }
 
   const removeMaterial = async (id: string) => {
-    await fetch('/api/materials?id=' + encodeURIComponent(id), { method: 'DELETE' })
-    setDetail(null)
-    load()
+    try {
+      const material = items.find(item => item.id === id)
+      if (!material?.revision) throw new Error('素材版本不可用，请刷新后重试')
+      const query = new URLSearchParams({ id, revision: String(material.revision) })
+      const response = await fetch('/api/materials?' + query, { method: 'DELETE' })
+      if (!response.ok) throw new Error(await response.text())
+      setDetail(null)
+      load()
+    } catch (reason) { setErr(String(reason)) }
   }
 
   // 派发:素材 + 流程 + 设备 → 服务端展开插槽(图片有几张就展开几步)→ 下发。

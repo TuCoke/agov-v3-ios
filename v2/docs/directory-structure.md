@@ -31,7 +31,7 @@ agent-cgo/
     │   ├── ai/                      AI 决策、反思、记忆、模型与工具接口
     │   ├── integration/             工具配置和凭据引用契约
     │   ├── artifact/                证据、摘要和过期清理
-    │   │   └── materials/           迁入的素材库，仍待多进程化
+    │   │   └── materials/           素材仓库契约、租户视图与旧文件迁移读取
     │   ├── audit/                   操作审计及诊断日志契约
     │   └── events/                  事件续传契约
     ├── adapters/
@@ -55,7 +55,7 @@ agent-cgo/
     │   ├── legacyvision/            旧识别链路的兼容实现
     │   └── legacyagent/             旧实验实现，尚待彻底收敛
     ├── server/
-    │   ├── cmd/                     server、migrate、rotate-key、token、导入及诊断入口
+    │   ├── cmd/                     server、migrate、material-import、rotate-key 等入口
     │   ├── internal/
     │   │   ├── app/                 装配、HTTP 入口和当前业务服务
     │   │   ├── consolews/           控制台 WS 路由
@@ -70,7 +70,7 @@ agent-cgo/
     │   ├── core/                    云控与单机共用的会话执行
     │   ├── commands/                共用命令处理器
     │   ├── kernel/                  请求摘要、执行日志、查询和执行前取消
-    │   └── transport 等共用包       传输、更新、发现、保活及视频
+    │   └── transport 等共用包       传输、升级确认/回滚、运行映像身份、发现及视频
     ├── device/
     │   ├── android/
     │   │   ├── input/ capture/ ui/ images/ ocr/ yolo/
@@ -100,7 +100,7 @@ agent-cgo/
     ├── deploy/
     │   ├── build/                   新版统一构建
     │   ├── server/                  启动、Docker、Compose
-    │   ├── android/                 新版制品安装
+    │   ├── android/                 新版制品安装及独立外部看护
     │   ├── network/                 反向代理配置
     │   └── manifests/               制品与 ABI 资源清单
     ├── tools/                       诊断、架构依赖检查、迁移和 ADB

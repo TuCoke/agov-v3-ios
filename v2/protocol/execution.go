@@ -9,10 +9,25 @@ import (
 
 const CommandJournalV1 = "command_journal_v1"
 const CommandFenceV1 = "command_fence_v1"
+const RegistrationAckV1 = "registration_ack_v1"
+const KernelIdentityV1 = "kernel_identity_v1"
 
 func ValidateRegistration(m AgentMsg) error {
+	if WantsRegistrationAck(m) && m.SessionID == "" {
+		return fmt.Errorf("注册确认协议需要连接代次")
+	}
 	if m.DeviceID == "" || len(m.DeviceID) > 64 || strings.ContainsAny(m.DeviceID, "\x00\r\n\t") || len(m.SessionID) > 128 || len(m.Features) > 32 || len(m.Commands) > 256 {
 		return fmt.Errorf("设备注册元数据无效")
+	}
+	if m.Kernel != nil {
+		if len(m.Kernel.Version) > 96 || len(m.Kernel.SHA256) != 64 || m.Kernel.Size < 1 || m.Kernel.Size > 256<<20 {
+			return fmt.Errorf("内核运行身份无效")
+		}
+		for _, c := range m.Kernel.SHA256 {
+			if !strings.ContainsRune("0123456789abcdef", c) {
+				return fmt.Errorf("内核摘要无效")
+			}
+		}
 	}
 	hasJournal, hasFence := false, false
 	for _, feature := range m.Features {
@@ -115,4 +130,25 @@ func ValidateCommand(c Cmd) error {
 		}
 	}
 	return nil
+}
+
+// WantsRegistrationAck 只有声明新握手协议的设备才等待显式注册确认。
+func WantsRegistrationAck(m AgentMsg) bool {
+	for _, feature := range m.Features {
+		if feature == RegistrationAckV1 {
+			return true
+		}
+	}
+	return false
+}
+
+type RegistrationAck struct {
+	Type      string `json:"type"`
+	DeviceID  string `json:"deviceId"`
+	SessionID string `json:"sessionId"`
+}
+type KernelIdentity struct {
+	Version string `json:"version"`
+	SHA256  string `json:"sha256"`
+	Size    int64  `json:"size"`
 }

@@ -9,7 +9,7 @@
 //     那是最明显的机器特征。浏览器方案(social-auto-upload 那类)普遍不做这个,
 //     因为它们是"我的一条内容发到多个平台",跨平台互不相通;我们是"一条素材发给
 //     同平台的多个账号",场景不同。
-//   - 存储沿用 flows 的做法:JSON 文件 + 读写锁,不引数据库。
+//   - 云端注入共享仓库；文件实现保留给旧数据读取和显式迁移，不能故障降级。
 package materials
 
 import (
@@ -26,6 +26,7 @@ import (
 
 // Material 一条素材。
 type Material struct {
+	Revision  int64    `json:"revision,omitempty"`
 	ID        string   `json:"id"`
 	Title     string   `json:"title"`
 	Body      string   `json:"body,omitempty"`
@@ -49,13 +50,15 @@ type Material struct {
 	// 派发时整个摊平进变量槽(见 dispatch.paramsOf),流程里写「变量」: "价格" 就能取到。
 	Extras map[string]string `json:"extras,omitempty"`
 
-	Owner   string `json:"owner,omitempty"` // 多租户预留;现恒 default
+	Owner   string `json:"owner,omitempty"` // 仓库按可信租户赋值，不能由请求决定归属
 	Created int64  `json:"created"`
 	Updated int64  `json:"updated"`
 }
 
 // Publication 一次派发记录。素材 × 设备(账号)唯一,用来防重复投放。
 type Publication struct {
+	RunID      string `json:"runId,omitempty"`
+	Revision   int64  `json:"revision,omitempty"`
 	MaterialID string `json:"materialId"`
 	Platform   string `json:"platform"`
 	DeviceID   string `json:"deviceId"` // 设备即账号
@@ -119,6 +122,11 @@ func (l *Library) newID() string {
 
 // List 列出全部素材(新的在前)。platform 非空时只返回适用该平台的。
 func (l *Library) List(platform string) ([]*Material, error) {
+	if l.repository != nil {
+		ctx, cancel := l.callContext()
+		defer cancel()
+		return l.repository.ListMaterials(ctx, l.tenant, platform)
+	}
 	items, _, _ := l.dirs()
 	entries, err := os.ReadDir(items)
 	if err != nil {
@@ -134,10 +142,16 @@ func (l *Library) List(platform string) ([]*Material, error) {
 		}
 		b, err := os.ReadFile(filepath.Join(items, e.Name()))
 		if err != nil {
+			if l.strictRead {
+				return nil, fmt.Errorf("源素材文件不可读: %w", err)
+			}
 			continue
 		}
 		var m Material
-		if json.Unmarshal(b, &m) != nil {
+		if err := json.Unmarshal(b, &m); err != nil {
+			if l.strictRead {
+				return nil, fmt.Errorf("源素材内容损坏: %w", err)
+			}
 			continue
 		}
 		if platform != "" && !contains(m.Platforms, platform) {
@@ -151,6 +165,11 @@ func (l *Library) List(platform string) ([]*Material, error) {
 
 // Get 读一条素材。
 func (l *Library) Get(id string) (*Material, error) {
+	if l.repository != nil {
+		ctx, cancel := l.callContext()
+		defer cancel()
+		return l.repository.GetMaterial(ctx, l.tenant, id)
+	}
 	b, err := os.ReadFile(l.itemPath(id))
 	if err != nil {
 		return nil, err
@@ -164,6 +183,12 @@ func (l *Library) Get(id string) (*Material, error) {
 
 // Save 新建或更新。ID 为空则新建并回填。
 func (l *Library) Save(m *Material) (*Material, error) {
+	if l.repository != nil {
+		ctx, cancel := l.callContext()
+		defer cancel()
+		saved, _, err := l.repository.SaveMaterial(ctx, l.tenant, m, false)
+		return saved, err
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if m == nil {
@@ -213,6 +238,9 @@ func (l *Library) Save(m *Material) (*Material, error) {
 // 删之前先扫一遍其它素材还用不用 —— 少删一张只是占点空间,多删一张
 // 是把别人的素材弄坏。
 func (l *Library) Delete(id string) error {
+	if l.repository != nil {
+		return l.DeleteRevision(id, 0)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -256,6 +284,11 @@ func (l *Library) Delete(id string) error {
 
 // Publications 读全部记录。
 func (l *Library) Publications() ([]Publication, error) {
+	if l.repository != nil {
+		ctx, cancel := l.callContext()
+		defer cancel()
+		return l.repository.MaterialPublications(ctx, l.tenant)
+	}
 	_, _, pf := l.dirs()
 	b, err := os.ReadFile(pf)
 	if err != nil {
@@ -273,6 +306,11 @@ func (l *Library) Publications() ([]Publication, error) {
 
 // AddPublication 追加一条记录(同 素材×设备 视为同一条,覆盖更新状态)。
 func (l *Library) AddPublication(p Publication) error {
+	if l.repository != nil {
+		ctx, cancel := l.callContext()
+		defer cancel()
+		return l.repository.PutMaterialPublication(ctx, l.tenant, p)
+	}
 	if p.At == 0 {
 		p.At = time.Now().UnixMilli()
 	}
@@ -307,16 +345,27 @@ func (l *Library) AddPublication(p Publication) error {
 // SentCount 统计每条素材成功派发到多少个账号,以及 素材→设备 的已发集合。
 // 前端用它显示「已派发 N」并在派发面板里灰掉重复组合。
 func (l *Library) SentCount() (map[string]int, map[string][]string, error) {
+	if repository, ok := l.repository.(PublicationSummaryRepository); ok {
+		ctx, cancel := l.callContext()
+		defer cancel()
+		return repository.MaterialSentSummary(ctx, l.tenant)
+	}
 	all, err := l.Publications()
 	if err != nil {
 		return nil, nil, err
 	}
 	cnt := map[string]int{}
 	byMat := map[string][]string{}
+	seen := map[string]bool{}
 	for _, p := range all {
-		if p.Status == "failed" {
-			continue // 失败的不算已发,允许重投
+		if p.Status != "done" {
+			continue
+		} // 预约、未知和失败都不能展示成已发布。
+		key := p.MaterialID + "\x00" + p.DeviceID
+		if seen[key] {
+			continue
 		}
+		seen[key] = true
 		cnt[p.MaterialID]++
 		byMat[p.MaterialID] = append(byMat[p.MaterialID], p.DeviceID)
 	}
@@ -325,6 +374,11 @@ func (l *Library) SentCount() (map[string]int, map[string][]string, error) {
 
 // SaveImage 存一张图,返回可访问的相对 URL。
 func (l *Library) SaveImage(name string, data []byte) (string, error) {
+	if l.repository != nil {
+		ctx, cancel := l.callContext()
+		defer cancel()
+		return l.repository.SaveMaterialImage(ctx, l.tenant, name, data)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	_, imgs, _ := l.dirs()
