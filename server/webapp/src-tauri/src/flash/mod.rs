@@ -507,11 +507,32 @@ fn install_blocking(
     // (真机 63dfa249 踩过:ss -lxp 实锤锁被 kernel.bin 占着,pkill -x agent.bin 名字对不上杀不到)。
     // 【顺序要紧:先杀内核、再卸 APK】。kernel.bin 是 setsid detached(ppid=1)的孤儿进程,
     // 卸 APK 杀不掉它 —— 只卸不杀则孤儿内核仍占锁,只杀不卸则开机自启又抢回来;两步都做才根治、扛重启。
+    let kill_all = "P='[a]gent[^ ]*\\.bin'; K='[k]ernel[^ ]*\\.bin'; \
+         su -c \"pkill -9 -f \\\"$P\\\"; pkill -9 -f \\\"$K\\\"\" 2>/dev/null; \
+         pkill -9 -f \"$P\" 2>/dev/null; pkill -9 -f \"$K\" 2>/dev/null; true";
+    let _ = a.shell(&serial, kill_all);
+    // 【杀完要确认真的没了】。进程退了,内核态释放抽象 socket 还要一点时间;
+    // 抢锁失败时 agent 退 rc=3,而看护要等 5 分钟才会重试 ——
+    // 装机当场看起来就是"装完了却没起来"。这里最多重试 10 次、每次 300ms。
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let left = a
+            .shell(
+                &serial,
+                "su -c 'pgrep -f \"[a]gent\"' 2>/dev/null || pgrep -f \"[a]gent\" 2>/dev/null",
+            )
+            .unwrap_or_default();
+        if left.trim().is_empty() {
+            break;
+        }
+        let _ = a.shell(&serial, kill_all);
+    }
+    // 顺手清掉改名副本,免得下次又有人用它们占锁。
+    // 只删 agent-*.bin / agent_*.bin 这类非规范名:agent.bin 马上被新包覆盖,.bak 是回滚用的,都不动。
     let _ = a.shell(
         &serial,
-        "su -c 'pkill -9 -f agent.bin; pkill -9 -f kernel.bin' 2>/dev/null; \
-         pkill -9 -f agent.bin 2>/dev/null; pkill -9 -f kernel.bin 2>/dev/null; \
-         pm uninstall com.gomaton.local 2>/dev/null; true",
+        "su -c 'rm -f /data/local/tmp/agent-*.bin /data/local/tmp/agent_*.bin' 2>/dev/null; \
+         rm -f /data/local/tmp/agent-*.bin /data/local/tmp/agent_*.bin 2>/dev/null; pm uninstall com.gomaton.local 2>/dev/null; true",
     );
     // 等内核退出、内核态释放那个抽象 socket 锁,否则新进程 bind 仍 EADDRINUSE。
     std::thread::sleep(std::time::Duration::from_millis(600));
