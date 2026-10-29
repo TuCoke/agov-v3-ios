@@ -24,6 +24,7 @@ buildsh/
 │
 │  ── 发布 ───────────────────────────────────────────
 ├── publish-apk.bat                  ← 打包 → 归档 → 上传 → 改清单 → 线上验证
+├── publish-portable.bat             ← Windows 便携包(Tauri/Rust,10-20 分钟)
 ├── publish-server.bat               ← 编译 → 归档 → 上传 → 重启 → 健康检查
 ├── build-apk-archive-only.bat       ← 只打包并归档，不碰线上
 │
@@ -52,6 +53,23 @@ buildsh/
 ```
 
 任一步失败就停下并报出具体原因，**不会带着坏清单上线**（线上旧清单会先备份）。
+
+### 发 Windows 便携客户端（控制台）
+
+双击 `publish-portable.bat`：
+
+```
+1. npm 构建前端 → 烧入服务器地址（默认 frpc.api-y.cn）
+2. Rust 编译 Tauri 客户端（首次 10-20 分钟，之后增量很快）
+3. 重编各架构 agent 内核 + 重建被控端 APK 壳
+4. 组装 payload → 压成 zip（约 215 MB）
+5. 归档到 dist-release/v<版本>/
+6. 上传成固定文件名 AutoAgent.zip（下载中心与二维码都用这个地址）
+7. 更新 downloads.json 的体积 → 线上验证 206
+```
+
+> 上传时**故意不保留带版本号的原文件名**：二维码和外部文章里贴的是 `AutoAgent.zip`，
+> 文件名一变，那些链接就 404 了。
 
 ### 发服务端
 

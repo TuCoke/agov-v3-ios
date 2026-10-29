@@ -18,7 +18,7 @@ downloads.json 是下载中心的唯一数据源，改错了线上直接点不�
 #>
 param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet("apk", "apk-build-only", "server")]
+  [ValidateSet("apk", "apk-build-only", "server", "portable")]
   [string]$Task,
 
   # 版本号，写成 0.1.2 这种；同时决定 APK 文件名与归档目录名
@@ -243,6 +243,74 @@ echo
   else { Ok "服务已重启（旧二进制备份在 $bak）" }
 }
 
+# ---------- 便携客户端 ----------
+function Publish-Portable {
+  Step "Windows 便携客户端 v$Version"
+  $script = Need-File (Join-Path $repo "client-portable\build-portable.ps1") "client-portable 目录不完整？"
+  if (-not $From) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $script -Zip
+    if ($LASTEXITCODE -ne 0) { throw "便携客户端构建失败" }
+  } else { Warn "跳过构建，使用 $From 里的现成 zip" }
+
+  # 打包脚本的产物名带版本和架构（AutoAgent云控台-便携版-win-x64.zip），
+  # 但下载中心的链接必须是【固定地址】—— 二维码、外部文章里贴的链接改不了。
+  # 所以统一上传成 AutoAgent.zip，文件名不随版本变。
+  $zip = ""
+  if ($From) {
+    $zip = (Get-ChildItem -LiteralPath $From -Filter "*.zip" -File |
+      Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+  } else {
+    foreach ($dir in @((Join-Path $repo "dist\exeApk"), (Join-Path $repo "client-portable"))) {
+      if (-not (Test-Path $dir)) { continue }
+      $cand = Get-ChildItem -LiteralPath $dir -Filter "*.zip" -File |
+        Where-Object { $_.LastWriteTime -gt (Get-Date).AddHours(-6) } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+      if ($cand) { $zip = $cand.FullName; break }
+    }
+  }
+  if (-not $zip -or -not (Test-Path $zip)) { throw "找不到便携包 zip（找过 dist\exeApk 和 client-portable）" }
+  Ok "使用 zip: $(Split-Path $zip -Leaf)"
+  Ok ("zip: {0} MB" -f [math]::Round((Get-Item $zip).Length / 1MB, 1))
+
+  Archive @($zip)
+
+  if ($NoUpload) { Warn "指定了 -NoUpload，只归档不上传"; return }
+
+  Step "上传 AutoAgent.zip"
+  Copy-Remote $zip "$ApkDir/AutoAgent.zip"
+  Ok "已上传（固定文件名，下载中心指向它）"
+
+  Step "更新 downloads.json（win-console 条目）"
+  $template = Need-File (Join-Path $v2 "server\site\downloads.json") "仓库里的站点清单模板"
+  $text = [IO.File]::ReadAllText($template)
+  $pattern = '(?s)("id":\s*"win-console".*?)(?="id":|\]\s*,\s*"_|$)'
+  $m = [regex]::Match($text, $pattern)
+  if (-not $m.Success) { throw "downloads.json 里找不到 win-console 条目" }
+  $seg = $m.Value
+  $size = ("{0:N1}" -f ((Get-Item $zip).Length / 1MB)) -replace ",", ""
+  $seg2 = $seg -replace '"ver":\s*"v[0-9.]+"', "`"ver`": `"v$Version`""
+  $seg2 = $seg2 -replace '("size":\s*")[^"]*(")', ('${1}' + $size + ' MB${2}')
+  $text = $text.Replace($seg, $seg2)
+  $text = $text -replace '"updatedAt":\s*"[0-9-]+"', "`"updatedAt`": `"$(Get-Date -Format 'yyyy-MM-dd')`""
+  $newManifest = Join-Path $stage "downloads.json"
+  [IO.File]::WriteAllText($newManifest, ($text -replace "`r`n", "`n"), (New-Object System.Text.UTF8Encoding($false)))
+  $null = [IO.File]::ReadAllText($newManifest) | ConvertFrom-Json
+  Ok "清单已生成（本地 JSON 校验通过）"
+
+  Run-Remote @("cp -a $Manifest $Manifest.bak-$(Get-Date -Format 'yyyyMMdd-HHmmss')") | Out-Null
+  Copy-Remote $newManifest $Manifest
+  Copy-Remote $newManifest $ManifestMirror
+
+  Step "线上验证"
+  $check = @"
+echo -n '  manifest: '; curl -s -o /tmp/w.json -w '%{http_code} %{size_download}\n' https://$Domain/downloads.json
+echo -n '  AutoAgent.zip: '; curl -sk -o /dev/null -w '%{http_code} %{size_download}\n' -r 0-1023 https://$Domain/exeApk/AutoAgent.zip
+"@
+  $result = Run-Remote @($check)
+  $result | ForEach-Object { Say $_ }
+  if (($result -join "`n") -notmatch "206") { Fail "线上 zip 取不到（见上）" }
+}
+
 # ---------- 入口 ----------
 try {
   Say "仓库: $repo"
@@ -251,6 +319,7 @@ try {
     "apk" { Publish-Apk }
     "apk-build-only" { $NoUpload = $true; Publish-Apk }
     "server" { Publish-Server }
+    "portable" { Publish-Portable }
   }
 } catch {
   Fail $_.Exception.Message
