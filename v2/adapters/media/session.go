@@ -159,6 +159,11 @@ func (g *Gateway) HandleAgentICE(deviceID string, raw json.RawMessage, current f
 // Subscribe 观看端订阅某设备。租户闸在这里把(建订阅 PC 前)。
 // 注意:是否让 agent 开始发布(video_start mode=webrtc)由 hub 负责 —— hub 有码率/帧率参数。
 func (g *Gateway) Subscribe(v Viewer, deviceID string) error {
+	return g.subscribe(v, deviceID, 0)
+}
+
+// subscribe 是 Subscribe 的实现,attempt 记录这是第几次协商(ICE 重试用)。
+func (g *Gateway) subscribe(v Viewer, deviceID string, attempt int) error {
 	// 【多租户红线】建订阅 PC 前必须过租户闸,否则 B 租户能订到 A 租户设备的实时流。
 	if !g.bridge.VisibleTo(v, deviceID) {
 		return fmt.Errorf("无权观看该设备")
@@ -286,7 +291,32 @@ func (g *Gateway) Subscribe(v Viewer, deviceID string) error {
 	g.bridge.ToViewer(v, proto.ServerMsg{Type: "webrtc_offer", DeviceID: deviceID, SDP: offer.SDP})
 	// 新观看端进来先催一帧,免得等到下个自然关键帧才出画面。
 	g.requestKeyFrame(ds)
+	// 【ICE 失败必须能重来】实测线上"有时进去没画面"就是 ICE 偶发连不上:
+	// 双方候选都在、候选也补加了,但配对就是不成功,状态永远停在 connecting。
+	// ICE 本来就是"尽力而为",成熟做法是失败重协商(换一条新 PC),而不是让观众对着黑屏等。
+	go g.watchViewerICE(v, deviceID, pc, attempt)
 	return nil
+}
+
+// watchViewerICE 盯着观看端 PC:6 秒还没连通就重协商(有次数上限,避免无限循环)。
+func (g *Gateway) watchViewerICE(v Viewer, deviceID string, pc *pion.PeerConnection, attempt int) {
+	time.Sleep(6 * time.Second)
+	st := pc.ConnectionState()
+	if st == pion.PeerConnectionStateConnected || attempt >= 3 {
+		return
+	}
+	ds := g.findStream(deviceID)
+	if ds == nil {
+		return
+	}
+	ds.mu.Lock()
+	cur := ds.subs[v]
+	mine := cur != nil && cur.pc == pc
+	if !mine {
+		return // 已经被换掉了,不用管
+	}
+	g.bridge.Logf(deviceID, "warn", "观看端 ICE 6 秒未连通(状态 %s),重协商 %d/3", st.String(), attempt+1)
+	_ = g.subscribe(v, deviceID, attempt+1)
 }
 
 // HandleViewerAnswer 把观看端的 answer 设进对应订阅 PC。
@@ -299,7 +329,24 @@ func (g *Gateway) HandleViewerAnswer(v Viewer, deviceID, sdp string) error {
 	if sub == nil {
 		return nil
 	}
-	return sub.pc.SetRemoteDescription(pion.SessionDescription{Type: pion.SDPTypeAnswer, SDP: sdp})
+	if err := sub.pc.SetRemoteDescription(pion.SessionDescription{Type: pion.SDPTypeAnswer, SDP: sdp}); err != nil {
+		return err
+	}
+	// answer 生效后把之前暂存的候选一次性补上 —— 不补的话这批候选永久丢失,ICE 停在 connecting。
+	sub.pmu.Lock()
+	sub.remoteSet = true
+	queued := sub.pending
+	sub.pending = nil
+	sub.pmu.Unlock()
+	for _, cand := range queued {
+		if err := sub.pc.AddICECandidate(cand); err != nil {
+			g.bridge.Logf(deviceID, "warn", "暂存候选补加失败: %v", err)
+		}
+	}
+	if len(queued) > 0 {
+		g.bridge.Logf(deviceID, "info", "已补加 %d 个先到的观看端候选", len(queued))
+	}
+	return nil
 }
 
 // HandleViewerICE 把观看端的 ICE 候选加进对应订阅 PC。
@@ -316,6 +363,15 @@ func (g *Gateway) HandleViewerICE(v Viewer, deviceID string, raw json.RawMessage
 	if err != nil {
 		return err
 	}
+	sub.pmu.Lock()
+	if !sub.remoteSet {
+		// answer 还没到:pion 此时 AddICECandidate 会直接报 remote description is not set
+		// 并把候选丢掉,丢了就再也补不回来 —— 先存着,等 answer 应用后再加。
+		sub.pending = append(sub.pending, init)
+		sub.pmu.Unlock()
+		return nil
+	}
+	sub.pmu.Unlock()
 	return sub.pc.AddICECandidate(init)
 }
 

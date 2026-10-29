@@ -93,6 +93,12 @@ const publishDebounce = 3 * time.Second
 type subscriber struct {
 	pc *pion.PeerConnection
 	v  Viewer
+	// pending 暂存 remote description 还没设好时先到的 ICE 候选。
+	// 浏览器会在 answer 之前就发候选,pion 那时会报 remote description is not set 并丢弃,
+	// 丢掉的候选回不来,ICE 就只能一直 connecting(线上表现就是进详情一直黑)。
+	pmu       sync.Mutex
+	pending   []pion.ICECandidateInit
+	remoteSet bool
 }
 
 // NewGateway 按配置建 API:H.264 编解码 + 默认 interceptor(NACK/TWCC) +

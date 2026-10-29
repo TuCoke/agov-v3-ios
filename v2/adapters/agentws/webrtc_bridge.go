@@ -118,15 +118,23 @@ func (h *Hub) WebRTCRequestKeyFrame(c *Client, deviceID string) {
 
 // WebRTCViewerAnswer 观看端的 answer。
 func (h *Hub) WebRTCViewerAnswer(c *Client, deviceID, sdp string) {
-	if h.rtc != nil {
-		_ = h.rtc.HandleViewerAnswer(c, deviceID, sdp)
+	if h.rtc == nil {
+		return
+	}
+	// 【不能吞错误】answer 被 pion 拒绝时原因写得很清楚,吞掉就只剩"观看端一直 connecting",
+	// 日志里一片安静 —— 之前"进去一直转圈/黑屏"就是被这里吞掉的。
+	if err := h.rtc.HandleViewerAnswer(c, deviceID, sdp); err != nil {
+		h.Logf(deviceID, "warn", "观看端 answer 应用失败: %v", err)
 	}
 }
 
 // WebRTCViewerICE 观看端的 ICE 候选。
 func (h *Hub) WebRTCViewerICE(c *Client, deviceID string, ice json.RawMessage) {
-	if h.rtc != nil {
-		_ = h.rtc.HandleViewerICE(c, deviceID, ice)
+	if h.rtc == nil {
+		return
+	}
+	if err := h.rtc.HandleViewerICE(c, deviceID, ice); err != nil {
+		h.Logf(deviceID, "warn", "观看端 ICE 候选应用失败: %v", err)
 	}
 }
 
