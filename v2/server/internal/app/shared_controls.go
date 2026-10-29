@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"crypto/rand"
 	"fmt"
 	"sync"
@@ -53,7 +54,28 @@ func ensureSharedControl(ctx context.Context, session devices.ControlSession) (c
 	}
 	sharedControls.Unlock()
 	if create {
-		lease, err := db.AcquireControlLease(workCtx, session.TenantID, session.DeviceID, sharedControls.owner, session.ID)
+		// 【设备忙时短暂等待,不要立刻失败】。人工在控制台上点一下,会话会持有设备
+		// 约 2 秒(空闲宽限)+ 最多 1 秒(回收线程周期)。这段时间里 AI/工具来抢,
+		// 原来直接报"派发执行权正在使用"结束 —— 表现就是"经常一发起就失败",
+		// 而设备其实一秒后就空了。这里按 200ms 退避重试,最多等到的边界由 workCtx 定。
+		var lease execution.DispatchLease
+		var err error
+		for attempt := 0; ; attempt++ {
+			lease, err = db.AcquireControlLease(workCtx, session.TenantID, session.DeviceID, sharedControls.owner, session.ID)
+			if err == nil || !errors.Is(err, execution.ErrDispatchBusy) {
+				break
+			}
+			if attempt >= 25 { // 25 * 200ms ≈ 5s,和 workCtx 上限对齐
+				break
+			}
+			select {
+			case <-workCtx.Done():
+			case <-time.After(200 * time.Millisecond):
+			}
+			if workCtx.Err() != nil {
+				break
+			}
+		}
 		sharedControls.Lock()
 		entry.lease, entry.err, entry.lastRenew = lease, err, time.Now()
 		close(entry.ready)
