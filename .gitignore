@@ -223,3 +223,4 @@ local.properties
 
 /v2/apps/local-kernel/kernel-*.bin
 /dist-release/
+/v2/apps/android-local/app/src/main/assets/model-cn/

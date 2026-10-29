@@ -290,6 +290,10 @@ function Publish-Portable {
   $size = ("{0:N1}" -f ((Get-Item $zip).Length / 1MB)) -replace ",", ""
   $seg2 = $seg -replace '"ver":\s*"v[0-9.]+"', "`"ver`": `"v$Version`""
   $seg2 = $seg2 -replace '("size":\s*")[^"]*(")', ('${1}' + $size + ' MB${2}')
+  # 【地址必须固定】。build-portable.ps1 会把 url 写成带版本号的文件名，
+  # 但上传时我们统一改名成 AutoAgent.zip（二维码、外部链接都指向它），
+  # 这里强制纠正，免得仓库模板和线上对不上、下次发布指向一个不存在的文件。
+  $seg2 = $seg2 -replace '("url":\s*")[^"]*(")', '${1}/exeApk/AutoAgent.zip${2}'
   $text = $text.Replace($seg, $seg2)
   $text = $text -replace '"updatedAt":\s*"[0-9-]+"', "`"updatedAt`": `"$(Get-Date -Format 'yyyy-MM-dd')`""
   $newManifest = Join-Path $stage "downloads.json"
