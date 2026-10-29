@@ -179,8 +179,14 @@ func (d *DB) reapControlLeasesTx(ctx context.Context, tx *sql.Tx, now int64, lim
 				}
 			}
 		}
-		if err := d.quarantineDispatchTx(ctx, tx, lease, now); err != nil {
-			return err
+		// 【只有"确实有动作在途"才隔离设备】tracked_run_id 为空说明这张租约
+		// 只是"某个会话持有设备",没有任何写在途 —— 过期了就只是残留。
+		// 原来无条件隔离,后果是一次服务重启(内存里的 worker 没了、DB 租约到期)
+		// 就会留下一条 control_lease_lost 隔离,把设备锁死,而且没人知道该核对什么。
+		if lease.TrackedRunID != "" {
+			if err := d.quarantineDispatchTx(ctx, tx, lease, now); err != nil {
+				return err
+			}
 		}
 		if err := d.releaseDispatchTx(ctx, tx, lease); err != nil {
 			return err
