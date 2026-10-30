@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -34,10 +35,11 @@ const bridgeSocket = "@autogov-bridge"
 const UtilsDexPath = "/data/local/tmp/autogov2/utils.dex"
 
 var (
-	uMu    sync.Mutex
-	uConn  net.Conn // 到桥的 socket 连接
-	uProc  *exec.Cmd
-	uState int // 0=未初始化 1=就绪 2=不可用(不再重试)
+	uMu              sync.Mutex
+	uConn            net.Conn // 到桥的 socket 连接
+	uProc            *exec.Cmd
+	uState           int           // 0=未初始化 1=就绪 2=不可用(不再重试)
+	bridgeGeneration atomic.Uint64 // 辅助连接必须绑定当前桥进程，不能复用旧进程的 socket。
 )
 
 // utilsStart 确保 utils.dex 助手在跑且已连上(懒启动)。返回是否可用。调用方须持 uMu。
@@ -86,6 +88,7 @@ func utilsStart() bool {
 		return false
 	}
 	uConn, uState = conn, 1
+	bridgeGeneration.Add(1)
 	log.Printf("[utils] 框架桥就绪(socket %s)", bridgeSocket)
 	return true
 }
@@ -101,6 +104,9 @@ func utilsStart() bool {
 // 只重试【一次】:抢完还失败说明占槽的不是我们认识的东西(日志里已写明),
 // 再试也是同样的结果。
 func utilsExec(line string) (string, bool) {
+	if lane := auxiliaryBridgeFor(line); lane != nil {
+		return lane.exec(line)
+	}
 	uMu.Lock()
 	defer uMu.Unlock()
 	ack, ok := utilsExecLocked(line)
@@ -155,11 +161,18 @@ func utilsExecLocked(line string) (string, bool) {
 	body := []byte(line)
 	var hdr [4]byte
 	binary.BigEndian.PutUint32(hdr[:], uint32(len(body)))
-	if _, err := uConn.Write(append(hdr[:], body...)); err != nil {
-		// 写不进去 = 对面进程已经没了(unix socket 的对端关了,write 立刻 EPIPE)。
-		// 这条命令一个字节都没送到,重试完全安全 —— 交给上层重连后再来一次。
-		utilsDropLocked()
-		return ackNotSent, false
+	frame := append(hdr[:], body...)
+	written := 0
+	for written < len(frame) {
+		n, err := uConn.Write(frame[written:])
+		written += n
+		if err != nil || n == 0 {
+			utilsDropLocked()
+			if written == 0 {
+				return ackNotSent, false
+			}
+			return ackLost, false // 部分写入不能冒充未发送并自动重放。
+		}
 	}
 	// 读回执帧
 	var rh [4]byte
@@ -238,6 +251,7 @@ func UtilsGrabFrame() (rgba []byte, w, h int, ok bool) {
 
 // utilsDropLocked 运行中出错:关连接、杀桥、置未初始化(下次调用会尝试重启一次;失败则永久回退)。
 func utilsDropLocked() {
+	bridgeGeneration.Add(1)
 	if uConn != nil {
 		_ = uConn.Close()
 		uConn = nil

@@ -42,7 +42,7 @@ type Ctx struct {
 	W, H     int
 	Video    capture.VideoSource
 	// Pub 当前 WebRTC 发布端(video_start mode=webrtc 时建;WS 模式为 nil)。
-	// 命令按顺序单 worker 执行(见 Session.Run 的 cmds worker),读写它无需加锁。
+	// 仅媒体通道访问；业务和观察使用各自 Ctx，不能并发替换发布端。
 	Pub Publisher
 }
 
@@ -317,16 +317,76 @@ func (s *Session) Run() error {
 	go s.thumbnail(conn, stop)
 
 	ctx := &Ctx{Context: sessionCtx, Conn: conn, ID: s.ID, W: s.W, H: s.H, Video: s.video}
+	mediaCtx := *ctx
+	expired := func(c Cmd) {
+		if c.ID != "" {
+			ctx.Reply(c.ID, false, "排队请求已过期，未执行", nil)
+		}
+	}
+	media := newCommandLane(sessionCtx, 128, 0, func(c Cmd) { executeAuxiliary(&mediaCtx, c) }, expired)
+	observation := newCommandLane(sessionCtx, 8, 5*time.Second, func(c Cmd) {
+		local := *ctx
+		queryCtx, cancel := context.WithTimeout(sessionCtx, 15*time.Second)
+		defer cancel()
+		local.Context = queryCtx
+		executeAuxiliary(&local, c)
+	}, expired)
+	pressed := false
+	input := newCommandLane(sessionCtx, 64, 500*time.Millisecond, func(c Cmd) {
+		// 旧原生动作尚未结束时不能与它重叠，也不能等待后再补发过期触摸。
+		if !acquireRealtime(sessionCtx) {
+			cancelSession()
+			conn.Close()
+			return
+		}
+		defer actionSerial.Unlock()
+		defer func() {
+			if recover() != nil {
+				log.Printf("[输入通道] 注入异常，结束当前会话")
+				cancelSession()
+				conn.Close()
+			}
+		}()
+		if sessionCtx.Err() != nil {
+			return
+		}
+		if c.Action != 1 {
+			pressed = true
+		}
+		dispatch(ctx, c)
+		pressed = c.Action != 1
+	}, func(c Cmd) {
+		// 不补发迟到的按下/移动。结束连接后在清理中抬起，防止幽灵触摸。
+		cancelSession()
+		conn.Close()
+	})
+	defer func() {
+		cancelSession()
+		conn.Close()
+		<-input.done
+		if pressed {
+			actionSerial.Lock()
+			dispatch(ctx, Cmd{Cmd: "touch", Action: 1})
+			actionSerial.Unlock()
+		}
+		<-media.done
+		<-observation.done
+		if mediaCtx.Pub != nil {
+			mediaCtx.Pub.Close()
+		}
+	}()
 
 	// 命令 worker:读循环只解析入队,worker 顺序执行 —— 慢命令(如 input text)不再卡住读循环,
 	// 且保持命令顺序(touch down/move/up 不会乱序;耗时命令的 handler 自己 go 开协程)。
 	cmds := make(chan Cmd, 64)
+	actionsDone := make(chan struct{})
 	go func() {
+		defer close(actionsDone)
 		for c := range cmds {
 			executeRecorded(ctx, journal, c)
 		}
 	}()
-	defer func() { cancelSession(); close(cmds) }()
+	defer func() { cancelSession(); close(cmds); <-actionsDone }()
 
 	for {
 		data, err := conn.ReadText()
@@ -366,8 +426,20 @@ func (s *Session) Run() error {
 			}
 			continue
 		}
-		if protocol.IsControlSignal(c.Cmd) || protocol.IsObservation(c) {
-			dispatch(ctx, c)
+		if mediaCommand(c) {
+			if !media.offer(c) {
+				return laneFull("媒体")
+			}
+			continue
+		}
+		if protocol.IsObservation(c) || c.Cmd == "screenshot" || c.Cmd == "snap" {
+			if !observation.offer(c) {
+				expired(c)
+			}
+			continue
+		}
+		if protocol.IsControlSignal(c.Cmd) {
+			dispatch(ctx, c) // 仅保留轻量端点更新，不执行投屏或查询。
 			continue
 		}
 		// 实时输入帧(手势流):没有请求标识就是"手现在在哪"的连续采样,
@@ -381,7 +453,9 @@ func (s *Session) Run() error {
 				writeReceipt(ctx, protocol.CommandReceipt{ID: c.ID, State: "rejected", Msg: "输入帧连接代次过期"})
 				continue
 			}
-			dispatch(ctx, c)
+			if !input.offer(c) {
+				return laneFull("实时输入")
+			}
 			continue
 		}
 		if c.ID == "" || c.SessionID != sessionID {

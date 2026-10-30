@@ -61,11 +61,13 @@ final class VideoEncoder {
     private static volatile boolean running;
     /** 当前已连上的观看端。null = Go 侧还没连上来,此时编码出的帧直接丢弃。 */
     private static volatile OutputStream client;
+    private static volatile LocalSocket clientSocket;
     /** accept 线程只起一次,长期活着 —— 见 ensureAcceptor 的注释(避免线程泄漏)。 */
     private static Thread acceptThread;
     /** pump 线程退出信号。stop() 等它,确保 codec 只被它自己释放(见 pumpLoop)。 */
     private static final Object PUMP_DONE = new Object();
     private static volatile boolean pumpAlive;
+    private static final Object LIFECYCLE = new Object();
 
     private VideoEncoder() {
     }
@@ -120,8 +122,16 @@ final class VideoEncoder {
      *
      * @return {@code "ok <w>x<h>"} 或 {@code "err <原因>"}
      */
-    static synchronized String start(int screenW, int screenH, int encW, int encH, int bitRate, int fps) {
+    static String start(int screenW, int screenH, int encW, int encH, int bitRate, int fps) {
+        synchronized (LIFECYCLE) {
+            return startLocked(screenW, screenH, encW, encH, bitRate, fps);
+        }
+    }
+
+    private static synchronized String startLocked(int screenW, int screenH, int encW, int encH, int bitRate, int fps) {
         if (running) return "ok " + encW + "x" + encH; // 已在跑,幂等
+        // 旧输出线程拥有旧 codec/Surface，未退出前不能覆盖这些共享资源。
+        if (pumpAlive) return "err pump_still_alive";
         try {
             if (screenW <= 0 || screenH <= 0 || encW <= 0 || encH <= 0) {
                 return "err bad_size";
@@ -180,7 +190,8 @@ final class VideoEncoder {
             running = true;
             pumpAlive = true;
 
-            pumpThread = new Thread(VideoEncoder::pumpLoop, "autogov-video-pump");
+            final MediaCodec owner = codec;
+            pumpThread = new Thread(() -> pumpLoop(owner), "autogov-video-pump");
             pumpThread.setDaemon(true);
             pumpThread.start();
             // 把编码器名带回去:Go 的起流日志能看到走了哪颗编码器、是不是软编(模拟器路径),
@@ -204,6 +215,12 @@ final class VideoEncoder {
      * 成熟实现同样是"单线程拥有 codec"(scrcpy 的 ScreenEncoder、AOSP screenrecord)。
      */
     static String stop() {
+        synchronized (LIFECYCLE) {
+            return stopOwned();
+        }
+    }
+
+    private static String stopOwned() {
         // 【只有"发信号"这一步进锁,等待必须在锁外】。
         //
         // 这里原来整个方法是 static synchronized —— 是个货真价实的锁反转:
@@ -219,11 +236,16 @@ final class VideoEncoder {
         synchronized (VideoEncoder.class) {
             running = false; // pump 线程看到它就收尾(volatile,不需要拿锁去读)
         }
+        // 输出线程可能阻塞在 socket 写入，关闭整个 socket 才能让它退出。
+        LocalSocket socket = clientSocket;
+        clientSocket = null;
+        client = null;
+        try { if (socket != null) socket.close(); } catch (Throwable ignored) {}
         // 等 pump 线程收尾。给 2 秒:它最长阻塞在 200ms 的 dequeue 超时上,够了。
         // 等不到也继续(总比死等住命令通道好),下次 start 会看到 pumpAlive 仍为 true 而拒绝。
-        long deadline = System.currentTimeMillis() + 2000;
+        long deadline = android.os.SystemClock.elapsedRealtime() + 2000;
         synchronized (PUMP_DONE) {
-            while (pumpAlive && System.currentTimeMillis() < deadline) {
+            while (pumpAlive && android.os.SystemClock.elapsedRealtime() < deadline) {
                 try {
                     PUMP_DONE.wait(100);
                 } catch (InterruptedException ignored) {
@@ -282,14 +304,14 @@ final class VideoEncoder {
      * <p>【为什么没客户端也要照常 dequeue】编码器的输出队列满了会把编码线程堵住,
      * 进而拖住整个 SurfaceFlinger 合成路径。所以没人看时也得把帧取出来丢掉。
      */
-    private static void pumpLoop() {
-        MediaCodec mine = codec; // 本线程独占这个引用;字段随时可能被下一次 start 换掉
+    private static void pumpLoop(MediaCodec mine) {
         try {
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            while (running) {
+            while (running && codec == mine) {
                 try {
                     int idx = mine.dequeueOutputBuffer(info, 200_000); // 200ms
                     if (idx >= 0) {
+                        try {
                         ByteBuffer buf = mine.getOutputBuffer(idx);
                         OutputStream out = client; // 取一次快照,避免中途被置 null
                         if (out != null && buf != null && info.size > 0) {
@@ -304,17 +326,26 @@ final class VideoEncoder {
                                 // 对端断了(控制台关了/网断了/agent 退了)。
                                 // 【没有消费者就别继续编码】:白耗电、白占虚拟屏。
                                 // Go 侧那边也会把流置为未运行,下次要看画面时重新 vid.start。
-                                client = null;
-                                running = false;
+                                synchronized (VideoEncoder.class) {
+                                    if (client == out && codec == mine) {
+                                        client = null;
+                                        running = false;
+                                    }
+                                }
                             }
                         }
-                        mine.releaseOutputBuffer(idx, false);
+                        } finally {
+                            mine.releaseOutputBuffer(idx, false);
+                        }
                     }
                     // idx < 0(超时/格式变化)什么都不用做:静止画面本来就不出帧,
                     // 需要画面时由 requestKeyFrame 主动催。
                 } catch (Throwable e) {
-                    if (!running) break;
-                    sleep(100);
+                    // codec 已失效不能无限吞异常重试，释放连接让 Go 明确观察到断流。
+                    synchronized (VideoEncoder.class) {
+                        if (codec == mine) running = false;
+                    }
+                    break;
                 }
             }
         } finally {
@@ -330,9 +361,15 @@ final class VideoEncoder {
 
     /** 由 pump 线程在退出时调用,释放它拥有的编码器/Surface/虚拟屏。 */
     private static void releaseOwned(MediaCodec mine) {
-        try { if (mine != null) { mine.stop(); mine.release(); } } catch (Throwable ignored) {}
+        try { if (mine != null) mine.stop(); } catch (Throwable ignored) {}
+        try { if (mine != null) mine.release(); } catch (Throwable ignored) {}
         synchronized (VideoEncoder.class) {
-            if (codec == mine) codec = null;
+            if (codec != mine) return;
+            codec = null;
+            LocalSocket socket = clientSocket;
+            clientSocket = null;
+            client = null;
+            try { if (socket != null) socket.close(); } catch (Throwable ignored) {}
             try { if (inputSurface != null) inputSurface.release(); } catch (Throwable ignored) {}
             inputSurface = null;
             if (display != null) { destroyDisplay(display); display = null; }
@@ -354,15 +391,26 @@ final class VideoEncoder {
         if (acceptThread != null && acceptThread.isAlive()) return;
         acceptThread = new Thread(() -> {
             while (true) {
+                LocalSocket incoming = null;
                 try {
                     LocalSocket s = server.accept();
-                    OutputStream old = client;
-                    client = new DataOutputStream(s.getOutputStream());
+                    incoming = s;
+                    s.setSoTimeout(2000);
+                    OutputStream next = new DataOutputStream(s.getOutputStream());
+                    LocalSocket old;
+                    synchronized (VideoEncoder.class) {
+                        if (!running) { s.close(); continue; }
+                        old = clientSocket;
+                        clientSocket = s;
+                        client = next;
+                    }
+                    incoming = null; // 已移交给当前视频会话负责关闭。
                     // 旧连接换新:老的要关掉,否则 agent 重连几次就攒一堆半死的 socket。
                     try { if (old != null) old.close(); } catch (Throwable ignored) {}
                     // 新观众接上就立刻催一个关键帧 —— 否则他要等到下一个 I 帧(最长 3 秒)才有画面。
                     requestKeyFrame();
                 } catch (Throwable e) {
+                    try { if (incoming != null) incoming.close(); } catch (Throwable ignored) {}
                     sleep(200); // server 挂了就慢速重试,不烧 CPU
                 }
             }
@@ -541,6 +589,8 @@ final class VideoEncoder {
      */
     private static void cleanupLocked() {
         running = false;
+        if (pumpThread != null && pumpThread.isAlive()) return;
+        pumpAlive = false;
         try { if (codec != null) { codec.stop(); codec.release(); } } catch (Throwable ignored) {}
         codec = null;
         try { if (inputSurface != null) inputSurface.release(); } catch (Throwable ignored) {}

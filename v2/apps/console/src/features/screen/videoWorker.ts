@@ -118,10 +118,14 @@ function enqueueFrame(f: VideoFrame) {
     baseWall = performance.now() + PLAYOUT_DELAY_MS // 首帧延迟 PLAYOUT_DELAY 再开播
     baseTs = f.timestamp
   }
-  // 落后太多 / 积压太深(时钟漂移、切后台回来)→ 重置时钟追上,丢积压。
-  if (pq.length > 90 || frameTargetMs(pq[0]) < performance.now() - 200) {
-    baseWall = performance.now()
-    baseTs = pq[0].timestamp
+  // 这里只处理已解码帧，不破坏 H.264 的参考帧依赖。
+  // 旧逻辑把时钟重置到最旧帧却没丢积压，后台恢复时会继续播放旧画面。
+  const now = performance.now()
+  if (pq.length > 3 || frameTargetMs(pq[0]) < now - 120 || frameTargetMs(f) > now + 250) {
+    while (pq.length > 1) pq.shift()!.close()
+    baseWall = now
+    baseTs = f.timestamp
+    if (pTimer != null) { clearTimeout(pTimer); pTimer = null }
   }
   scheduleTick()
 }

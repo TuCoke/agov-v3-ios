@@ -123,6 +123,9 @@ func IsObservation(c Cmd) bool {
 
 // ValidateCommand 在云端和设备端共用，拒绝会造成越界或无界执行的参数。
 func ValidateCommand(c Cmd) error {
+	if len(c.SDP) > 128<<10 || len(c.ICE) > 32<<10 {
+		return fmt.Errorf("媒体协商内容超过限制")
+	}
 	if c.Fence < 0 {
 		return fmt.Errorf("设备写入栅栏无效")
 	}

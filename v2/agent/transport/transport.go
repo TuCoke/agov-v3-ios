@@ -131,10 +131,13 @@ func (t *Conn) StartHeartbeat() (stop func()) {
 }
 
 func (t *Conn) WriteJSON(v any) error {
-	data, _ := json.Marshal(v)
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
-	return t.c.WriteMessage(websocket.TextMessage, data)
+	return t.writeBounded(websocket.TextMessage, data)
 }
 
 // WriteBinary 发送 [type][payload]。
@@ -144,7 +147,19 @@ func (t *Conn) WriteBinary(typ byte, payload []byte) error {
 	copy(buf[1:], payload)
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
-	return t.c.WriteMessage(websocket.BinaryMessage, buf)
+	return t.writeBounded(websocket.BinaryMessage, buf)
+}
+
+// 调用方持 wmu；慢接收端不能无限占写锁，写超时后整条连接必须重建。
+func (t *Conn) writeBounded(kind int, data []byte) error {
+	_ = t.c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	err := t.c.WriteMessage(kind, data)
+	if err != nil {
+		t.Close()
+		return err
+	}
+	_ = t.c.SetWriteDeadline(time.Time{})
+	return nil
 }
 
 // ReadText 读一条文本消息(命令);非文本帧返回 nil,nil 由调用方跳过。

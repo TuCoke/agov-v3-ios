@@ -60,23 +60,23 @@ func init() {
 			// 这正是"闲久了再点经常连不上"的 agent 半:先把旧源+旧发布端彻底停掉,
 			// 保证下面 Start 的新 WriteSample 真正接上。首次投屏时这两下都是空操作(没在跑/Pub 为 nil),
 			// 不产生断流;只有重订阅时才闪一下,可接受。
-		// 【优先"只换消费者、不重启编码器"】。
-		// 原来无条件 Stop + Start:Java 侧 start 见 running 会走幂等分支回 ok,
-		// 而编码器其实正在被拆 —— 实测新 publisher 只收到约 20 帧就再也不出帧,
-		// 观感是"连上一秒然后黑屏/卡住"。先试 Rewire:流不断、编码器不动。
-		if ctx.Video.Running() {
-			if np, nerr := webrtc.NewPublisher(ctx.Conn, c.ICEServers, capture.VideoFPS); nerr == nil {
-				if ctx.Video.Rewire(np.WriteSample) {
-					if ctx.Pub != nil {
-						ctx.Pub.Close()
+			// 【优先"只换消费者、不重启编码器"】。
+			// 原来无条件 Stop + Start:Java 侧 start 见 running 会走幂等分支回 ok,
+			// 而编码器其实正在被拆 —— 实测新 publisher 只收到约 20 帧就再也不出帧,
+			// 观感是"连上一秒然后黑屏/卡住"。先试 Rewire:流不断、编码器不动。
+			if ctx.Video.Running() {
+				if np, nerr := webrtc.NewPublisher(ctx.Conn, c.ICEServers, capture.VideoFPS); nerr == nil {
+					if ctx.Video.Rewire(np.WriteSample) {
+						if ctx.Pub != nil {
+							ctx.Pub.Close()
+						}
+						ctx.Pub = np
+						log.Printf("[video] 重订阅:复用现有编码器,只换发布端(不重启流)")
+						return
 					}
-					ctx.Pub = np
-					log.Printf("[video] 重订阅:复用现有编码器,只换发布端(不重启流)")
-					return
+					np.Close()
 				}
-				np.Close()
 			}
-		}
 			ctx.Video.Stop()
 			if ctx.Pub != nil {
 				ctx.Pub.Close()
@@ -149,7 +149,7 @@ func init() {
 		}
 	})
 	core.Register("screenshot", func(ctx *core.Ctx, c core.Cmd) {
-		go func() {
+		core.Go(ctx, func() {
 			var jpg []byte
 			if c.X2 > 0 || c.Y2 > 0 { // 带了区域(归一化)→ 区域截图;否则全屏
 				jpg = capture.ScreenshotRegion(c.X, c.Y, c.X2, c.Y2, 80)
@@ -159,15 +159,15 @@ func init() {
 			if jpg != nil {
 				_ = ctx.Conn.WriteBinary(transport.BinScreenshot, jpg)
 			}
-		}()
+		})
 	})
 	// snap:立即推一张缩略图(网格用),供后台"批量截屏/刷新快照墙"按需触发。
 	// 与 core 里的定时缩略图循环同走 BinThumbnail,服务端零改动即广播到网格。
 	core.Register("snap", func(ctx *core.Ctx, c core.Cmd) {
-		go func() {
+		core.Go(ctx, func() {
 			if jpg := capture.Thumbnail(240, 45); jpg != nil {
 				_ = ctx.Conn.WriteBinary(transport.BinThumbnail, jpg)
 			}
-		}()
+		})
 	})
 }

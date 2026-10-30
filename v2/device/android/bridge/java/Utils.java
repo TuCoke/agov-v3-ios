@@ -84,6 +84,7 @@ public final class Utils {
     private static final java.util.Random rng = new java.util.Random();
 
     private static UiAutomation ua; // 懒连接
+    private static HandlerThread uaThread; // 连接失效/重建时必须退出旧处理线程。
     private static String uaErr = ""; // ua() 失败原因(随错误回执带出,见 ua())
 
     // 桥用 Unix 抽象 socket 与 agent 通信(对标 AutoGo @ags.socket,取代原 stdin/stdout 管道):
@@ -103,6 +104,9 @@ public final class Utils {
             return;
         }
         try {
+            // 三条桥接通道各自串行：慢查询与媒体生命周期不占输入锁。
+            startAuxiliary("autogov-input", true);
+            startAuxiliary("autogov-media-control", false);
             LocalSocket client = server.accept();
             serve(client);
         } catch (Throwable ignored) {
@@ -110,9 +114,45 @@ public final class Utils {
         System.exit(0);
     }
 
+    private static boolean inputCommand(String req) {
+        String cmd = req.split(" ", 2)[0];
+        return cmd.equals("t") || cmd.equals("d") || cmd.equals("m") || cmd.equals("u")
+                || cmd.equals("s") || cmd.equals("k") || cmd.equals("kd") || cmd.equals("ku")
+                || cmd.equals("inj.diag");
+    }
+
+    private static void startAuxiliary(String name, boolean input) throws IOException {
+        final LocalServerSocket listener = new LocalServerSocket(name);
+        Thread worker = new Thread(() -> {
+            while (true) {
+                try (LocalSocket socket = listener.accept()) {
+                    serve(socket, input ? 1 : 2);
+                } catch (IOException e) {
+                    // 辅助客户端断开只重新等待，不终止主桥与其他通道。
+                    // accept 若持续失败可能立即返回，必须退避，不能空转占满 CPU。
+                    try { Thread.sleep(100); }
+                    catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            }
+        }, name);
+        worker.setDaemon(true);
+        worker.start();
+    }
+
     /** 一问一答:读 [4 字节大端长度][UTF-8 body] 请求 → handle → 写同格式回执。
      * agent 断开时 readInt 抛 EOF → 上抛 → main 退出。协议对标 AutoGo(长度前缀,无 base64、无行长上限)。 */
     private static void serve(LocalSocket client) throws IOException {
+        serve(client, 0);
+    }
+
+    private static void serve(LocalSocket client, int lane) throws IOException {
+        // 抽象 socket 名可被枚举，不能只靠名字当访问控制。
+        if (client.getPeerCredentials().getUid() != android.os.Process.myUid()) {
+            throw new IOException("bridge peer uid mismatch");
+        }
         DataInputStream in = new DataInputStream(new BufferedInputStream(client.getInputStream()));
         DataOutputStream out = new DataOutputStream(new BufferedOutputStream(client.getOutputStream()));
         while (true) {
@@ -121,6 +161,11 @@ public final class Utils {
             byte[] body = new byte[len];
             in.readFully(body);
             String req = new String(body, StandardCharsets.UTF_8).trim();
+            if ((lane == 1 && !inputCommand(req)) || (lane == 2 && !req.startsWith("vid."))) {
+                byte[] denied = "err wrong_channel".getBytes(StandardCharsets.UTF_8);
+                out.writeInt(denied.length); out.write(denied); out.flush();
+                continue;
+            }
             // cap.grab 特判:回执体是二进制帧 [4:w LE][4:h LE][w*h*4 RGBA],不走文本路径。
             // 供 Go 侧找图找色进程内取帧(避开 screencap 起进程 ~150ms)。失败回 "err"。
             if (req.equals("cap.grab")) {
@@ -136,6 +181,7 @@ public final class Utils {
             try { resp = handle(req); }
             catch (Throwable e) { resp = "err"; }
             byte[] rb = resp.getBytes(StandardCharsets.UTF_8);
+            if (rb.length > 32 * 1024 * 1024) rb = "err response_too_large".getBytes(StandardCharsets.UTF_8);
             out.writeInt(rb.length);
             out.write(rb);
             out.flush();
@@ -158,9 +204,15 @@ public final class Utils {
         Bitmap bmp = (Bitmap) scScreenshot.invoke(null, w, h);
         if (bmp == null) return null;
         int bw = bmp.getWidth(), bh = bmp.getHeight();
-        ByteBuffer px = ByteBuffer.allocate(bw * bh * 4);
-        bmp.copyPixelsToBuffer(px); // ARGB_8888 → 内存 RGBA 字节序(R 在字节 0),与 screencap 一致
-        bmp.recycle();
+        // 先用 long 检查，避免高分辨率乘法溢出或超过 Go 桥的帧上限。
+        long bytes = (long) bw * bh * 4;
+        if (bw <= 0 || bh <= 0 || bytes > 32 * 1024 * 1024 - 8) {
+            bmp.recycle();
+            return null;
+        }
+        ByteBuffer px = ByteBuffer.allocate((int) bytes);
+        try { bmp.copyPixelsToBuffer(px); }
+        finally { bmp.recycle(); }
         byte[] pix = px.array();
         byte[] out = new byte[8 + pix.length];
         out[0] = (byte) bw; out[1] = (byte) (bw >> 8); out[2] = (byte) (bw >> 16); out[3] = (byte) (bw >> 24);
@@ -340,7 +392,15 @@ public final class Utils {
         }
         return ok & pointer(MotionEvent.ACTION_UP, 0, x2, y2);
     }
-    private static synchronized boolean pointer(int action, int fid, int x, int y) {
+    private static final Object INPUT_LOCK = new Object();
+
+    private static boolean pointer(int action, int fid, int x, int y) {
+        synchronized (INPUT_LOCK) {
+            return pointerLocked(action, fid, x, y);
+        }
+    }
+
+    private static boolean pointerLocked(int action, int fid, int x, int y) {
         long now = SystemClock.uptimeMillis();
         int idx = ids.indexOf(fid);
         if (action == MotionEvent.ACTION_DOWN) {
@@ -411,8 +471,9 @@ public final class Utils {
      * 排查:adb shell dumpsys accessibility(能正常打印 services:{} = 槽位空着)。 */
     private static synchronized UiAutomation ua() {
         if (ua != null) return ua;
+        HandlerThread ht = null;
         try {
-            HandlerThread ht = new HandlerThread("ua");
+            ht = new HandlerThread("ua");
             ht.setDaemon(true); // 别让它吊住 JVM:常驻时靠 main 的 readLine 循环存活,退出时能干净退
             ht.start();
             Class<?> iconn = Class.forName("android.app.IUiAutomationConnection");
@@ -424,9 +485,11 @@ public final class Utils {
             try { UiAutomation.class.getMethod("connect").invoke(u); }
             catch (NoSuchMethodException e) { UiAutomation.class.getMethod("connect", int.class).invoke(u, 0); }
             ua = u;
+            uaThread = ht;
             uaErr = "";
             return ua;
         } catch (Throwable e) {
+            if (ht != null) ht.quitSafely();
             // 原文照带(含 "already registered!" 那句),别自己概括 —— 概括就丢信息。
             uaErr = e.getClass().getSimpleName() + ": " + e.getMessage();
             return null;
@@ -450,6 +513,7 @@ public final class Utils {
             // disconnect() 是 @hide,公开 SDK 里没有,只能反射 —— 和上面 connect() 同一个原因。
             try { UiAutomation.class.getMethod("disconnect").invoke(u); } catch (Throwable ignored) {}
             ua = null;
+            if (uaThread != null) { uaThread.quitSafely(); uaThread = null; }
         }
         UiAutomation again = ua();
         if (again == null) return null;

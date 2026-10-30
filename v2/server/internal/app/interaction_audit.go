@@ -55,6 +55,11 @@ func recordDeviceInteraction(ctx context.Context, device, action, phase string) 
 
 func installInteractionAudit() {
 	rtr.RecordRequest = func(ctx context.Context, c *hub.Client, m *proto.ClientMsg) error {
+		// 连续移动属于同一次手势，不逐帧同步写库；按下与抬起仍记录。
+		// 此处只减少日志写入，路由的身份、设备范围与控制会话检查仍逐帧执行。
+		if m.Cmd != nil && m.Cmd.Cmd == "touch" && m.Cmd.ID == "" && m.Cmd.Action == 2 {
+			return nil
+		}
 		need, ok := perm.WSCommand[m.Type]
 		if !ok || need == perm.DeviceView {
 			return nil
@@ -62,6 +67,14 @@ func installInteractionAudit() {
 		action := m.Type
 		if m.Cmd != nil {
 			action += "." + m.Cmd.Cmd
+			if m.Cmd.Cmd == "touch" && m.Cmd.ID == "" {
+				if m.Cmd.Action == 0 {
+					action += ".down"
+				}
+				if m.Cmd.Action == 1 {
+					action += ".up"
+				}
+			}
 		}
 		ids := append([]string{m.DeviceID}, m.DeviceIDs...)
 		seen := map[string]bool{}
