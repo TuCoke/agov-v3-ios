@@ -258,8 +258,13 @@ func Run() {
 				// 带上内核版本:APK 壳要显示"当前版本 / 是否最新",而它读不了
 				// /data/local/tmp/autogov2(shell 私有目录),没法自己去翻版本文件。
 				// 心跳本来就是壳唯一能读到的 agent 状态出口,顺路捎上。
+				//
+				// 【必须用 RunningIdentity,不能用 CurrentVersion】后者只读 bin 旁边的
+				// .ver 文件;无 root 的 APK 壳把内核铺在自己的外部私有目录里、从不写 .ver,
+				// 于是心跳里 kernel 永远是空串,壳就一直显示"内核 未标版本"(模拟器实测)。
+				// RunningIdentity 优先用编进二进制的 BuildVersion,任何布局下都有真版本。
 				_ = os.WriteFile(p, []byte(fmt.Sprintf(`{"ts":%d,"up":%t,"server":%q,"kernel":%q}`,
-					time.Now().Unix(), up, ep, selfupdate.CurrentVersion())), 0644)
+					time.Now().Unix(), up, ep, selfupdate.RunningIdentity().Version)), 0644)
 				time.Sleep(5 * time.Second)
 			}
 		}(*heartbeat)

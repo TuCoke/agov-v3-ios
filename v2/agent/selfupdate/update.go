@@ -30,6 +30,11 @@ type Pkg struct {
 func Apply(p Pkg) (string, error) { return ApplyContext(context.Background(), p) }
 
 func ApplyContext(ctx context.Context, p Pkg) (string, error) {
+	// 【双槽布局:写备槽 + 改 active】App 壳(设备真正的启动者)就用这套,全局只认这一种(见 layout.go)。
+	if slot, ok := InSlotLayout(); ok {
+		return applyToSlot(ctx, p, slot)
+	}
+
 	if p.URL == "" {
 		return "", fmt.Errorf("更新包地址为空")
 	}
@@ -140,6 +145,12 @@ func clearPending() error {
 // Confirm 由新版内核在【确认自己能正常工作】之后调用(连上服务端算数)。
 // 清掉标记 = 这次更新落定,下次启动不会再回滚。
 func Confirm() error {
+	if _, ok := InSlotLayout(); ok {
+		if err := confirmSlot(); err != nil {
+			return err
+		}
+	}
+
 	err := clearPending()
 	if os.IsNotExist(err) {
 		return nil // 没在更新,正常启动
@@ -163,6 +174,12 @@ func RollbackIfPending() (bool, string) {
 }
 
 func RollbackIfPendingDetailed() (bool, string, error) {
+	if _, ok := InSlotLayout(); ok {
+		if rolled, version, err, handled := rollbackSlotIfPending(); handled {
+			return rolled, version, err
+		}
+	}
+
 	b, err := os.ReadFile(pendingPath())
 	if os.IsNotExist(err) {
 		return false, "", nil

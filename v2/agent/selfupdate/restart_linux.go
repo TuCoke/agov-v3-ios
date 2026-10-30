@@ -5,6 +5,7 @@ package selfupdate
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"syscall"
 )
 
@@ -23,9 +24,19 @@ import (
 // 注意 Exec 成功就不返回;返回了一定是失败。
 func Restart() error {
 	bin := BinPath()
+	libDir := BinDir()
+	// 【双槽布局:按 active 起,而不是"起我自己"】
+	// 回滚时 active 已经切回旧槽,这时若还 exec 本进程的路径,就把刚判定失败的新内核
+	// 又拉起来了 —— 回滚等于没做。所以槽模式下目标路径一律从 active 推出来。
+	if _, ok := InSlotLayout(); ok {
+		slot := ReadActive()
+		dir := SlotDir(slot)
+		bin = filepath.Join(dir, BinName)
+		libDir = dir
+	}
 	if _, err := os.Stat(bin); err != nil {
 		return fmt.Errorf("找不到 agent.bin(%s): %w", bin, err)
 	}
-	env := append(os.Environ(), "LD_LIBRARY_PATH="+BinDir())
+	env := append(os.Environ(), "LD_LIBRARY_PATH="+libDir)
 	return syscall.Exec(bin, os.Args, env)
 }
