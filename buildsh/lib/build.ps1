@@ -208,6 +208,25 @@ function Install-Agent {
 
   & $adb -s $serial push $bin /data/local/tmp/agent.bin
   if ($LASTEXITCODE -ne 0) { Fail "推送失败"; return }
+  # 【必须连 .so 和模型一起推】布局规则是"内核所在目录就是根",agent 会在这个目录里
+  # 加载 libopencv_java4/libyolo/libppocr 和两套模型。只推 agent.bin 的话,
+  # 设备一起来就 CANNOT LINK EXECUTABLE: library "libopencv_java4.so" not found —— 起不来。
+  # 这里用 arm64 的资源(装机脚本只装真机;模拟器请走 APK 壳或 debug 包)。
+  $libs = Join-Path $v2 "device\android\resources\libs\arm64-v8a"
+  $models = Join-Path $v2 "device\android\resources\models"
+  if (Test-Path $libs) {
+    & $adb -s $serial push "$libs\*.so" /data/local/tmp/ | Out-Null
+    Ok "已推送 4 个 so"
+  } else { Fail "缺 $libs" ; return }
+  if (Test-Path $models) {
+    & $adb -s $serial push "$models\yolo\yolov8n.bin"   /data/local/tmp/ | Out-Null
+    & $adb -s $serial push "$models\yolo\yolov8n.param" /data/local/tmp/ | Out-Null
+    & $adb -s $serial push "$models\ocr\det.bin"        /data/local/tmp/ocr_det.bin | Out-Null
+    & $adb -s $serial push "$models\ocr\det.param"      /data/local/tmp/ocr_det.param | Out-Null
+    & $adb -s $serial push "$models\ocr\rec.bin"        /data/local/tmp/ocr_rec.bin | Out-Null
+    & $adb -s $serial push "$models\ocr\rec.param"      /data/local/tmp/ocr_rec.param | Out-Null
+    Ok "已推送 OCR/YOLO 模型（模型名用 agent 硬编码的最终名）"
+  } else { Fail "缺 $models" ; return }
   & $adb -s $serial shell "chmod 755 /data/local/tmp/agent.bin"
   Ok "已推送并授权。启动命令（需要 root）:"
   Say "  adb -s $serial shell su -c 'cd /data/local/tmp && LD_LIBRARY_PATH=/data/local/tmp nohup ./agent.bin -server ws://<服务端>/agent -token <卡密> -id <设备id> > agent.log 2>&1 &'"

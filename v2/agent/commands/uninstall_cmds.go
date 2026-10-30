@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"autogov1/v2/agent/core"
 	"autogov1/v2/device/android/input"
+	"autogov1/v2/device/android/layout"
 )
 
 // self_uninstall:把我们自己从这台手机上【彻底清干净】。
@@ -32,11 +34,21 @@ import (
 //     —— 文件名写在脚本【内容】里没关系,pkill -f 匹配的是命令行)。
 //  3. rm                             agent.bin、utils.dex、三个 so、两套模型、A/B 双槽、日志和临时文件。
 //  4. rm 自己
-const uninstallScript = "/data/local/tmp/autogov2/.autogov-cleanup.sh"
+//
+// 卸载脚本自身也放在当前布局里 —— 写死 autogov2 时,面具模块(扁平 /data/local/tmp)
+// 和 APK 壳(槽布局)那两种部署根本没有这个目录,os.WriteFile 直接失败 → 卸载命令全挂。
+var uninstallScript = layout.File(".autogov-cleanup.sh")
 
 // 要删的东西。列全比列少好:漏一个就是"卸载了却还剩 60MB 模型文件"。
-// 用 rm -rf 且不带通配符展开的目录,免得某个变量为空时把 /data/local/tmp/autogov2 整个端掉。
-var uninstallTargets = []string{
+//
+// 【必须跟着布局走】布局规则是"agent.bin 所在目录就是根",而实际根有三种:
+//
+//	/data/local/tmp/slot_x(APK 壳双槽)、/data/local/tmp(面具模块扁平)、/data/local/tmp/autogov2(shell 部署)。
+//
+// 原来只列 autogov2 —— 前两种部署卸载后文件全留着,而 pkill 之后看护/壳会立刻把
+// agent 重新拉起来,表现就是"卸载了又活过来"。所以下面在清单前动态插入当前布局根,
+// 再保留 autogov2 作为历史残留清理。
+var uninstallTargets = append(currentLayoutTargets(), []string{
 	"/data/local/tmp/autogov2/agent.bin",
 	"/data/local/tmp/autogov2/utils.dex",
 	"/data/local/tmp/autogov2/slot_a", // 内核热更新 A/B 双槽
@@ -55,6 +67,39 @@ var uninstallTargets = []string{
 	"/data/local/tmp/autogov2/agent.log",
 	"/data/local/tmp/autogov2/autogov",
 	"/data/local/tmp/autogov2/aa.apk", // 装机时推上去的安装包
+}...)
+
+// currentLayoutTargets 返回【当前实际布局】里的文件,卸载时一并删掉。
+//
+// 布局根由正在运行的 agent.bin 决定(layout.Dir()),三种部署各不同:
+// APK 壳 = /data/local/tmp/slot_x、面具模块 = /data/local/tmp、shell 部署 = /data/local/tmp/autogov2。
+// 只删 autogov2 的话,前两种部署的文件全留着,而 pkill 之后看护会立刻把 agent 拉回来 ——
+// 用户看到的就是"卸载了又活过来"。
+func currentLayoutTargets() []string {
+	dir := layout.Dir()
+	if dir == "" {
+		return nil
+	}
+	var out []string
+	for _, name := range []string{
+		"agent.bin", "agent.bin.ver", "agent.bin.bak", "agent.bin.pending",
+		"utils.dex", "update.pending",
+		"libc++_shared.so", "libopencv_java4.so", "libyolo.so", "libppocr.so",
+		"ocr_det.bin", "ocr_det.param", "ocr_rec.bin", "ocr_rec.param",
+		"yolov8n.bin", "yolov8n.param", "uidump.xml", "agent.log",
+	} {
+		out = append(out, filepath.Join(dir, name))
+	}
+	// 双槽部署:两个槽和它的 active 都在【上一层】(槽目录本身是 root/slot_x)。
+	root := filepath.Dir(dir)
+	if _, isSlot := layout.SlotOf(dir); isSlot {
+		out = append(out,
+			filepath.Join(root, "active"),
+			layout.SlotDirAt(root, "a"),
+			layout.SlotDirAt(root, "b"),
+		)
+	}
+	return out
 }
 
 func init() {

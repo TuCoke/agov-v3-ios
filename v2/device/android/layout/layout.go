@@ -12,6 +12,7 @@
 // 真正的约束不是 root,而是【谁在跑这个进程】:
 //   - APK 壳(无 root):它在自己的目录里铺内核,agent 就跑在那儿 → 文件也放那儿;
 //   - shell/root 部署:装到 /data/local/tmp/autogov2,agent 跑在那儿 → 文件放那儿。
+//
 // 两种情况下"文件跟二进制同目录"都成立,所以不需要分支 —— 启动器把内核放哪儿,
 // 运行时就以哪儿为根,天然一致。
 package layout
@@ -47,3 +48,20 @@ func File(name string) string { return filepath.Join(Dir(), name) }
 
 // SlotDir 返回某个槽的目录(a/b);槽是布局根下的子目录。
 func SlotDir(slot string) string { return filepath.Join(Dir(), "slot_"+slot) }
+
+// SlotOf 判断目录名是不是槽目录(slot_a / slot_b),返回槽名。
+// 槽是"双槽部署"(APK 壳)的概念:内核装在 root/slot_a 或 root/slot_b,active 记当前用哪个。
+func SlotOf(dir string) (string, bool) {
+	base := filepath.Base(filepath.Clean(dir))
+	if !strings.HasPrefix(base, "slot_") {
+		return "", false
+	}
+	slot := strings.TrimPrefix(base, "slot_")
+	if slot != "a" && slot != "b" {
+		return "", false
+	}
+	return slot, true
+}
+
+// SlotDirAt 返回某个根下指定槽的目录。
+func SlotDirAt(root, slot string) string { return filepath.Join(root, "slot_"+slot) }
