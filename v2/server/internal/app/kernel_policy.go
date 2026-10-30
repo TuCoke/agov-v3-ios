@@ -385,3 +385,38 @@ func kernelVersionEqual(a, b string) bool {
 	cmp, err := protocol.CompareKernelVersions(a, b)
 	return err == nil && cmp == 0
 }
+
+// handleKernelTarget 给【设备侧】用的最小接口:某架构的目标版本。
+//
+//	GET /api/kernels/target?arch=amd64  →  {"version":"20261030170000"}
+//
+// 【为什么不让 App 自己解析 /api/kernels 或 /api/kernels/policy】
+// 那两条一个是数组、一个是嵌套对象,还要求 device:admin;而 App 只想知道"该是哪一版"。
+// 这个接口只回一个字段、只要设备级读权限,App 侧解析逻辑因此可以短到不会出错。
+// 目标版本没配时退回"该架构最新的包",这样没开自动升级的环境也能显示"最新版"。
+func handleKernelTarget(w http.ResponseWriter, r *http.Request) {
+	actor := identityOf(r.Context())
+	if !actor.Can(perm.DeviceView) || actor.TenantID == "" {
+		http.Error(w, "无权查询内核版本", 403)
+		return
+	}
+	arch := strings.TrimSpace(r.URL.Query().Get("arch"))
+	if arch == "" {
+		arch = "arm64"
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	version := ""
+	if policy, err := db.KernelPolicy(ctx); err == nil {
+		version = policy[arch]
+	}
+	source := "policy"
+	if version == "" {
+		if latest, ok := kernel.Latest(arch); ok {
+			version, source = latest.Version, "package"
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "private, no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{"version": version, "arch": arch, "source": source})
+}

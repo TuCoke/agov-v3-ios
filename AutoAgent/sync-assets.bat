@@ -33,7 +33,12 @@ REM   build-portable.ps1 $AbiTable    (packaging: which abis to build)
 REM   aa.bat :goagent / :pickabi
 setlocal enableextensions
 set "HERE=%~dp0"
-set "A=%HERE%..\agent"
+REM 【唯一内核来源 = v2】必须和 v2\dist 编出来的内核一致。
+REM 原来指向 ..\agent（v1 的产物目录），结果是：v2 热更新/构建出来的内核和打进 APK 的
+REM 内核根本不是同一份，App 装出来的版本永远是旧的，而热更新又只认自己那份 —— 
+REM 又是"同一件事两个来源"。v1 目录保留只作历史参考，不再被这里读取。
+set "A=%HERE%..\v2"
+set "AK=%HERE%..\v2\dist"
 set "AS=%HERE%app\src\main\assets"
 set "ASD=%HERE%app\src\debug\assets"
 
@@ -54,16 +59,16 @@ for %%B in (%ABIS%) do call :abi %%B
 
 echo [models]
 mkdir "%AS%\models" 2>nul
-copy /y "%A%\resources\models\yolo\yolov8n.bin" "%AS%\models\" >nul
-copy /y "%A%\resources\models\yolo\yolov8n.param" "%AS%\models\" >nul
+copy /y "%A%\device\android\resources\models\yolo\yolov8n.bin" "%AS%\models\" >nul
+copy /y "%A%\device\android\resources\models\yolo\yolov8n.param" "%AS%\models\" >nul
 echo [ocr models]  (det/rec -^> ocr_det/ocr_rec, names agent expects)
-copy /y "%A%\resources\models\ocr\det.bin" "%AS%\models\ocr_det.bin" >nul
-copy /y "%A%\resources\models\ocr\det.param" "%AS%\models\ocr_det.param" >nul
-copy /y "%A%\resources\models\ocr\rec.bin" "%AS%\models\ocr_rec.bin" >nul
-copy /y "%A%\resources\models\ocr\rec.param" "%AS%\models\ocr_rec.param" >nul
+copy /y "%A%\device\android\resources\models\ocr\det.bin" "%AS%\models\ocr_det.bin" >nul
+copy /y "%A%\device\android\resources\models\ocr\det.param" "%AS%\models\ocr_det.param" >nul
+copy /y "%A%\device\android\resources\models\ocr\rec.bin" "%AS%\models\ocr_rec.bin" >nul
+copy /y "%A%\device\android\resources\models\ocr\rec.param" "%AS%\models\ocr_rec.param" >nul
 
 echo [utils.dex]  (Java framework bridge: injectInputEvent/...)
-if exist "%A%\resources\utils.dex" copy /y "%A%\resources\utils.dex" "%AS%\utils.dex" >nul
+if exist "%A%\device\android\resources\utils.dex" copy /y "%A%\device\android\resources\utils.dex" "%AS%\utils.dex" >nul
 
 echo done. assets under %AS%
 exit /b 0
@@ -85,21 +90,21 @@ REM find agent.bin, start deploying, and die on the missing so.
 :abi
 set "_ABI=%~1"
 set "_BIN="
-if "%_ABI%"=="arm64-v8a"   set "_BIN=agent.bin"
+if "%_ABI%"=="arm64-v8a"   set "_BIN=agent-arm64.bin"
 if "%_ABI%"=="armeabi-v7a" set "_BIN=agent-arm.bin"
 if "%_ABI%"=="x86_64"      set "_BIN=agent-amd64.bin"
 if "%_ABI%"=="x86"         set "_BIN=agent-386.bin"
 if not defined _BIN ( echo    [skip] %_ABI%: unknown abi name & exit /b 0 )
 set "DST=%AS%\%_ABI%"
-set "SRC=%A%\resources\libs\%_ABI%"
-if not exist "%A%\%_BIN%" ( echo    [skip] %_ABI%: no %_BIN% & exit /b 0 )
+set "SRC=%A%\device\android\resources\libs\%_ABI%"
+if not exist "%AK%\%_BIN%" ( echo    [skip] %_ABI%: no %_BIN% & exit /b 0 )
 if not exist "%SRC%\libppocr.so" ( echo    [skip] %_ABI%: no resources\libs\%_ABI%\libppocr.so & exit /b 0 )
 echo [%_ABI%]  (%_BIN% -^> agent.bin)
 mkdir "%DST%" 2>nul
 REM Drop stray real *.so left by older versions of this script: we ship *.so.bin now,
 REM and having both would double this abi's weight in the APK.
 del /q "%DST%\*.so" 2>nul
-copy /y "%A%\%_BIN%" "%DST%\agent.bin" >nul
+copy /y "%AK%\%_BIN%" "%DST%\agent.bin" >nul
 REM .so are stored as .so.bin on purpose: AGP force-disables compression for the .so
 REM suffix (a 22MB libopencv would go in verbatim). Changing the suffix dodges that
 REM special case and saves ~40%; Assets/AgentDeployer restore the real libX.so name on

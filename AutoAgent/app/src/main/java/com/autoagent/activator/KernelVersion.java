@@ -16,22 +16,36 @@ import java.net.URL;
  */
 public final class KernelVersion {
 
-    /** 服务端上该架构的最新版本号;取不到返回空串(网络不通/没配服务端都算取不到)。 */
+    /**
+     * 服务端上该架构的目标版本号;取不到返回空串(网络不通/没配服务端都算取不到)。
+     *
+     * 【v2 接口】GET /api/kernels/target?arch=amd64  →  {"version":"20261030170000"}
+     * 只要设备级读权限,回一个字段。以前这里调的是 /api/kernels?arch=x86 并解析
+     * 中文字段"版本" —— 那是 v1 的形状,v2 早就不返回它了,于是界面永远显示"最新版未知"。
+     *
+     * 架构名用 v2 的 GOARCH(amd64/arm64),不是 Android 的 ABI 名(x86_64/arm64-v8a):
+     * 内核包文件名就是 kernel-<版本>-<GOARCH>.bin。
+     */
     public static String latestFromServer(String serverUrl, String token, String abi) {
         String base = httpBase(serverUrl);
         if (base.isEmpty()) return "";
-        String arch = abi != null && abi.startsWith("x86") ? "x86" : "arm64";
-        String url = base + "/api/kernels?arch=" + arch;
-        if (token != null && !token.isEmpty()) url += "&token=" + token;
-        String body = get(url);
+        String arch = (abi != null && abi.startsWith("x86")) ? "amd64" : "arm64";
+        String body = get(base + "/api/kernels/target?arch=" + arch, token);
         if (body.isEmpty()) return "";
-        // 服务端返回 {"版本":"202608111250",...};字段名是中文,按字面找即可
-        int i = body.indexOf("\"版本\":\"");
-        if (i < 0) return "";
-        int j = body.indexOf('"', i + 7);
-        return j > i ? body.substring(i + 7, j) : "";
+        String v = jsonString(body, "version");
+        return v == null ? "" : v;
     }
 
+    /** 极简 JSON 取值:找 "key":"value"。够用,不引第三方库。 */
+    static String jsonString(String body, String key) {
+        if (body == null) return null;
+        String needle = "\"" + key + "\":\"";
+        int i = body.indexOf(needle);
+        if (i < 0) return null;
+        int start = i + needle.length();
+        int end = body.indexOf('"', start);
+        return end > start ? body.substring(start, end) : null;
+    }
     /**
      * 把 agent 的 ws(s):// 端点转成 http(s):// 基址。
      *
@@ -59,10 +73,11 @@ public final class KernelVersion {
         return local.compareTo(latest) >= 0; // 时间戳定长,字典序即时间序
     }
 
-    private static String get(String url) {
+    private static String get(String url, String token) {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
+            if (token != null && !token.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + token);
             c.setConnectTimeout(3000);  // 界面上 3 秒一刷,超时要短,不能把 UI 线程外的刷新拖住
             c.setReadTimeout(3000);
             if (c.getResponseCode() != 200) return "";

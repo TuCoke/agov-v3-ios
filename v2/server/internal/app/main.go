@@ -885,6 +885,8 @@ func Run() {
 	// 全局目标版本 + 每台设备的内核状态(自动升级的配置与看板)。
 	route("/api/kernels/policy", perm.DeviceAdmin, handleKernelPolicy)
 	route("/api/kernels/devices", perm.DeviceView, handleKernelDevices)
+	// 设备侧(APK 壳)查"我该是哪一版":只要读权限,回一个字段。
+	route("/api/kernels/target", perm.DeviceView, handleKernelTarget)
 	route("/api/shell", perm.DeviceAdmin, handleShell)
 	route("/api/members", perm.MemberManage, handleMembers)
 	route("/api/audit", perm.AuditView, handleAudit)
