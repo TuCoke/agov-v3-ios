@@ -41,9 +41,23 @@ echo "token =$(cat "$CFG/token.txt" 2>/dev/null)"
 EOF
 chmod 755 "$CFG/set.sh"
 
-cp -f "$SRC/agent.bin" "$DIR/agent.bin"
-cp -f "$SRC"/*.so      "$DIR/" 2>/dev/null
-cp -f "$SRC"/models/*  "$DIR/" 2>/dev/null
+# 【开机不要盲覆盖内核】payload 里的 agent.bin 是模块打包时的版本,
+# 而设备上的内核可能已经被热更新推得更新 —— 无条件 cp 会把更新打回旧版,
+# 表现就是"热更新成功、重启一次又变回去"(v1 时代踩过,APK 壳用 kernel.apkver 解决过同样问题)。
+# 规则与热更新一致:只有"没装过"或"payload 比已装的新"才覆盖;
+# 版本号来自 payload/version.txt 与设备上的 agent.bin.ver(热更新会写它)。
+PV="$(cat "$SRC/version.txt" 2>/dev/null | tr -d '\r\n ')"
+IV="$(cat "$DIR/agent.bin.ver" 2>/dev/null | tr -d '\r\n ')"
+if [ ! -f "$DIR/agent.bin" ] || [ -z "$IV" ] || { [ -n "$PV" ] && [ "$PV" \> "$IV" ]; }; then
+  cp -f "$SRC/agent.bin" "$DIR/agent.bin"
+  [ -n "$PV" ] && printf %s "$PV" > "$DIR/agent.bin.ver"
+  echo "module: kernel installed $(cat "$DIR/agent.bin.ver" 2>/dev/null)" >>"$DIR/agent.log"
+else
+  echo "module: keep existing kernel $IV (payload $PV)" >>"$DIR/agent.log"
+fi
+# 库和模型是稳定资产:缺了才补,不覆盖(避免把正在跑的东西换掉)
+for so in "$SRC"/*.so; do [ -f "$DIR/$(basename "$so")" ] || cp -f "$so" "$DIR/" 2>/dev/null; done
+for m in "$SRC"/models/*; do [ -f "$DIR/$(basename "$m")" ] || cp -f "$m" "$DIR/" 2>/dev/null; done
 chmod 755 "$DIR/agent.bin"
 
 svc power stayon true 2>/dev/null   # 常亮,避免灭屏采屏 INVALID_LAYER_STACK

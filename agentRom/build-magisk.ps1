@@ -23,6 +23,10 @@ if (-not (Test-Path "$Payload\agent.bin")) { throw "payload 源缺 agent.bin: $P
 Copy-Item "$Payload\agent.bin" $pd -Force
 Copy-Item "$Payload\*.so"      $pd -Force
 Copy-Item "$Payload\models\*"  (Join-Path $pd 'models') -Force
+# 内核版本号随包带:开机脚本据此判断"payload 是否比设备上已装的新"。
+# 没有它,service.sh 只能每次开机盲覆盖 agent.bin —— 热更新推上去的版本重启就被打回旧版。
+if (Test-Path "$Payload\version.txt") { Copy-Item "$Payload\version.txt" $pd -Force }
+else { Write-Host "  [警告] payload 缺 version.txt：开机时只能按 缺文件 才覆盖" }
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 [IO.File]::WriteAllText((Join-Path $pd 'server.txt'), $Server, $utf8)
 [IO.File]::WriteAllText((Join-Path $pd 'token.txt'),  $Token,  $utf8)

@@ -20,8 +20,10 @@ import (
 	"strings"
 )
 
-// Root 兜底目录;实际路径以【正在运行的 bin】为准(见 BinPath)。
-var Root = "/data/local/tmp/autogov2"
+// Root 仅测试用:覆盖布局根。生产为空 —— 根一律由【正在运行的 bin】推导
+// (见 LayoutRootDir)。写死任何一个目录都会和 APK 壳/面具模块的实际布局对不上:
+// APK 壳是 /data/local/tmp/{active,slot_x},面具模块是扁平 /data/local/tmp。
+var Root = ""
 
 // binOverride 仅测试用:覆盖 BinPath 的返回,让测试能对着临时文件跑
 // (os.Executable() 是测试二进制,不能被 rename 覆盖)。生产恒为空。

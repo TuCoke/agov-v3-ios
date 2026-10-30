@@ -49,12 +49,30 @@ func SlotOf(dir string) (string, bool) {
 	return slot, true
 }
 
-// LayoutRootDir 返回内核根目录(可被 Root 覆盖,便于测试;生产就是 LayoutRoot)。
+// LayoutRootDir 返回内核根目录。
+//
+// 【按二进制推导,不用常量】三种部署的根各不相同,写死任何一个都会错:
+//
+//	APK 壳(无 root/有 root)   /data/local/tmp/{active, slot_a, slot_b}   → 二进制在槽里,根是上一层
+//	面具模块(Magisk)          /data/local/tmp/agent.bin(扁平)            → 根就是二进制所在目录
+//	shell 手工部署             /data/local/tmp/autogov2/agent.bin         → 同上
+//
+// 规则与 device/android/layout 完全一致:**二进制所在目录就是落脚点**;
+// 只有当这个目录本身是 slot_a/slot_b 时,根才上移一层(因为 active 在槽的上一层)。
+// 这样 root 与否、哪种部署,都不需要分支判断。
+//
+// Root 仅用于测试覆盖(生产为空)。
 func LayoutRootDir() string {
 	if Root != "" {
 		return Root
 	}
-	return LayoutRoot
+	// 用 BinDir() 而不是 layout.Dir():前者是同一个结论(可执行文件所在目录),
+	// 但能被测试用 binOverride 驱动,否则这段布局推导就没法在开发机上验证。
+	dir := BinDir()
+	if _, ok := SlotOf(dir); ok {
+		return filepath.Dir(dir)
+	}
+	return dir
 }
 
 // SlotDir 返回某个槽的目录。
