@@ -77,16 +77,7 @@ func registerKernelWork() error {
 		}
 		oldSession, online := h.DeviceSession(p.TenantID, input.Device)
 		if !online {
-			// 【旧内核没有连接代次,但它确实在线】。DeviceSession 要求 SessionID 非空,
-			// 而 SessionID 是 v2 才有的握手字段 —— 拿它当升级前提,等于又一处
-			// "用新版能力卡住升新版"(和写入栅栏同一类错误)。
-			// 这里退一步:只要设备此刻真的连着就放行,把旧代次记成空;
-			// 升级核对那边会因为"新连接代次 != 空"而正常判定为换了新内核。
-			if !h.DeviceOnline(p.TenantID, input.Device) {
-				return outcome, fmt.Errorf("设备没有可核对的当前连接，请重新接入")
-			}
-			oldSession = ""
-			log.Printf("[内核] %s 仍是旧内核(未声明连接代次),按引导升级处理", input.Device)
+			return outcome, fmt.Errorf("设备没有可核对的 V2 连接代次，请重新接入")
 		}
 		run, ok := execution.RunFromContext(ctx)
 		if !ok || run.TenantID != p.TenantID {
