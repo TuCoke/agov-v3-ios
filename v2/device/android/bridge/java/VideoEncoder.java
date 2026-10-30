@@ -86,8 +86,16 @@ final class VideoEncoder {
         // 120Hz 屏的虚拟屏会按刷新率狂产帧(实测 ~114fps),码率被摊糊。max-fps-to-encoder 才是
         // Surface 编码器真正的输入帧率上限(scrcpy 同款,Google 内部 key)。
         try { fmt.setFloat("max-fps-to-encoder", (float) (fps > 0 ? fps : 30)); } catch (Throwable ignored) {}
-        // 关键帧间隔 10 秒(对标 scrcpy):我们按需请求关键帧伺候新观众,不靠密集 I 帧;间隔大 = 带宽尖峰少。
-        fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10);
+        // 关键帧间隔【1 秒】。
+        //
+        // 原设计 10 秒 + 新观众加入时按需催(vid.key / PARAMETER_KEY_REQUEST_SYNC_FRAME),省带宽。
+        // 但实测:模拟器的软件编码器 OMX.google.h264.encoder 不认这个请求,而静止画面下
+        // 几乎不产新帧 —— 后加入的观众永远等不到 IDR,一直黑屏。
+        // 现象就是控制台"WebRTC 显示已连接,但画面没了"。
+        //
+        // 1 秒的代价是 I 帧更密(静止画面码率约多 10~20%),换来"任何时刻加入最多黑 1 秒",
+        // 不再依赖编码器是否肯配合。vid.key 保留:配合的编码器仍会立即出图。
+        fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
         // 实时优先级 + 最小排队(降延迟)。老机型忽略即可。
         try { fmt.setInteger("priority", 0); fmt.setInteger("latency", 1); } catch (Throwable ignored) {}
         // 每个 I 帧自带 SPS/PPS(API 26+):WebRTC 观众随时加入,裸 IDR 解不了码会黑屏。平台级正规解。

@@ -82,6 +82,12 @@ func main() {
 	depack := &codecs.H264Packet{}
 	firstIDR := time.Time{}
 
+	// 端到端延迟:用 RTP 时间戳(来自手机采集时刻)对比实际到达时刻。
+	// 采集时刻 T 的帧到 T+D 才收到 → D = 编码 + 网络 + 中继(不含浏览器解码渲染)。
+	var tsBase uint32
+	var tArriveBase time.Time
+	var latMin, latMax, latSum time.Duration
+	var latN int
 	go func() {
 		for {
 			_, data, rerr := c.ReadMessage()
@@ -125,12 +131,45 @@ func main() {
 							gapCount++
 						}
 						lastArrival = now
+						// 端到端延迟:RTP 时间戳(90kHz)算出应当到达的时刻,与实际到达相减。
+						if tArriveBase.IsZero() {
+							tsBase, tArriveBase = p.Timestamp, now
+						} else {
+							elapsed := time.Duration(int64(p.Timestamp-tsBase)/90) * time.Millisecond
+							d := now.Sub(tArriveBase) - elapsed
+							if latN == 0 || d < latMin {
+								latMin = d
+							}
+							if d > latMax {
+								latMax = d
+							}
+							latSum += d
+							latN++
+						}
 						mu.Unlock()
 						// H264 解包:统计 NAL 类型(7=SPS 8=PPS 5=IDR 1=非IDR)
 						// pion v4 的 Unmarshal 返回【一个】NAL 单元(内部已做 FU-A 重组),
 						// 分片的中间包返回空,最后一包才给出完整 NAL。
 						if len(p.Payload) > 0 {
-							if nal, derr := depack.Unmarshal(p.Payload); derr == nil && len(nal) > 0 {
+							// 【必须先剥起始码】pion 对"单 NALU"包原样返回发送端写进负载的字节,
+							// 而我们的发送端写的是 Annex-B(带 00 00 00 01)。不剥就会把 0x00 当 NAL 头,
+							// 统计出来全是 type 0、看起来"没有 IDR",其实流是好的(实测踩过)。
+							var nal []byte
+							if got, derr := depack.Unmarshal(p.Payload); derr == nil && len(got) > 0 {
+								nal = got
+								for len(nal) >= 3 && nal[0] == 0 && nal[1] == 0 {
+									if nal[2] == 1 {
+										nal = nal[3:]
+										continue
+									}
+									if len(nal) >= 4 && nal[2] == 0 && nal[3] == 1 {
+										nal = nal[4:]
+										continue
+									}
+									break
+								}
+							}
+							if len(nal) > 0 {
 								kind := nal[0] & 0x1F
 								mu.Lock()
 								nalSeen[kind]++
@@ -214,6 +253,12 @@ func main() {
 	fmt.Printf("  payload type: %v\n", ptSeen)
 	fmt.Printf("  SSRC: %v\n", ssrcSeen)
 	fmt.Printf("  NAL 类型(7=SPS 8=PPS 5=IDR 1=P): %v\n", nalSeen)
+	if latN > 0 {
+		fmt.Printf("  端到端延迟(采集→到达): 最小 %dms 平均 %dms 最大 %dms (样本 %d)\n",
+			latMin.Milliseconds(), (latSum / time.Duration(latN)).Milliseconds(), latMax.Milliseconds(), latN)
+	} else {
+		fmt.Println("  端到端延迟: 样本不足")
+	}
 	if !firstIDR.IsZero() {
 		fmt.Println("  首个 IDR 时间:", firstIDR.Format("15:04:05.000"))
 	} else {

@@ -5,7 +5,9 @@ import (
 	"io"
 	"log"
 	"net"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,8 +33,37 @@ const bridgeSocket = "@autogov-bridge"
 //   - 断连(agent 退出)Java 侧 read 得 EOF 自行退出,桥随 agent 生死(防孤儿占 UiAutomation)。
 //
 // LD_LIBRARY_PATH 已在 main 启动时 Unsetenv(见 main.go),故这里起 app_process 不会被污染。
-// UtilsDexPath 导出:main 启动时把内嵌 utils.dex 释放到这里(对标 AutoGo //go:embed ags.dex)。
-const UtilsDexPath = "/data/local/tmp/autogov2/utils.dex"
+// UtilsDexPath 曾写死成 /data/local/tmp/autogov2/utils.dex —— 在【无 root 的 APK 壳】
+// 场景下必然失败:壳把内核和 dex 铺在自己的外部私有目录(它写不进 /data/local/tmp),
+// agent 也就跑在那儿;写死的路径既写不进去、app_process 也读不到 → err no_bridge →
+// 桥编码器不可用 → 控制台"WebRTC 已连接但没画面"。这是"同一件事两套路径"的又一次复现。
+//
+// 现在的规则:**dex 跟内核放同一个目录**(= 正在运行的 bin 所在目录),因为壳铺内核和
+// dex 用的是同一条决策;只有那个目录不可写(如 shell 身份手工部署)才退回旧路径。
+var UtilsDexPath = resolveUtilsDexPath()
+
+// resolveUtilsDexPath 决定 dex 放哪儿:
+//  1. bin 同目录可写 → 用它(与内核同一布局,天然配套)
+//  2. 否则退回 /data/local/tmp/autogov2(有 root / shell 部署的老布局)
+func resolveUtilsDexPath() string {
+	const fallback = "/data/local/tmp/autogov2/utils.dex"
+	exe, err := os.Executable()
+	if err != nil {
+		return fallback
+	}
+	dir := filepath.Dir(strings.TrimSuffix(exe, " (deleted)"))
+	if dir == "" || dir == "." {
+		return fallback
+	}
+	probe := filepath.Join(dir, ".autogov-write-probe")
+	f, err := os.OpenFile(probe, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
+	if err != nil {
+		return fallback
+	}
+	_ = f.Close()
+	_ = os.Remove(probe)
+	return filepath.Join(dir, "utils.dex")
+}
 
 var (
 	uMu              sync.Mutex
