@@ -58,6 +58,11 @@ func (g *Gateway) HandleAgentOffer(deviceID, sdp string, current func() bool) er
 			if werr := ds.forward.WriteRTP(pkt); werr != nil {
 				return
 			}
+			ds.mu.Lock()
+			if !ds.retired && ds.pubPC == pc {
+				ds.framesSent++
+			}
+			ds.mu.Unlock()
 			if n == 0 {
 				g.bridge.Logf(deviceID, "ok", "已转发首个 RTP 包(媒体在流)")
 				lastLog, lastN = time.Now(), 0
@@ -283,7 +288,7 @@ func (g *Gateway) subscribe(v Viewer, deviceID string, attempt int) error {
 	}
 	old := ds.subs[v]
 	// 记下此刻已转发多少包:看门狗用它判断这一路到底有没有媒体在流。
-	ds.subs[v] = &subscriber{pc: pc, v: v, baseFrames: ds.framesSent}
+	ds.subs[v] = &subscriber{pc: pc, v: v, baseFrames: ds.framesSent, retried: attempt > 0}
 	ds.mu.Unlock()
 	if old != nil {
 		_ = old.pc.Close()
@@ -299,11 +304,11 @@ func (g *Gateway) subscribe(v Viewer, deviceID string, attempt int) error {
 	return nil
 }
 
-// watchViewerICE 盯着观看端 PC:6 秒还没连通就重协商(有次数上限,避免无限循环)。
+// watchViewerICE 在连接尚未建立且设备流未推进时，最多重协商一次。
 func (g *Gateway) watchViewerICE(v Viewer, deviceID string, pc *pion.PeerConnection, attempt int) {
 	time.Sleep(6 * time.Second)
 	st := pc.ConnectionState()
-	if st == pion.PeerConnectionStateConnected || attempt >= 3 {
+	if st == pion.PeerConnectionStateConnected || st == pion.PeerConnectionStateClosed || attempt >= 1 {
 		return
 	}
 	ds := g.findStream(deviceID)
@@ -337,7 +342,7 @@ func (g *Gateway) watchViewerICE(v Viewer, deviceID string, pc *pion.PeerConnect
 	if !mine || advanced || already {
 		return
 	}
-	g.bridge.Logf(deviceID, "warn", "观看端 6 秒没有任何媒体(状态 %s),重协商 %d/3", st.String(), attempt+1)
+	g.bridge.Logf(deviceID, "warn", "观看连接尚未建立且设备流未推进(状态 %s)，仅重协商一次", st.String())
 	_ = g.subscribe(v, deviceID, attempt+1)
 }
 
@@ -495,12 +500,25 @@ func (g *Gateway) findSub(v Viewer, deviceID string) *subscriber {
 // 这一下要 1 秒左右。如果第一次催帧刚好落在这段空窗里(或推送丢了),观众就一直黑着 ——
 // 线上"多点几次有时有画面有时没有"就是这么来的。按【是否真的收到包】重试,把偶发变成确定。
 func (g *Gateway) retryKeyFrameUntilFrames(ds *deviceStream, pc *pion.PeerConnection, tries int) {
+	ds.mu.Lock()
+	var expected *subscriber
+	for _, sub := range ds.subs {
+		if sub.pc == pc {
+			expected = sub
+			break
+		}
+	}
+	baseline := ds.framesSent
+	ds.mu.Unlock()
+	if expected == nil {
+		return
+	}
 	for i := 0; i < tries; i++ {
 		time.AfterFunc(time.Duration(900*(i+1))*time.Millisecond, func() {
 			dsLock(ds)
 			cur := false
 			for _, sub := range ds.subs {
-				if sub.pc == pc {
+				if sub == expected && sub.pc == pc {
 					cur = true
 					break
 				}
@@ -510,8 +528,8 @@ func (g *Gateway) retryKeyFrameUntilFrames(ds *deviceStream, pc *pion.PeerConnec
 			if !cur || pc.ConnectionState() != pion.PeerConnectionStateConnected {
 				return
 			}
-			if got > 0 {
-				return // 已经有画面了,不用再催
+			if got > baseline {
+				return // 本次连接后设备流已推进；不把它宣称为观看端解码成功。
 			}
 			g.requestKeyFrame(ds)
 		})

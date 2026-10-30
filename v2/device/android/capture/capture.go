@@ -180,7 +180,7 @@ func clampi(v, lo, hi int) int {
 // 但对 1080x2400 编出 720x1600(偏大)、对横屏 1920x1080 编出 720x405(偏小到没法看)。
 // 一个固定数字不可能同时适配这些屏 —— 交给 NewScreenSpec 按【长边】算(见 autoMaxLong)。
 var (
-	VideoBitRate = 6000000 // H.264 码率(bps);默认值以服务端 hub/video.go defaultBitrate 为准
+	VideoBitRate = 2000000 // 默认与服务端一致；清晰度档位仍可显式调高。
 	VideoWidth   = 0       // 编码宽度上限(0 = 按屏幕自动);>0 则强制,仅供调试
 	// VideoFPS 请求的帧率上限。
 	//
