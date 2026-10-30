@@ -5,6 +5,7 @@
 package app
 
 import (
+	"autogov1/v2/device/android/layout"
 	"errors"
 	"flag"
 	"fmt"
@@ -446,12 +447,9 @@ func localFind(w, h int, tplPath string, tap bool, thresh float64) {
 
 // localOCR 本地一次性验证 OCR:载模型 → screencap → 整屏识别 → 打印文字/坐标/耗时。
 func localOCR() {
-	const (
-		dp = "/data/local/tmp/autogov2/ocr_det.param"
-		db = "/data/local/tmp/autogov2/ocr_det.bin"
-		rp = "/data/local/tmp/autogov2/ocr_rec.param"
-		rb = "/data/local/tmp/autogov2/ocr_rec.bin"
-	)
+	// 模型路径遵循唯一布局规则:跟内核同目录(layout.Dir())。
+	dp, db, rp, rb := layout.File("ocr_det.param"), layout.File("ocr_det.bin"),
+		layout.File("ocr_rec.param"), layout.File("ocr_rec.bin")
 	t0 := time.Now()
 	if err := ppocr.Load(dp, db, rp, rb, 640); err != nil {
 		log.Fatalf("OCR 模型加载失败: %v", err)
@@ -479,12 +477,9 @@ func localOCR() {
 // localOCRDraw 循环 N 次:截屏 → OCR + 画标注框(序号:置信度)→ 存 PNG 到 /data/local/tmp/autogov2/ocr_annot_i.png。
 // 供"实时识别 + 标注框 + 可信度 + 坐标"可视化验证(拉回 PNG 看)。
 func localOCRDraw(n int) {
-	const (
-		dp = "/data/local/tmp/autogov2/ocr_det.param"
-		db = "/data/local/tmp/autogov2/ocr_det.bin"
-		rp = "/data/local/tmp/autogov2/ocr_rec.param"
-		rb = "/data/local/tmp/autogov2/ocr_rec.bin"
-	)
+	// 模型路径遵循唯一布局规则:跟内核同目录(layout.Dir())。
+	dp, db, rp, rb := layout.File("ocr_det.param"), layout.File("ocr_det.bin"),
+		layout.File("ocr_rec.param"), layout.File("ocr_rec.bin")
 	if err := ppocr.Load(dp, db, rp, rb, 640); err != nil {
 		log.Fatalf("OCR 模型加载失败: %v", err)
 	}
@@ -508,7 +503,7 @@ func localOCRDraw(n int) {
 			img.Pix[p*4+2] = rgb[p*3+2]
 			img.Pix[p*4+3] = 255
 		}
-		path := fmt.Sprintf("/data/local/tmp/autogov2/ocr_annot_%d.png", i)
+		path := layout.File(fmt.Sprintf("ocr_annot_%d.png", i))
 		f, err := os.Create(path)
 		if err == nil {
 			_ = png.Encode(f, img)

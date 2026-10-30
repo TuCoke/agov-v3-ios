@@ -4,6 +4,7 @@
 package storages
 
 import (
+	"autogov1/v2/device/android/layout"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,7 +13,7 @@ import (
 )
 
 // baseDir KV 文件存放目录(agent 以 shell/root 跑,可写 /data/local/tmp/autogov2)。
-var baseDir = "/data/local/tmp/autogov2/autogov-storage"
+var baseDir = layout.File("autogov-storage")
 
 var mu sync.Mutex
 

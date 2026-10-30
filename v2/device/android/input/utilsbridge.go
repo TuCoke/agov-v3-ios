@@ -1,13 +1,12 @@
 package motion
 
 import (
+	"autogov1/v2/device/android/layout"
 	"encoding/binary"
 	"io"
 	"log"
 	"net"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,30 +39,7 @@ const bridgeSocket = "@autogov-bridge"
 //
 // 现在的规则:**dex 跟内核放同一个目录**(= 正在运行的 bin 所在目录),因为壳铺内核和
 // dex 用的是同一条决策;只有那个目录不可写(如 shell 身份手工部署)才退回旧路径。
-var UtilsDexPath = resolveUtilsDexPath()
-
-// resolveUtilsDexPath 决定 dex 放哪儿:
-//  1. bin 同目录可写 → 用它(与内核同一布局,天然配套)
-//  2. 否则退回 /data/local/tmp/autogov2(有 root / shell 部署的老布局)
-func resolveUtilsDexPath() string {
-	const fallback = "/data/local/tmp/autogov2/utils.dex"
-	exe, err := os.Executable()
-	if err != nil {
-		return fallback
-	}
-	dir := filepath.Dir(strings.TrimSuffix(exe, " (deleted)"))
-	if dir == "" || dir == "." {
-		return fallback
-	}
-	probe := filepath.Join(dir, ".autogov-write-probe")
-	f, err := os.OpenFile(probe, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
-	if err != nil {
-		return fallback
-	}
-	_ = f.Close()
-	_ = os.Remove(probe)
-	return filepath.Join(dir, "utils.dex")
-}
+var UtilsDexPath = layout.File("utils.dex")
 
 var (
 	uMu              sync.Mutex

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"autogov1/v2/device/android/layout"
 	_ "embed"
 	"encoding/base64"
 	"log"
@@ -19,7 +20,7 @@ import (
 //go:embed resources/ADBKeyboard.apk
 var adbKeyboardAPK []byte
 
-const adbKeyboardTmp = "/data/local/tmp/autogov2/ADBKeyboard.apk"
+var adbKeyboardTmp = layout.File("ADBKeyboard.apk")
 
 // ensureADBKeyBoard 保证 ADBKeyBoard 已安装。已装则跳过;没装就释放内嵌 APK 并安装。
 //

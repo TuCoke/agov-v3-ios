@@ -1,6 +1,7 @@
 package motion
 
 import (
+	"autogov1/v2/device/android/layout"
 	"encoding/base64"
 	"fmt"
 	"os"
@@ -12,7 +13,7 @@ import (
 
 // imePrevFile 记住"会话开始前的原输入法",落盘是为了【崩溃兜底】——
 // 会话中 agent 挂了,重启时能据它把输入法切回去,不然人对着无键盘的 ADBKeyBoard 打不了字。
-const imePrevFile = "/data/local/tmp/autogov2/autogov-ime-prev"
+var imePrevFile = layout.File("autogov-ime-prev")
 
 // ADBKeyBoard —— 自动化输入法(第三方开源,com.android.adbkeyboard),【用时临时切、用完切回】。
 //

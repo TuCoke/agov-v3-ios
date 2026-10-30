@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"autogov1/v2/device/android/layout"
 	"fmt"
 	"log"
 	"strings"
@@ -12,11 +13,15 @@ import (
 )
 
 // OCR 模型(部署时随包推到设备)。PP-OCRv5 mobile:det=DBNet,rec=CRNN。
-const (
-	ocrDetParam = "/data/local/tmp/autogov2/ocr_det.param"
-	ocrDetBin   = "/data/local/tmp/autogov2/ocr_det.bin"
-	ocrRecParam = "/data/local/tmp/autogov2/ocr_rec.param"
-	ocrRecBin   = "/data/local/tmp/autogov2/ocr_rec.bin"
+//
+// 路径遵循【唯一布局规则】:与内核同目录(layout.Dir() = 正在运行的 agent.bin 所在目录)。
+// 以前写死 /data/local/tmp/autogov2 —— 那只在有 root 的部署里存在;APK 壳把内核铺在
+// 别处时就是"模型找不到",而且 root 开关一变路径含义就变。现在不再分支。
+var (
+	ocrDetParam = layout.File("ocr_det.param")
+	ocrDetBin   = layout.File("ocr_det.bin")
+	ocrRecParam = layout.File("ocr_rec.param")
+	ocrRecBin   = layout.File("ocr_rec.bin")
 )
 
 func init() {

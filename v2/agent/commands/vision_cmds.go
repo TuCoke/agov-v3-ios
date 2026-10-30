@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"autogov1/v2/device/android/layout"
 	"encoding/base64"
 	"fmt"
 	"log"
@@ -15,9 +16,10 @@ import (
 )
 
 // YOLO 模型文件(部署时随包推到这)。
-const (
-	yoloParam = "/data/local/tmp/autogov2/yolov8n.param"
-	yoloBin   = "/data/local/tmp/autogov2/yolov8n.bin"
+// 路径遵循唯一布局规则:跟内核同目录(layout.Dir() = agent.bin 所在目录)。
+var (
+	yoloParam = layout.File("yolov8n.param")
+	yoloBin   = layout.File("yolov8n.bin")
 )
 
 var (
