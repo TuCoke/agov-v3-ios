@@ -15,7 +15,9 @@ export const hasWebRTC =
 // PREFER_NATIVE_VIDEO:true=WebRTC 走浏览器原生 <video>(硬解 + 原生平滑呈现,自带抖动缓冲/
 // vsync 对齐,最简单也最稳);false=走 worker(WebCodecs 硬解 + 离主线程,但没有原生平滑呈现,
 // 硬解器成批输出会忽高忽低)。多数机型 WebRTC H.264 本就硬解,原生路通常更优。
-const PREFER_NATIVE_VIDEO = false
+// 对照诊断仅影响当前页面：?video=native 使用浏览器原生播放，默认保持现有 worker。
+const PREFER_NATIVE_VIDEO = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('video') === 'native'
+const RTC_DIAGNOSTICS = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('rtcdiag') === '1'
 
 // getIceServers 拉一次 /api/rtcconfig(server 从 env 下发的 STUN/TURN),缓存。
 // fetch 会被 store 的拦截器自动带上 token。没配 TURN 时返回 [],纯直连(行为同现在)。
@@ -56,6 +58,7 @@ export type WebRTCStats = {
   lossPct: number // 区间丢包率
   w: number
   h: number // 画面分辨率
+  bufferMs: number | null // 区间平均组帧缓冲耗时；浏览器未提供时保留未知
 }
 
 export function useWebRTC(
@@ -80,6 +83,7 @@ export function useWebRTC(
   const [rtcStats, setRtcStats] = useState<WebRTCStats | null>(null)
 
   const send = useStore((s) => s.send)
+  const signalingState = useStore((s) => s.conn)
 
   const cleanup = useCallback(() => {
     try {
@@ -98,11 +102,16 @@ export function useWebRTC(
   }, [cleanup])
 
   useEffect(() => {
-    if (!deviceId || !hasWebRTC) return
+    if (!deviceId || !hasWebRTC || signalingState !== 'open') return
     let cancelled = false
     let conn: RTCPeerConnection | null = null
     let offSignal: (() => void) | null = null
     let statTimer: ReturnType<typeof setInterval> | undefined
+    let subscribed = false
+    setHint('连接视频…')
+    setRstat(null)
+    setRtcStats(null)
+    setFrame(null)
 
     // 尺寸(朝向):video 元数据/尺寸变化时读 videoWidth/Height。回退 <video> 路径用。
     const onMeta = () => {
@@ -117,21 +126,21 @@ export function useWebRTC(
     const answerOffer = async (pc: RTCPeerConnection, sdp: string) => {
       try {
         await pc.setRemoteDescription({ type: 'offer', sdp })
+        if (cancelled || pc !== conn) return
+        while (pendingIce.length) {
+          const ice = pendingIce.shift()
+          if (ice) await pc.addIceCandidate(ice).catch(() => {})
+        }
         const answer = await pc.createAnswer()
         await pc.setLocalDescription(answer)
+        if (cancelled || pc !== conn) return
         send({ type: 'webrtc_answer', deviceId, sdp: answer.sdp })
       } catch (e) {
         setHint('协商失败: ' + (e as Error).message)
       }
     }
 
-    // 【信令处理器必须【同步】注册,不能等 getIceServers】——这是"手机浏览器一直连接中、很难连上"的根。
-    // openDetail 一改 openId 就发了 webrtc_start,server 立刻回 offer;而 offer 走 msgBus 派发、
-    // 【没有处理器就被直接丢弃】(store 里 msgBus.forEach,没有缓存/重放)。若把 onServerMsg 放进
-    // getIceServers().then 里(那要一次 /api/rtcconfig 的来回),offer 常常先到→丢掉→浏览器永远
-    // 等不到 offer、也永远收不到 server 再发一遍(server 只发一次)→ 卡死在"连接视频中"。
-    // 手机 fetch/渲染更慢,窗口更大,所以手机上尤其频繁。
-    // 修法:处理器【同步】注册;PC 还没建好时先把 offer/ICE 存下,PC 一建好立刻补上(见 .then 末尾)。
+    // 先注册处理器，建好 PC 后才请求订阅；组件尚未挂载时不能发送 start。
     let pendingOffer: string | null = null
     const pendingIce: RTCIceCandidateInit[] = []
     offSignal = onServerMsg((m: any) => {
@@ -140,7 +149,7 @@ export function useWebRTC(
         if (conn) void answerOffer(conn, m.sdp)
         else pendingOffer = m.sdp
       } else if (m.type === 'webrtc_ice' && m.ice) {
-        if (conn) conn.addIceCandidate(m.ice).catch(() => {})
+        if (conn?.remoteDescription) conn.addIceCandidate(m.ice).catch(() => {})
         else pendingIce.push(m.ice)
       }
     })
@@ -150,7 +159,7 @@ export function useWebRTC(
     getIceServers().then((iceServers) => {
       if (cancelled) return
       // encodedInsertableStreams:从接收端取编码帧走 WebCodecs 硬解(见文件头)。非标准字段,Chrome 认。
-      const cfg = { iceServers, encodedInsertableStreams: true } as RTCConfiguration
+      const cfg = { iceServers, encodedInsertableStreams: !PREFER_NATIVE_VIDEO } as RTCConfiguration
       if (forceRelay()) (cfg as unknown as { iceTransportPolicy: string }).iceTransportPolicy = 'relay'
       const pc = new RTCPeerConnection(cfg)
       conn = pc
@@ -162,15 +171,22 @@ export function useWebRTC(
       let lastTs = 0
       let lastLost = 0
       let lastRecv = 0
+      let previousInbound: any = null
+      let polling = false
       const pollStats = async () => {
+        if (polling || cancelled) return
         const p = pcRef.current
         if (!p) return
+        polling = true
         let reports: RTCStatsReport
         try {
           reports = await p.getStats()
         } catch {
+          polling = false
           return
         }
+        polling = false
+        if (cancelled || p !== pcRef.current) return
         let inbound: any = null
         let pair: any = null
         const cands: Record<string, any> = {}
@@ -178,6 +194,10 @@ export function useWebRTC(
           if (r.type === 'inbound-rtp' && r.kind === 'video') inbound = r
           else if (r.type === 'candidate-pair' && (r.selected || (r.nominated && r.state === 'succeeded'))) pair = r
           else if (r.type === 'local-candidate' || r.type === 'remote-candidate') cands[r.id] = r
+        })
+        // 优先使用 transport 指定的真实候选对，避免把备用路径标成当前连接。
+        reports.forEach((r: any) => {
+          if (r.type === 'transport' && r.selectedCandidatePairId) pair = reports.get(r.selectedCandidatePairId) || pair
         })
         // 有些浏览器不给 selected 标记,退而取任一 succeeded 的候选对。
         if (!pair) reports.forEach((r: any) => { if (!pair && r.type === 'candidate-pair' && r.state === 'succeeded') pair = r })
@@ -208,6 +228,30 @@ export function useWebRTC(
           lastRecv = recv
         }
         lastTs = now
+        const sameStream = inbound && previousInbound?.id === inbound.id
+        const delta = (key: string): number | null => {
+          if (!sameStream || typeof inbound[key] !== 'number' || typeof previousInbound[key] !== 'number') return null
+          const d = inbound[key] - previousInbound[key]
+          return d >= 0 ? d : null
+        }
+        const emitted = delta('jitterBufferEmittedCount')
+        const waited = delta('jitterBufferDelay')
+        const bufferMs = emitted != null && emitted > 0 && waited != null ? Math.round(waited * 1000 / emitted) : null
+        if (RTC_DIAGNOSTICS) {
+          // 仅记录计数与耗时，不包含令牌、SDP、ICE 地址或业务参数。
+          console.info('[rtc-diag] ' + JSON.stringify({
+            time: new Date().toISOString(), deviceId, player: PREFER_NATIVE_VIDEO ? 'native' : 'worker',
+            state: p.connectionState, conn: conn2, mbps: Math.round(mbps * 100) / 100,
+            rttMs: pair?.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 1000) : null,
+            jitterMs: inbound?.jitter != null ? Math.round(inbound.jitter * 1000) : null,
+            bufferMs, packetsReceived: delta('packetsReceived'), packetsLost: delta('packetsLost'),
+            framesReceived: delta('framesReceived'), framesDecoded: delta('framesDecoded'),
+            framesDropped: delta('framesDropped'), nackCount: delta('nackCount'), pliCount: delta('pliCount'),
+            freezeCount: delta('freezeCount'), totalDecodeTime: delta('totalDecodeTime'),
+            decoder: inbound?.decoderImplementation ?? null,
+          }))
+        }
+        previousInbound = inbound
         setRtcStats({
           conn: conn2,
           fps: Math.round(inbound?.framesPerSecond ?? 0),
@@ -217,6 +261,7 @@ export function useWebRTC(
           lossPct: Math.round(lossPct * 10) / 10,
           w: inbound?.frameWidth ?? 0,
           h: inbound?.frameHeight ?? 0,
+          bufferMs,
         })
       }
       statTimer = setInterval(pollStats, 1000)
@@ -360,16 +405,14 @@ export function useWebRTC(
         void answerOffer(pc, pendingOffer)
         pendingOffer = null
       }
-      while (pendingIce.length) {
-        const c = pendingIce.shift()
-        if (c) pc.addIceCandidate(c).catch(() => {})
-      }
+      subscribed = true
+      send({ type: 'webrtc_start', deviceId })
     })
 
-    // 订阅的起/停由 openDetail 按模式统一发(webrtc_start / webrtc_stop),
-    // 这里只负责建 PC + 收发信令 —— 和 useH264 靠外部 subscribe 的路子一致,避免双发。
+    // 订阅与播放器共用生命周期；WS 重连后也重新建 PC 并订阅。
     return () => {
       cancelled = true
+      if (subscribed) send({ type: 'webrtc_stop', deviceId })
       if (statTimer) clearInterval(statTimer)
       offSignal?.()
       v0?.removeEventListener('loadedmetadata', onMeta)
@@ -394,7 +437,7 @@ export function useWebRTC(
       setRtcStats(null)
       setCodecMode(false)
     }
-  }, [deviceId, send])
+  }, [deviceId, send, signalingState])
 
   return { videoRef, reset, hint, frame, rstat, rtcStats, codecMode }
 }

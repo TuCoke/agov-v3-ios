@@ -374,6 +374,7 @@ export function DeviceDetail() {
       <div>{rs.mbps} Mbps</div>
       <div>{rs.rttMs} ms</div>
       <div>{rs.jitterMs} ms frm.</div>
+      {rs.bufferMs != null && <div>缓冲 {rs.bufferMs} ms</div>}
       <div>{rs.lossPct}% loss</div>
       {rs.w > 0 && <div>{rs.w}×{rs.h}</div>}
       {rtcCodec && wsVid.stat && (

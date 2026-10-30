@@ -76,7 +76,12 @@ export function useH264(canvasRef: React.RefObject<HTMLCanvasElement>, onNeedKey
       const m = e.data as { type: string; w?: number; h?: number; msg?: string; fps?: number; dec?: number; drawMs?: number }
       if (m.type === 'frame' && m.w && m.h) setFrame({ w: m.w, h: m.h })
       else if (m.type === 'hint') setHint(m.msg || '')
-      else if (m.type === 'stat' && typeof m.fps === 'number') setStat({ fps: m.fps, dec: m.dec ?? 0, drawMs: m.drawMs ?? 0 })
+      else if (m.type === 'stat' && typeof m.fps === 'number') {
+        setStat({ fps: m.fps, dec: m.dec ?? 0, drawMs: m.drawMs ?? 0 })
+        if (new URLSearchParams(window.location.search).get('rtcdiag') === '1') {
+          console.info('[video-diag] ' + JSON.stringify({ ...m, time: new Date().toISOString() }))
+        }
+      }
       else if (m.type === 'needkey') onNeedKeyRef.current?.() // 丢帧后催关键帧,加快恢复
     }
     return () => {

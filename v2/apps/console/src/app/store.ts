@@ -663,13 +663,11 @@ export const useStore = create<Store>((set, get) => ({
   },
   openDetail: (id) => {
     const prev = get().openId
-    // 按当前投屏方式选起停命令:webrtc → webrtc_start/stop;ws → subscribe/unsubscribe。
+    // WebRTC 由播放器在处理器和 PC 就绪后订阅，避免 offer 早于组件挂载而丢失。
     const mode = effectiveVideoMode(get().videoMode)
-    const startT = mode === 'webrtc' ? 'webrtc_start' : 'subscribe'
-    const stopT = mode === 'webrtc' ? 'webrtc_stop' : 'unsubscribe'
-    if (prev && prev !== id) get().send({ type: stopT, deviceId: prev })
+    if (mode === 'ws' && prev && prev !== id) get().send({ type: 'unsubscribe', deviceId: prev })
     set({ openId: id, devLogs: [] })
-    if (id) get().send({ type: startT, deviceId: id })
+    if (mode === 'ws' && id) get().send({ type: 'subscribe', deviceId: id })
   },
   setVideoSink: (fn) => {
     videoSink = fn

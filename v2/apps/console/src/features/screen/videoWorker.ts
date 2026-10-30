@@ -31,6 +31,8 @@ let decoded = 0
 let drawn = 0
 let drawMs = 0 // 每秒累计花在 drawImage 上的毫秒(接近 1000=绘制吃满 worker 循环)
 let statT0 = 0
+let lastOutputAt = 0
+let maxOutputGapMs = 0
 
 // ===== 帧率节拍器(playout / mini 抖动缓冲)=====
 let pacing = false // 有真实时间戳(WebRTC)才开
@@ -46,6 +48,25 @@ const rtpToUs = (rtp: number) => Math.round((rtp * 1000000) / 90000) // RTP 90kH
 function post(msg: unknown, transfer?: Transferable[]) {
   ;(self as unknown as Worker).postMessage(msg, transfer || [])
 }
+
+// 独立定时回报，断帧时也必须显示零帧率，不能一直保留最后一次正常读数。
+setInterval(() => {
+  if (!ready || !canvas) return
+  const now = performance.now()
+  if (!statT0) { statT0 = now; return }
+  const elapsed = now - statT0
+  post({
+    type: 'stat', fps: Math.round(drawn * 1000 / elapsed), dec: Math.round(decoded * 1000 / elapsed),
+    drawMs: Math.round(drawMs), decodeQueue: dec?.decodeQueueSize ?? 0, renderQueue: pq.length,
+    sinceOutputMs: lastOutputAt ? Math.round(now - lastOutputAt) : null,
+    maxOutputGapMs: Math.round(Math.max(maxOutputGapMs, lastOutputAt ? now - lastOutputAt : 0)), needKey,
+  })
+  drawn = 0
+  decoded = 0
+  drawMs = 0
+  maxOutputGapMs = 0
+  statT0 = now
+}, 1000)
 
 function parseNALs(data: Uint8Array): Uint8Array[] {
   const out: Uint8Array[] = []
@@ -172,6 +193,8 @@ function resetDecoder() {
   drawn = 0
   drawMs = 0
   statT0 = 0
+  lastOutputAt = 0
+  maxOutputGapMs = 0
   pacing = false
 }
 
@@ -201,23 +224,13 @@ async function initDecoder() {
   try {
     const d = new VideoDecoder({
       output: (f) => {
+        const now = performance.now()
+        if (lastOutputAt) maxOutputGapMs = Math.max(maxOutputGapMs, now - lastOutputAt)
+        lastOutputAt = now
+        if (!statT0) statT0 = now
         decoded++
         if (pacing) enqueueFrame(f) // WebRTC:进节拍器,按时间戳匀速呈现
         else { draw(f); f.close() } // WS:立即画
-        const now = performance.now()
-        if (statT0 === 0) statT0 = now
-        else if (now - statT0 >= 1000) {
-          post({
-            type: 'stat',
-            fps: Math.round((drawn * 1000) / (now - statT0)),
-            dec: Math.round((decoded * 1000) / (now - statT0)),
-            drawMs: Math.round(drawMs),
-          })
-          drawn = 0
-          decoded = 0
-          drawMs = 0
-          statT0 = now
-        }
         post({ type: 'hint', msg: '' })
       },
       error: (e) => { errored = true; post({ type: 'hint', msg: '解码错误: ' + e.message }) },
