@@ -19,5 +19,9 @@
 !agent/internal/app/resources/ADBKeyboard.apk
 !apps/local-kernel/internal/app/resources/ADBKeyboard.apk
 !third_party/adbkeyboard/ADBKeyboard.apk
+# SDK 的 ADBKeyboard.apk 要入库：v2/sdk 是从 agent/ 整棵复制来的，它的 assets_apk.go
+# 直接 //go:embed 这个文件 —— 不入库的话干净 clone 下 `go build ./sdk/...` 会失败。
+# utils.dex 不入库（由 build.ps1 从 v2/sdk/utils 的 Java 现编，见上面的 **/resources/utils.dex）。
+!sdk/resources/ADBKeyboard.apk
 !tools/adb/adb.exe
 **/.pio/

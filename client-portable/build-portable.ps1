@@ -100,7 +100,7 @@ if ($Local) {
 #
 # Emu 标记"这是模拟器架构",-NoX86 就是把这些整批去掉(给真机用户的包能小一多半)。
 $AbiTable = @(
-    @{ Abi = 'arm64-v8a';   Bin = 'agent.bin';       GoArch = 'arm64'; Clang = 'aarch64-linux-android21';    Emu = $false; What = '真机主力' }
+    @{ Abi = 'arm64-v8a';   Bin = 'agent-arm64.bin'; GoArch = 'arm64'; Clang = 'aarch64-linux-android21';    Emu = $false; What = '真机主力' }
     @{ Abi = 'armeabi-v7a'; Bin = 'agent-arm.bin';   GoArch = 'arm';   Clang = 'armv7a-linux-androideabi21'; Emu = $false; What = '32 位老机型' }
     @{ Abi = 'x86_64';      Bin = 'agent-amd64.bin'; GoArch = 'amd64'; Clang = 'x86_64-linux-android21';     Emu = $true;  What = '64 位模拟器/平板' }
     @{ Abi = 'x86';         Bin = 'agent-386.bin';   GoArch = '386';   Clang = 'i686-linux-android21';       Emu = $true;  What = '32 位模拟器(雷电)' }
@@ -127,40 +127,11 @@ if ($AssembleOnly -and $Android) {
 # cgo 链接必须带 -lopencv_java4 -lyolo -lppocr -llog —— 少 -lppocr 会 undefined symbol(踩过,见记忆)。
 function Build-Agent {
     param([string]$Abi, [string]$GoArch, [string]$ClangPrefix, [string]$OutBin)
-    $tc    = Join-Path $NDK 'toolchains\llvm\prebuilt\windows-x86_64\bin'
-    $cc    = Join-Path $tc "$ClangPrefix-clang.cmd"
-    $soDir = Join-Path $Root "agent\resources\libs\$Abi"
-    foreach ($need in @($cc, (Join-Path $OCV "libs\$Abi\libopencv_java4.so"),
-                        (Join-Path $soDir 'libyolo.so'), (Join-Path $soDir 'libppocr.so'))) {
-        if (-not (Test-Path $need)) { Warn "缺 $need —— 跳过 $Abi 重编,用现有的 $OutBin"; return $false }
-    }
-    $ocvSL = $OCV   -replace '\\', '/'
-    $soSL  = $soDir -replace '\\', '/'
-    Push-Location (Join-Path $Root 'agent')
-    $ok = $false
-    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    try {
-        $env:CC = $cc; $env:CXX = Join-Path $tc "$ClangPrefix-clang++.cmd"
-        $env:CGO_ENABLED = '1'; $env:GOOS = 'android'; $env:GOARCH = $GoArch
-        # 32 位 ARM 必须钉 GOARM=7:armeabi-v7a 的 NDK clang 只出 v7 代码,
-        # 而 Go 的默认值跟版本有关 —— 对不上时编是过的,到设备上才 SIGILL。
-        if ($GoArch -eq 'arm') { $env:GOARM = '7' }
-        $env:CGO_CPPFLAGS = "-I$ocvSL/jni/include"
-        $env:CGO_CXXFLAGS = "-I$ocvSL/jni/include -std=c++11"
-        $env:CGO_LDFLAGS  = "-L$ocvSL/libs/$Abi -lopencv_java4 -L$soSL -lyolo -lppocr -llog"
-        # -trimpath -ldflags "-s -w":去符号表/DWARF/路径,内核瘦身约 30%(热更包只发这个 bin)
-        # -checklinkname=0:WebRTC(pion)在 Android 依赖 wlynxg/anet,它用 //go:linkname hack
-        # net.zoneCache;Go 1.23+ 收紧 linkname 会报 "invalid reference to net.zoneCache",关掉该检查。
-        & $GoExe build -trimpath -ldflags '-s -w -checklinkname=0' -o $OutBin . 2>&1 | Select-String -Pattern 'error|undefined|cannot|Finished' | ForEach-Object { Info $_ }
-        $ok = ($LASTEXITCODE -eq 0)
-    } finally {
-        $ErrorActionPreference = $prev
-        Remove-Item Env:\CC, Env:\CXX, Env:\CGO_ENABLED, Env:\GOOS, Env:\GOARCH, Env:\GOARM, `
-                    Env:\CGO_CPPFLAGS, Env:\CGO_CXXFLAGS, Env:\CGO_LDFLAGS -ErrorAction SilentlyContinue
-        Pop-Location
-    }
-    if ($ok) { Ok "$Abi 内核重编完成 -> agent\$OutBin" } else { Fail "$Abi 内核重编失败(退回用现有的 $OutBin);上面有编译错误" }
-    return $ok
+    # 【这里不再重编内核】。本脚本原来的重编会写进 v1 的 agent\ —— 而打包取料已改成
+    # v2\dist,所以那条路即使编成功也【不会进包】,只会让人以为"重编过了"。
+    # 内核重编统一在 buildsh\lib\build.ps1 -Task agent-<arch>,产物落在 v2\dist。
+    Warn "本脚本不再重编内核(统一走 buildsh -Task agent-*);本次直接用 v2\dist\$OutBin"
+    return $false
 }
 
 Write-Host ''
@@ -628,7 +599,14 @@ New-Item -ItemType Directory -Force $payload | Out-Null
 # 刷到 deploy-phone,并把【这次打进包的内核版本】显式打出来,一眼就能发现"怎么还是昨天的"。
 # (注意:这里只管【免 APK 装机路径】用的裸内核 .bin;APK 已在上面 4/6 步重建并刷新;
 #  免 APK 路径的 native so / 模型若变了,仍要跑 deploy-phone\build-installer.ps1 重组 deploy-phone。)
-$agentDir = Join-Path $Root 'agent'
+# 【内核/so 的唯一来源 = v2】。这个脚本以前读 v1 的 $Root\agent —— 结果是"官网发的
+# Windows 包"和"热更新/APK/面具模块用的内核"成了两份互不相干的产物,包里永远带着旧内核。
+# 现在与 sync-assets.bat / pack-module.ps1 同一条规则:只认
+#   v2\dist(内核)与 v2\device\android\resources(so/模型),
+# 打包脚本自己【不再重编内核】—— 重编统一由 buildsh\lib\build.ps1 -Task agent-* 负责。
+$v2Root   = Join-Path $Root 'v2'
+$agentDir = Join-Path $v2Root 'dist'
+$resDir   = Join-Path $v2Root 'device\android\resources'
 # 【变量名不能叫 $SO】。PowerShell 的变量名【不区分大小写】—— $SO 和循环变量 $so 是
 # 同一个变量,所以 `foreach ($so in $SO)` 跑完一轮之后数组就被最后一个元素覆盖成了
 # 一个字符串。第二个循环再 `foreach ($so in $SO)` 就只迭代一项。
@@ -639,7 +617,7 @@ $SoFiles = @('libc++_shared.so', 'libopencv_java4.so', 'libyolo.so', 'libppocr.s
 $Packed = @()
 foreach ($a in $Want) {
     $canon    = Join-Path $agentDir $a.Bin
-    $canonLib = Join-Path $agentDir "resources\libs\$($a.Abi)"
+    $canonLib = Join-Path $resDir "libs\$($a.Abi)"
     # 【内核和 so 必须成套】—— 和 payload.rs 的 abis() 是同一条规矩。半套(有 bin 没 so)
     # 会让装机页把这台机器标成"支持",一路装到推 so 那步才在设备上炸,
     # 那时候人已经插着线在等结果了。所以这里就把半套的架构整个剔掉。

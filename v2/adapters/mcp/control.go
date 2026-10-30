@@ -29,7 +29,11 @@ func controlMiddleware(h *hub.Hub) mcpserver.ToolHandlerMiddleware {
 			var controlled context.Context
 			var release func()
 			var err error
-			if r.Params.Name == "ime_off" && h.Controls.Owns(ctx, device) {
+			// ime_on / ime_off 是同一段会话的开关:本会话已经持有设备时,
+			// 开头/收尾这一下不该再走"抢控制权 + 写隔离"的完整流程 ——
+			// 否则任务一被中断,在途的 ime_on 就留下 unknown 隔离,
+			// 之后所有写操作(含内核热更新)都会被挡在队列里。
+			if (r.Params.Name == "ime_off" || r.Params.Name == "ime_on") && h.Controls.Owns(ctx, device) {
 				controlled, release = devices.WithCleanup(ctx, device), func() {}
 			} else {
 				controlled, release, err = h.Controls.AcquireWithin(ctx, device, tenantFromCtx(ctx), "tool:"+rand.Text(), "tool", 5*time.Second)

@@ -78,7 +78,15 @@ func (h *Hub) QueryContext(ctx context.Context, deviceID string, cmd *proto.Cmd,
 		return OpReply{}, err
 	}
 	// 只读查询不改变设备现场，不登记写隔离；未知命令保守视作写入。
-	cleanup := cmd.Cmd == "ime_off" && devices.IsCleanup(ctx, deviceID)
+	//
+	// 【会话级输入法命令不登记隔离】ime_on / ime_off 是"一段 AI 会话的开关":
+	//   - 幂等:重复设置同一个输入法结果相同;
+	//   - 可核对:settings get secure default_input_method 一查就知道;
+	//   - 但极易在途:任务因"无进展/停止/超时"收尾时,最后一条往往就是它。
+	// 以前只放行 ime_off,ime_on 走普通写入 → 收尾取消 → unknown → 隔离整台设备。
+	// 实测:一次 AI 任务就能把设备锁死,连内核热更新都被挡在队列里。
+	sessionCmd := (cmd.Cmd == "ime_on" || cmd.Cmd == "ime_off") && devices.IsCleanup(ctx, deviceID)
+	cleanup := sessionCmd
 	metadata := cmd.Cmd == "command_result" || cmd.Cmd == "command_cancel"
 	// 内核升级同样修改设备程序，必须复用持久写入预约并携带栅栏。
 	if permission, known := perm.DeviceCommand[cmd.Cmd]; (!known || permission != perm.DeviceView) && h.BeginDeviceWrite != nil && !cleanup && !metadata {

@@ -1,0 +1,132 @@
+package commands
+
+import (
+	"fmt"
+	"log"
+	"strings"
+
+	"autogov1/v2/sdk/capture"
+	"autogov1/v2/sdk/core"
+	"autogov1/v2/sdk/motion"
+	"autogov1/v2/sdk/ppocr"
+)
+
+// OCR 模型(部署时随包推到设备)。PP-OCRv5 mobile:det=DBNet,rec=CRNN。
+const (
+	ocrDetParam = "/data/local/tmp/ocr_det.param"
+	ocrDetBin   = "/data/local/tmp/ocr_det.bin"
+	ocrRecParam = "/data/local/tmp/ocr_rec.param"
+	ocrRecBin   = "/data/local/tmp/ocr_rec.bin"
+)
+
+func init() {
+	core.Register("ocr", func(ctx *core.Ctx, c core.Cmd) { go ocrCmd(ctx, c) })
+	core.Register("find_text", func(ctx *core.Ctx, c core.Cmd) { go findText(ctx, c) })
+}
+
+func ensureOCR() error {
+	if ppocr.Loaded() {
+		return nil
+	}
+	return ppocr.Load(ocrDetParam, ocrDetBin, ocrRecParam, ocrRecBin, 640)
+}
+
+// ocrCmd 整屏 OCR,以 ocr_result + 归一化 boxes 回传(label=文字,score=置信度),
+// 供控制台复用 YOLO 的 drawYolo 实时叠框。走 capture.Grab(pull)+ 节流。
+func ocrCmd(ctx *core.Ctx, c core.Cmd) {
+	send := func(ok bool, msg string, boxes []map[string]any) {
+		if c.ID != "" { // MCP 查询往返:回 op_result(boxes 作为结构化 data)
+			opResult(ctx, c.ID, ok, msg, boxes)
+			return
+		}
+		_ = ctx.Conn.WriteJSON(map[string]any{"type": "ocr_result", "deviceId": ctx.ID, "ok": ok, "msg": msg, "boxes": boxes})
+	}
+	if !acquireFind() {
+		send(false, "忙(已跳过)", nil)
+		return
+	}
+	defer releaseFind()
+	if err := ensureOCR(); err != nil {
+		send(false, "OCR 模型加载失败: "+err.Error(), nil)
+		return
+	}
+	f, err := capture.Grab()
+	if err != nil {
+		send(false, "截图失败: "+err.Error(), nil)
+		return
+	}
+	res, err := ppocr.Detect(f.RGB, f.W, f.H)
+	if err != nil {
+		send(false, "OCR 失败: "+err.Error(), nil)
+		return
+	}
+	boxes := make([]map[string]any, 0, len(res))
+	fw, fh := float64(f.W), float64(f.H)
+	for _, r := range res {
+		boxes = append(boxes, map[string]any{
+			"label": r.Text, "score": r.Score,
+			"x": float64(r.X) / fw, "y": float64(r.Y) / fh,
+			"w": float64(r.W) / fw, "h": float64(r.H) / fh,
+			"cx": r.CX, "cy": r.CY,
+		})
+	}
+	send(true, fmt.Sprintf("识别到 %d 段文字", len(res)), boxes)
+	log.Printf("[ocr] %d 段文字 -> ocr_result", len(res))
+}
+
+// findText 找目标文字(c.Val 优先,回退 c.Text;先精确后包含),回中心坐标供点击(跨版本定位)。
+// data={found, cx, cy, text}。c.Tap=命中即点。
+func findText(ctx *core.Ctx, c core.Cmd) {
+	if !acquireFind() {
+		opResult(ctx, c.ID, false, "忙(已跳过)", nil)
+		return
+	}
+	defer releaseFind()
+	target := c.Val
+	if target == "" {
+		target = c.Text
+	}
+	if target == "" {
+		opResult(ctx, c.ID, false, "缺少目标文字(val/text)", nil)
+		return
+	}
+	if err := ensureOCR(); err != nil {
+		opResult(ctx, c.ID, false, "OCR 模型加载失败: "+err.Error(), nil)
+		return
+	}
+	f, err := capture.Grab()
+	if err != nil {
+		opResult(ctx, c.ID, false, "截图失败: "+err.Error(), nil)
+		return
+	}
+	res, err := ppocr.Detect(f.RGB, f.W, f.H)
+	if err != nil {
+		opResult(ctx, c.ID, false, "OCR 失败: "+err.Error(), nil)
+		return
+	}
+	var best *ppocr.Result
+	for i := range res { // 先精确等于
+		if res[i].Text == target {
+			best = &res[i]
+			break
+		}
+	}
+	if best == nil { // 再包含匹配
+		for i := range res {
+			if strings.Contains(res[i].Text, target) {
+				best = &res[i]
+				break
+			}
+		}
+	}
+	if best == nil {
+		opResult(ctx, c.ID, false, fmt.Sprintf("未找到文字 %q", target), map[string]any{"found": false})
+		return
+	}
+	if c.Tap {
+		motion.Tap(best.CX, best.CY)
+	}
+	opResult(ctx, c.ID, true, fmt.Sprintf("找到 %q @(%.3f,%.3f)", best.Text, best.CX, best.CY),
+		map[string]any{"found": true, "cx": best.CX, "cy": best.CY, "text": best.Text})
+	log.Printf("[find_text] %q -> (%.3f,%.3f) tap=%v", target, best.CX, best.CY, c.Tap)
+}

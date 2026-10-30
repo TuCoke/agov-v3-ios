@@ -68,8 +68,10 @@ try {
   foreach ($required in @($env:CC, $env:CXX, "$libs/libyolo.so", "$libs/libppocr.so", "$OpenCV/sdk/native/libs/$Abi/libopencv_java4.so")) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "缺少构建依赖: $required" }
   }
-  # Java 桥在 v2 工作目录重新生成；不复用旧版 dex。
-  $bridge = Join-Path $nativeRoot "bridge/java"
+  # Java 桥的【唯一源码】在 SDK 里(v2/sdk/utils),这里只做编译。
+  # 以前这里另存了一份(bridge/java),于是 SDK 与实机 dex 长期分叉 ——
+  # 关键帧 1 秒、三通道桥、UA 线程生命周期这些修复只进了实机那份,SDK 里没有。
+  $bridge = Join-Path $v2Root "sdk/utils"
   $bridgeBuild = Join-Path $v2Root ("work/bridge-" + [guid]::NewGuid().ToString("N"))
   $classes = Join-Path $bridgeBuild "classes"
   New-Item -ItemType Directory -Force -Path $classes | Out-Null
@@ -81,7 +83,10 @@ try {
   $jarFile = Join-Path $bridgeBuild "bridge.jar"
   Invoke-Checked "jar" @("cf", $jarFile, "-C", $classes, ".")
   Invoke-Checked $d8 @("--lib", $androidJar, "--output", $bridgeBuild, $jarFile)
-  foreach ($resource in @("device/android/resources", "agent/internal/app/resources", "apps/local-kernel/internal/app/resources")) {
+  # 除三处 embed 目录外，SDK（v2/sdk）自己也要一份：它由 agent/ 整棵复制而来，
+  # 里面的 assets_dex.go 同样 embed resources/utils.dex。少这一处，干净 clone 下
+  # `go build ./sdk/...` 会直接报 "no matching files found"。
+  foreach ($resource in @("device/android/resources", "agent/internal/app/resources", "apps/local-kernel/internal/app/resources", "sdk/resources")) {
     Copy-Item -LiteralPath (Join-Path $bridgeBuild "classes.dex") -Destination (Join-Path $v2Root "$resource/utils.dex") -Force
   }
   $env:CGO_ENABLED = "1"; $env:GOOS = "android"; $env:GOARCH = $arch
