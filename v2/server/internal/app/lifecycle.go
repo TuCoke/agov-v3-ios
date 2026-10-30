@@ -1,16 +1,16 @@
 package app
 
 import (
-	_ "net/http/pprof"
 	"autogov1/v2/adapters/telemetry"
 	"context"
 	"errors"
 	"log"
 	"net/http"
+	_ "net/http/pprof"
 	"os"
 	"os/signal"
-	"sync"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -57,6 +57,8 @@ func serveApplication(addr string, handler http.Handler) error {
 	sharedControlsDone := startSharedControls(dispatchCtx)
 	ownershipDone := h.StartOwnershipWatch(dispatchCtx)
 	verificationJobsDone := startVerificationJobs(dispatchCtx)
+	// 内核自动升级的兜底扫描:设备上线时已有即时比对,这里只管"一直在线、中途才空闲下来"的。
+	kernelPolicyDone := startKernelPolicySweeper(dispatchCtx)
 	defer stopDispatchRecovery()
 	server := &http.Server{Addr: addr, Handler: httpTelemetry.Wrap(handler), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 1 << 20}
 	errorsCh := make(chan error, 1)
@@ -137,6 +139,14 @@ func serveApplication(addr string, handler http.Handler) error {
 	closeStep("设备归属巡检", func(ctx context.Context) error {
 		select {
 		case <-ownershipDone:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	closeStep("内核策略扫描", func(ctx context.Context) error {
+		select {
+		case <-kernelPolicyDone:
 			return nil
 		case <-ctx.Done():
 			return ctx.Err()

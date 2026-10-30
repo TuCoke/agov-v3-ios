@@ -21,6 +21,10 @@ func (d *DB) prepareSchema() error {
 	if err := d.initKernelUpdates(ctx); err != nil {
 		return err
 	}
+	// 全局目标内核版本 + 每台设备的内核状态(自动升级的依据)。
+	if err := d.initKernelPolicy(ctx); err != nil {
+		return err
+	}
 	if err := d.initMaterials(ctx); err != nil {
 		return err
 	}

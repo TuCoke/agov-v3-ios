@@ -372,12 +372,18 @@ type Hub struct {
 	// BeginDeviceWrite 先持久登记待确认命令，完成函数在回执、断线或取消后关闭登记。
 	BeginDeviceWrite func(context.Context, string, string) (devices.WriteReservation, error)
 	RecordUncertain  func(context.Context, string) error
-	stopReaper       chan struct{}
-	stopOnce         sync.Once
-	Controls         *devices.Controller
-	mu               sync.RWMutex
-	devices          map[string]*Device
-	clients          map[*Client]bool
+	// OnDeviceOnline 在新连接注册完成、设备进入 devices 表后异步调用(不阻塞注册)。
+	//
+	// 【为什么挂在 Hub 上】注册路径只有 AddDevice 一条,重连也走它。
+	// 内核版本比对必须覆盖"重连"这条最容易漏的路径,所以钩子放这里最稳。
+	// 参数是刚上线设备的指针,调用方只读。
+	OnDeviceOnline func(*Device)
+	stopReaper     chan struct{}
+	stopOnce       sync.Once
+	Controls       *devices.Controller
+	mu             sync.RWMutex
+	devices        map[string]*Device
+	clients        map[*Client]bool
 
 	// videoCfg 每台设备的投屏参数,按设备 id 存。
 	//
@@ -539,6 +545,11 @@ func (h *Hub) AddDevice(d *Device) {
 		}
 	}
 	h.BroadcastDeviceList()
+	// 【上线钩子】内核版本比对就挂在这里:新连接(含重连)一注册就能被比到。
+	// 异步调用,避免数据库抖动卡住注册流程。
+	if hook := h.OnDeviceOnline; hook != nil {
+		go hook(d)
+	}
 }
 
 // RemoveDevice 移除设备。**按实例身份校验**:若该 id 已被新连接顶替(重连),

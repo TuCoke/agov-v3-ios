@@ -106,6 +106,8 @@ export function KernelUpdate({ onClose }: { onClose: () => void }) {
         {msg && <p className="hint" style={{ color: 'var(--ok, #4caf50)' }}>{msg}</p>}
         {err && <div className="mat-err">{err}</div>}
 
+        <KernelAutoPolicy enabled={canRun} kernels={kernels} cur={cur} />
+
         <KernelUpgradeHistory enabled={canRun} />
 
         <div className="row" style={{ justifyContent: 'flex-end' }}>
@@ -120,6 +122,103 @@ export function KernelUpdate({ onClose }: { onClose: () => void }) {
 }
 
 type UpgradeRecord = { runId: string; deviceId: string; version: string; state: string; updatedAt: number }
+
+// KernelAutoPolicy 全局目标版本 + 自动升级看板。
+//
+// 设计口径(和运维需求对齐):
+//   - 目标版本是【全局】的,不分租户;设了之后旧内核设备会被自动升级
+//   - 设备在跑任务时【不升级】,任务结束后的下一次比对才升
+//   - 连续失败 3 次转 blocked,停止自动升级,等人工介入
+const KERNEL_STATE: Record<string, string> = {
+  up_to_date: '已是最新',
+  outdated: '待升级',
+  blocked: '自动升级已停止',
+  unknown: '未比对',
+}
+function KernelAutoPolicy({ enabled, kernels, cur }: { enabled: boolean; kernels: Kernel[]; cur?: Kernel }) {
+  const [policy, setPolicy] = useState<Record<string, string>>({})
+  const [states, setStates] = useState<{ deviceId: string; version: string; arch: string; state: string; failCount: number }[]>([])
+  const [counts, setCounts] = useState<Record<string, number>>({})
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+  const [error, setError] = useState('')
+
+  const refresh = async () => {
+    try {
+      const r = await fetch('/api/kernels/devices')
+      if (!r.ok) throw new Error(await r.text())
+      const d = await r.json() as { policy?: Record<string, string>; devices?: any[]; counts?: Record<string, number> }
+      setPolicy(d.policy || {})
+      setStates((d.devices || []) as any)
+      setCounts(d.counts || {})
+      setError('')
+    } catch (e: any) { setError(String(e.message || e)) }
+  }
+  useEffect(() => { if (enabled) void refresh() }, [enabled])
+
+  const save = async (version: string) => {
+    if (!cur) return
+    setBusy(true); setMsg(''); setError('')
+    try {
+      const r = await fetch('/api/kernels/policy', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({ arch: cur.arch, version }),
+      })
+      if (!r.ok) throw new Error((await r.text()).trim() || 'HTTP ' + r.status)
+      setMsg(version
+        ? `${cur.arch} 目标版本已设为 ${version}：在线且空闲的旧内核设备会自动升级，运行中的设备等任务结束后再升。`
+        : `${cur.arch} 的自动升级已取消(不会再有设备自动升级)。`)
+      await refresh()
+    } catch (e: any) { setError(String(e.message || e)) } finally { setBusy(false) }
+  }
+
+  if (!enabled) return null
+  const arch = cur?.arch || ''
+  const desired = arch ? policy[arch] || '' : ''
+  const outdated = states.filter((s) => s.state === 'outdated')
+  const blocked = states.filter((s) => s.state === 'blocked')
+
+  return (
+    <div className="setgroup">
+      <label>自动升级(全局)
+        <button className="btn" style={{ marginLeft: 8 }} disabled={busy} onClick={() => void refresh()}>刷新</button>
+      </label>
+      <p className="hint">
+        全局目标版本：{Object.keys(policy).length
+          ? Object.entries(policy).map(([a, v]) => `${a} → ${v}`).join(' · ')
+          : '未设置(不会有设备自动升级)'}
+      </p>
+      <div className="row" style={{ gap: 8 }}>
+        <button className="btn primary" disabled={busy || !cur || !arch || desired === cur.version}
+          onClick={() => void save(cur!.version)}>
+          设为 {arch || '—'} 目标版本
+        </button>
+        <button className="btn" disabled={busy || !arch || !desired} onClick={() => void save('')}>
+          取消自动升级
+        </button>
+      </div>
+      <p className="hint">
+        已是最新 {counts.up_to_date || 0} 台 · 待升级 {counts.outdated || 0} 台 · 已停止 {counts.blocked || 0} 台
+        {outdated.length > 0 && ' —— 在线且空闲的会在一轮扫描内自动排队'}
+      </p>
+      {outdated.length > 0 && (
+        <p className="hint">
+          待升级：{outdated.slice(0, 12).map((s) => `${s.deviceId}(${s.version}→${desired || '?'})`).join('、')}
+          {outdated.length > 12 ? ` 等 ${outdated.length} 台` : ''}
+        </p>
+      )}
+      {blocked.length > 0 && (
+        <p className="hint" style={{ color: 'var(--warn)' }}>
+          自动升级已停止：{blocked.map((s) => s.deviceId).join('、')}（连续失败 {blocked[0]?.failCount || 3} 次，需人工处理后手动推送）
+        </p>
+      )}
+      {msg && <p className="hint" style={{ color: 'var(--ok, #4caf50)' }}>{msg}</p>}
+      {error && <p role="alert" className="mat-err">{error}</p>}
+    </div>
+  )
+}
+
 const UPGRADE_STATE: Record<string, string> = { starting: '正在下发', acknowledged: '等待新版重连', verified: '运行版本和摘要已核对', unknown: '结果待核对' }
 function KernelUpgradeHistory({ enabled }: { enabled: boolean }) {
   const [records, setRecords] = useState<UpgradeRecord[]>([])

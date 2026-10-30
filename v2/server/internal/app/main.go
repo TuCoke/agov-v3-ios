@@ -665,6 +665,9 @@ func Run() {
 	}
 
 	h.ValidateClient = rtr.AuthorizeClient
+	// 【内核自动升级的即时比对】设备每次上线(含重连)都会走到这里。
+	// 挂在这一处就覆盖了"注册"和"重连"两条路径,不会漏。
+	h.OnDeviceOnline = noteDeviceKernel
 	h.ValidateDevice = func(ctx context.Context, d *hub.Device) bool {
 		fresh, err := currentPrincipal(ctx, d.AuthIdentity.OperationPrincipal())
 		if err != nil || fresh.TenantID != d.AuthTenant || !fresh.Can(perm.DeviceControl) {
@@ -879,6 +882,9 @@ func Run() {
 	route("/api/kernels", perm.DeviceView, handleKernels)
 	route("/api/kernels/push", perm.DeviceAdmin, handleKernelPush)
 	route("/api/kernels/updates", perm.DeviceAdmin, handleKernelUpdates)
+	// 全局目标版本 + 每台设备的内核状态(自动升级的配置与看板)。
+	route("/api/kernels/policy", perm.DeviceAdmin, handleKernelPolicy)
+	route("/api/kernels/devices", perm.DeviceView, handleKernelDevices)
 	route("/api/shell", perm.DeviceAdmin, handleShell)
 	route("/api/members", perm.MemberManage, handleMembers)
 	route("/api/audit", perm.AuditView, handleAudit)

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"runtime"
 	"sync"
 )
 
@@ -31,7 +32,7 @@ func RunningIdentity() protocol.KernelIdentity {
 		if err != nil || n < 1 || n > 256<<20 {
 			return
 		}
-		runningIdentity = protocol.KernelIdentity{Version: version, SHA256: hex.EncodeToString(h.Sum(nil)), Size: n}
+		runningIdentity = protocol.KernelIdentity{Version: version, SHA256: hex.EncodeToString(h.Sum(nil)), Size: n, Arch: runtime.GOARCH}
 	})
 	return runningIdentity
 }

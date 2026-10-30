@@ -60,8 +60,20 @@ func registerKernelWork() error {
 		if json.Unmarshal(raw, &input) != nil || input.Device == "" || input.URL == "" {
 			return outcome, fmt.Errorf("内核更新信封无效")
 		}
-		actor, err := currentPrincipal(ctx, p)
-		if err != nil || !actor.Can(perm.DeviceAdmin) || hub.DeviceScopeResolver == nil {
+		// 【系统身份要单独放行】自动升级由服务端发起,principal 是 system:kernel-policy,
+		// 它在 users 表里不存在,走 currentPrincipal 一定 ErrDenied —— 自动升级就永远失败。
+		// 这里按同一个常量换成租户内最高权限身份,后面的设备范围校验照旧执行。
+		var actor perm.Identity
+		if p.ActorID == kernelSystemActor {
+			actor = systemIdentityFor(p.TenantID)
+		} else {
+			resolved, err := currentPrincipal(ctx, p)
+			if err != nil {
+				return outcome, operation.ErrDenied
+			}
+			actor = resolved
+		}
+		if !actor.Can(perm.DeviceAdmin) || hub.DeviceScopeResolver == nil {
 			return outcome, operation.ErrDenied
 		}
 		tenant, group := hub.DeviceScopeResolver(input.Device)
@@ -93,11 +105,18 @@ func registerKernelWork() error {
 		}
 		verified := false
 		defer func() {
+			// 【失败要记账】自动升级靠 device_kernel_state.fail_count 判断"这台升不动了"。
+			// 不记的话,一台永远升不上的设备会被扫描无限重推,每 5 分钟一次。
 			if !verified {
 				saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 				defer cancel()
 				if err := db.FinishKernelUpdate(saveCtx, p.TenantID, run.RunID, "unknown", ""); err != nil {
 					log.Printf("升级未确认状态保存失败，运行 %s 需要核对", run.RunID)
+				}
+				if p.ActorID == kernelSystemActor {
+					if state, count, err := db.BumpKernelFailure(saveCtx, input.Device); err == nil {
+						log.Printf("[内核策略] %s 自动升级失败 %d 次(状态 %s)", input.Device, count, state)
+					}
 				}
 			}
 		}()

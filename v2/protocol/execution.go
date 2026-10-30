@@ -164,4 +164,10 @@ type KernelIdentity struct {
 	Version string `json:"version"`
 	SHA256  string `json:"sha256"`
 	Size    int64  `json:"size"`
+	// Arch 是内核包的架构后缀,取 Go 的 GOARCH 值(arm64 / amd64)。
+	//
+	// 【为什么由设备自己报】服务端要按架构挑对应的内核包,从型号或分辨率推断都不可靠
+	// (同一型号可能不同 ABI)。老内核不带这个字段,服务端会退化成"只配了一种架构就按它算",
+	// 这样新字段不会变成升级门禁(见 protocol.IsAgentMaintenance 的同类教训)。
+	Arch string `json:"arch,omitempty"`
 }

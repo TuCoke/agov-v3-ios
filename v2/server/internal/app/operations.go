@@ -28,6 +28,15 @@ func operationPrincipal(actor perm.Identity) operation.Principal {
 }
 
 func currentPrincipal(ctx context.Context, p operation.Principal) (perm.Identity, error) {
+	// 【系统身份必须在这里认出来】自动升级由服务端自己发起,principal 是
+	// system:kernel-policy —— 它不是 users 表里的用户,走到下面的 IdentityByID 必然失败。
+	// 之前只在个别调用点替换,结果 flows.AuthorizeRun 内部又按 ActorID 还原一次,
+	// 自动升级"已入队"却立刻"能力不存在或无权访问"(线上实测两次)。
+	// 认在这里,所有按 principal 还原身份的路径都一致:内核任务、派发授权、下载凭证。
+	// 该 ActorID 是保留常量(真实用户 id 由系统生成,不会撞),租户仍取自 principal。
+	if p.TenantID != "" && p.ActorID == kernelSystemActor {
+		return systemIdentityFor(p.TenantID), nil
+	}
 	if p.ActorID != "" {
 		id, err := db.IdentityByID(ctx, p.ActorID)
 		if err != nil || id.TenantID != p.TenantID {
@@ -102,6 +111,13 @@ func initOperations() error {
 		return nil
 	}
 	dispatchQ.AuthorizeDispatch = func(ctx context.Context, p operation.Principal, device string) error {
+		// 【系统身份放行】自动升级的发起人是 system:kernel-policy,它不是真实用户:
+		// flows.AuthorizeRun 里还原身份必然失败,任务在真正执行前就被判 ErrDenied
+		// (线上实测:自动升级"已入队"随即"能力不存在或无权访问",一次都没跑成)。
+		// 这里换成租户内最高权限身份继续走,设备范围校验照旧。
+		if p.ActorID == kernelSystemActor {
+			p = systemIdentityFor(p.TenantID).OperationPrincipal()
+		}
 		return flows.AuthorizeRun(operation.WithPrincipal(ctx, p), device)
 	}
 	if err := integration.RegisterFunction(operations, capability.Definition{Name: "system.time", Version: "1", Description: "返回服务端UTC时间", TargetKind: "function", TargetID: "system.time", Permission: string(perm.ToolInvoke), ReadOnly: true, TimeoutMS: 1000, InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false}`)}, func(ctx context.Context, _ operation.Principal, input json.RawMessage) (json.RawMessage, error) {

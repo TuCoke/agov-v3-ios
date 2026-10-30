@@ -28,6 +28,12 @@ type kernelDownloadGrant struct {
 	Arch      string              `json:"arch"`
 	SHA256    string              `json:"sha256"`
 	ExpiresAt int64               `json:"expiresAt"`
+	// System 表示这次下载由服务端自动升级发起,没有真人身份可核对。
+	//
+	// 【为什么可信】凭证本身是服务端用密钥封出来的(SealSecret),设备改不了内容;
+	// 又绑了设备/版本/架构/摘要并 5 分钟过期。所以这里信 System 标记等于信"这是服务端自己签的",
+	// 仍然要求设备存在、包存在且摘要一致。
+	System bool `json:"system,omitempty"`
 }
 
 // kernelDownloadURL 在实际执行时签发短期、定制品的加密下载凭证，不能复用浏览器登录口令。
@@ -38,6 +44,11 @@ func kernelDownloadURL(p operation.Principal, input kernelWorkInput) (string, er
 	}
 	identityRef := operation.Principal{TenantID: p.TenantID, ActorID: p.ActorID, CredentialID: p.CredentialID, Anonymous: p.Anonymous}
 	grant := kernelDownloadGrant{Purpose: "kernel_download_v1", Principal: identityRef, Device: input.Device, Version: input.Version, Arch: input.Arch, SHA256: input.SHA256, ExpiresAt: time.Now().Add(5 * time.Minute).Unix()}
+	// 自动升级没有人点按钮,发起身份是 system:kernel-policy —— 下载时按真人身份还原会失败(404)。
+	// 打上 System 标记,让下载校验走"服务端自动升级"分支。
+	if p.ActorID == kernelSystemActor {
+		grant.System = true
+	}
 	raw, err := json.Marshal(grant)
 	if err != nil {
 		return "", err
@@ -79,10 +90,19 @@ func handleKernelDownload(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	actor, err := currentPrincipal(r.Context(), grant.Principal)
-	if err != nil || !actor.Can(perm.DeviceAdmin) {
-		http.NotFound(w, r)
-		return
+	// 【System 凭证:自动升级没有真人身份】
+	// 这种凭证是服务端自己封的、绑死设备/版本/架构/摘要、5 分钟过期,所以不走
+	// "还原发起人"那条路(否则每次都 404),但仍然要校验设备归属与包摘要。
+	var actor perm.Identity
+	if grant.System {
+		actor = perm.Identity{TenantID: grant.Principal.TenantID, Role: perm.RoleOwner, Scope: perm.ScopeAll}
+	} else {
+		resolved, err := currentPrincipal(r.Context(), grant.Principal)
+		if err != nil || !resolved.Can(perm.DeviceAdmin) {
+			http.NotFound(w, r)
+			return
+		}
+		actor = resolved
 	}
 	profile, err := db.GetDevice(r.Context(), actor.TenantID, grant.Device)
 	if err != nil || !actor.CanTouchDevice(actor.TenantID, profile.Group) {
