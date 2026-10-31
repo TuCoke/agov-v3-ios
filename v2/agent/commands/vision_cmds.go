@@ -65,35 +65,10 @@ func findtap(ctx *core.Ctx, c core.Cmd) {
 	if th <= 0 {
 		th = 0.7
 	}
-	// 区域(归一化→像素);全 0 = 全屏。区域限定更快、避免别处误命中。
-	x1, y1 := int(c.X*float64(gw)), int(c.Y*float64(gh))
-	x2, y2 := int(c.X2*float64(gw)), int(c.Y2*float64(gh))
-	m, err := images.FindImageRegion(gray, gw, gh, x1, y1, x2, y2, tplPNG, th)
+	m, err := matchOnce(gray, gw, gh, tplPNG, [4]float64{c.X, c.Y, c.X2, c.Y2}, th)
 	if err != nil {
 		res(false, "找图失败: "+err.Error(), images.Match{})
 		return
-	}
-	// 没中时的多尺度兜底。
-	//
-	// 【为什么区域内也要兜底】模板和屏上的图标尺寸经常对不上(不同机型/不同活动样式，
-	// 实测同一张福袋图:定尺度 0.52，多尺度 0.75)。以前的兜底只在"没指定区域"时生效，
-	// 于是"为了快而指定区域"反而永远找不到 —— 快和准变成二选一。
-	// 现在区域内也扫多尺度，只是把搜索范围裁小，代价可控。
-	if !m.Found {
-		if c.X2 <= 0 && c.Y2 <= 0 {
-			if m2, e2 := images.FindImageScaled(gray, gw, gh, tplPNG, th); e2 == nil && m2.Score > m.Score {
-				m = m2
-			}
-		} else if crop, cw, ch := images.CropGray(gray, gw, gh, x1, y1, x2, y2); cw > 0 && ch > 0 {
-			if m2, e2 := images.FindImageScaled(crop, cw, ch, tplPNG, th); e2 == nil && m2.Score > m.Score {
-				// 裁剪图内的坐标要换算回全帧，否则点击会落在左上角
-				m2.X += x1
-				m2.Y += y1
-				m2.NX = float64(m2.X) / float64(gw)
-				m2.NY = float64(m2.Y) / float64(gh)
-				m = m2
-			}
-		}
 	}
 	if !m.Found {
 		// 【未命中是正常结果，不是执行失败】找图天然会有"这屏没有"的情况。
@@ -108,6 +83,62 @@ func findtap(ctx *core.Ctx, c core.Cmd) {
 	}
 	res(true, fmt.Sprintf("命中 @(%.3f,%.3f) 置信 %.3f", m.NX, m.NY, m.Score), m)
 	log.Printf("[findtap] 命中(%.3f,%.3f) 置信=%.3f tap=%v", m.NX, m.NY, m.Score, c.Tap)
+}
+
+// matchOnce 在一帧灰度里找一个模板，返回全帧归一化坐标。
+//
+// region 是归一化 0..1 的 {x1,y1,x2,y2}，全 0（或 x2/y2<=0）表示全屏。
+//
+// 【为什么抽成公共函数】这段"区域定尺度 → 没中再（区域/全屏）多尺度 → 坐标换算回全帧"
+// 踩过两次坑：未命中被当成执行失败、以及"指定区域后永远找不到"。findtap 和 watch
+// 都要用它，复制一份到 watch 里迟早改一处漏一处。
+func matchOnce(gray []byte, w, h int, tplPNG []byte, region [4]float64, th float64) (images.Match, error) {
+	return matchOnceOpt(gray, w, h, tplPNG, region, th, true)
+}
+
+// matchOnceOpt 同 matchOnce，但可以关掉多尺度兜底。
+//
+// 【为什么需要开关】盯图循环里 99% 的轮次都是"没命中"，而多尺度每轮对每张模板都要
+// 重算一遍缩放 —— 实测四张模板一轮要 1.3 秒，全是白花的。循环里改成"单尺度每轮跑、
+// 多尺度每 N 轮跑一次"，等待期间每轮只要 0.4 秒左右，而漏检最多多等 N 轮。
+func matchOnceOpt(gray []byte, w, h int, tplPNG []byte, region [4]float64, th float64, allowMultiScale bool) (images.Match, error) {
+	x1, y1 := int(region[0]*float64(w)), int(region[1]*float64(h))
+	x2, y2 := int(region[2]*float64(w)), int(region[3]*float64(h))
+	m, err := images.FindImageRegion(gray, w, h, x1, y1, x2, y2, tplPNG, th)
+	if err != nil {
+		return m, err
+	}
+	if m.Found {
+		return m, nil
+	}
+	if !allowMultiScale {
+		return m, nil
+	}
+	// 没中时的多尺度兜底。
+	//
+	// 【为什么区域内也要兜底】模板和屏上的图标尺寸经常对不上(不同机型/不同活动样式，
+	// 实测同一张福袋图:定尺度 0.52，多尺度 0.75)。以前的兜底只在"没指定区域"时生效，
+	// 于是"为了快而指定区域"反而永远找不到 —— 快和准变成二选一。
+	// 现在区域内也扫多尺度，只是把搜索范围裁小，代价可控。
+	if region[2] <= 0 && region[3] <= 0 {
+		if m2, e2 := images.FindImageScaled(gray, w, h, tplPNG, th); e2 == nil && m2.Score > m.Score {
+			m = m2
+		}
+		return m, nil
+	}
+	crop, cw, ch := images.CropGray(gray, w, h, x1, y1, x2, y2)
+	if cw <= 0 || ch <= 0 {
+		return m, nil
+	}
+	if m2, e2 := images.FindImageScaled(crop, cw, ch, tplPNG, th); e2 == nil && m2.Score > m.Score {
+		// 裁剪图内的坐标要换算回全帧，否则点击会落在左上角
+		m2.X += x1
+		m2.Y += y1
+		m2.NX = float64(m2.X) / float64(w)
+		m2.NY = float64(m2.Y) / float64(h)
+		m = m2
+	}
+	return m, nil
 }
 
 // ensureYolo 懒加载 YOLO 模型(首次 yolo 命令时)。

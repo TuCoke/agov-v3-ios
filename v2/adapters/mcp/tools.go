@@ -292,6 +292,66 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		}, 15*time.Second)
 	}))
 
+	// watch：设备端盯图循环。
+	//
+	// 【和 find_image 的区别】find_image 是"现在看一眼"，一轮一次网络往返；
+	// watch 是"你盯着，看到就点"，整段只有一次往返 —— 抢秒/抢福袋这类"要一直看"
+	// 的场景必须用它，否则时间全耗在网络上。
+	add(mcp.NewTool("watch",
+		mcp.WithDescription("设备端盯图循环：一次请求，设备自己按 every_ms 反复截图找图，命中即点（tap=true），"+
+			"命中 max_hits 次或超时后返回。templates 是 JSON 数组，每项 {sha1, b64?}："+
+			"第一次带 b64（服务端会按 sha1 存到设备缓存），之后只给 sha1 即可，请求只有几百字节。"+
+			"x1,y1,x2,y2 为归一化搜索区域（强烈建议给，缩小范围既快又少误命中）。"+
+			"返回 {hit,x,y,score,tpl,ms,tries,best}；超时未命中是【正常结果】(hit=false)，不是错误。"),
+		deviceID,
+		mcp.WithString("templates", mcp.Required(),
+			mcp.Description(`模板数组 JSON，如 [{"sha1":"","b64":"iVBOR..."},{"sha1":"a1b2..."}]`)),
+		mcp.WithNumber("x1", mcp.Description("区域左边界 0..1")),
+		mcp.WithNumber("y1", mcp.Description("区域上边界 0..1")),
+		mcp.WithNumber("x2", mcp.Description("区域右边界 0..1")),
+		mcp.WithNumber("y2", mcp.Description("区域下边界 0..1")),
+		mcp.WithNumber("thresh", mcp.Description("置信阈值 0..1,默认 0.68")),
+		mcp.WithNumber("every_ms", mcp.Description("每轮间隔毫秒,默认 200")),
+		mcp.WithNumber("timeout_ms", mcp.Description("最长盯多久毫秒,默认 300000(5 分钟),上限 600000")),
+		mcp.WithBoolean("tap", mcp.Description("命中是否点击,默认 true")),
+		mcp.WithNumber("cooldown_ms", mcp.Description("命中后冷却毫秒,默认 3000")),
+		mcp.WithNumber("max_hits", mcp.Description("命中几次后返回,默认 1")),
+		mcp.WithNumber("report_every_ms", mcp.Description("进度心跳间隔毫秒,0=不回,默认 0")),
+	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		tplRaw := strings.TrimSpace(r.GetString("templates", ""))
+		if tplRaw == "" {
+			return mcp.NewToolResultError("templates 不能为空"), nil
+		}
+		var tpls []json.RawMessage
+		if err := json.Unmarshal([]byte(tplRaw), &tpls); err != nil || len(tpls) == 0 {
+			return mcp.NewToolResultError("templates 必须是 JSON 数组，如 [{\"b64\":\"...\"}]"), nil
+		}
+		spec := map[string]any{
+			"tpl": tpls,
+			"x1":  r.GetFloat("x1", 0), "y1": r.GetFloat("y1", 0),
+			"x2": r.GetFloat("x2", 0), "y2": r.GetFloat("y2", 0),
+			"thresh":        r.GetFloat("thresh", 0.68),
+			"everyMs":       r.GetFloat("every_ms", 200),
+			"timeoutMs":     r.GetFloat("timeout_ms", 300000),
+			"tap":           r.GetBool("tap", true),
+			"cooldownMs":    r.GetFloat("cooldown_ms", 3000),
+			"maxHits":       r.GetFloat("max_hits", 1),
+			"reportEveryMs": r.GetFloat("report_every_ms", 0),
+		}
+		body, err := json.Marshal(spec)
+		if err != nil {
+			return mcp.NewToolResultError("组装参数失败: " + err.Error()), nil
+		}
+		// 请求超时必须比盯图时长更大：否则设备还在盯，服务端先把请求判超时，
+		// 调用方看到"执行未知"，而设备下一秒就命中了 —— 结果对不上。
+		waitMS := int64(spec["timeoutMs"].(float64))
+		if waitMS <= 0 || waitMS > 600000 {
+			waitMS = 300000
+		}
+		return queryT(ctx, h, id, &proto.Cmd{Cmd: "watch", Text: string(body)},
+			time.Duration(waitMS)*time.Millisecond+30*time.Second)
+	}))
+
 	regionArgs := func() []mcp.ToolOption {
 		return []mcp.ToolOption{
 			mcp.WithNumber("x1", mcp.Description("区域左上 x 归一化 0..1(默认 0=全屏)")),

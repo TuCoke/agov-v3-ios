@@ -33,6 +33,7 @@ agov_shim.py —— 让"抖音抢福袋"那套 Python 代码直接跑在我们�
 """
 
 import base64
+import hashlib
 import json
 import os
 import sys
@@ -82,12 +83,14 @@ class Mcp:
         self.timeout = timeout
         self._id = 0
 
-    def call(self, tool, **args):
+    def call(self, tool, _timeout=None, **args):
         """调一个工具，返回解析后的结果。
 
         返回约定：
           - 文本结果 → 尽量 json 解析成 dict；解析不了就返回 {"text": ...}
           - 图片结果 → {"image": <bytes>, "mime": "image/jpeg"}
+
+        _timeout：单独指定本次请求的超时秒数（watch 要盯几分钟，不能沿用默认 30 秒）。
         """
         self._id += 1
         payload = {
@@ -100,7 +103,7 @@ class Mcp:
         req.add_header("Content-Type", "application/json")
         req.add_header("Accept", "application/json, text/event-stream")
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with urllib.request.urlopen(req, timeout=_timeout or self.timeout) as resp:
                 raw = resp.read()
         except urllib.error.HTTPError as e:
             raise RuntimeError("MCP %s 失败 HTTP %d: %s" % (tool, e.code, e.read()[:200]))
@@ -125,6 +128,44 @@ class Mcp:
             return json.loads(text)
         except Exception:
             return {"text": text}
+
+    # ------------------------------------------------------------ 盯图循环
+
+    def watch(self, device_id="", templates=(), region=None, thresh=0.68,
+              every_ms=200, timeout_ms=300000, tap=True, cooldown_ms=3000,
+              max_hits=1, report_every_ms=0):
+        """设备端盯图循环：一次请求，手机自己反复截图找图，命中即点。
+
+        templates：模板图片路径（或 bytes）列表。第一次会带图上传（手机按 sha1 存住），
+                   之后同一个文件只传 40 字节指纹 —— 这点由本地 sent 缓存决定。
+
+        返回：{"hit": bool, "x":.., "y":.., "score":.., "tpl":.., "ms":.., "tries":..}
+        """
+        dev = device_id or resolve_device()
+        items, sent = [], _load_sent()
+        for t in templates:
+            if isinstance(t, bytes):
+                raw = t
+            else:
+                raw = open(t, "rb").read()
+            sha = hashlib.sha1(raw).hexdigest()
+            if sha in sent:
+                items.append({"sha1": sha})                       # 已传过：只给指纹
+            else:
+                items.append({"sha1": sha, "b64": base64.b64encode(raw).decode()})
+                sent.add(sha)
+        if not items:
+            raise RuntimeError("templates 不能为空")
+        args = dict(device_id=dev, templates=json.dumps(items), thresh=thresh,
+                    every_ms=every_ms, timeout_ms=timeout_ms, tap=tap,
+                    cooldown_ms=cooldown_ms, max_hits=max_hits,
+                    report_every_ms=report_every_ms)
+        if region:
+            args.update(x1=region[0], y1=region[1], x2=region[2], y2=region[3])
+        # 请求超时 = 盯图时长 + 余量：否则设备还在盯，客户端先断，结果就丢了。
+        res = self.call("watch", _timeout=(timeout_ms / 1000.0) + 30, **args)
+        _save_sent(sent)
+        return res
 
 
 mcp = Mcp()
@@ -403,3 +444,25 @@ if __name__ == "__main__":
     except Exception as e:
         print("失败:", e)
         sys.exit(1)
+
+# ---------------------------------------------------------------- 模板"已上传"记录
+
+# 记哪些模板的指纹已经传过设备：传过就只发指纹（40 字节），省得每次都塞几十 KB。
+# 存本地文件而不是内存，是为了跨进程/重启也记得（这类脚本经常一跑一停）。
+_SENT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agov_tpl_sent.json")
+
+
+def _load_sent():
+    try:
+        with open(_SENT_FILE, "r", encoding="utf-8") as f:
+            return set(json.load(f))
+    except Exception:
+        return set()
+
+
+def _save_sent(sent):
+    try:
+        with open(_SENT_FILE, "w", encoding="utf-8") as f:
+            json.dump(sorted(sent), f)
+    except Exception:
+        pass  # 写不了就算了：下次多传一次图，不影响正确性

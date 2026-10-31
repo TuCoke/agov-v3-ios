@@ -36,6 +36,9 @@ var Tool = map[string]Point{
 	"ui_dump":           DeviceView,
 	"find_text":         DeviceView,
 	"find_image":        DeviceView,
+	// watch 会点击（tap 默认 true），按控制算 —— 和 findtap 同一档。
+	// 不能登记成 view：只读角色不该有"自己盯着并动手点"的能力。
+	"watch":             DeviceControl,
 	"find_color":        DeviceView,
 	"find_multi_colors": DeviceView,
 	"cmp_color":         DeviceView,

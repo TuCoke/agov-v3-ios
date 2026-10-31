@@ -45,3 +45,32 @@ func releaseFind() {
 		debug.FreeOSMemory()
 	}
 }
+
+// ---- 盯图循环独占 ----
+//
+// 同一台设备同时只允许一个 watch 在跑：两个循环抢截图，除了互相拖慢没有别的作用，
+// 而且日志会交错到没法分析。
+//
+// 注意它和 recogMu 是两把不同的锁：watch 只在"截一帧 + 比一遍"的这一小段持有 recogMu，
+// 两次循环之间是释放的 —— 否则一个 5 分钟的盯图会把 OCR/找图全堵死（findgate 的注释里
+// 写的"识别排队"就变成"识别饿死"）。
+var (
+	watchMu      sync.Mutex
+	watchRunning bool
+)
+
+func beginWatch() bool {
+	watchMu.Lock()
+	defer watchMu.Unlock()
+	if watchRunning {
+		return false
+	}
+	watchRunning = true
+	return true
+}
+
+func endWatch() {
+	watchMu.Lock()
+	watchRunning = false
+	watchMu.Unlock()
+}
