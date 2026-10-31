@@ -54,6 +54,14 @@ ROOM_CLOSED_HINTS = ("直播已结束", "主播已下播", "已下播", "直播�
 LIST_HINTS = ("直播中", "关注", "推荐", "同城", "刷新")
 
 
+class Stopped(Exception):
+    """用户点了停止：从任意深度的辅助函数里立刻往上抛，避免"点了没反应"。
+
+    之前停止只在主循环顶端检查，可一轮里可能卡在 OCR(1~3s)/等弹窗(6s)/
+    切房后的 sleep(5s) 里，用户体感就是"停止按钮不好使"。
+    """
+
+
 class Stats:
     def __init__(self):
         self.started_at = 0.0
@@ -101,15 +109,20 @@ class Engine:
     def sleep(self, sec):
         end = time.time() + sec
         while time.time() < end:
-            if self.stop_flag.is_set():
-                return
+            self.check_stop()          # 停止要能打断 sleep（切房后有 5 秒等待）
             time.sleep(0.1)
 
     def stopping(self):
         return self.stop_flag.is_set()
 
+    def check_stop(self):
+        """在任意阻塞点调用：点了停止就立即抛 Stopped，不再等这一轮跑完。"""
+        if self.stop_flag.is_set():
+            raise Stopped()
+
     def ocr(self):
         """整屏 OCR，返回 [{text, cx, cy, score}]。"""
+        self.check_stop()
         try:
             boxes = self.mcp.call("ocr", device_id=self.device)
         except Exception as e:
@@ -131,7 +144,8 @@ class Engine:
     def tap_text(self, targets, timeout=6.0, require=True):
         """点屏幕上写着 targets 之一的字（找字点）。返回是否点到。"""
         deadline = time.time() + timeout
-        while time.time() < deadline and not self.stopping():
+        while time.time() < deadline:
+            self.check_stop()
             boxes = self.ocr()
             for t in targets:
                 for b in boxes:
@@ -145,32 +159,45 @@ class Engine:
         return False
 
     def find_fudai(self, timeout=None):
-        """盯福袋图标：命中即点。返回 (hit, info)。"""
-        timeout = timeout or int(self.cfg.get("find_timeout_sec", 20) * 1000)
+        """盯福袋图标：命中即点。返回 (hit, info)。
+
+        【为什么要切片】原来直接 watch(timeout 最长 20 秒)：用户点"停止"必须等这
+        一次 watch 跑完才生效 —— 最长 20 秒没反应，看起来就是"停止按钮不好使"。
+        现在按 2.5 秒一片轮询，片与片之间检查停止标志，1~2 秒内就能停。
+        """
+        total = timeout or int(self.cfg.get("find_timeout_sec", 20) * 1000)
         region = self.cfg.get("region") or [0.0, 0.08, 0.30, 0.22]
-        try:
-            r = self.mcp.watch(self.device, templates=[p for _, p in self.templates],
-                               region=region, thresh=self.cfg.get("thresh", 0.85),
-                               every_ms=self.cfg.get("every_ms", 200),
-                               timeout_ms=timeout, tap=True,
-                               cooldown_ms=1500, max_hits=1)
-        except Exception as e:
-            self.log("warn", "盯图失败: %s" % e)
-            return False, {}
-        self.stats.rounds += int(r.get("tries") or 0)
-        if r.get("hit"):
-            self.stats.found += 1
-            self.log("ok", "发现福袋 score=%.2f (%dms, %d轮)" %
-                     (r.get("score", 0), r.get("ms", 0), r.get("tries", 0)))
-            return True, r
-        return False, r
+        deadline = time.time() + total / 1000.0
+        last = {}
+        while time.time() < deadline:
+            self.check_stop()
+            chunk = int(min(2500, max(600, (deadline - time.time()) * 1000)))
+            try:
+                r = self.mcp.watch(self.device, templates=[p for _, p in self.templates],
+                                   region=region, thresh=self.cfg.get("thresh", 0.85),
+                                   every_ms=self.cfg.get("every_ms", 200),
+                                   timeout_ms=chunk, tap=True,
+                                   cooldown_ms=1500, max_hits=1)
+            except Exception as e:
+                self.log("warn", "盯图失败: %s" % e)
+                self.sleep(1)
+                continue
+            last = r
+            self.stats.rounds += int(r.get("tries") or 0)
+            if r.get("hit"):
+                self.stats.found += 1
+                self.log("ok", "发现福袋 score=%.2f (%dms, %d轮)" %
+                         (r.get("score", 0), r.get("ms", 0), r.get("tries", 0)))
+                return True, r
+        return False, last
 
     # ------------------------------------------------------------ 弹窗处理
 
     def wait_dialog(self, timeout=6.0):
         """等福袋弹窗出现（OCR 读到"福袋"或倒计时）。返回弹窗文本。"""
         deadline = time.time() + timeout
-        while time.time() < deadline and not self.stopping():
+        while time.time() < deadline:
+            self.check_stop()
             boxes = self.ocr()
             texts = [b["text"] for b in boxes]
             joined = " ".join(texts)
@@ -204,6 +231,7 @@ class Engine:
         return None
 
     def send_comment(self):
+        self.check_stop()
         """点发送并收起评论面板。
 
         【为什么发完必须收】评论面板 + 键盘会盖住下半屏，福袋弹窗的"参与条件/按钮"
@@ -231,6 +259,7 @@ class Engine:
 
     def reopen_dialog(self, timeout_ms=6000):
         """重新点开福袋弹窗（评论面板收起后，原弹窗一般已经被关掉了）。"""
+        self.check_stop()
         try:
             r = self.mcp.watch(self.device, templates=[p for _, p in self.templates],
                                region=self.cfg.get("region") or [0.0, 0.08, 0.30, 0.22],
@@ -300,6 +329,7 @@ class Engine:
 
     def ensure_popup_closed(self):
         """关掉可能挡着滑动的弹窗：先点弹窗外面，再按返回兜底。"""
+        self.check_stop()
         for _ in range(3):
             if not self.dialog_open():
                 return True
@@ -322,6 +352,7 @@ class Engine:
 
     def switch_room(self):
         """切到下一个直播间：上滑。连续切太多次就先退出回列表再进。"""
+        self.check_stop()
         self.ensure_popup_closed()
         self.stats.swipes += 1
         if self.stats.swipes > int(self.cfg.get("max_swipes", 10)):
@@ -350,8 +381,14 @@ class Engine:
         self.stats.no_fudai = 0
 
     def should_leave_room(self):
-        """判断是否该换房（三条：没福袋次数、停留时长、直播已结束）。"""
-        if self.room_closed():
+        """判断是否该换房（三条：没福袋次数、停留时长、直播已结束）。
+
+        【为什么直播结束不是每轮都查】room_closed() 要整屏 OCR（1~3 秒），
+        每轮都做等于把 1/3 的时间花在"确认还在不在房间"上，而且拖慢停止响应。
+        每 3 轮查一次足够 —— 直播结束不会在两秒内变回来。
+        """
+        self.check_stop()
+        if self.stats.no_fudai % 3 == 1 and self.room_closed():
             self.log("warn", "直播已结束，换下一个")
             return True
         if self.stats.no_fudai >= int(self.cfg.get("no_fudai_retry", 3)):
@@ -383,7 +420,14 @@ class Engine:
         max_rounds = int(self.cfg.get("max_rounds", 0))   # 0=不限
         idle_gap = float(self.cfg.get("idle_gap_sec", 2))
 
-        while not self.stopping():
+        try:
+            self._loop(max_rounds, idle_gap)
+        except Stopped:
+            self.log("info", "已停止（用户中断）")
+
+    def _loop(self, max_rounds, idle_gap):
+        while True:
+            self.check_stop()
             info = self.mcp.call("device_info", device_id=self.device)
             fg = info.get("foreground") or ""
             if "aweme" not in fg:
@@ -407,20 +451,21 @@ class Engine:
                 continue
 
             text = self.wait_dialog()
+            text = self.wait_dialog()
             if not text:
-                self.log("warn", "点了福袋但没等到弹窗（可能没开）")
-                continue
-
-            # 人机验证 / 付费房：直接退出本轮
-            if any(k in text for k in VERIFY_HINTS):
-                self.stats.skipped += 1
-                self.log("err", "出现人机验证，停止（请人工处理）")
-                break
-            if any(k in text for k in PAID_HINTS):
-                self.stats.skipped += 1
-                self.log("warn", "付费/受限直播间，跳过")
-                self.close_dialog()
-                continue
+                # 第一次点击可能落在图标边缘/被挂件挡住：按命中坐标再点一次多等一轮。
+                # 真机上这一下很值 —— 一次误点就把整个福袋错过了。
+                hx, hy = (info or {}).get("x"), (info or {}).get("y")
+                if hx is not None:
+                    try:
+                        self.mcp.call("tap", device_id=self.device, x=hx, y=hy)
+                        self.log("info", "再点一次福袋（第一次没开弹窗）")
+                    except Exception:
+                        pass
+                    text = self.wait_dialog(timeout=4)
+                if not text:
+                    self.log("warn", "点了福袋但没等到弹窗（可能没开）")
+                    continue
 
             # 已经参与过
             if any(k in text for k in PARTICIPATED_HINTS) and not any(k in text for k in COMMENT_BUTTONS):

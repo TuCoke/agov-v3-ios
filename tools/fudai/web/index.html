@@ -246,9 +246,19 @@ async function start() {
   $('runPill').textContent = '运行中';
 }
 async function stop() {
-  await api('/api/stop', {method:'POST', headers:{'Content-Type':'application/json'}, body: '{}'});
-  $('btnStart').disabled = false; $('btnStop').disabled = true;
-  $('runPill').textContent = '已停止';
+  // 立刻给反馈：服务器收到请求后，引擎要在"当前这一小片盯图"结束后才退，
+  // 期间不置灰的话用户会以为按钮没反应（真机反馈过）。
+  $('btnStop').disabled = true;
+  $('btnStop').textContent = '正在停止…';
+  $('runPill').textContent = '正在停止…';
+  try {
+    await api('/api/stop', {method:'POST', headers:{'Content-Type':'application/json'}, body: '{}'});
+    addLog(now(), 'info', '已请求停止（当前这一小片盯图结束后生效）');
+  } catch (e) {
+    addLog(now(), 'err', '停止失败: ' + e.message);
+  } finally {
+    setTimeout(() => { $('btnStop').textContent = '■ 停止'; pollStatus(); }, 1500);
+  }
 }
 
 function now(){const d=new Date();return d.toTimeString().slice(0,8);}
