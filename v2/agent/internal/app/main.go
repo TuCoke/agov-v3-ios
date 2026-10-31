@@ -23,6 +23,7 @@ import (
 	"autogov1/v2/agent/core"
 	"autogov1/v2/agent/discovery"
 	"autogov1/v2/agent/keepalive"
+	"autogov1/v2/agent/localapi"
 	"autogov1/v2/agent/pausegate"
 	"autogov1/v2/agent/selfupdate"
 	"autogov1/v2/agent/transport"
@@ -221,6 +222,21 @@ func Run() {
 			stopUpdateDeadline()
 		}
 	}
+
+	// 本地配置页(127.0.0.1:6099)。
+	//
+	// 【为什么需要】模块自带的 webroot 页靠 KernelSU 的 ksu.exec 改配置，
+	// Magisk 上没有这个接口 → 用面具刷的机器改不了卡密，只能插线或者让售后远程弄。
+	// 这里由 agent 自己发页面、自己读写配置，不依赖任何管理器。
+	//
+	// 放在这个位置(抢完单例锁、回滚检查之后)是有意的：撞单例的重复进程不该再占端口；
+	// 而它失败的代价只是"配置页打不开"，不能挡住联网，所以是 goroutine + 失败只记日志。
+	go localapi.Serve(localapi.Deps{
+		CfgDir:  configDir(),
+		LogPath: logPath(),
+		Kernel:  func() string { return selfupdate.RunningIdentity().Version },
+		Alive:   func() bool { return true },
+	})
 
 	// 保活:启动参数带了,【或者】用户之前在控制台开过(状态落在设备上的一个文件里)。
 	//
@@ -514,4 +530,31 @@ func localOCRDraw(n int) {
 			fmt.Printf("   [%.3f,%.3f] 分%.2f  %q\n", r.CX, r.CY, r.Score, r.Text)
 		}
 	}
+}
+
+// configDir 返回需要"人可编辑"的配置目录。
+//
+// 面具模块把 server/token/id 放在 /data/adb/gomaton（模块卸载也不丢，service.sh 每次都读它）；
+// 其它部署形态没有那个目录，就退回到 agent 自己的 conf 子目录，保证本地配置页在哪儿都能用。
+func configDir() string {
+	if st, err := os.Stat("/data/adb/gomaton"); err == nil && st.IsDir() {
+		return "/data/adb/gomaton"
+	}
+	return filepath.Join(layout.Dir(), "conf")
+}
+
+// logPath 返回当前进程日志的落点，本地配置页用它判断"现在连没连上"。
+//
+// 模块/一键安装把 stdout 重定向到 /data/local/tmp/agent.log；APK 壳写到应用自己的目录。
+// 找不到现成的就返回空串，页面显示"未知"而不是瞎猜。
+func logPath() string {
+	for _, p := range []string{
+		"/data/local/tmp/agent.log",
+		filepath.Join(layout.Dir(), "agent.log"),
+	} {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	return ""
 }

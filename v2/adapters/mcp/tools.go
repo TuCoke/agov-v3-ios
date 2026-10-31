@@ -270,14 +270,26 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 	// ---- 识别(CV)工具:找图/找色/OCR/YOLO —— 端上 native,含截屏+匹配,超时给足 15s ----
 
 	add(mcp.NewTool("find_image",
-		mcp.WithDescription("端上模板找图(OpenCV,跨分辨率多尺度)。template=模板图片 base64(PNG/JPEG/GIF);thresh 置信阈值默认 0.7;tap 命中是否点击默认 false。返回 {found,cx,cy,score}(cx/cy 归一化)。"),
+		mcp.WithDescription("端上模板找图(OpenCV,跨分辨率多尺度)。template=模板图片 base64(PNG/JPEG/GIF);thresh 置信阈值默认 0.7;tap 命中是否点击默认 false。"+
+			"x1,y1,x2,y2 可选,归一化 0..1 的搜索区域 —— 【强烈建议给】:给了只在该区域做定尺度匹配(几十~几百毫秒);"+
+			"不给则全屏 + 多尺度回退,慢 3~5 倍(实测 1~2 秒)。返回 {found,cx,cy,score}(cx/cy 归一化)。"),
 		deviceID,
 		mcp.WithString("template", mcp.Required(), mcp.Description("模板图片 base64(PNG/JPEG/GIF 都可)")),
 		mcp.WithNumber("thresh", mcp.Description("置信阈值 0..1,默认 0.7")),
 		mcp.WithBoolean("tap", mcp.Description("命中是否点击,默认 false")),
+		mcp.WithNumber("x1", mcp.Description("区域左边界 0..1")),
+		mcp.WithNumber("y1", mcp.Description("区域上边界 0..1")),
+		mcp.WithNumber("x2", mcp.Description("区域右边界 0..1")),
+		mcp.WithNumber("y2", mcp.Description("区域下边界 0..1")),
 	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		tpl, _ := r.RequireString("template")
-		return queryT(ctx, h, id, &proto.Cmd{Cmd: "findtap", Tpl: tpl, Thresh: r.GetFloat("thresh", 0.7), Tap: r.GetBool("tap", false)}, 15*time.Second)
+		return queryT(ctx, h, id, &proto.Cmd{
+			Cmd: "findtap", Tpl: tpl,
+			Thresh: r.GetFloat("thresh", 0.7),
+			Tap:    r.GetBool("tap", false),
+			X:      r.GetFloat("x1", 0), Y: r.GetFloat("y1", 0),
+			X2: r.GetFloat("x2", 0), Y2: r.GetFloat("y2", 0),
+		}, 15*time.Second)
 	}))
 
 	regionArgs := func() []mcp.ToolOption {

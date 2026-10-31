@@ -73,14 +73,34 @@ func findtap(ctx *core.Ctx, c core.Cmd) {
 		res(false, "找图失败: "+err.Error(), images.Match{})
 		return
 	}
-	// 未限定区域且没中 → 多尺度兜底(模板尺寸与屏上不一致时靠它)。
-	if !m.Found && c.X2 <= 0 && c.Y2 <= 0 {
-		if m2, e2 := images.FindImageScaled(gray, gw, gh, tplPNG, th); e2 == nil && m2.Score > m.Score {
-			m = m2
+	// 没中时的多尺度兜底。
+	//
+	// 【为什么区域内也要兜底】模板和屏上的图标尺寸经常对不上(不同机型/不同活动样式，
+	// 实测同一张福袋图:定尺度 0.52，多尺度 0.75)。以前的兜底只在"没指定区域"时生效，
+	// 于是"为了快而指定区域"反而永远找不到 —— 快和准变成二选一。
+	// 现在区域内也扫多尺度，只是把搜索范围裁小，代价可控。
+	if !m.Found {
+		if c.X2 <= 0 && c.Y2 <= 0 {
+			if m2, e2 := images.FindImageScaled(gray, gw, gh, tplPNG, th); e2 == nil && m2.Score > m.Score {
+				m = m2
+			}
+		} else if crop, cw, ch := images.CropGray(gray, gw, gh, x1, y1, x2, y2); cw > 0 && ch > 0 {
+			if m2, e2 := images.FindImageScaled(crop, cw, ch, tplPNG, th); e2 == nil && m2.Score > m.Score {
+				// 裁剪图内的坐标要换算回全帧，否则点击会落在左上角
+				m2.X += x1
+				m2.Y += y1
+				m2.NX = float64(m2.X) / float64(gw)
+				m2.NY = float64(m2.Y) / float64(gh)
+				m = m2
+			}
 		}
 	}
 	if !m.Found {
-		res(false, fmt.Sprintf("未命中(置信 %.3f < %.2f)", m.Score, th), m)
+		// 【未命中是正常结果，不是执行失败】找图天然会有"这屏没有"的情况。
+		// 以前这里回 ok=false，服务端把整条操作记成失败，MCP 只能回一句
+		// "设备命令未执行，可能被隔离或连接不可用" —— 语义完全错了，
+		// 调用方分不清"没找到"和"设备挂了"。
+		res(true, fmt.Sprintf("未命中(置信 %.3f < %.2f)", m.Score, th), m)
 		return
 	}
 	if c.Tap {
