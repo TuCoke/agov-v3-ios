@@ -23,12 +23,22 @@ int cv_match_pyramid(
     double mn, mx; cv::Point mnl, mxl; cv::minMaxLoc(r1, &mn, &mx, &mnl, &mxl);
 
     int cx = mxl.x * f, cy = mxl.y * f, pad = f * 2;
-    int rx0 = std::max(0, cx - pad), ry0 = std::max(0, cy - pad);
-    int rw = std::min(iw, cx + pad + tw) - rx0;
-    int rh = std::min(ih, cy + pad + th) - ry0;
-    if (rw < tw) rw = tw; if (rh < th) rh = th;
+    // 【必须保证精修窗口 >= 模板】粗搜点落在右/下边缘时，旧代码把 rw 夹成 iw-rx0，
+    // 可能比模板还小，随后 matchTemplate(sub, tpl) 触发 OpenCV 断言 —— release 下就是
+    // SIGSEGV，整个 agent 崩掉（实测：限定区域找图，跑到第 20 多轮必崩，rc=139）。
+    // 正确做法：窗口不够就把起点往回挪，而不是把尺寸硬压小；实在放不下就整图匹配。
+    int rx0 = cx - pad, ry0 = cy - pad;
+    if (rx0 < 0) rx0 = 0;
+    if (ry0 < 0) ry0 = 0;
+    if (rx0 + tw > iw) rx0 = iw - tw;
+    if (ry0 + th > ih) ry0 = ih - th;
+    if (rx0 < 0) rx0 = 0;
+    if (ry0 < 0) ry0 = 0;
+    int rw = tw + 2 * pad, rh = th + 2 * pad;
     if (rx0 + rw > iw) rw = iw - rx0;
     if (ry0 + rh > ih) rh = ih - ry0;
+    if (rw < tw || rh < th) { rx0 = 0; ry0 = 0; rw = iw; rh = ih; }
+    if (rw < tw || rh < th) { *ox = 0; *oy = 0; *oscore = -1.0; return 0; }
     cv::Mat sub = mImg(cv::Rect(rx0, ry0, rw, rh));
     cv::Mat r2; cv::matchTemplate(sub, mTpl, r2, cv::TM_CCOEFF_NORMED);
     double mn2, mx2; cv::Point mnl2, mxl2; cv::minMaxLoc(r2, &mn2, &mx2, &mnl2, &mxl2);

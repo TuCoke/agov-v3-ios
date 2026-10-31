@@ -1,0 +1,32 @@
+{
+  "device": "mgk-2b93586",
+  "templates": [],
+  "region": [
+    0,
+    0.08,
+    0.3,
+    0.22
+  ],
+  "thresh": 0.85,
+  "every_ms": 200,
+  "find_timeout_sec": 20,
+  "idle_gap_sec": 2,
+  "max_rounds": 0,
+  "do_comment": true,
+  "do_fans": false,
+  "comments": [
+    "主播加油",
+    "来看看",
+    "支持一下"
+  ],
+  "want_keywords": [],
+  "skip_keywords": [
+    "券",
+    "优惠",
+    "红包",
+    "钻石",
+    "抖币",
+    "会员",
+    "积分"
+  ]
+}

@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>抢福袋控制台</title>
+<style>
+  :root{--bg:#0f1216;--card:#171c22;--line:#262d36;--fg:#e8edf2;--mut:#8b97a5;
+        --accent:#3b82f6;--ok:#22c55e;--bad:#ef4444;--warn:#f59e0b}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font-family:-apple-system,"Segoe UI",Roboto,"Noto Sans CJK SC","Microsoft YaHei",sans-serif}
+  header{display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line)}
+  header h1{font-size:17px;margin:0}
+  .spacer{flex:1}
+  .pill{padding:4px 10px;border-radius:999px;background:#232a33;font-size:12px;color:var(--mut)}
+  main{display:grid;grid-template-columns:340px 1fr;gap:14px;padding:14px 18px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+  .card h2{font-size:13px;margin:0 0 10px;color:var(--mut);font-weight:600;letter-spacing:.04em}
+  label{display:block;font-size:12px;color:var(--mut);margin:10px 0 4px}
+  input,select,textarea{width:100%;background:#0c1015;border:1px solid var(--line);border-radius:9px;
+       color:var(--fg);font-size:13.5px;padding:9px;outline:none}
+  input:focus,select:focus{border-color:var(--accent)}
+  .row{display:flex;gap:8px}
+  .row>*{flex:1}
+  button{border:0;border-radius:10px;padding:11px 14px;font-size:14px;font-weight:600;
+         color:#fff;background:var(--accent);cursor:pointer}
+  button.ghost{background:#232a33;color:var(--fg)}
+  button.danger{background:var(--bad)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .btns{display:flex;gap:8px;margin-top:14px}
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+  .stat{background:#0c1015;border:1px solid var(--line);border-radius:10px;padding:10px}
+  .stat b{display:block;font-size:19px;margin-top:2px}
+  .stat span{font-size:11px;color:var(--mut)}
+  #log{height:62vh;overflow:auto;background:#0c1015;border:1px solid var(--line);border-radius:10px;
+       padding:10px;font-family:Consolas,Menlo,monospace;font-size:12.5px;line-height:1.65}
+  .ln{white-space:pre-wrap;word-break:break-all}
+  .ok{color:var(--ok)} .warn{color:var(--warn)} .err{color:var(--bad)} .info{color:var(--fg)}
+  .t{color:#5b6675;margin-right:8px}
+  .tpl{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--mut);
+       padding:5px 0;border-bottom:1px dashed #20262e}
+  .tpl:last-child{border:0}
+</style>
+</head>
+<body>
+<header>
+  <h1>🎁 抢福袋控制台</h1>
+  <span class="pill" id="devPill">设备：—</span>
+  <span class="pill" id="runPill">未运行</span>
+  <div class="spacer"></div>
+  <span class="pill">本地 · 127.0.0.1</span>
+</header>
+
+<main>
+  <!-- 左栏：配置 -->
+  <div>
+    <div class="card">
+      <h2>设备</h2>
+      <select id="device"><option value="">（自动选唯一在线设备）</option></select>
+      <div class="btns">
+        <button class="ghost" onclick="loadDevices()">刷新设备</button>
+        <button class="ghost" onclick="testOcr()">读屏文字</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>模板（找什么）</h2>
+      <div id="tplList"></div>
+      <div class="btns">
+        <button class="ghost" onclick="document.getElementById('file').click()">上传图片</button>
+        <button class="ghost" onclick="openCrop()">抓屏并框选</button>
+      </div>
+      <input type="file" id="file" accept="image/*" style="display:none" onchange="uploadTpl(this)">
+    </div>
+
+    <div class="card">
+      <h2>识别参数</h2>
+      <div class="row">
+        <div><label>左</label><input id="x1" type="number" step="0.01" value="0"></div>
+        <div><label>上</label><input id="y1" type="number" step="0.01" value="0.08"></div>
+      </div>
+      <div class="row">
+        <div><label>右</label><input id="x2" type="number" step="0.01" value="0.30"></div>
+        <div><label>下</label><input id="y2" type="number" step="0.01" value="0.22"></div>
+      </div>
+      <div class="row">
+        <div><label>阈值</label><input id="thresh" type="number" step="0.01" value="0.85"></div>
+        <div><label>间隔 ms</label><input id="every" type="number" value="200"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>参与方式</h2>
+      <label><input type="checkbox" id="doComment" checked style="width:auto"> 自动发表评论</label>
+      <label><input type="checkbox" id="doFans" style="width:auto"> 自动加粉丝团</label>
+      <label>评论文案（一行一句，随机选）</label>
+      <textarea id="comments" rows="3">主播加油
+来看看
+支持一下</textarea>
+      <div class="btns">
+        <button id="btnStart" onclick="start()">▶ 开始</button>
+        <button class="danger" id="btnStop" onclick="stop()" disabled>■ 停止</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 右栏：统计 + 日志 -->
+  <div>
+    <div class="card">
+      <h2>统计</h2>
+      <div class="stats">
+        <div class="stat"><span>发现福袋</span><b id="sFound">0</b></div>
+        <div class="stat"><span>参与成功</span><b id="sPart">0</b></div>
+        <div class="stat"><span>已参与过</span><b id="sAlready">0</b></div>
+        <div class="stat"><span>条件不足</span><b id="sUnable">0</b></div>
+        <div class="stat"><span>未确认</span><b id="sUnknown">0</b></div>
+        <div class="stat"><span>跳过</span><b id="sSkip">0</b></div>
+        <div class="stat"><span>找图轮次</span><b id="sRounds">0</b></div>
+        <div class="stat"><span>运行时长</span><b id="sElapsed">0s</b></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>实时日志</h2>
+      <div id="log"></div>
+    </div>
+  </div>
+</main>
+
+<!-- 框选裁剪弹窗：抓一张整屏，拖出福袋图标那块存成模板 -->
+<div id="cropMask" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:50;
+     align-items:center;justify-content:center;flex-direction:column;gap:10px">
+  <div style="background:#171c22;border:1px solid #262d36;border-radius:14px;padding:14px;max-width:92vw">
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:10px">
+      <b style="font-size:14px">框选福袋图标</b>
+      <span style="color:#8b97a5;font-size:12px" id="cropHint">在图上拖一个框，只框图标本体，不要带倒计时</span>
+      <div style="flex:1"></div>
+      <button class="ghost" onclick="closeCrop()">取消</button>
+      <button onclick="saveCrop()">保存为模板</button>
+    </div>
+    <div id="cropWrap" style="position:relative;display:inline-block;line-height:0;cursor:crosshair">
+      <img id="cropImg" style="max-width:80vw;max-height:64vh;border-radius:10px;user-select:none" draggable="false">
+      <div id="cropBox" style="position:absolute;border:2px solid #3b82f6;background:rgba(59,130,246,.18);
+           display:none;pointer-events:none"></div>
+    </div>
+    <div style="color:#8b97a5;font-size:12px;margin-top:8px" id="cropInfo">未选择</div>
+  </div>
+</div><script>
+const $ = (id) => document.getElementById(id);
+let es = null;
+
+function addLog(ts, level, text) {
+  const box = $('log');
+  const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 40;
+  const div = document.createElement('div');
+  div.className = 'ln ' + (level || 'info');
+  div.innerHTML = '<span class="t">' + ts + '</span>' + escapeHtml(text);
+  box.appendChild(div);
+  while (box.childElementCount > 800) box.removeChild(box.firstChild);
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+function escapeHtml(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+
+async function api(path, opt) {
+  const r = await fetch(path, opt);
+  if (!r.ok) throw new Error((await r.text()) || ('HTTP ' + r.status));
+  return r.json();
+}
+
+async function loadDevices() {
+  try {
+    const d = await api('/api/devices');
+    const sel = $('device');
+    sel.innerHTML = '<option value="">（自动选唯一在线设备）</option>';
+    (d.devices || []).forEach(x => {
+      const o = document.createElement('option');
+      o.value = x.id; o.textContent = (x.name || x.id) + (x.online === false ? '（离线）' : '');
+      sel.appendChild(o);
+    });
+    if (!d.ok) addLog(now(), 'warn', '设备列表失败: ' + d.error);
+  } catch (e) { addLog(now(), 'err', '设备列表失败: ' + e.message); }
+}
+
+async function loadTemplates() {
+  try {
+    const d = await api('/api/templates');
+    const box = $('tplList');
+    box.innerHTML = '';
+    if (!d.templates.length) {
+      box.innerHTML = '<div class="tpl">还没有模板：上传一张，或点「从屏幕抓一张」</div>';
+    }
+    d.templates.forEach(t => {
+      const div = document.createElement('div');
+      div.className = 'tpl';
+      div.innerHTML = '🖼 ' + escapeHtml(t.name) + ' <span style="color:#5b6675">' + Math.round(t.size/1024) + ' KB</span>';
+      box.appendChild(div);
+    });
+  } catch (e) { addLog(now(), 'err', '模板列表失败: ' + e.message); }
+}
+
+async function uploadTpl(input) {
+  const f = input.files[0];
+  if (!f) return;
+  const buf = await f.arrayBuffer();
+  const b64 = btoa(String.fromCharCode(...new Uint8Array(buf)));
+  const r = await api('/api/template', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({name: f.name, b64})});
+  if (r.ok) { addLog(now(), 'ok', '模板已保存: ' + r.name); loadTemplates(); }
+  else addLog(now(), 'err', '保存失败: ' + r.error);
+  input.value = '';
+}
+
+async function captureTemplate() {
+  const r = await api('/api/capture_template', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({device: $('device').value})});
+  if (r.ok) { addLog(now(), 'ok', '已抓取整屏: ' + r.name + '（可再上传裁剪后的图标）'); loadTemplates(); }
+  else addLog(now(), 'err', '抓取失败: ' + r.error);
+}
+
+async function testOcr() {
+  const r = await api('/api/test_ocr', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({device: $('device').value})});
+  if (r.ok) addLog(now(), 'info', '屏幕文字: ' + (r.texts || []).join(' ｜ '));
+  else addLog(now(), 'err', '读屏失败: ' + r.error);
+}
+
+function collectCfg() {
+  return {
+    device: $('device').value,
+    region: [parseFloat($('x1').value), parseFloat($('y1').value),
+             parseFloat($('x2').value), parseFloat($('y2').value)],
+    thresh: parseFloat($('thresh').value),
+    every_ms: parseInt($('every').value),
+    do_comment: $('doComment').checked,
+    do_fans: $('doFans').checked,
+    comments: $('comments').value.split('\n').map(s => s.trim()).filter(Boolean),
+  };
+}
+
+async function start() {
+  const r = await api('/api/start', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(collectCfg())});
+  if (!r.ok) { addLog(now(), 'err', '启动失败: ' + r.error); return; }
+  $('btnStart').disabled = true; $('btnStop').disabled = false;
+  $('runPill').textContent = '运行中';
+}
+async function stop() {
+  await api('/api/stop', {method:'POST', headers:{'Content-Type':'application/json'}, body: '{}'});
+  $('btnStart').disabled = false; $('btnStop').disabled = true;
+  $('runPill').textContent = '已停止';
+}
+
+function now(){const d=new Date();return d.toTimeString().slice(0,8);}
+
+function connectSSE() {
+  if (es) es.close();
+  es = new EventSource('/api/events');
+  es.onmessage = (ev) => {
+    try { const d = JSON.parse(ev.data); addLog(d.ts, d.level, d.text); } catch (e) {}
+  };
+  es.onerror = () => setTimeout(connectSSE, 2000);
+}
+
+async function pollStatus() {
+  try {
+    const s = await api('/api/status');
+    const t = s.stats || {};
+    $('sFound').textContent = t.found || 0;
+    $('sPart').textContent = t.participated || 0;
+    $('sAlready').textContent = t.already || 0;
+    $('sUnable').textContent = t.unable || 0;
+    $('sUnknown').textContent = t.unknown || 0;
+    $('sSkip').textContent = t.skipped || 0;
+    $('sRounds').textContent = t.rounds || 0;
+    $('sElapsed').textContent = (t.elapsed || 0) + 's';
+    $('runPill').textContent = s.running ? '运行中' : '未运行';
+    $('btnStart').disabled = s.running;
+    $('btnStop').disabled = !s.running;
+  } catch (e) {}
+}
+
+async function boot() {
+  connectSSE();
+  await loadDevices();
+  await loadTemplates();
+  try {
+    const c = await api('/api/config');
+    if (c.device) $('device').value = c.device;
+    if (c.region) { $('x1').value=c.region[0]; $('y1').value=c.region[1]; $('x2').value=c.region[2]; $('y2').value=c.region[3]; }
+    if (c.thresh) $('thresh').value = c.thresh;
+    if (c.every_ms) $('every').value = c.every_ms;
+    if (c.comments && c.comments.length) $('comments').value = c.comments.join('\n');
+    $('doComment').checked = c.do_comment !== false;
+    $('doFans').checked = !!c.do_fans;
+  } catch (e) {}
+  pollStatus(); setInterval(pollStatus, 2000);
+}
+
+// ---------------- 框选裁剪 ----------------
+let cropSrc = null;   // {img, w, h}：整屏图与设备像素尺寸
+let cropSel = null;   // 当前框（图片像素）
+
+function openCrop() {
+  $('cropMask').style.display = 'flex';
+  $('cropInfo').textContent = '正在抓屏…';
+  fetch('/api/capture_screen', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({device: $('device').value})
+  }).then(r => r.json()).then(d => {
+    if (!d.ok) { $('cropInfo').textContent = '抓屏失败: ' + d.error; return; }
+    cropSrc = d;
+    const img = $('cropImg');
+    img.src = 'data:image/jpeg;base64,' + d.img;
+    img.onload = () => {
+      // 默认框：左上角图标区（福袋常驻位置），用户只需微调
+      const rect = img.getBoundingClientRect();
+      const sx = rect.width / d.w, sy = rect.height / d.h;
+      cropSel = {x1: 0.010*d.w, y1: 0.125*d.h, x2: 0.085*d.w, y2: 0.170*d.h};
+      drawSel(sx, sy);
+      $('cropInfo').textContent = '默认已选中左上角图标区 —— 不平就拖动重新框（只框图标，别带倒计时）';
+    };
+  }).catch(e => { $('cropInfo').textContent = '抓屏失败: ' + e.message; });
+}
+
+function drawSel(sx, sy) {
+  const box = $('cropBox');
+  if (!cropSel) { box.style.display = 'none'; return; }
+  box.style.display = 'block';
+  box.style.left = (cropSel.x1 * sx) + 'px';
+  box.style.top = (cropSel.y1 * sy) + 'px';
+  box.style.width = ((cropSel.x2 - cropSel.x1) * sx) + 'px';
+  box.style.height = ((cropSel.y2 - cropSel.y1) * sy) + 'px';
+}
+
+(function bindCropDrag() {
+  const wrap = document.getElementById('cropWrap');
+  if (!wrap) return;
+  let dragging = false, ox = 0, oy = 0;
+  const toDev = (ev) => {
+    const rect = $('cropImg').getBoundingClientRect();
+    const cx = (ev.touches ? ev.touches[0].clientX : ev.clientX) - rect.left;
+    const cy = (ev.touches ? ev.touches[0].clientY : ev.clientY) - rect.top;
+    return {x: cx * (cropSrc.w / rect.width), y: cy * (cropSrc.h / rect.height)};
+  };
+  const start = (ev) => {
+    if (!cropSrc) return;
+    ev.preventDefault();
+    const p = toDev(ev);
+    dragging = true; ox = p.x; oy = p.y;
+    cropSel = {x1: p.x, y1: p.y, x2: p.x + 1, y2: p.y + 1};
+  };
+  const move = (ev) => {
+    if (!dragging || !cropSrc) return;
+    ev.preventDefault();
+    const p = toDev(ev);
+    cropSel = {x1: Math.min(ox, p.x), y1: Math.min(oy, p.y),
+               x2: Math.max(ox, p.x), y2: Math.max(oy, p.y)};
+    const rect = $('cropImg').getBoundingClientRect();
+    drawSel(rect.width / cropSrc.w, rect.height / cropSrc.h);
+    $('cropInfo').textContent = '框: ' + Math.round(cropSel.x2 - cropSel.x1) + '×' +
+      Math.round(cropSel.y2 - cropSel.y1) + ' 像素';
+  };
+  const end = () => { dragging = false; };
+  wrap.addEventListener('mousedown', start);
+  window.addEventListener('mousemove', move);
+  window.addEventListener('mouseup', end);
+  wrap.addEventListener('touchstart', start, {passive: false});
+  wrap.addEventListener('touchmove', move, {passive: false});
+  wrap.addEventListener('touchend', end);
+})();
+
+function closeCrop() { $('cropMask').style.display = 'none'; }
+
+async function saveCrop() {
+  if (!cropSrc || !cropSel) { addLog(now(), 'warn', '还没有框选区域'); return; }
+  const name = prompt('模板名字（可留空自动生成）', 'fudai-' + new Date().toTimeString().slice(0,5).replace(':',''));
+  if (name === null) return;
+  const r = await api('/api/crop_template', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({device: $('device').value, img: cropSrc.img, imgW: cropSrc.w, imgH: cropSrc.h,
+      box: [cropSel.x1, cropSel.y1, cropSel.x2, cropSel.y2], name})});
+  if (r.ok) {
+    addLog(now(), 'ok', '模板已保存: ' + r.name + '（' + r.w + '×' + r.h + '）');
+    closeCrop(); loadTemplates();
+  } else addLog(now(), 'err', '保存失败: ' + r.error);
+}
+boot();
+</script>
+</body>
+</html>

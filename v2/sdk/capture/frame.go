@@ -7,6 +7,9 @@ import "sync"
 type Frame struct {
 	RGB  []byte // 紧凑 RGB(w*h*3,行主序,左上原点)
 	W, H int
+	// Src 这一帧从哪来："live"=桥内进程截屏(快)，"screencap"=起进程(慢)。
+	// 秒杀场景下这是最关键的指标：慢路径 200ms+，快路径应该只有几十毫秒。
+	Src string
 
 	grayOnce sync.Once
 	gray     []byte
@@ -50,7 +53,7 @@ func Grab() (*Frame, error) {
 				rgb[i*3+1] = rgba[i*4+1]
 				rgb[i*3+2] = rgba[i*4+2]
 			}
-			return &Frame{RGB: rgb, W: w, H: h}, nil
+			return &Frame{RGB: rgb, W: w, H: h, Src: "live"}, nil
 		}
 	}
 	grabMu.Lock()
@@ -59,5 +62,5 @@ func Grab() (*Frame, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Frame{RGB: rgb, W: w, H: h}, nil
+	return &Frame{RGB: rgb, W: w, H: h, Src: "screencap"}, nil
 }

@@ -60,23 +60,27 @@ const (
 
 // watchResult 命中/超时的统一返回。
 type watchResult struct {
-	Hit    bool    `json:"hit"`
-	X      float64 `json:"x,omitempty"`
-	Y      float64 `json:"y,omitempty"`
-	Score  float64 `json:"score,omitempty"`
-	Tpl    string  `json:"tpl,omitempty"`
-	Ms     int64   `json:"ms"`
-	Tries  int     `json:"tries"`
-	Hits   int     `json:"hits"`
-	Best   float64 `json:"best"`
-	Reason string  `json:"reason,omitempty"`
+	Hit     bool    `json:"hit"`
+	X       float64 `json:"x,omitempty"`
+	Y       float64 `json:"y,omitempty"`
+	Score   float64 `json:"score,omitempty"`
+	Tpl     string  `json:"tpl,omitempty"`
+	Ms      int64   `json:"ms"`
+	Tries   int     `json:"tries"`
+	Hits    int     `json:"hits"`
+	Best    float64 `json:"best"`
+	Reason  string  `json:"reason,omitempty"`
+	CapMs   int64   `json:"capMs,omitempty"`   // 截图累计耗时（定位瓶颈用）
+	MatchMs int64   `json:"matchMs,omitempty"` // 匹配累计耗时
 }
 
 func watch(ctx *core.Ctx, c core.Cmd) {
+	var srcTag string // 截图来源（live/screencap），诊断用
 	reply := func(ok bool, msg string, r watchResult) {
 		opResult(ctx, c.ID, ok, msg, map[string]any{
 			"hit": r.Hit, "x": r.X, "y": r.Y, "score": r.Score, "tpl": r.Tpl,
 			"ms": r.Ms, "tries": r.Tries, "hits": r.Hits, "best": r.Best, "reason": r.Reason,
+			"capMs": r.CapMs, "matchMs": r.MatchMs, "src": srcTag,
 		})
 	}
 
@@ -103,6 +107,7 @@ func watch(ctx *core.Ctx, c core.Cmd) {
 	deadline := start.Add(time.Duration(spec.TimeoutMs) * time.Millisecond)
 	lastReport := start
 	tries, hits := 0, 0
+	var capMs, matchMs int64
 	best := 0.0
 	var bestTpl string
 
@@ -117,7 +122,7 @@ func watch(ctx *core.Ctx, c core.Cmd) {
 		}
 		if time.Now().After(deadline) {
 			reply(true, fmt.Sprintf("超时未命中(tries=%d best=%.3f)", tries, best),
-				watchResult{Tries: tries, Hits: hits, Best: best, Ms: time.Since(start).Milliseconds(), Reason: "timeout"})
+				watchResult{Tries: tries, Hits: hits, Best: best, Ms: time.Since(start).Milliseconds(), Reason: "timeout", CapMs: capMs, MatchMs: matchMs})
 			log.Printf("[watch] 超时未命中 tries=%d best=%.3f", tries, best)
 			return
 		}
@@ -132,7 +137,12 @@ func watch(ctx *core.Ctx, c core.Cmd) {
 		var frame *capture.Frame
 		var matchErr error
 		acquireFind()
+		capStart := time.Now()
 		frame, matchErr = capture.Grab()
+		capMs += time.Since(capStart).Milliseconds()
+		if frame != nil {
+			srcTag = frame.Src // live=桥内截屏(快) / screencap=起进程(慢)
+		}
 		var gray []byte
 		var gw, gh int
 		if matchErr == nil {
@@ -142,6 +152,7 @@ func watch(ctx *core.Ctx, c core.Cmd) {
 		// 而盯图 99% 的时间是"没命中"，每轮都做等于把时间全花在等待上。
 		// 第 1 轮必做（可能是冷启动/换页面），之后每 5 轮补一次兜底。
 		allowMulti := tries == 0 || tries%5 == 0
+		matchStart := time.Now()
 		var roundBest images.Match
 		if matchErr == nil {
 			for _, t := range tpls {
@@ -155,6 +166,7 @@ func watch(ctx *core.Ctx, c core.Cmd) {
 				}
 			}
 		}
+		matchMs += time.Since(matchStart).Milliseconds()
 		releaseFind()
 		tries++
 
