@@ -104,41 +104,41 @@ func matchOnce(gray []byte, w, h int, tplPNG []byte, region [4]float64, th float
 func matchOnceOpt(gray []byte, w, h int, tplPNG []byte, region [4]float64, th float64, allowMultiScale bool) (images.Match, error) {
 	x1, y1 := int(region[0]*float64(w)), int(region[1]*float64(h))
 	x2, y2 := int(region[2]*float64(w)), int(region[3]*float64(h))
-	m, err := images.FindImageRegion(gray, w, h, x1, y1, x2, y2, tplPNG, th)
-	if err != nil {
-		return m, err
-	}
-	if m.Found {
-		return m, nil
-	}
-	if !allowMultiScale {
-		return m, nil
-	}
-	// 没中时的多尺度兜底。
-	//
-	// 【为什么区域内也要兜底】模板和屏上的图标尺寸经常对不上(不同机型/不同活动样式，
-	// 实测同一张福袋图:定尺度 0.52，多尺度 0.75)。以前的兜底只在"没指定区域"时生效，
-	// 于是"为了快而指定区域"反而永远找不到 —— 快和准变成二选一。
-	// 现在区域内也扫多尺度，只是把搜索范围裁小，代价可控。
-	if region[2] <= 0 && region[3] <= 0 {
-		if m2, e2 := images.FindImageScaled(gray, w, h, tplPNG, th); e2 == nil && m2.Score > m.Score {
+	// 【全部 OpenCV 调用都在这一个视觉线程里】OpenCV 的 TBB arena 只允许创建它的
+	// 那个线程去 terminate；Go 的 goroutine 每轮可能换系统线程，换一次就崩一次
+	// （见 vision_thread.go 的说明和真机 tombstone）。
+	var m images.Match
+	var err error
+	onVisionThread(func() {
+		m, err = images.FindImageRegion(gray, w, h, x1, y1, x2, y2, tplPNG, th)
+		if err != nil || m.Found || !allowMultiScale {
+			return
+		}
+		// 没中时的多尺度兜底。
+		//
+		// 【为什么区域内也要兜底】模板和屏上的图标尺寸经常对不上(不同机型/不同活动样式，
+		// 实测同一张福袋图:定尺度 0.52，多尺度 0.75)。以前的兜底只在"没指定区域"时生效，
+		// 于是"为了快而指定区域"反而永远找不到 —— 快和准变成二选一。
+		if region[2] <= 0 && region[3] <= 0 {
+			if m2, e2 := images.FindImageScaled(gray, w, h, tplPNG, th); e2 == nil && m2.Score > m.Score {
+				m = m2
+			}
+			return
+		}
+		crop, cw, ch := images.CropGray(gray, w, h, x1, y1, x2, y2)
+		if cw <= 0 || ch <= 0 {
+			return
+		}
+		if m2, e2 := images.FindImageScaled(crop, cw, ch, tplPNG, th); e2 == nil && m2.Score > m.Score {
+			// 裁剪图内的坐标要换算回全帧，否则点击会落在左上角
+			m2.X += x1
+			m2.Y += y1
+			m2.NX = float64(m2.X) / float64(w)
+			m2.NY = float64(m2.Y) / float64(h)
 			m = m2
 		}
-		return m, nil
-	}
-	crop, cw, ch := images.CropGray(gray, w, h, x1, y1, x2, y2)
-	if cw <= 0 || ch <= 0 {
-		return m, nil
-	}
-	if m2, e2 := images.FindImageScaled(crop, cw, ch, tplPNG, th); e2 == nil && m2.Score > m.Score {
-		// 裁剪图内的坐标要换算回全帧，否则点击会落在左上角
-		m2.X += x1
-		m2.Y += y1
-		m2.NX = float64(m2.X) / float64(w)
-		m2.NY = float64(m2.Y) / float64(h)
-		m = m2
-	}
-	return m, nil
+	})
+	return m, err
 }
 
 // ensureYolo 懒加载 YOLO 模型(首次 yolo 命令时)。

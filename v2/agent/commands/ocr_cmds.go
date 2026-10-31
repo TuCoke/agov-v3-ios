@@ -60,7 +60,15 @@ func ocrCmd(ctx *core.Ctx, c core.Cmd) {
 		send(false, "截图失败: "+err.Error(), nil)
 		return
 	}
-	res, err := ppocr.Detect(f.RGB, f.W, f.H)
+	// 走视觉线程：OpenCV 的 TBB arena 只能由创建它的线程 terminate（见 vision_thread.go）
+	var res []ppocr.Result
+	onVisionThread(func() {
+		var e error
+		res, e = ppocr.Detect(f.RGB, f.W, f.H)
+		if e != nil {
+			err = e
+		}
+	})
 	if err != nil {
 		send(false, "OCR 失败: "+err.Error(), nil)
 		return
@@ -104,7 +112,15 @@ func findText(ctx *core.Ctx, c core.Cmd) {
 		opResult(ctx, c.ID, false, "截图失败: "+err.Error(), nil)
 		return
 	}
-	res, err := ppocr.Detect(f.RGB, f.W, f.H)
+	// 走视觉线程：OpenCV 的 TBB arena 只能由创建它的线程 terminate（见 vision_thread.go）
+	var res []ppocr.Result
+	onVisionThread(func() {
+		var e error
+		res, e = ppocr.Detect(f.RGB, f.W, f.H)
+		if e != nil {
+			err = e
+		}
+	})
 	if err != nil {
 		opResult(ctx, c.ID, false, "OCR 失败: "+err.Error(), nil)
 		return
