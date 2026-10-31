@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"autogov1/v2/adapters/agentws"
@@ -71,10 +72,30 @@ func registerDeviceOperations() error {
 		}
 		return h.Controls.AcquireWithin(operation.WithPrincipal(ctx, p), target.ID, p.TenantID, owner, "tool", 5*time.Second)
 	}
+	// 【哪些命令"结果未知"不该锁设备】
+	//
+	// 隔离（hold）的意义是：命令可能有副作用、而结果不确定时，禁止后续写入，
+	// 避免同一个副作用被执行两次。但有一类命令的"副作用"是【可观测且自纠正】的：
+	// watch（盯图，最多点一下；下一轮重新看屏幕就知道现场）、findtap / find_text
+	// （只找或点一下文字）、截图/OCR/控件树（根本没有副作用）。
+	//
+	// 对它们上隔离是纯亏：一次客户端中断或设备重连就把整台设备锁死，连下一次
+	// watch 都发不出去。真机踩过：抢福袋控制台每点一次"停止"就锁一次设备，
+	// 日志刷"设备有未核对的执行结果，已阻止自动执行"。
+	selfCorrecting := map[string]bool{
+		"watch": true, "findtap": true, "find_text": true,
+		"screenshot": true, "snap": true, "ocr": true, "ui_dump": true,
+	}
 	operations.OnUncertain = func(ctx context.Context, record operation.Record) {
-		if record.Target.Kind == "device" {
-			_ = h.HoldDevice(operation.WithRecord(ctx, record), record.Target.ID)
+		if record.Target.Kind != "device" {
+			return
 		}
+		if selfCorrecting[record.Capability] {
+			log.Printf("[隔离] %s 的 %s 结果未知，属于可自纠正命令，不锁设备",
+				record.Target.ID, record.Capability)
+			return
+		}
+		_ = h.HoldDevice(operation.WithRecord(ctx, record), record.Target.ID)
 	}
 	for command, permission := range perm.DeviceCommand {
 		if permission == perm.DeviceView {
