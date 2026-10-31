@@ -7,9 +7,9 @@
     0.3,
     0.22
   ],
-  "thresh": 0.85,
+  "thresh": 0.8,
   "every_ms": 200,
-  "find_timeout_sec": 30,
+  "find_timeout_sec": 10,
   "idle_gap_sec": 2,
   "max_rounds": 0,
   "do_comment": true,

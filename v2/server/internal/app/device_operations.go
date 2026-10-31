@@ -82,15 +82,14 @@ func registerDeviceOperations() error {
 	// 对它们上隔离是纯亏：一次客户端中断或设备重连就把整台设备锁死，连下一次
 	// watch 都发不出去。真机踩过：抢福袋控制台每点一次"停止"就锁一次设备，
 	// 日志刷"设备有未核对的执行结果，已阻止自动执行"。
-	selfCorrecting := map[string]bool{
-		"watch": true, "findtap": true, "find_text": true,
-		"screenshot": true, "snap": true, "ocr": true, "ui_dump": true,
-	}
+	// 白名单只有一份：selfCorrectingCommand（见 device_holds.go）。
+	// 两条锁设备路径（命令级写预约 + 操作服务）必须用同一套规则，
+	// 否则会出现"这条路径放过、那条路径仍然锁"的怪现象（刚才就踩了一次）。
 	operations.OnUncertain = func(ctx context.Context, record operation.Record) {
 		if record.Target.Kind != "device" {
 			return
 		}
-		if selfCorrecting[record.Capability] {
+		if selfCorrectingCommand(record.Capability) {
 			log.Printf("[隔离] %s 的 %s 结果未知，属于可自纠正命令，不锁设备",
 				record.Target.ID, record.Capability)
 			return

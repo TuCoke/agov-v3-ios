@@ -174,7 +174,7 @@ class Engine:
             chunk = int(min(2500, max(600, (deadline - time.time()) * 1000)))
             try:
                 r = self.mcp.watch(self.device, templates=[p for _, p in self.templates],
-                                   region=region, thresh=self.cfg.get("thresh", 0.85),
+                                   region=region, thresh=self.cfg.get("thresh", 0.8),
                                    every_ms=self.cfg.get("every_ms", 200),
                                    timeout_ms=chunk, tap=True,
                                    cooldown_ms=1500, max_hits=1)
@@ -263,7 +263,7 @@ class Engine:
         try:
             r = self.mcp.watch(self.device, templates=[p for _, p in self.templates],
                                region=self.cfg.get("region") or [0.0, 0.08, 0.30, 0.22],
-                               thresh=self.cfg.get("thresh", 0.85),
+                               thresh=self.cfg.get("thresh", 0.8),
                                every_ms=200, timeout_ms=timeout_ms, tap=True, max_hits=1)
             return bool(r.get("hit"))
         except Exception as e:
@@ -410,6 +410,10 @@ class Engine:
             self.log("err", "没有模板图：请先在界面里上传一张福袋截图")
             return
 
+        # 【房间计时起点必须在这里初始化】不然 room_started_at=0，
+        # stay = now - 0 是 17 亿秒，第一轮就判"本房停留太久，换下一个"。
+        self.stats.room_started_at = time.time()
+
         # 亮屏（黑屏上 OCR/找图全是黑的）
         try:
             self.mcp.call("press_key", device_id=self.device, key=224)
@@ -421,7 +425,18 @@ class Engine:
         idle_gap = float(self.cfg.get("idle_gap_sec", 2))
 
         try:
-            self._loop(max_rounds, idle_gap)
+            while True:
+                try:
+                    self._loop(max_rounds, idle_gap)
+                    break
+                except Stopped:
+                    raise
+                except Exception as e:
+                    # 【单次失败不能停引擎】服务端"结果未知"、隔离、设备重连、超时都很常见。
+                    # 真机上以前一条 swipe 失败就把整个引擎打挂（"引擎异常 → 已停止"）；
+                    # 抢福袋要的是长时间挂着跑，所以这里记日志、退避两秒、重跑循环。
+                    self.log("warn", "引擎异常（2 秒后继续）: %s" % e)
+                    self.sleep(2)
         except Stopped:
             self.log("info", "已停止（用户中断）")
 

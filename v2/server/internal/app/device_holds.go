@@ -59,14 +59,25 @@ func installDeviceHolds() {
 		if err != nil {
 			return devices.WriteReservation{}, err
 		}
+		// 【可自纠正命令：不落 unknown、不锁设备】
+		//
+		// 命令级写预约的意义是：一条写命令发出去、结果不确定时把设备锁住，
+		// 防止下一次写和它撞车。但 watch/findtap/ocr/截图 这类命令的"结果"
+		// 下一轮重新看屏幕就知道（自纠正），锁设备只会把下一次也挡掉。
+		// 真机踩过：抢福袋控制台每点一次"停止"就锁一次设备，日志刷
+		// "设备有未核对的执行结果，已阻止自动执行"。
+		sc := selfCorrectingCommand(command)
 		return devices.WriteReservation{Fence: hold.Version, Finish: func(unknown bool) error {
-			if unknown {
+			if unknown && !sc {
 				h.Controls.Block(device)
 			}
 			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 			defer cancel()
+			if sc {
+				unknown = false // 按"已完成"登记：这类命令没有需要人工核对的副作用
+			}
 			err := db.FinishDeviceCommand(writeCtx, hold, unknown)
-			if err != nil {
+			if err != nil && !sc {
 				h.Controls.Block(device)
 			}
 			return err
@@ -193,4 +204,20 @@ func handleDeviceHold(w http.ResponseWriter, r *http.Request) {
 		MemoryVersion uint64 `json:"memoryVersion"`
 		MemoryOnly    bool   `json:"memoryOnly"`
 	}{hold, memoryVersion, memoryOnly})
+}
+
+// selfCorrectingCommand 判断一条设备命令是否"结果可自纠正"。
+//
+// 共同点：副作用最多是"点了一下 / 看了一帧"，调用方下一轮会重新观测屏幕；
+// 因此结果未知时不值得锁设备（锁了反而让下一轮也发不出去）。
+// 有一次性副作用的写命令（点击/输入/安装/删文件/内核更新…）不在此列。
+//
+// 【和 device_operations.go 里 OnUncertain 的白名单必须一致】两条路径都会锁设备：
+// 这里是"命令级写预约"（MCP/WS 直接下发），那里是"操作服务"（能力调用）。
+func selfCorrectingCommand(cmd string) bool {
+	switch cmd {
+	case "watch", "findtap", "find_text", "screenshot", "snap", "ocr", "ui_dump":
+		return true
+	}
+	return false
 }
