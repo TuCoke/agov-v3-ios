@@ -224,3 +224,8 @@ local.properties
 /v2/apps/local-kernel/kernel-*.bin
 /dist-release/
 /v2/apps/android-local/app/src/main/assets/model-cn/
+
+# Python 运行期产物（tools/ 下的适配层脚本）
+__pycache__/
+*.pyc
+tools/agov_tpl_sent.json
