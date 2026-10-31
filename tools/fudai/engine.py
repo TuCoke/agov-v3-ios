@@ -185,15 +185,70 @@ class Engine:
         self.mcp.call("tap", device_id=self.device, x=0.5, y=0.20)
         self.sleep(0.8)
 
+    def press_back(self):
+        """按一次返回键（收键盘 / 关面板 / 退页面全靠它）。"""
+        try:
+            self.mcp.call("press_key", device_id=self.device, key=4)
+        except Exception as e:
+            self.log("warn", "返回键失败: %s" % e)
+        self.sleep(0.6)
+
+    def wait_send_button(self, timeout=3.0):
+        """等评论面板出现（认「发送」两个字）。返回按钮位置或 None。"""
+        deadline = time.time() + timeout
+        while time.time() < deadline and not self.stopping():
+            for b in self.ocr():
+                if "发送" in b["text"]:
+                    return b
+            time.sleep(0.3)
+        return None
+
+    def send_comment(self):
+        """点发送并收起评论面板。
+
+        【为什么发完必须收】评论面板 + 键盘会盖住下半屏，福袋弹窗的"参与条件/按钮"
+        全被挡住 —— 引擎紧接着去读弹窗只会读到评论区，于是判"没找到参与按钮"、
+        记成"未确认"。真机 02:48 那一轮就是这么卡住的：评论没发出、弹窗也没参与。
+        """
+        btn = self.wait_send_button(3)
+        if not btn:
+            self.log("warn", "评论面板没等到「发送」，本轮放弃评论")
+            self.press_back()
+            return False
+        try:
+            self.mcp.call("tap", device_id=self.device, x=btn["cx"], y=btn["cy"])
+        except Exception as e:
+            self.log("warn", "点发送失败: %s" % e)
+            self.press_back()
+            return False
+        self.sleep(1.2)
+        # 第一次返回收键盘，第二次返回收评论面板
+        self.press_back()
+        self.press_back()
+        self.sleep(0.6)
+        self.log("ok", "评论已发送（用抖音预填的原文）")
+        return True
+
+    def reopen_dialog(self, timeout_ms=6000):
+        """重新点开福袋弹窗（评论面板收起后，原弹窗一般已经被关掉了）。"""
+        try:
+            r = self.mcp.watch(self.device, templates=[p for _, p in self.templates],
+                               region=self.cfg.get("region") or [0.0, 0.08, 0.30, 0.22],
+                               thresh=self.cfg.get("thresh", 0.85),
+                               every_ms=200, timeout_ms=timeout_ms, tap=True, max_hits=1)
+            return bool(r.get("hit"))
+        except Exception as e:
+            self.log("warn", "重开弹窗失败: %s" % e)
+            return False
+
     def handle_tasks(self, text):
         """按弹窗条件做任务：评论 / 关注 / 粉丝团。
 
         【真机实测的三条铁律】
         1. 点「去发表评论」后，抖音已经把要求的文字【预填】在输入框里了，
            直接点「发送」即可 —— 千万不要再 input_text 追加内容。
-        2. 抖音会【逐字校验】评论内容：我们实测在预填文字后面多打了"主播加油"，
+        2. 抖音会【逐字校验】评论内容：实测在预填文字后面多打了"主播加油"，
            发送成功但条件仍显示「未达成」；一字不差地发，立刻变「已达成」。
-           所以这里不发任何自定义文案，只点发送。
         3. 「加入粉丝团（1钻石）」是【花钱】的：默认跳过，只有显式打开
            allow_paid 才点（否则可能替客户把钻石花掉）。
         """
@@ -202,14 +257,8 @@ class Engine:
             if not self.cfg.get("do_comment", True):
                 self.log("info", "配置关掉了评论任务，跳过")
             elif self.tap_text(COMMENT_BUTTONS, timeout=4):
-                self.sleep(1.2)
-                # 只点发送，不打字（预填文字必须原样发出）
-                if self.tap_text(("发送",), timeout=3, require=False):
-                    self.log("ok", "评论已发送（用抖音预填的原文）")
-                else:
-                    self.log("warn", "没找到发送按钮")
-                self.sleep(1.2)
-                did = True
+                self.sleep(1.0)
+                did = self.send_comment()
 
         if any(k in text for k in FANS_BUTTONS):
             paid = any(k in text for k in PAID_HINTS) or "钻石" in text
@@ -388,14 +437,34 @@ class Engine:
                 continue
 
             # 做任务（评论/关注/粉丝团）
-            self.handle_tasks(text)
+            did_tasks = self.handle_tasks(text)
+
+            # 【做完任务必须重开弹窗】评论面板收起时，福袋弹窗一般已经被关掉了；
+            # 不重开就接着找"参与按钮"，只会一直读到直播间画面 → 记成"未确认"。
+            if did_tasks and not self.dialog_open():
+                if self.reopen_dialog():
+                    self.log("info", "重新打开福袋弹窗")
+                else:
+                    self.log("warn", "重开福袋弹窗失败，下一轮再来")
+                    self.stats.unknown += 1
+                    continue
 
             # 【做完任务要重读弹窗】抖音按"参与条件是否全部已达成"决定主按钮：
             #   条件全达成 → 按钮变「参与抽奖」
             #   还差粉丝团 → 按钮就是「加入粉丝团（1钻石）」
             # 不重读就照旧按钮去点，等于替客户花钱/点错地方。
             self.sleep(0.8)
-            text2 = self.wait_dialog(timeout=3) or text
+            text2 = self.wait_dialog(timeout=3) or ""
+            if not text2:
+                # 弹窗读不到：先恢复一次（返回 + 重开），再决定是不是真的失败。
+                # 直接把"读不到"记成 unknown，会把大量本来能救回来的情况算成失败。
+                self.press_back()
+                if self.reopen_dialog():
+                    text2 = self.wait_dialog(timeout=3) or ""
+                if not text2:
+                    self.stats.unknown += 1
+                    self.log("warn", "弹窗一直读不到，本轮跳过")
+                    continue
             if "未达成" in text2 and any(k in text2 for k in FANS_BUTTONS) and not self.cfg.get("do_fans", False):
                 self.stats.unable += 1
                 self.log("warn", "这个福袋要求加粉丝团（要花钻石），跳过")
