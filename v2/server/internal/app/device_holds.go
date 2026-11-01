@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"autogov1/v2/adapters/agentws"
@@ -215,6 +216,11 @@ func handleDeviceHold(w http.ResponseWriter, r *http.Request) {
 // 【和 device_operations.go 里 OnUncertain 的白名单必须一致】两条路径都会锁设备：
 // 这里是"命令级写预约"（MCP/WS 直接下发），那里是"操作服务"（能力调用）。
 func selfCorrectingCommand(cmd string) bool {
+	// 【一定先剥前缀】两条锁设备路径传进来的名字不一样：
+	//   · 命令级写预约传裸命令名   "watch"
+	//   · 操作服务传能力名         "device.watch"   ← 漏了这一步就会"白名单写了却不生效"
+	//     （真机踩过：日志里锁的命令是 unconfirmed_result，实际来源是 device.watch）
+	cmd = strings.TrimPrefix(cmd, "device.")
 	switch cmd {
 	case "watch", "findtap", "find_text", "screenshot", "snap", "ocr", "ui_dump":
 		return true

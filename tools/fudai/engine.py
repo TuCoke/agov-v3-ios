@@ -236,14 +236,19 @@ class Engine:
             self.log("warn", "返回键失败: %s" % e)
         self.sleep(0.6)
 
-    def wait_send_button(self, timeout=3.0):
-        """等评论面板出现（认「发送」两个字）。返回按钮位置或 None。"""
+    # 评论面板的"发送"按钮，各版本写法不一样；有的只有图标（OCR 读不到），
+    # 所以除了文字匹配，还要能退到"面板右下角固定位置"兜底。
+    SEND_TEXTS = ("发送", "發送", "发布", "发送评论", "评论")
+
+    def wait_send_button(self, timeout=5.0):
+        """等评论面板出现（认「发送」等写法）。返回按钮位置或 None。"""
         deadline = time.time() + timeout
-        while time.time() < deadline and not self.stopping():
+        while time.time() < deadline:
+            self.check_stop()
             for b in self.ocr():
-                if "发送" in b["text"]:
+                if any(t in b["text"] for t in self.SEND_TEXTS):
                     return b
-            time.sleep(0.3)
+            time.sleep(0.4)
         return None
 
     def send_comment(self):
@@ -254,8 +259,23 @@ class Engine:
         全被挡住 —— 引擎紧接着去读弹窗只会读到评论区，于是判"没找到参与按钮"、
         记成"未确认"。真机 02:48 那一轮就是这么卡住的：评论没发出、弹窗也没参与。
         """
-        btn = self.wait_send_button(3)
+        btn = self.wait_send_button(5)
         if not btn:
+            # 面板打开了但 OCR 读不到"发送"（有的是纯图标按钮）：
+            # 用评论输入框的固定布局兜底 —— 发送键永远在输入框右侧。
+            # 布局：输入框在屏幕下部，发送键在右下角约 (0.88, 0.53)（1080x2400 竖屏）。
+            text_now = " ".join(b["text"] for b in self.ocr())
+            if "说点什么" in text_now or "发送" in text_now or "评论" in text_now:
+                self.log("info", "没识别到发送按钮，按输入框固定位置兜底点击")
+                try:
+                    self.mcp.call("tap", device_id=self.device, x=0.88, y=0.53)
+                    self.sleep(1.2)
+                    self.press_back()
+                    self.press_back()
+                    self.log("ok", "已按固定位置发出评论")
+                    return True
+                except Exception as e:
+                    self.log("warn", "兜底发送失败: %s" % e)
             self.log("warn", "评论面板没等到「发送」，本轮放弃评论")
             self.press_back()
             return False
