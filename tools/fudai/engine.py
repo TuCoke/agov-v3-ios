@@ -26,6 +26,7 @@
 
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -37,13 +38,28 @@ import agov_shim as A  # noqa: E402  MCP 客户端（零依赖）
 # ---------------------------------------------------------------- 常量
 
 # 已参与的各种说法（原项目 handle_status_buttons 里列的）
-PARTICIPATED_HINTS = ("参与成功", "请勿离开", "失去抽奖", "还需看播", "等待开奖", "已参与")
+# 【"已参与"这三个字不能单独当判据】福袋弹窗上写着"0.8万人已参与"——那是
+# 【参与人数】，不是"我参与过"。之前用它做判据，导致明明"福袋任务 0/2、两项未达成"
+# 的新福袋被误判成"已参与过"直接跳过（真机踩过，白丢一个 iPad 福袋）。
+# 现在只认"明确指向自己"的说法，并且先把"N人已参与"这类统计文字洗掉再判断。
+PARTICIPATED_HINTS = (
+    "参与成功", "您已参与", "你已参与", "已参与抽奖", "已加入抽奖",
+    "请勿离开", "失去抽奖", "还需看播", "等待开奖", "开奖后自动",
+)
+# 反证：出现这些就【一定没参与】，优先级高于 PARTICIPATED_HINTS
+# 【"参与抽奖"不能当反证词】它是按钮文案，但"已参与抽奖"里也含这四个字 ——
+# 放进来会把"确实参与过、正在等待开奖"的福袋判成"没参与"，然后去做无用的任务。
+NOT_PARTICIPATED_HINTS = ("未达成", "去参与", "去完成", "立即参与", "完成任务", "待完成")
 # 无法参与的提示
 UNABLE_HINTS = ("无法参与", "时长不足", "不满足参与条件", "条件不满足", "已结束", "来晚了")
 # 弹窗按钮语义（原项目 handle_participation_buttons）
-COMMENT_BUTTONS = ("一键发表评论", "去发表评论", "发表评论")
+# "发送评论：<文案>" 是【任务行】而不是按钮 —— 点它同样会弹出预填好的评论框，
+# 所以也要认（真实弹窗：福袋任务 / 发送评论：领券4691 1号链接送格子包… / 未达成）
+COMMENT_BUTTONS = ("一键发表评论", "去发表评论", "发表评论", "发送评论")
 JOIN_BUTTONS = ("参与抽奖", "立即参与", "开始观看", "立即抽奖")
-FANS_BUTTONS = ("加入粉丝团", "点亮粉丝团")
+# "加入购物粉丝团" / "加入购物粉丝团并关注主播"：都要认，所以只匹配"粉丝团"这个词，
+# 具体点哪个由 tap_text 按 OCR 框选（优先整行/按钮，不会点到"未达成"）
+FANS_BUTTONS = ("加入粉丝团", "加入购物粉丝团", "点亮粉丝团", "粉丝团")
 # 付费/受限直播间
 PAID_HINTS = ("付费", "充值", "开通会员", "购买")
 # 人机验证
@@ -483,7 +499,13 @@ class Engine:
                     continue
 
             # 已经参与过
-            if any(k in text for k in PARTICIPATED_HINTS) and not any(k in text for k in COMMENT_BUTTONS):
+            # 【先洗掉"0.8万人已参与"这类参与人数统计】，否则"已参与"三个字会误命中
+            cleaned = re.sub(r"[0-9０-９][0-9０-９.．]*\s*[万]?\s*人\s*已?参与", "", text)
+            participated = any(k in cleaned for k in PARTICIPATED_HINTS)
+            # 有明确反证（未达成/去参与/完成任务…）就一定没参与，反证优先
+            if participated and any(k in cleaned for k in NOT_PARTICIPATED_HINTS):
+                participated = False
+            if participated and not any(k in text for k in COMMENT_BUTTONS):
                 self.stats.already += 1
                 self.log("info", "这个福袋已经参与过，跳过")
                 self.close_dialog()
