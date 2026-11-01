@@ -1,104 +1,104 @@
 {
-  "_说明": [
-    "下载中心的唯一数据源。首页 index.html 运行时 fetch 它渲染表格 —— 改这个文件即时生效,不用重新构建、不用重启服务端。",
-    "url 指向 /exeApk/<文件名>,由 nginx 的 location /exeApk/ 直发(alias 到 1Panel 站点目录下的 exeApk/)。【那条 nginx 规则必须存在】,否则请求会被 location / 代理给 Go、404。",
-    "按钮是否可点由两条决定,任一不满足就置灰「即将上线」:①url 非空;②state 为 ready。文件没上传时就把 url 留空且 state=soon —— 免得给一个点了 404 的按钮。文件传上去、curl 验证过 200 后,再填 url + 改 state=ready。",
-    "size 必须是压缩包实际体积,不是目录体积(.so 是未压缩 ELF,压缩率很高)。build-portable.ps1 -Zip 会自动写回这个值。",
-    "只列真实存在的产物。macOS 控制台 / 免APK精简模式 / Magisk 模块目前都没有可分发包,故不在此列。"
-  ],
-  "updatedAt": "2026-11-01",
-  "items": [
-    {
-      "id": "win-console",
-      "cat": "m",
-      "icon": "🪟",
-      "name": "Windows 控制台",
-      "ver": "v0.1.4",
-      "desc": "Win10 / 11 (x64) · 完整群控 + 装机功能，内置 arm64-v8a / x86_64 两套内核。下载的是压缩包，请【整个文件夹解压】后双击里面的 exe —— 只拷 exe 会提示「安装包不完整」。",
-      "fmt": ".zip",
-      "size": "151.7 MB",
-      "url": "/exeApk/AutoAgent云控台-便携版-win-x64.zip",
-      "pwd": "",
-      "state": "ready"
-    },
-    {
-      "id": "gomaton-local",
-      "cat": "c",
-      "icon": "🚀",
-      "name": "Gomaton 脱机版",
-      "ver": "v0.1.3",
-      "desc": "【一台手机就够，不用电脑、也不经我们的服务器】装在手机上，自己填一个模型 Key，说一句话它就在这台手机上把活干完。截图和指令直接发给你选的模型厂商。内含内核 + 离线中文语音 + 中文输入法，装上即用。",
-      "fmt": ".apk",
-      "state": "ready",
-      "_variants说明": "同一个应用的不同 CPU 架构。首页渲染成一个下拉框：换选项时下载链接、体积、二维码一起跟着变。只有一个时不显示下拉。装错架构安卓只会说「应用未安装」，所以 note 要把「谁该选我」写清楚。 || qr = 这个包的二维码图片地址（比如 img/qr-arm64.png）。【留空也没关系】——留空时页面会按 url 当场画一张，所以永远不会出现「有下载没二维码」。填了就用你填的那张。",
-      "variants": [
-        {
-          "label": "手机（arm64）",
-          "note": "2019 年之后的安卓手机全是这个 —— 不确定就选它",
-          "size": "91.8 MB",
-          "url": "/exeApk/Gomaton-0.1.3-arm64-v8a.apk",
-          "qr": ""
-        },
-        {
-          "label": "电脑模拟器（x86_64）",
-          "note": "雷电 / MuMu / 夜神等安卓模拟器。装到真手机上会提示「应用未安装」",
-          "size": "113.1 MB",
-          "url": "/exeApk/Gomaton-0.1.3-x86_64.apk",
-          "qr": ""
-        }
-      ]
-    },
-    {
-      "id": "android-console",
-      "cat": "m",
-      "icon": "📱",
-      "name": "安卓版控制台",
-      "ver": "v0.1.0",
-      "desc": "装在【你自己】手机上，出门也能看设备、投屏、跑脚本。只是控制台，没有装机功能（装机要用电脑 USB）。",
-      "fmt": ".apk",
-      "size": "21.2 MB",
-      "url": "",
-      "pwd": "",
-      "state": "soon"
-    },
-    {
-      "id": "web-console",
-      "cat": "m",
-      "icon": "🌐",
-      "name": "网页版控制台",
-      "ver": "",
-      "desc": "浏览器打开即用，免下载安装。功能与桌面端同一套代码，唯一差别是没有装机页。",
-      "fmt": "Web",
-      "size": "免安装",
-      "url": "/console",
-      "pwd": "",
-      "state": "hidden"
-    },
-    {
-      "id": "android-agent",
-      "cat": "c",
-      "icon": "🤖",
-      "name": "Android 被控端",
-      "ver": "v0.1.4",
-      "desc": "装在要被操作的手机上。内含 arm64-v8a / x86_64 两套内核，插上电脑自动认架构，不用你判断机型。（32 位 x86 模拟器已不再支持：从 0.1.4 起只带 64 位模拟器内核）",
-      "fmt": ".apk",
-      "size": "74.6 MB",
-      "url": "/exeApk/AutoAgent-0.1.4.apk",
-      "pwd": "",
-      "state": "ready"
-    },
-    {
-      "id": "flasher",
-      "cat": "c",
-      "icon": "📦",
-      "name": "一键装机器",
-      "ver": "v0.1.0",
-      "desc": "内含 adb + 三架构内核 + 被控端 APK。插上手机双击即装，免手动敲 adb 命令；几台一起插上可一次装完。",
-      "fmt": ".zip",
-      "size": "",
-      "url": "",
-      "pwd": "",
-      "state": "soon"
-    }
-  ]
+    "_说明":  [
+                "下载中心的唯一数据源。首页 index.html 运行时 fetch 它渲染表格 —— 改这个文件即时生效,不用重新构建、不用重启服务端。",
+                "url 指向 /exeApk/\u003c文件名\u003e,由 nginx 的 location /exeApk/ 直发(alias 到 1Panel 站点目录下的 exeApk/)。【那条 nginx 规则必须存在】,否则请求会被 location / 代理给 Go、404。",
+                "按钮是否可点由两条决定,任一不满足就置灰「即将上线」:①url 非空;②state 为 ready。文件没上传时就把 url 留空且 state=soon —— 免得给一个点了 404 的按钮。文件传上去、curl 验证过 200 后,再填 url + 改 state=ready。",
+                "size 必须是压缩包实际体积,不是目录体积(.so 是未压缩 ELF,压缩率很高)。build-portable.ps1 -Zip 会自动写回这个值。",
+                "只列真实存在的产物。macOS 控制台 / 免APK精简模式 / Magisk 模块目前都没有可分发包,故不在此列。"
+            ],
+    "updatedAt":  "2026-11-01",
+    "items":  [
+                  {
+                      "id":  "win-console",
+                      "cat":  "m",
+                      "icon":  "🪟",
+                      "name":  "Windows 控制台",
+                      "ver":  "v0.1.4",
+                      "desc":  "Win10 / 11 (x64) · 完整群控 + 装机功能，内置 arm64-v8a / x86_64 两套内核。下载的是压缩包，请【整个文件夹解压】后双击里面的 exe —— 只拷 exe 会提示「安装包不完整」。",
+                      "fmt":  ".zip",
+                      "size":  "151.7 MB",
+                      "url":  "/exeApk/AutoAgent云控台-便携版-win-x64.zip",
+                      "pwd":  "",
+                      "state":  "ready"
+                  },
+                  {
+                      "id":  "gomaton-local",
+                      "cat":  "c",
+                      "icon":  "🚀",
+                      "name":  "Gomaton 脱机版",
+                      "ver":  "v0.1.3",
+                      "desc":  "【一台手机就够，不用电脑、也不经我们的服务器】装在手机上，自己填一个模型 Key，说一句话它就在这台手机上把活干完。截图和指令直接发给你选的模型厂商。内含内核 + 离线中文语音 + 中文输入法，装上即用。",
+                      "fmt":  ".apk",
+                      "state":  "ready",
+                      "_variants说明":  "同一个应用的不同 CPU 架构。首页渲染成一个下拉框：换选项时下载链接、体积、二维码一起跟着变。只有一个时不显示下拉。装错架构安卓只会说「应用未安装」，所以 note 要把「谁该选我」写清楚。 || qr = 这个包的二维码图片地址（比如 img/qr-arm64.png）。【留空也没关系】——留空时页面会按 url 当场画一张，所以永远不会出现「有下载没二维码」。填了就用你填的那张。",
+                      "variants":  [
+                                       {
+                                           "label":  "手机（arm64）",
+                                           "note":  "2019 年之后的安卓手机全是这个 —— 不确定就选它",
+                                           "size":  "91.8 MB",
+                                           "url":  "/exeApk/Gomaton-0.1.3-arm64-v8a.apk",
+                                           "qr":  ""
+                                       },
+                                       {
+                                           "label":  "电脑模拟器（x86_64）",
+                                           "note":  "雷电 / MuMu / 夜神等安卓模拟器。装到真手机上会提示「应用未安装」",
+                                           "size":  "113.1 MB",
+                                           "url":  "/exeApk/Gomaton-0.1.3-x86_64.apk",
+                                           "qr":  ""
+                                       }
+                                   ]
+                  },
+                  {
+                      "id":  "android-console",
+                      "cat":  "m",
+                      "icon":  "📱",
+                      "name":  "安卓版控制台",
+                      "ver":  "v0.1.0",
+                      "desc":  "装在【你自己】手机上，出门也能看设备、投屏、跑脚本。只是控制台，没有装机功能（装机要用电脑 USB）。",
+                      "fmt":  ".apk",
+                      "size":  "21.2 MB",
+                      "url":  "",
+                      "pwd":  "",
+                      "state":  "soon"
+                  },
+                  {
+                      "id":  "web-console",
+                      "cat":  "m",
+                      "icon":  "🌐",
+                      "name":  "网页版控制台",
+                      "ver":  "",
+                      "desc":  "浏览器打开即用，免下载安装。功能与桌面端同一套代码，唯一差别是没有装机页。",
+                      "fmt":  "Web",
+                      "size":  "免安装",
+                      "url":  "/console",
+                      "pwd":  "",
+                      "state":  "hidden"
+                  },
+                  {
+                      "id":  "android-agent",
+                      "cat":  "c",
+                      "icon":  "🤖",
+                      "name":  "Android 被控端",
+                      "ver":  "v0.1.4",
+                      "desc":  "装在要被操作的手机上。内含 arm64-v8a / x86_64 两套内核，插上电脑自动认架构，不用你判断机型。（32 位 x86 模拟器已不再支持：从 0.1.4 起只带 64 位模拟器内核）",
+                      "fmt":  ".apk",
+                      "size":  "74.6 MB",
+                      "url":  "/exeApk/AutoAgent-0.1.4.apk",
+                      "pwd":  "",
+                      "state":  "ready"
+                  },
+                  {
+                      "id":  "flasher",
+                      "cat":  "c",
+                      "icon":  "📦",
+                      "name":  "一键装机器",
+                      "ver":  "v0.1.0",
+                      "desc":  "内含 adb + 三架构内核 + 被控端 APK。插上手机双击即装，免手动敲 adb 命令；几台一起插上可一次装完。",
+                      "fmt":  ".zip",
+                      "size":  "",
+                      "url":  "",
+                      "pwd":  "",
+                      "state":  "soon"
+                  }
+              ]
 }

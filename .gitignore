@@ -229,3 +229,6 @@ local.properties
 __pycache__/
 *.pyc
 tools/agov_tpl_sent.json
+
+# 发版脚本的运行日志（每次跑都会写，不入库）
+buildsh/release.log
