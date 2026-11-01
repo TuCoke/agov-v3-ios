@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>MCP 文档 · AutoAgent 自动化接口</title>
+<meta name="description" content="AutoAgent MCP 接口文档：把手机操作能力（截图/OCR/找图/点击/输入/控件树/文件/应用管理）暴露给任意支持 MCP 的 AI 客户端。" />
+<style>
+  :root{
+    --bg:#0a0e14; --bg2:#0d1219; --card:#0f151e; --card2:#121a24;
+    --line:#1e2734; --line2:#2a3648;
+    --tx:#e6edf3; --mut:#8b98a9; --dim:#5c6b7d;
+    --acc:#3ecf8e; --acc2:#38bdf8; --warn:#f5b942; --bad:#f87171;
+    --mono:ui-monospace,"JetBrains Mono","SF Mono",Consolas,"Cascadia Code",monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    --wrap:1180px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth;scroll-padding-top:80px}
+  body{background:var(--bg);color:var(--tx);font-family:var(--sans);line-height:1.65;
+    -webkit-font-smoothing:antialiased}
+  a{color:var(--acc2);text-decoration:none}
+  a:hover{text-decoration:underline}
+  code{font-family:var(--mono);font-size:.92em}
+  .wrap{max-width:var(--wrap);margin:0 auto;padding:0 24px}
+
+  header{position:sticky;top:0;z-index:50;background:rgba(10,14,20,.82);
+    backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+  .nav{display:flex;align-items:center;gap:22px;height:64px}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:18px}
+  .logo{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;
+    background:linear-gradient(135deg,var(--acc),var(--acc2));color:#05130d;font-family:var(--mono);font-weight:800}
+  .nav .links{display:flex;gap:20px;margin-left:6px}
+  .nav .links a{color:var(--mut);font-size:14.5px}
+  .nav .links a:hover{color:var(--tx);text-decoration:none}
+  .nav .right{margin-left:auto;display:flex;gap:12px;align-items:center}
+  .btn{display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:14px;
+    padding:8px 16px;border-radius:9px;background:linear-gradient(135deg,var(--acc),var(--acc2));color:#05130d}
+  .btn:hover{text-decoration:none;filter:brightness(1.06)}
+
+  .hero{padding:52px 0 30px;border-bottom:1px solid var(--line)}
+  .hero h1{font-size:38px;line-height:1.25;letter-spacing:-.5px}
+  .hero .grad{background:linear-gradient(100deg,var(--acc),var(--acc2));
+    -webkit-background-clip:text;background-clip:text;color:transparent}
+  .hero p{color:var(--mut);margin-top:14px;max-width:760px;font-size:16px}
+  .pills{display:flex;gap:10px;flex-wrap:wrap;margin-top:20px}
+  .pill{background:var(--card2);border:1px solid var(--line2);color:var(--mut);
+    font-size:13px;padding:6px 12px;border-radius:999px;font-family:var(--mono)}
+
+  .layout{display:grid;grid-template-columns:250px 1fr;gap:40px;padding:34px 0 80px;align-items:start}
+  aside{position:sticky;top:84px;max-height:calc(100vh - 100px);overflow:auto}
+  aside .stitle{font-size:12px;letter-spacing:.12em;color:var(--dim);text-transform:uppercase;margin-bottom:10px}
+  aside a{display:flex;justify-content:space-between;gap:8px;color:var(--mut);font-size:14px;
+    padding:6px 10px;border-radius:8px}
+  aside a:hover{background:var(--card2);color:var(--tx);text-decoration:none}
+  .cnt{color:var(--dim);font-family:var(--mono);font-size:12px}
+  #q{width:100%;margin:14px 0 4px;background:#0b1017;border:1px solid var(--line2);
+    border-radius:9px;color:var(--tx);padding:9px 11px;font-size:14px;outline:none}
+  #q:focus{border-color:var(--acc)}
+
+  section{margin-bottom:46px}
+  h2{font-size:24px;margin-bottom:6px;letter-spacing:-.2px}
+  h3{font-size:19px;margin-bottom:6px}
+  .intro{color:var(--mut);font-size:14.5px;margin-bottom:16px}
+  h2 .sub{font-size:13px;color:var(--dim);font-weight:400;margin-left:8px}
+
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px}
+  .card + .card{margin-top:14px}
+  .card h4{font-size:15px;margin-bottom:10px;color:var(--tx)}
+  .card p{color:var(--mut);font-size:14.5px}
+  .card p + p{margin-top:8px}
+  .kv{display:grid;grid-template-columns:120px 1fr;gap:8px 16px;font-size:14.5px}
+  .kv b{color:var(--mut);font-weight:500}
+
+  pre{background:#0b1017;border:1px solid var(--line2);border-radius:12px;
+    padding:16px 18px;overflow:auto;margin:12px 0;font-size:13.5px;line-height:1.6}
+  pre code{color:#cfe3f2}
+  .cmt{color:var(--dim)}
+  .str{color:#9ae6b4}
+  .kw{color:#7dd3fc}
+
+  .tool{background:var(--card);border:1px solid var(--line);border-radius:12px;
+    padding:14px 16px;margin-top:10px}
+  .tool:target{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
+  .tool-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .tool-name{color:var(--acc);font-size:15px;font-weight:600}
+  .tag{font-size:11.5px;color:var(--dim);border:1px solid var(--line2);border-radius:6px;padding:1px 7px}
+  .tool-desc{color:var(--mut);font-size:14px;margin-top:6px}
+  .params{margin-top:10px;overflow:auto}
+  .params table{width:100%;border-collapse:collapse;font-size:13.5px}
+  .params th{text-align:left;color:var(--dim);font-weight:500;font-size:12px;
+    letter-spacing:.06em;padding:4px 8px;border-bottom:1px solid var(--line)}
+  .params td{padding:5px 8px;border-bottom:1px solid #161d27;vertical-align:top}
+  .params tr:last-child td{border-bottom:0}
+  .pname code{color:var(--acc2)}
+  .ptype{color:var(--dim);font-family:var(--mono);font-size:12.5px}
+  .pdesc{color:var(--mut)}
+  .req{color:var(--warn);font-size:11.5px;border:1px solid #3a2f16;background:#1d1809;
+    border-radius:5px;padding:1px 6px}
+  .opt{color:var(--dim);font-size:11.5px;border:1px solid var(--line2);border-radius:5px;padding:1px 6px}
+  .mut{color:var(--dim);font-size:13px}
+
+  table.perf{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px}
+  table.perf th{text-align:left;color:var(--dim);font-weight:500;font-size:12.5px;
+    padding:6px 8px;border-bottom:1px solid var(--line)}
+  table.perf td{padding:7px 8px;border-bottom:1px solid #161d27;color:var(--mut)}
+  table.perf td:first-child{color:var(--tx)}
+
+  .note{border-left:3px solid var(--warn);background:#161207;border-radius:8px;
+    padding:12px 16px;color:#e8d8b0;font-size:14px;margin:12px 0}
+  .note b{color:var(--warn)}
+  .ok{border-left-color:var(--acc);background:#0b1712;color:#bfe8d3}
+  .ok b{color:var(--acc)}
+
+  footer{border-top:1px solid var(--line);padding:26px 0 40px;color:var(--dim);font-size:13.5px}
+  footer .wrap{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+
+  @media (max-width:900px){
+    .layout{grid-template-columns:1fr}
+    aside{position:static;max-height:none;order:-1}
+    .hero h1{font-size:29px}
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap nav">
+    <a class="brand" href="/"><span class="logo">AG</span> AutoAgent</a>
+    <div class="links">
+      <a href="/">首页</a>
+      <a href="/mcp.html">MCP 文档</a>
+      <a href="/console/">控制台</a>
+      <a href="/#download">下载</a>
+    </div>
+    <div class="right">
+      <a class="btn" href="/console/">进入控制台</a>
+    </div>
+  </div>
+</header>
+
+<div class="hero">
+  <div class="wrap">
+    <h1>把手机操作能力<br>暴露成 <span class="grad">MCP 工具</span></h1>
+    <p>AutoAgent 的自动化接口遵循 Model Context Protocol（JSON-RPC 2.0 over HTTP）。
+       任何支持 MCP 的客户端 —— Claude Desktop、自研 Agent、脚本 —— 接上就能让 AI
+       直接截屏、识别、点击、输入、读控件树、传文件。</p>
+    <div class="pills">
+      <span class="pill">POST https://frpc.api-y.cn/mcp</span>
+      <span class="pill">Bearer 卡密鉴权</span>
+      <span class="pill">83 个工具</span>
+      <span class="pill">归一化坐标 0..1</span>
+    </div>
+  </div>
+</div>
+
+<div class="wrap layout">
+  <aside>
+    <div class="stitle">目录</div>
+    <a href="#quick">快速开始</a>
+    <a href="#concept">核心概念</a>
+    <a href="#cookbook">常用配方</a>
+    <a href="#perf">性能参考</a>
+    <a href="#errors">错误与幂等</a>
+    <a href="#faq">常见问题</a>
+    <div class="stitle" style="margin-top:18px">工具目录</div>
+    <input id="q" placeholder="搜索工具名…" autocomplete="off" />
+    <a href="#g--">设备与状态 <span class="cnt">10</span></a>
+<a href="#g--">屏幕与视觉 <span class="cnt">13</span></a>
+<a href="#g--">点击与输入 <span class="cnt">14</span></a>
+<a href="#g--">设备控制 <span class="cnt">7</span></a>
+<a href="#g--">控件树（确定性定位） <span class="cnt">13</span></a>
+<a href="#g--">文件与网络 <span class="cnt">13</span></a>
+<a href="#g--">键值存储 <span class="cnt">5</span></a>
+<a href="#g--">应用管理 <span class="cnt">5</span></a>
+<a href="#g--">能力编排 <span class="cnt">3</span></a>
+  </aside>
+
+  <main>
+    <section id="quick">
+      <h2>快速开始 <span class="sub">三步跑通</span></h2>
+
+      <div class="card">
+        <h4>1. 拿到卡密</h4>
+        <p>在 <a href="/console/">控制台</a> 里创建卡密。卡密就是 Bearer Token，同时决定了你能看到哪些设备、能调用哪些工具。
+           请求头固定：<code>Authorization: Bearer &lt;卡密&gt;</code>。</p>
+      </div>
+
+      <div class="card">
+        <h4>2. 握手并列出工具</h4>
+        <p>MCP 是 JSON-RPC 2.0。<code>initialize</code> 拿服务信息，<code>tools/list</code> 拿工具清单（含参数 schema）。</p>
+<pre><code><span class="cmt"># 初始化</span>
+curl -s https://frpc.api-y.cn/mcp \
+  -H <span class="str">"Authorization: Bearer $AGOV_TOKEN"</span> \
+  -H <span class="str">"Content-Type: application/json"</span> \
+  -H <span class="str">"Accept: application/json, text/event-stream"</span> \
+  -d <span class="str">'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2024-11-05","capabilities":{},
+        "clientInfo":{"name":"my-agent","version":"1.0"}}}'</span>
+
+<span class="cmt"># 返回</span>
+{"result":{"protocolVersion":"2024-11-05",
+  "capabilities":{"tools":{"listChanged":true}},
+  "serverInfo":{"name":"autogov-mcp","version":"0.1.0"}}}
+</code></pre>
+      </div>
+
+      <div class="card">
+        <h4>3. 调用工具</h4>
+        <p>统一走 <code>tools/call</code>：<code>params.name</code> 是工具名，<code>params.arguments</code> 是参数对象。</p>
+<pre><code>curl -s https://frpc.api-y.cn/mcp \
+  -H <span class="str">"Authorization: Bearer $AGOV_TOKEN"</span> \
+  -H <span class="str">"Content-Type: application/json"</span> \
+  -d <span class="str">'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+        "name":"list_devices","arguments":{}}}'</span>
+</code></pre>
+        <p>Python 最小客户端（只用标准库，不装任何依赖）：</p>
+<pre><code><span class="kw">import</span> json, urllib.request
+
+URL  = <span class="str">"https://frpc.api-y.cn/mcp"</span>
+TOKEN = <span class="str">"你的卡密"</span>
+_dev  = <span class="kw">None</span>
+
+<span class="kw">def</span> call(method, params=<span class="kw">None</span>, rid=1):
+    body = {<span class="str">"jsonrpc"</span>:<span class="str">"2.0"</span>, <span class="str">"id"</span>:rid, <span class="str">"method"</span>:method}
+    <span class="kw">if</span> params <span class="kw">is not</span> <span class="kw">None</span>: body[<span class="str">"params"</span>] = params
+    req = urllib.request.Request(URL, data=json.dumps(body).encode(), method=<span class="str">"POST"</span>)
+    req.add_header(<span class="str">"Authorization"</span>, <span class="str">"Bearer "</span> + TOKEN)
+    req.add_header(<span class="str">"Content-Type"</span>, <span class="str">"application/json"</span>)
+    req.add_header(<span class="str">"Accept"</span>, <span class="str">"application/json, text/event-stream"</span>)
+    raw = urllib.request.urlopen(req, timeout=30).read().decode()
+    <span class="kw">for</span> line <span class="kw">in</span> raw.splitlines():        <span class="cmt"># 服务端可能以 SSE 返回</span>
+        <span class="kw">if</span> line.startswith(<span class="str">"data: "</span>):
+            raw = line[6:]; <span class="kw">break</span>
+    <span class="kw">return</span> json.loads(raw)
+
+<span class="kw">def</span> tool(name, **kw):
+    <span class="kw">global</span> _dev
+    <span class="kw">if</span> <span class="str">"device_id"</span> <span class="kw">not in</span> kw <span class="kw">and</span> name != <span class="str">"list_devices"</span>:
+        kw[<span class="str">"device_id"</span>] = _dev <span class="kw">or</span> dev()
+    <span class="kw">return</span> call(<span class="str">"tools/call"</span>, {<span class="str">"name"</span>:name, <span class="str">"arguments"</span>:kw})
+
+<span class="kw">def</span> dev():
+    <span class="kw">global</span> _dev
+    ds = call(<span class="str">"tools/call"</span>, {<span class="str">"name"</span>:<span class="str">"list_devices"</span>, <span class="str">"arguments"</span>:{}})[<span class="str">"result"</span>]
+    _dev = ds[<span class="str">"content"</span>][0][<span class="str">"text"</span>] <span class="kw">if</span> <span class="kw">isinstance</span>(ds, dict) <span class="kw">else</span> <span class="kw">None</span>
+    <span class="kw">return</span> _dev
+</code></pre>
+      </div>
+    </section>
+
+    <section id="concept">
+      <h2>核心概念 <span class="sub">看懂这四条，剩下都是查表</span></h2>
+
+      <div class="card">
+        <h4>device_id</h4>
+        <p>除 <code>list_devices</code> / <code>list_capabilities</code> 外，所有工具都要传 <code>device_id</code>。
+           它来自 <code>list_devices</code> 返回的 <code>id</code>（形如 <code>mgk-2b93586</code>，前缀是接入方式）。
+           一台机器同一时刻只允许一路写入，避免两个 AI 抢同一个屏幕。</p>
+      </div>
+
+      <div class="card">
+        <h4>归一化坐标</h4>
+        <p>所有坐标都是 <b>0..1 的比例</b>，不是像素：<code>x=0.5, y=0.5</code> 是屏幕正中。</p>
+        <div class="kv">
+          <b>点击屏幕正上方</b><span><code>tap</code> x=0.5, y=0.1</span>
+          <b>OCR 结果直接用</b><span><code>ocr</code> 返回的 <code>cx/cy</code> 已经是归一化中心，喂给 <code>tap</code> 即可</span>
+          <b>区域限定</b><span><code>x1/y1/x2/y2</code> 也是 0..1，用来把找图/找色限制在局部，快一个数量级</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h4>结果语义：unknown ≠ 没执行</h4>
+        <p>网络中断、设备重连时，服务端可能无法确认某条写命令是否落地，此时会返回
+           <code>execution_unknown</code> 并把这台设备标记为「待核对」，后续写命令会被拒绝。
+           这不是故障，而是防止同一个副作用被执行两次。</p>
+        <div class="note"><b>处理方式：</b>用 <code>get_operation</code> 查该操作的状态；
+           确认现场后走控制台的「解除隔离」。只读类命令（截图/OCR/找图/盯图）不会触发隔离。</div>
+      </div>
+
+      <div class="card">
+        <h4>两种定位路线</h4>
+        <div class="kv">
+          <b>控件树（首选）</b><span><code>observe</code> / <code>ui_dump</code> 拿结构化元素，再用 <code>tap_element</code> 或 <code>ui_tap</code>。确定性最高、不受分辨率影响。</span>
+          <b>视觉（兜底）</b><span><code>ocr</code> 找文字、<code>find_image</code> 找图标、<code>yolo</code> 找物体。控件树拿不到时用。</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="cookbook">
+      <h2>常用配方 <span class="sub">复制就能跑</span></h2>
+
+      <div class="card">
+        <h4>点屏幕上写着某个字的按钮</h4>
+<pre><code><span class="cmt"># find_text：OCR 找到文字并直接点击（找不到返回 found=false，不会瞎点）</span>
+tool(<span class="str">"find_text"</span>, val=<span class="str">"立即购买"</span>, tap=<span class="kw">True</span>)
+</code></pre>
+      </div>
+
+      <div class="card">
+        <h4>盯某个图标出现，一出现就点</h4>
+        <p>关键点：<b>循环放在设备端</b>。<code>watch</code> 一次请求，设备自己按 <code>every_ms</code> 反复截图找图，
+           命中即点，直到 <code>max_hits</code> 或超时。比「客户端 while 循环 + 每次截图」快一个数量级 ——
+           实测每轮 220~240 ms（截图 209 ms + 匹配 16 ms），且不受公网往返影响。</p>
+<pre><code>r = tool(<span class="str">"watch"</span>,
+         templates=[tpl_b64],      <span class="cmt"># ⚠️ 字符串数组（JSON 编码），不是对象</span>
+         x1=0.0, y1=0.08, x2=0.30, y2=0.22,
+         thresh=0.8, every_ms=200, timeout_ms=20000,
+         tap=<span class="kw">True</span>, cooldown_ms=1500, max_hits=1)
+<span class="cmt"># 返回：{hit, x, y, score, tpl, ms, tries, best, capMs, matchMs, src}</span>
+</code></pre>
+        <div class="note"><b>模板要只截图标本体。</b>把倒计时/背景截进模板里，分数会永远差一截；
+           同一活动不同直播间的图标样式也会有差异，建议每个房间各存一张。</div>
+      </div>
+
+      <div class="card">
+        <h4>输入中文</h4>
+        <p>设备端按 <code>ADBKeyBoard 输入法 → 系统桥 → shell</code> 三级兜底。整段自动化开头调一次
+           <code>ime_on</code>，结束调 <code>ime_off</code>，之后 <code>input_text</code> 就能稳定输入中文。</p>
+<pre><code>tool(<span class="str">"ime_on"</span>)
+tool(<span class="str">"input_text"</span>, text=<span class="str">"主播加油"</span>)
+tool(<span class="str">"ime_off"</span>)   <span class="cmt"># 任务结束/中止/异常都要调，否则输入法停在 ADBKeyBoard</span>
+</code></pre>
+      </div>
+
+      <div class="card">
+        <h4>判断「现在在哪个 App」</h4>
+<pre><code>fg = tool(<span class="str">"current_app"</span>)[<span class="str">"package"</span>]
+<span class="kw">if</span> fg != <span class="str">"com.ss.android.ugc.aweme"</span>:
+    tool(<span class="str">"launch_app"</span>, name=<span class="str">"抖音"</span>)
+</code></pre>
+      </div>
+
+      <div class="card">
+        <h4>等一个控件出现（不要盲 sleep）</h4>
+<pre><code><span class="cmt"># 轮询到出现为止；比 sleep(3) 稳定得多，也比 sleep 快</span>
+tool(<span class="str">"wait_for"</span>, by=<span class="str">"textContains"</span>, val=<span class="str">"订单"</span>, timeout_ms=8000)
+</code></pre>
+      </div>
+    </section>
+
+    <section id="perf">
+      <h2>性能参考 <span class="sub">Xiaomi 12 / 公网实测</span></h2>
+      <div class="card">
+        <table class="perf">
+          <thead><tr><th>调用</th><th>耗时</th><th>说明</th></tr></thead>
+          <tbody><tr><td><code>screenshot</code></td><td>约 210~240 ms</td><td>走 screencap 原始帧；含 TLS 往返整次调用约 1.8 s</td></tr><tr><td><code>find_image（全屏）</code></td><td>1.0~2.4 s</td><td>含一次截图；限定区域后可降到 0.9~1.4 s</td></tr><tr><td><code>ocr（整屏）</code></td><td>约 1~3 s</td><td>PP-OCRv5，文字越多越慢</td></tr><tr><td><code>watch（设备端盯图）</code></td><td>约 220~240 ms / 轮</td><td>截图 209 ms + 匹配 16 ms，设备内循环，不受公网影响</td></tr><tr><td><code>tap</code></td><td>约 1.1 s（墙钟）</td><td>公网往返占大头</td></tr><tr><td><code>ui_dump</code></td><td>约 2.1 s</td><td>控件树较大时更慢</td></tr></tbody>
+        </table>
+        <div class="note ok"><b>想快就把循环放到设备端。</b>两次公网往返 ≈ 两次截图的时间，
+          所以「设备端一次请求跑 N 轮」比「客户端跑 N 次请求」快得多（watch 就是为此设计的）。</div>
+      </div>
+    </section>
+
+    <section id="errors">
+      <h2>错误与幂等</h2>
+      <div class="card">
+        <div class="kv">
+          <b>设备不在线</b><span>设备掉线/重连中。等 3~5 秒重试；持续失败用 <code>list_devices</code> 确认在线状态。</span>
+          <b>execution_unknown</b><span>写命令结果不确定，设备进入待核对。用 <code>get_operation</code> 查询，核对后在控制台解除隔离。</span>
+          <b>设备正在被其他控制会话使用</b><span>同一台设备已有写入会话。等对方结束，或换设备。</span>
+          <b>限流</b><span>单卡密有调用频率上限，高频场景请用 <code>watch</code> 这类设备端循环，而不是高频轮询。</span>
+        </div>
+      </div>
+      <div class="card">
+        <h4>幂等键</h4>
+        <p><code>invoke_tool</code> 支持 <code>idempotency_key</code>：同一次业务重试复用同一个键，服务端不会重复执行。
+           自己写循环时，<b>不要在重试时生成新的键</b>，否则可能点两次。</p>
+      </div>
+    </section>
+
+    <section id="tools">
+      <h2>工具目录 <span class="sub">共 83 个，参数为服务端真实 schema</span></h2>
+      <p class="intro">下面每个工具都可以直接用 <code>tools/call</code> 调，参数名区分大小写；
+        标「必填」的必须传。<code>device_id</code> 从 <code>list_devices</code> 取。</p>
+      <section id="g--"><h3>设备与状态</h3><p class="intro">先确认「在哪台机器、现在什么状态」，是所有自动化的第一步。</p><div class="tool" id="t-list_devices" data-name="list_devices"><div class="tool-head"><code class="tool-name">list_devices</code><span class="tag">免 device_id</span></div><p class="tool-desc">列出当前在线设备(id/机型/分辨率/电量)。其它工具的 device_id 用这里返回的 id。</p><div class="params"><span class="mut">无参数</span></div></div><div class="tool" id="t-device_info" data-name="device_info"><div class="tool-head"><code class="tool-name">device_info</code></div><p class="tool-desc">查询设备综合状态:型号/系统版本/分辨率/电量/亮度/媒体音量/屏幕开关/IP/前台应用等。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr></tbody></table></div></div><div class="tool" id="t-current_app" data-name="current_app"><div class="tool-head"><code class="tool-name">current_app</code></div><p class="tool-desc">取当前前台应用包名。用于判断「现在在哪个 App」,也是「打开 X」这类目标的客观验收依据(实时查询,不是缓存)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr></tbody></table></div></div><div class="tool" id="t-app_info" data-name="app_info"><div class="tool-head"><code class="tool-name">app_info</code></div><p class="tool-desc">查询单个应用的版本号/安装时间等信息。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>package</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">应用包名</td></tr></tbody></table></div></div><div class="tool" id="t-list_apps" data-name="list_apps"><div class="tool-head"><code class="tool-name">list_apps</code></div><p class="tool-desc">列出设备上【能打开的】应用(中文名 label + 包名 pkg),用户装的排在系统自带前面。filter 按中文名或包名模糊匹配,如 filter=&quot;微信&quot;。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>filter</code></td><td class="ptype">string</td><td><span class="opt">可选</span></td><td class="pdesc">按中文名或包名模糊匹配,如 微信 / tencent</td></tr><tr><td class="pname"><code>include_system</code></td><td class="ptype">boolean</td><td><span class="opt">可选</span></td><td class="pdesc">true=列全部已安装包(不带 label);默认 false=只列能打开的应用</td></tr><tr><td class="pname"><code>limit</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">最多返回多少条,默认 40。超出会提示用 filter 缩小范围</td></tr></tbody></table></div></div><div class="tool" id="t-notifications" data-name="notifications"><div class="tool-head"><code class="tool-name">notifications</code></div><p class="tool-desc">读取当前通知栏消息(包名/标题/内容),best-effort。适合读验证码、推送内容等。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr></tbody></table></div></div><div class="tool" id="t-get_clipboard" data-name="get_clipboard"><div class="tool-head"><code class="tool-name">get_clipboard</code></div><p class="tool-desc">读取设备系统剪贴板文本。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr></tbody></table></div></div><div class="tool" id="t-get_ime_list" data-name="get_ime_list"><div class="tool-head"><code class="tool-name">get_ime_list</code></div><p class="tool-desc">列出已安装输入法 id。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr></tbody></table></div></div><div class="tool" id="t-cpu_usage" data-name="cpu_usage"><div class="tool-head"><code class="tool-name">cpu_usage</code></div><p class="tool-desc">查进程 CPU 占用(%)与内存(KB)。对标 AutoGo system.GetCpuUsage。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>pid</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">进程 PID</td></tr></tbody></table></div></div><div class="tool" id="t-proc_info" data-name="proc_info"><div class="tool-head"><code class="tool-name">proc_info</code></div><p class="tool-desc">查询某进程/应用的 PID 与内存占用(按包名/进程名)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>name</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">包名或进程名</td></tr></tbody></table></div></div></section>
+<section id="g--"><h3>屏幕与视觉</h3><p class="intro">看不清就没有自动化。截图/OCR/找图/找色都在这组。</p><div class="tool" id="t-screenshot" data-name="screenshot"><div class="tool-head"><code class="tool-name">screenshot</code></div><p class="tool-desc">截取设备当前屏幕,返回 JPEG 图像,供视觉模型据此决策。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr></tbody></table></div></div><div class="tool" id="t-screenshot_region" data-name="screenshot_region"><div class="tool-head"><code class="tool-name">screenshot_region</code></div><p class="tool-desc">截取屏幕指定区域(归一化 0..1:x1/y1 左上,x2/y2 右下),返回 JPEG。用于聚焦局部识别/展示。对标 AutoGo images.Captur</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>x1</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">左上 x,0..1</td></tr><tr><td class="pname"><code>x2</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">右下 x,0..1</td></tr><tr><td class="pname"><code>y1</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">左上 y,0..1</td></tr><tr><td class="pname"><code>y2</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">右下 y,0..1</td></tr></tbody></table></div></div><div class="tool" id="t-ocr" data-name="ocr"><div class="tool-head"><code class="tool-name">ocr</code></div><p class="tool-desc">整屏 OCR(PP-OCRv5),返回所有文字块 [{text,score,cx,cy,x,y,w,h}](cx/cy 归一化中心,用于点击)。要找特定文字并点</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr></tbody></table></div></div><div class="tool" id="t-find_text" data-name="find_text"><div class="tool-head"><code class="tool-name">find_text</code></div><p class="tool-desc">OCR 找屏上文字并(可选)点击 —— 跨版本定位:认屏幕上【写着的字】,不依赖控件 id。val=目标文字(先精确后包含匹配);tap=命中是否点击(默认 t</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>val</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">要找的文字</td></tr><tr><td class="pname"><code>tap</code></td><td class="ptype">boolean</td><td><span class="opt">可选</span></td><td class="pdesc">命中是否点击,默认 true</td></tr></tbody></table></div></div><div class="tool" id="t-find_image" data-name="find_image"><div class="tool-head"><code class="tool-name">find_image</code></div><p class="tool-desc">端上模板找图(OpenCV,跨分辨率多尺度)。template=模板图片 base64(PNG/JPEG/GIF);thresh 置信阈值默认 0.7;tap</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>template</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">模板图片 base64(PNG/JPEG/GIF 都可)</td></tr><tr><td class="pname"><code>tap</code></td><td class="ptype">boolean</td><td><span class="opt">可选</span></td><td class="pdesc">命中是否点击,默认 false</td></tr><tr><td class="pname"><code>thresh</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">置信阈值 0..1,默认 0.7</td></tr><tr><td class="pname"><code>x1</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">区域左边界 0..1</td></tr><tr><td class="pname"><code>x2</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">区域右边界 0..1</td></tr><tr><td class="pname"><code>y1</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">区域上边界 0..1</td></tr><tr><td class="pname"><code>y2</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">区域下边界 0..1</td></tr></tbody></table></div></div><div class="tool" id="t-find_color" data-name="find_color"><div class="tool-head"><code class="tool-name">find_color</code></div><p class="tool-desc">端上找色。color=颜色串(&quot;RRGGBB&quot; 或 &quot;RRGGBB-偏色&quot;,&#x27;|&#x27; 分隔多候选);sim 相似度默认 0.9;dir 方向 0-3;区域 x1/</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>color</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">颜色串,如 FF0000 或 FF0000-101010</td></tr><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>dir</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">查找方向 0-3</td></tr><tr><td class="pname"><code>sim</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">相似度 0.1..1,默认 0.9</td></tr><tr><td class="pname"><code>tap</code></td><td class="ptype">boolean</td><td><span class="opt">可选</span></td><td class="pdesc">命中是否点击,默认 false</td></tr><tr><td class="pname"><code>x1</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">区域左上 x 归一化 0..1(默认 0=全屏)</td></tr><tr><td class="pname"><code>x2</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">区域右下 x 0..1(0=到边)</td></tr><tr><td class="pname"><code>y1</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">区域左上 y 0..1</td></tr><tr><td class="pname"><code>y2</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">区域右下 y 0..1(0=到边)</td></tr></tbody></table></div></div><div class="tool" id="t-find_multi_colors" data-name="find_multi_colors"><div class="tool-head"><code class="tool-name">find_multi_colors</code></div><p class="tool-desc">端上相对多点找色。color=&quot;锚色,dx,dy,色,dx,dy,色…&quot;;其余同 find_color。返回 {found,cx,cy}。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>color</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">锚色,dx,dy,色,…</td></tr><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>dir</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc"></td></tr><tr><td class="pname"><code>sim</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc"></td></tr><tr><td class="pname"><code>tap</code></td><td class="ptype">boolean</td><td><span class="opt">可选</span></td><td class="pdesc"></td></tr><tr><td class="pname"><code>x1</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">区域左上 x 归一化 0..1(默认 0=全屏)</td></tr><tr><td class="pname"><code>x2</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">区域右下 x 0..1(0=到边)</td></tr><tr><td class="pname"><code>y1</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">区域左上 y 0..1</td></tr><tr><td class="pname"><code>y2</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">区域右下 y 0..1(0=到边)</td></tr></tbody></table></div></div><div class="tool" id="t-color_count" data-name="color_count"><div class="tool-head"><code class="tool-name">color_count</code></div><p class="tool-desc">统计区域内命中某颜色的像素数(判断进度条/状态等)。color 颜色串;sim 默认 0.9;区域 x1/y1/x2/y2 归一化。返回 {count}。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>color</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">颜色串</td></tr><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>sim</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">相似度,默认 0.9</td></tr><tr><td class="pname"><code>x1</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">区域左上 x 归一化 0..1(默认 0=全屏)</td></tr><tr><td class="pname"><code>x2</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">区域右下 x 0..1(0=到边)</td></tr><tr><td class="pname"><code>y1</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">区域左上 y 0..1</td></tr><tr><td class="pname"><code>y2</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">区域右下 y 0..1(0=到边)</td></tr></tbody></table></div></div><div class="tool" id="t-cmp_color" data-name="cmp_color"><div class="tool-head"><code class="tool-name">cmp_color</code></div><p class="tool-desc">比对某点颜色是否匹配。x/y 归一化 0..1;color 颜色串;sim 默认 0.9。返回 {match}。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>color</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">颜色串</td></tr><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>x</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">横向 0..1</td></tr><tr><td class="pname"><code>y</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">纵向 0..1</td></tr><tr><td class="pname"><code>sim</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">相似度,默认 0.9</td></tr></tbody></table></div></div><div class="tool" id="t-pixel" data-name="pixel"><div class="tool-head"><code class="tool-name">pixel</code></div><p class="tool-desc">取某点像素颜色。x/y 归一化 0..1。返回 {color:&quot;RRGGBB&quot;, x, y}。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>x</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">横向 0..1</td></tr><tr><td class="pname"><code>y</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">纵向 0..1</td></tr></tbody></table></div></div><div class="tool" id="t-yolo" data-name="yolo"><div class="tool-head"><code class="tool-name">yolo</code></div><p class="tool-desc">端上 YOLO 目标检测(COCO 80 类),返回 [{label,score,x,y,w,h,cx,cy}](归一化)。thresh 置信阈值默认 0.25</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>thresh</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">置信阈值,默认 0.25</td></tr></tbody></table></div></div><div class="tool" id="t-tap_by_vision" data-name="tap_by_vision"><div class="tool-head"><code class="tool-name">tap_by_vision</code></div><p class="tool-desc">视觉定位点击:当 ui_tap/文字控件点不到时用。给一句目标描述,让视觉模型在当前截图里找到该目标并点击(除了打开 App——那个用 launch_app)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>target</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">要点击的目标描述,如:右上角的搜索图标 / 底部的“我的”标签</td></tr><tr><td class="pname"><code>tap</code></td><td class="ptype">boolean</td><td><span class="opt">可选</span></td><td class="pdesc">命中后是否点击,默认 true;false 则只返回坐标不点</td></tr></tbody></table></div></div><div class="tool" id="t-watch" data-name="watch"><div class="tool-head"><code class="tool-name">watch</code></div><p class="tool-desc">设备端盯图循环：一次请求，设备自己按 every_ms 反复截图找图，命中即点（tap=true），命中 max_hits 次或超时后返回。templates</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>templates</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">模板数组 JSON，如 [{&quot;sha1&quot;:&quot;&quot;,&quot;b64&quot;:&quot;iVBOR...&quot;},{&quot;sha1&quot;:&quot;a1b2...&quot;}]</td></tr><tr><td class="pname"><code>cooldown_ms</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">命中后冷却毫秒,默认 3000</td></tr><tr><td class="pname"><code>every_ms</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">每轮间隔毫秒,默认 200</td></tr><tr><td class="pname"><code>max_hits</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">命中几次后返回,默认 1</td></tr><tr><td class="pname"><code>report_every_ms</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">进度心跳间隔毫秒,0=不回,默认 0</td></tr><tr><td class="pname"><code>tap</code></td><td class="ptype">boolean</td><td><span class="opt">可选</span></td><td class="pdesc">命中是否点击,默认 true</td></tr><tr><td class="pname"><code>thresh</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">置信阈值 0..1,默认 0.68</td></tr><tr><td class="pname"><code>timeout_ms</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">最长盯多久毫秒,默认 300000(5 分钟),上限 600000</td></tr><tr><td class="pname"><code>x1</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">区域左边界 0..1</td></tr><tr><td class="pname"><code>x2</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">区域右边界 0..1</td></tr><tr><td class="pname"><code>y1</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">区域上边界 0..1</td></tr><tr><td class="pname"><code>y2</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">区域下边界 0..1</td></tr></tbody></table></div></div></section>
+<section id="g--"><h3>点击与输入</h3><p class="intro">所有坐标都是【归一化 0..1】：x=距左边比例，y=距顶端比例。</p><div class="tool" id="t-tap" data-name="tap"><div class="tool-head"><code class="tool-name">tap</code></div><p class="tool-desc">在归一化坐标点击。x=距左边比例(0..1),y=距顶端比例(0..1)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>x</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">横向 0..1</td></tr><tr><td class="pname"><code>y</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">纵向 0..1</td></tr></tbody></table></div></div><div class="tool" id="t-long_press" data-name="long_press"><div class="tool-head"><code class="tool-name">long_press</code></div><p class="tool-desc">在归一化坐标长按。x/y 为 0..1;ms 为时长毫秒(默认 600)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>x</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">横向 0..1</td></tr><tr><td class="pname"><code>y</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">纵向 0..1</td></tr><tr><td class="pname"><code>ms</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">时长毫秒,默认 600</td></tr></tbody></table></div></div><div class="tool" id="t-swipe" data-name="swipe"><div class="tool-head"><code class="tool-name">swipe</code></div><p class="tool-desc">从 (x,y) 滑到 (x2,y2),坐标均归一化 0..1;dur 为时长毫秒(默认 300)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>x</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">起点横向 0..1</td></tr><tr><td class="pname"><code>x2</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">终点横向 0..1</td></tr><tr><td class="pname"><code>y</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">起点纵向 0..1</td></tr><tr><td class="pname"><code>y2</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">终点纵向 0..1</td></tr><tr><td class="pname"><code>dur</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">时长毫秒,默认 300</td></tr></tbody></table></div></div><div class="tool" id="t-pinch" data-name="pinch"><div class="tool-head"><code class="tool-name">pinch</code></div><p class="tool-desc">双指缩放。x/y=中心(0..1);from/to=起止半径(0..1,按屏宽);to&gt;from 放大,to&lt;from 缩小。ms 默认 300。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>from</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">起始半径 0..1</td></tr><tr><td class="pname"><code>to</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">结束半径 0..1</td></tr><tr><td class="pname"><code>x</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">中心横向 0..1</td></tr><tr><td class="pname"><code>y</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">中心纵向 0..1</td></tr><tr><td class="pname"><code>ms</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">时长毫秒,默认 300</td></tr></tbody></table></div></div><div class="tool" id="t-press_key" data-name="press_key"><div class="tool-head"><code class="tool-name">press_key</code></div><p class="tool-desc">发送 Android 按键。常用 keycode:3=HOME,4=返回,187=多任务,66=回车,26=电源,24/25=音量+/-。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>key</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">Android keycode</td></tr></tbody></table></div></div><div class="tool" id="t-input_text" data-name="input_text"><div class="tool-head"><code class="tool-name">input_text</code></div><p class="tool-desc">向当前聚焦的输入框输入文本(支持中文)。设备端按 ADBKeyBoard 输入法 → utils 桥 → shell 依次兜底:装了 ADBKeyBoard 就</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>text</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">要输入的文本</td></tr></tbody></table></div></div><div class="tool" id="t-ime_on" data-name="ime_on"><div class="tool-head"><code class="tool-name">ime_on</code></div><p class="tool-desc">开启 IME 输入会话:切到 ADBKeyBoard 并记住原输入法。整段自动化【开头调一次】——之后 input_text 走 commitText,评论框/</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr></tbody></table></div></div><div class="tool" id="t-ime_off" data-name="ime_off"><div class="tool-head"><code class="tool-name">ime_off</code></div><p class="tool-desc">结束 IME 输入会话:切回会话开始前记住的原输入法。任务结束/中止/异常都要调。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr></tbody></table></div></div><div class="tool" id="t-set_ime" data-name="set_ime"><div class="tool-head"><code class="tool-name">set_ime</code></div><p class="tool-desc">切换当前输入法(id 用 get_ime_list 获取)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>ime_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">输入法 id,如 com.x/.InputService</td></tr></tbody></table></div></div><div class="tool" id="t-set_clipboard" data-name="set_clipboard"><div class="tool-head"><code class="tool-name">set_clipboard</code></div><p class="tool-desc">设置设备系统剪贴板文本(支持中文)。配合 ui_paste 可实现远程粘贴任意文本。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>text</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">要写入剪贴板的文本</td></tr></tbody></table></div></div><div class="tool" id="t-ui_paste" data-name="ui_paste"><div class="tool-head"><code class="tool-name">ui_paste</code></div><p class="tool-desc">把系统剪贴板内容粘贴到当前焦点输入框(ACTION_PASTE)。常配合 set_clipboard 使用。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr></tbody></table></div></div><div class="tool" id="t-launch_app" data-name="launch_app"><div class="tool-head"><code class="tool-name">launch_app</code></div><p class="tool-desc">按名称或包名拉起 App。中文名(如「微信」)走内置别名表;含「.」视作包名直传。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>name</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">App 显示名或包名,如 微信 / com.tencent.mm</td></tr></tbody></table></div></div><div class="tool" id="t-stop_app" data-name="stop_app"><div class="tool-head"><code class="tool-name">stop_app</code></div><p class="tool-desc">强制停止应用(am force-stop)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>package</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">应用包名</td></tr></tbody></table></div></div><div class="tool" id="t-open_url" data-name="open_url"><div class="tool-head"><code class="tool-name">open_url</code></div><p class="tool-desc">用默认浏览器/应用打开一个 URL 或深链(走 am start VIEW)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>url</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">要打开的 URL 或深链</td></tr></tbody></table></div></div></section>
+<section id="g--"><h3>设备控制</h3><p class="intro">屏幕/音量/震动/重启等。</p><div class="tool" id="t-set_screen" data-name="set_screen"><div class="tool-head"><code class="tool-name">set_screen</code></div><p class="tool-desc">点亮或熄灭屏幕。on=true 点亮,false 熄屏。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>on</code></td><td class="ptype">boolean</td><td><span class="req">必填</span></td><td class="pdesc">true=点亮,false=熄屏</td></tr></tbody></table></div></div><div class="tool" id="t-set_brightness" data-name="set_brightness"><div class="tool-head"><code class="tool-name">set_brightness</code></div><p class="tool-desc">设置屏幕亮度(0~255,会先关自动亮度)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>value</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">亮度 0~255</td></tr></tbody></table></div></div><div class="tool" id="t-set_volume" data-name="set_volume"><div class="tool-head"><code class="tool-name">set_volume</code></div><p class="tool-desc">设置音量。stream:3=媒体(默认)5=通知 4=闹钟 2=铃声;value=目标值(范围随机型,一般 0~15)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>value</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">目标音量值</td></tr><tr><td class="pname"><code>stream</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">音量流:3=媒体 5=通知 4=闹钟 2=铃声,默认 3</td></tr></tbody></table></div></div><div class="tool" id="t-vibrate" data-name="vibrate"><div class="tool-head"><code class="tool-name">vibrate</code></div><p class="tool-desc">让设备震动一段时间(毫秒,默认 300)。安卓11+ 免 root,老系统需 root。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>ms</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">震动时长毫秒,默认 300</td></tr></tbody></table></div></div><div class="tool" id="t-cancel_vibration" data-name="cancel_vibration"><div class="tool-head"><code class="tool-name">cancel_vibration</code></div><p class="tool-desc">取消正在进行的震动。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr></tbody></table></div></div><div class="tool" id="t-reboot_device" data-name="reboot_device"><div class="tool-head"><code class="tool-name">reboot_device</code></div><p class="tool-desc">重启设备。需 root 或 REBOOT 权限,否则会失败。重启后连接会短暂中断。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr></tbody></table></div></div><div class="tool" id="t-restart_agent" data-name="restart_agent"><div class="tool-head"><code class="tool-name">restart_agent</code></div><p class="tool-desc">重启设备端 agent(退出由看护重拉)。连接会短暂中断。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr></tbody></table></div></div></section>
+<section id="g--"><h3>控件树（确定性定位）</h3><p class="intro">比视觉更快更稳：走无障碍控件树，不依赖像素。</p><div class="tool" id="t-observe" data-name="observe"><div class="tool-head"><code class="tool-name">observe</code></div><p class="tool-desc">【定位首选】列出当前屏幕上所有可操作元素,每个带编号 i、文字 t、类型 k(btn按钮/input输入框/list可滚/check勾选)。拿到清单后用 tap</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr></tbody></table></div></div><div class="tool" id="t-ui_dump" data-name="ui_dump"><div class="tool-head"><code class="tool-name">ui_dump</code></div><p class="tool-desc">读取无障碍控件树(结构化元素:文本/描述/id/坐标)。确定性感知,无需视觉,适合精准定位。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr></tbody></table></div></div><div class="tool" id="t-tap_element" data-name="tap_element"><div class="tool-head"><code class="tool-name">tap_element</code></div><p class="tool-desc">按元素清单里的编号点击。坐标由系统查表得到,不用你算。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>i</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">元素清单里的编号</td></tr></tbody></table></div></div><div class="tool" id="t-long_press_element" data-name="long_press_element"><div class="tool-head"><code class="tool-name">long_press_element</code></div><p class="tool-desc">按元素清单里的编号长按。坐标由系统查表得到,不用你算。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>i</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">元素清单里的编号</td></tr><tr><td class="pname"><code>ms</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">时长毫秒,默认 600</td></tr></tbody></table></div></div><div class="tool" id="t-ui_tap" data-name="ui_tap"><div class="tool-head"><code class="tool-name">ui_tap</code></div><p class="tool-desc">按无障碍选择器点击控件。选择器类型(单条件):文本 text|textContains|textStartsWith|textEndsWith|textMatc</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>by</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">选择器类型(单条件):文本 text|textContains|textStartsWith|textEndsWith|textMatches;描述 desc|descContains|descEndsWith|descMatches;i…</td></tr><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>val</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">选择器的值</td></tr></tbody></table></div></div><div class="tool" id="t-ui_long_click" data-name="ui_long_click"><div class="tool-head"><code class="tool-name">ui_long_click</code></div><p class="tool-desc">按无障碍选择器长按控件(ACTION_LONG_CLICK)。选择器类型(单条件):文本 text|textContains|textStartsWith|te</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>by</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">选择器类型(单条件):文本 text|textContains|textStartsWith|textEndsWith|textMatches;描述 desc|descContains|descEndsWith|descMatches;i…</td></tr><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>val</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">选择器的值</td></tr></tbody></table></div></div><div class="tool" id="t-ui_scroll" data-name="ui_scroll"><div class="tool-head"><code class="tool-name">ui_scroll</code></div><p class="tool-desc">滚动列表/页面。direction=down 下翻(看下面内容)/up 上翻。可选 by+val 指定要滚动的容器(留空则滚动屏幕上首个可滚动区域)。走 UiA</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>by</code></td><td class="ptype">string</td><td><span class="opt">可选</span></td><td class="pdesc">可选:限定滚动容器的选择器类型,同 ui_tap</td></tr><tr><td class="pname"><code>direction</code></td><td class="ptype">string</td><td><span class="opt">可选</span></td><td class="pdesc">down=下翻(默认)/up=上翻</td></tr><tr><td class="pname"><code>val</code></td><td class="ptype">string</td><td><span class="opt">可选</span></td><td class="pdesc">可选:选择器的值</td></tr></tbody></table></div></div><div class="tool" id="t-ui_expand" data-name="ui_expand"><div class="tool-head"><code class="tool-name">ui_expand</code></div><p class="tool-desc">展开可展开控件(ACTION_EXPAND)。选择器类型(单条件):文本 text|textContains|textStartsWith|textEndsWi</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>by</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">选择器类型(单条件):文本 text|textContains|textStartsWith|textEndsWith|textMatches;描述 desc|descContains|descEndsWith|descMatches;i…</td></tr><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>val</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">选择器的值</td></tr></tbody></table></div></div><div class="tool" id="t-ui_collapse" data-name="ui_collapse"><div class="tool-head"><code class="tool-name">ui_collapse</code></div><p class="tool-desc">折叠可折叠控件(ACTION_COLLAPSE)。选择器类型(单条件):文本 text|textContains|textStartsWith|textEnds</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>by</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">选择器类型(单条件):文本 text|textContains|textStartsWith|textEndsWith|textMatches;描述 desc|descContains|descEndsWith|descMatches;i…</td></tr><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>val</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">选择器的值</td></tr></tbody></table></div></div><div class="tool" id="t-ui_copy" data-name="ui_copy"><div class="tool-head"><code class="tool-name">ui_copy</code></div><p class="tool-desc">复制当前焦点输入框中已选中的文本到剪贴板(ACTION_COPY)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr></tbody></table></div></div><div class="tool" id="t-ui_cut" data-name="ui_cut"><div class="tool-head"><code class="tool-name">ui_cut</code></div><p class="tool-desc">剪切当前焦点输入框中已选中的文本到剪贴板(ACTION_CUT)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr></tbody></table></div></div><div class="tool" id="t-ui_set_selection" data-name="ui_set_selection"><div class="tool-head"><code class="tool-name">ui_set_selection</code></div><p class="tool-desc">设置输入框选区(ACTION_SET_SELECTION)。by/val 留空则作用于当前焦点输入框;start/end 为字符下标。可配合 ui_copy/u</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>end</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">选区结束字符下标</td></tr><tr><td class="pname"><code>start</code></td><td class="ptype">number</td><td><span class="req">必填</span></td><td class="pdesc">选区起始字符下标</td></tr><tr><td class="pname"><code>by</code></td><td class="ptype">string</td><td><span class="opt">可选</span></td><td class="pdesc">可选:选择器类型,同 ui_tap(留空=焦点框)</td></tr><tr><td class="pname"><code>val</code></td><td class="ptype">string</td><td><span class="opt">可选</span></td><td class="pdesc">可选:选择器的值</td></tr></tbody></table></div></div><div class="tool" id="t-wait_for" data-name="wait_for"><div class="tool-head"><code class="tool-name">wait_for</code></div><p class="tool-desc">等待某控件出现(轮询,替代盲 sleep,自动化健壮性关键)。选择器类型(单条件):文本 text|textContains|textStartsWith|te</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>by</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">选择器类型(单条件):文本 text|textContains|textStartsWith|textEndsWith|textMatches;描述 desc|descContains|descEndsWith|descMatches;i…</td></tr><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>val</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">选择器的值</td></tr><tr><td class="pname"><code>timeout_ms</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">超时毫秒,默认 5000</td></tr></tbody></table></div></div></section>
+<section id="g--"><h3>文件与网络</h3><p class="intro">在设备上读写文件、发请求、写媒体库。</p><div class="tool" id="t-read_file" data-name="read_file"><div class="tool-head"><code class="tool-name">read_file</code></div><p class="tool-desc">读取设备上文本文件内容。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>path</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">设备上的绝对路径</td></tr></tbody></table></div></div><div class="tool" id="t-write_file" data-name="write_file"><div class="tool-head"><code class="tool-name">write_file</code></div><p class="tool-desc">覆盖写文本到设备文件(自动建父目录)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>content</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">要写入的文本</td></tr><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>path</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">设备上的绝对路径</td></tr></tbody></table></div></div><div class="tool" id="t-append_file" data-name="append_file"><div class="tool-head"><code class="tool-name">append_file</code></div><p class="tool-desc">追加文本到设备文件。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>content</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">要追加的文本</td></tr><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>path</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">设备上的绝对路径</td></tr></tbody></table></div></div><div class="tool" id="t-delete_file" data-name="delete_file"><div class="tool-head"><code class="tool-name">delete_file</code></div><p class="tool-desc">删除文件或目录(目录递归删)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>path</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">设备上的绝对路径</td></tr></tbody></table></div></div><div class="tool" id="t-copy_file" data-name="copy_file"><div class="tool-head"><code class="tool-name">copy_file</code></div><p class="tool-desc">复制文件。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>from</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">源路径</td></tr><tr><td class="pname"><code>to</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标路径</td></tr></tbody></table></div></div><div class="tool" id="t-move_file" data-name="move_file"><div class="tool-head"><code class="tool-name">move_file</code></div><p class="tool-desc">移动/重命名文件。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>from</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">源路径</td></tr><tr><td class="pname"><code>to</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标路径</td></tr></tbody></table></div></div><div class="tool" id="t-list_dir" data-name="list_dir"><div class="tool-head"><code class="tool-name">list_dir</code></div><p class="tool-desc">列目录(一级),返回每项 name/isDir/size。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>path</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">设备上的绝对路径</td></tr></tbody></table></div></div><div class="tool" id="t-file_info" data-name="file_info"><div class="tool-head"><code class="tool-name">file_info</code></div><p class="tool-desc">文件信息:是否存在/名字/扩展名/目录?/md5。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>path</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">设备上的绝对路径</td></tr></tbody></table></div></div><div class="tool" id="t-download_file" data-name="download_file"><div class="tool-head"><code class="tool-name">download_file</code></div><p class="tool-desc">让设备自己把 URL 下载到本机文件(图片/视频等二进制必须用这个,不要用 http_get —— 那个按文本回传会毁掉二进制)。scan=true 下载后加入</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>path</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">设备上的保存路径,如 /sdcard/Pictures/a.jpg</td></tr><tr><td class="pname"><code>url</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">要下载的 URL</td></tr><tr><td class="pname"><code>scan</code></td><td class="ptype">boolean</td><td><span class="opt">可选</span></td><td class="pdesc">下载后是否加入媒体库(图片/视频建议 true)</td></tr><tr><td class="pname"><code>timeout_sec</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">超时秒,默认 30</td></tr></tbody></table></div></div><div class="tool" id="t-http_get" data-name="http_get"><div class="tool-head"><code class="tool-name">http_get</code></div><p class="tool-desc">设备侧发 HTTP GET,返回状态码+响应体。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>url</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">URL</td></tr><tr><td class="pname"><code>timeout_sec</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">超时秒,默认 15</td></tr></tbody></table></div></div><div class="tool" id="t-http_post" data-name="http_post"><div class="tool-head"><code class="tool-name">http_post</code></div><p class="tool-desc">设备侧发 HTTP POST(body 文本),返回状态码+响应体。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>url</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">URL</td></tr><tr><td class="pname"><code>body</code></td><td class="ptype">string</td><td><span class="opt">可选</span></td><td class="pdesc">请求体(默认表单类型)</td></tr><tr><td class="pname"><code>timeout_sec</code></td><td class="ptype">number</td><td><span class="opt">可选</span></td><td class="pdesc">超时秒,默认 15</td></tr></tbody></table></div></div><div class="tool" id="t-scan_media" data-name="scan_media"><div class="tool-head"><code class="tool-name">scan_media</code></div><p class="tool-desc">把文件加入媒体库(相册立刻可见)。对标 AutoGo media.ScanFile。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>path</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">媒体文件绝对路径</td></tr></tbody></table></div></div><div class="tool" id="t-view_file" data-name="view_file"><div class="tool-head"><code class="tool-name">view_file</code></div><p class="tool-desc">用默认应用打开设备上的一个文件(am start VIEW file://path)。mime 可空(让系统推断)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>path</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">设备上的文件绝对路径</td></tr><tr><td class="pname"><code>mime</code></td><td class="ptype">string</td><td><span class="opt">可选</span></td><td class="pdesc">可选 MIME 类型,如 image/png、application/pdf</td></tr></tbody></table></div></div></section>
+<section id="g--"><h3>键值存储</h3><p class="intro">设备侧持久化的小数据库，适合存进度/账号/轮次。</p><div class="tool" id="t-kv_get" data-name="kv_get"><div class="tool-head"><code class="tool-name">kv_get</code></div><p class="tool-desc">读 KV 值(不存在返回空)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>key</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">键</td></tr><tr><td class="pname"><code>table</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">表名(命名空间)</td></tr></tbody></table></div></div><div class="tool" id="t-kv_put" data-name="kv_put"><div class="tool-head"><code class="tool-name">kv_put</code></div><p class="tool-desc">写 KV 值(持久化到设备)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>key</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">键</td></tr><tr><td class="pname"><code>table</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">表名(命名空间)</td></tr><tr><td class="pname"><code>value</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">值</td></tr></tbody></table></div></div><div class="tool" id="t-kv_delete" data-name="kv_delete"><div class="tool-head"><code class="tool-name">kv_delete</code></div><p class="tool-desc">删 KV 键。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>key</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">键</td></tr><tr><td class="pname"><code>table</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">表名(命名空间)</td></tr></tbody></table></div></div><div class="tool" id="t-kv_list" data-name="kv_list"><div class="tool-head"><code class="tool-name">kv_list</code></div><p class="tool-desc">列出整表所有键值。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>table</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">表名(命名空间)</td></tr></tbody></table></div></div><div class="tool" id="t-kv_clear" data-name="kv_clear"><div class="tool-head"><code class="tool-name">kv_clear</code></div><p class="tool-desc">清空整表。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>table</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">表名(命名空间)</td></tr></tbody></table></div></div></section>
+<section id="g--"><h3>应用管理</h3><p class="intro">装/卸/清数据/禁用。不可逆操作请二次确认包名。</p><div class="tool" id="t-install_app" data-name="install_app"><div class="tool-head"><code class="tool-name">install_app</code></div><p class="tool-desc">安装 APK。path 为【设备上】的 APK 路径(如 /data/local/tmp/x.apk)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>path</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">设备上的 APK 路径</td></tr></tbody></table></div></div><div class="tool" id="t-uninstall_app" data-name="uninstall_app"><div class="tool-head"><code class="tool-name">uninstall_app</code></div><p class="tool-desc">卸载应用(按包名)。不可逆,确认包名无误再调。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>package</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">要卸载的应用包名</td></tr></tbody></table></div></div><div class="tool" id="t-clear_app" data-name="clear_app"><div class="tool-head"><code class="tool-name">clear_app</code></div><p class="tool-desc">清除应用数据(相当于恢复到刚安装状态,登录态/缓存全清)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>package</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">应用包名</td></tr></tbody></table></div></div><div class="tool" id="t-set_app_enabled" data-name="set_app_enabled"><div class="tool-head"><code class="tool-name">set_app_enabled</code></div><p class="tool-desc">启用/禁用应用。enabled=false 会对当前用户禁用该应用(图标消失、无法启动)。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>enabled</code></td><td class="ptype">boolean</td><td><span class="req">必填</span></td><td class="pdesc">true=启用,false=禁用</td></tr><tr><td class="pname"><code>package</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">应用包名</td></tr></tbody></table></div></div><div class="tool" id="t-ignore_batt_opt" data-name="ignore_batt_opt"><div class="tool-head"><code class="tool-name">ignore_batt_opt</code></div><p class="tool-desc">把应用加入电池优化白名单(deviceidle whitelist),提升后台保活稳定性。需 shell/root。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>device_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">目标设备 id(用 list_devices 获取)</td></tr><tr><td class="pname"><code>pkg</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc">应用包名</td></tr></tbody></table></div></div></section>
+<section id="g--"><h3>能力编排</h3><p class="intro">把上面的命令编排成可复用能力，或查一次操作的最终归宿。</p><div class="tool" id="t-list_capabilities" data-name="list_capabilities"><div class="tool-head"><code class="tool-name">list_capabilities</code><span class="tag">免 device_id</span></div><p class="tool-desc">列出当前身份可调用的内部函数、第三方API和外部MCP能力及输入约束。</p><div class="params"><span class="mut">无参数</span></div></div><div class="tool" id="t-invoke_tool" data-name="invoke_tool"><div class="tool-head"><code class="tool-name">invoke_tool</code></div><p class="tool-desc">调用已配置的工具。target_kind和target_id必须来自能力列表；同一次请求重试复用幂等键。结果unknown时应核对，不要再次创建操作。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>capability</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc"></td></tr><tr><td class="pname"><code>target_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc"></td></tr><tr><td class="pname"><code>target_kind</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc"></td></tr><tr><td class="pname"><code>idempotency_key</code></td><td class="ptype">string</td><td><span class="opt">可选</span></td><td class="pdesc"></td></tr><tr><td class="pname"><code>input</code></td><td class="ptype">object</td><td><span class="opt">可选</span></td><td class="pdesc"></td></tr></tbody></table></div></div><div class="tool" id="t-get_operation" data-name="get_operation"><div class="tool-head"><code class="tool-name">get_operation</code></div><p class="tool-desc">查询工具操作的持久状态；unknown表示副作用未确认，不能当作没有执行。</p><div class="params"><table><thead><tr><th>参数</th><th>类型</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="pname"><code>operation_id</code></td><td class="ptype">string</td><td><span class="req">必填</span></td><td class="pdesc"></td></tr></tbody></table></div></div></section>
+    </section>
+
+    <section id="faq">
+      <h2>常见问题</h2>
+      <div class="card">
+        <h4>为什么坐标是 0..1 而不是像素？</h4>
+        <p>同一套脚本要跨机型（1080×2400 / 1440×3200 / 平板）。归一化后脚本不用改；像素换算由设备端完成。</p>
+      </div>
+      <div class="card">
+        <h4>Claude Desktop 能直接用吗？</h4>
+        <p>可以。MCP 是标准协议，把上面这个 HTTP 端点配成远程 MCP server、请求头带 Bearer 卡密即可。
+           注意部分客户端只支持 SSE 传输，服务端两种都返回。</p>
+      </div>
+      <div class="card">
+        <h4>截图为什么是 JPEG？</h4>
+        <p>给视觉模型看，体积比 PNG 小一个数量级，往返更快；像素级取色请用 <code>pixel</code> / <code>cmp_color</code>，
+           它们走原始帧，不受压缩影响。</p>
+      </div>
+      <div class="card">
+        <h4>一次调用能控制多台设备吗？</h4>
+        <p>一个 <code>tools/call</code> 只针对一个 <code>device_id</code>。批量操作在客户端并发发起，
+           注意每台设备同一时刻只允许一路写入。</p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<footer>
+  <div class="wrap">
+    <span>AutoAgent · 让 AI 替你操作手机</span>
+    <span>MCP 端点：POST https://frpc.api-y.cn/mcp</span>
+  </div>
+</footer>
+
+<script>
+  // 工具搜索：只过滤工具卡片，不动分组标题
+  const q = document.getElementById('q');
+  const cards = Array.from(document.querySelectorAll('.tool'));
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    cards.forEach(c => {
+      const hit = !v || (c.dataset.name || '').toLowerCase().includes(v)
+                    || c.textContent.toLowerCase().includes(v);
+      c.style.display = hit ? '' : 'none';
+    });
+    document.querySelectorAll('main section[id^="g-"]').forEach(sec => {
+      const any = Array.from(sec.querySelectorAll('.tool')).some(c => c.style.display !== 'none');
+      sec.style.display = any ? '' : 'none';
+    });
+  });
+</script>
+</body>
+</html>
