@@ -12,7 +12,7 @@ android {
         targetSdk 33         // 避开 34 的前台服务类型强校验
         // 同 AutoAgent:版本号用构建时间戳,免得"改了内核忘了 +1"导致旧内核不被覆盖。
         versionCode = (int) (System.currentTimeMillis() / 1000)
-        versionName "0.1.2"
+        versionName "0.1.3"
 
         // 【只带本包要的那个架构】Conscrypt 这类依赖会把四套原生库全塞进来(+8MB),
         // 而我们本来就是一个架构出一个包(见 build-apk.ps1)—— 带别的架构纯属白背。
