@@ -35,6 +35,9 @@ Copy-Item "$res\models\ocr\det.bin"        "$pl\models\ocr_det.bin"   -Force
 Copy-Item "$res\models\ocr\det.param"      "$pl\models\ocr_det.param" -Force
 Copy-Item "$res\models\ocr\rec.bin"        "$pl\models\ocr_rec.bin"   -Force
 Copy-Item "$res\models\ocr\rec.param"      "$pl\models\ocr_rec.param" -Force
+# framework 桥:注入/剪贴板/输入法的 Java 侧实现。service.sh 会把它补到 <dir>/utils.dex,
+# 缺了它 v2 内核的点击/输入会退化成 shell 兜底(甚至不可用),而且不会报错。
+if (Test-Path "$res\utils.dex") { Copy-Item "$res\utils.dex" "$pl\utils.dex" -Force } else { Write-Host "  [警告] 缺 $res\utils.dex" }
 # 版本号随包带:开机脚本据此判断"要不要覆盖已装内核" —— 没有它就只能每次开机盲覆盖,
 # 热更新过得去的版本重启一次就被打回旧版(最典型的"更新活不过重启")。
 # 版本号来源:取最新那份 kernel-<版本>-arm64.bin.manifest.json(agent-arm64.bin 就是它的副本)。

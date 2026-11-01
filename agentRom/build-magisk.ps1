@@ -27,6 +27,22 @@ Copy-Item "$Payload\models\*"  (Join-Path $pd 'models') -Force
 # 没有它,service.sh 只能每次开机盲覆盖 agent.bin —— 热更新推上去的版本重启就被打回旧版。
 if (Test-Path "$Payload\version.txt") { Copy-Item "$Payload\version.txt" $pd -Force }
 else { Write-Host "  [警告] payload 缺 version.txt：开机时只能按 缺文件 才覆盖" }
+# framework 桥（注入/剪贴板/输入法）：v2 内核要用它，缺了点击/输入会退化甚至不可用，
+# 而且不会报错 —— 所以必须随包带。
+if (Test-Path "$Payload\utils.dex") { Copy-Item "$Payload\utils.dex" $pd -Force }
+# 【模块页显示的版本号 = 真正装进去的内核版本】module.prop 里写死 v1.2.0 会让人以为
+# 装完还是老版本(实际上内核早就换了)，排查时非常容易看错。
+$pv = (Get-Content "$Payload\version.txt" -Raw -ErrorAction SilentlyContinue)
+if ($pv) {
+    $mp = Join-Path $stage 'module.prop'
+    if (Test-Path $mp) {
+        $txt = [IO.File]::ReadAllText($mp)
+        $txt = [regex]::Replace($txt, '(?m)^version=.*$', ('version=' + $pv.Trim()))
+        $txt = [regex]::Replace($txt, '(?m)^description=.*$', ('description=开机以 root 自启云控 agent 并连回服务端;内置内核 ' + $pv.Trim() + ',systemless 不改 /system,随时可在面具里停用/删除'))
+        [IO.File]::WriteAllText($mp, $txt, (New-Object System.Text.UTF8Encoding($false)))
+    }
+}
+else { Write-Host "  [警告] payload 缺 utils.dex：framework 桥缺失，点击/输入可能退化" }
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 [IO.File]::WriteAllText((Join-Path $pd 'server.txt'), $Server, $utf8)
 [IO.File]::WriteAllText((Join-Path $pd 'token.txt'),  $Token,  $utf8)

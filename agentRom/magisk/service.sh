@@ -46,18 +46,40 @@ chmod 755 "$CFG/set.sh"
 # 表现就是"热更新成功、重启一次又变回去"(v1 时代踩过,APK 壳用 kernel.apkver 解决过同样问题)。
 # 规则与热更新一致:只有"没装过"或"payload 比已装的新"才覆盖;
 # 版本号来自 payload/version.txt 与设备上的 agent.bin.ver(热更新会写它)。
+#
+# 【版本号有两种体系,不能直接拿字符串比】新内核是数字时间戳(20261101090000),
+# 而 v1 时代写的是 "v1.2.0"。字符串里 '2' < 'v',于是"v1.2.0" 反而被判成更新,
+# 结果是:装上新模块、重启,内核还是老的 v1 —— 用户看到的现象就是"模块装了但没生效"。
+# 所以:已装版本只要不是纯数字,就按"旧体系"处理,payload 一律覆盖。
 PV="$(cat "$SRC/version.txt" 2>/dev/null | tr -d '\r\n ')"
 IV="$(cat "$DIR/agent.bin.ver" 2>/dev/null | tr -d '\r\n ')"
-if [ ! -f "$DIR/agent.bin" ] || [ -z "$IV" ] || { [ -n "$PV" ] && [ "$PV" \> "$IV" ]; }; then
+case "$IV" in
+  ''|*[!0-9]*) OLD_VER=1 ;;   # 空 或 含非数字(如 v1.2.0)→ 旧体系
+  *) OLD_VER=0 ;;
+esac
+NEED_INSTALL=0
+[ -f "$DIR/agent.bin" ] || NEED_INSTALL=1
+[ -z "$IV" ] && NEED_INSTALL=1
+[ "$OLD_VER" = 1 ] && NEED_INSTALL=1
+if [ -n "$PV" ] && [ "$OLD_VER" = 0 ] && [ "$PV" -gt "$IV" ] 2>/dev/null; then NEED_INSTALL=1; fi
+if [ "$NEED_INSTALL" = 1 ]; then
   cp -f "$SRC/agent.bin" "$DIR/agent.bin"
   [ -n "$PV" ] && printf %s "$PV" > "$DIR/agent.bin.ver"
-  echo "module: kernel installed $(cat "$DIR/agent.bin.ver" 2>/dev/null)" >>"$DIR/agent.log"
+  echo "module: kernel installed $(cat "$DIR/agent.bin.ver" 2>/dev/null) (was '$IV')" >>"$DIR/agent.log"
 else
   echo "module: keep existing kernel $IV (payload $PV)" >>"$DIR/agent.log"
 fi
 # 库和模型是稳定资产:缺了才补,不覆盖(避免把正在跑的东西换掉)
 for so in "$SRC"/*.so; do [ -f "$DIR/$(basename "$so")" ] || cp -f "$so" "$DIR/" 2>/dev/null; done
-for m in "$SRC"/models/*; do [ -f "$DIR/$(basename "$m")" ] || cp -f "$m" "$DIR/" 2>/dev/null; done
+# 【模型必须放进 models/ 子目录】agent 读的是 <dir>/models/<名字>;
+# 以前 cp 到 $DIR/ 根下,等于没装 —— OCR/YOLO 在真机上直接不可用,且没有任何报错。
+mkdir -p "$DIR/models"
+for m in "$SRC"/models/*; do
+  [ -f "$m" ] || continue
+  [ -f "$DIR/models/$(basename "$m")" ] || cp -f "$m" "$DIR/models/" 2>/dev/null
+done
+# framework 桥(注入/剪贴板/输入法要用);缺了才补
+[ -f "$DIR/utils.dex" ] || { [ -f "$SRC/utils.dex" ] && cp -f "$SRC/utils.dex" "$DIR/" 2>/dev/null; }
 chmod 755 "$DIR/agent.bin"
 
 svc power stayon true 2>/dev/null   # 常亮,避免灭屏采屏 INVALID_LAYER_STACK
