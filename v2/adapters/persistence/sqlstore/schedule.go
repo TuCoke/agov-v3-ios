@@ -242,9 +242,19 @@ func (d *DB) FinishScheduleOccurrence(ctx context.Context, occurrence scheduling
 	if n != 1 {
 		return scheduling.ErrConflict
 	}
+	// 【失败不再一次就停用】原来只要有一次不是 succeeded 就把 enabled 置 0：
+	// 设备掉线两秒、一次超时、一次临时隔离，都会让"每 5 分钟亮屏"这类任务被永久关掉，
+	// 而用户毫无感知 —— 隔天只会发现"定时任务自己没了"。
+	// 现在改为：连续 5 次失败才停用（成功一次即清零），既不掩盖问题，也不误杀。
 	if state != "succeeded" {
-		if _, err := tx.ExecContext(ctx, `UPDATE schedules SET enabled=0,version=version+1,updated_at=? WHERE tenant_id=? AND id=? AND version=?`, now, occurrence.TenantID, occurrence.ScheduleID, occurrence.ScheduleVersion); err != nil {
-			return err
+		streak, countErr := consecutiveFailures(ctx, tx, occurrence.TenantID, occurrence.ScheduleID, 5)
+		if countErr != nil {
+			return countErr
+		}
+		if streak >= 5 {
+			if _, err := tx.ExecContext(ctx, `UPDATE schedules SET enabled=0,version=version+1,updated_at=? WHERE tenant_id=? AND id=? AND version=?`, now, occurrence.TenantID, occurrence.ScheduleID, occurrence.ScheduleVersion); err != nil {
+				return err
+			}
 		}
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO interaction_events(tenant_id,id,actor_id,source,action,target_kind,target_id,run_id,phase,at_ms) VALUES(?,?,?,?,?,?,?,?,?,?)`, occurrence.TenantID, "ev"+rand.Text(), "scheduler", "scheduler", "schedule.fire", "schedule", occurrence.ScheduleID, "", state, now)
@@ -287,6 +297,51 @@ func (d *DB) RecoverScheduleOccurrences(ctx context.Context) error {
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE schedule_occurrences SET state='unknown',updated_at=? WHERE state='claimed'`, now); err != nil {
 		return err
+	}
+	return tx.Commit()
+}
+
+// consecutiveFailures 返回该调度最近连续失败了几次（从最新一次往前数）。
+// limit 是"最多数几次"，用来做阈值判断（例如连续 5 次才停用）。
+func consecutiveFailures(ctx context.Context, tx *sql.Tx, tenant, scheduleID string, limit int) (int, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT state FROM schedule_occurrences WHERE tenant_id=? AND schedule_id=? ORDER BY due_at DESC LIMIT ?`, tenant, scheduleID, limit)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	streak := 0
+	for rows.Next() {
+		var state string
+		if err := rows.Scan(&state); err != nil {
+			return 0, err
+		}
+		if state == "succeeded" {
+			break
+		}
+		streak++
+	}
+	return streak, rows.Err()
+}
+
+// DeleteSchedule 删掉一条调度及其触发记录。
+//
+// 【为什么连触发记录一起删】触发记录没有独立价值：它只描述"这条调度什么时候跑过"，
+// 调度没了它就是一串无主的孤儿行，界面上也查不到。审计结论在 audit_logs 里，不在这儿。
+func (d *DB) DeleteSchedule(ctx context.Context, tenant, id string) error {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM schedule_occurrences WHERE tenant_id=? AND schedule_id=?`, tenant, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM schedules WHERE tenant_id=? AND id=?`, tenant, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrNotFound
 	}
 	return tx.Commit()
 }

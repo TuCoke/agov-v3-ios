@@ -85,6 +85,12 @@ func initOperations() error {
 	if err := registerWorkflowDispatch(); err != nil {
 		return err
 	}
+	// 「一句话 + 模型」型任务：把 brain 包成普通能力，让定时任务能调度 AI 执行。
+	if err := registerAITaskOperation(); err != nil {
+		return err
+	}
+	// 上次进程是被"重启"打断的：把租约丢失型隔离自动收掉，否则设备会一直挡着。
+	go releaseLeaseLostHolds(context.Background())
 	operations.Authorize = func(ctx context.Context, p operation.Principal, d capability.Definition) error {
 		if err := authorizeScheduleExecution(ctx); err != nil {
 			return err

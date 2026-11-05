@@ -150,3 +150,26 @@ func (d *DB) ResolveDeviceHold(ctx context.Context, tenant, device, actor string
 	}
 	return tx.Commit()
 }
+
+// UnresolvedHolds 列出"未核对"的隔离记录。
+//
+// 【为什么需要】服务重启会打断在途运行，执行器把租约丢失记成一条 unknown 隔离
+// （command=control_lease_lost）。这类隔离没有任何设备侧副作用 —— 命令根本没下发过，
+// 但按通用规则它会把整台设备挡住，直到有人手动确认。无人值守场景下这就是死锁：
+// 每次部署/重启都要人工解一次。启动时用这个方法把这一类自动收掉。
+func (d *DB) UnresolvedHolds(ctx context.Context) ([]devices.Hold, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT `+holdColumns+` FROM device_execution_holds WHERE state <> 'released'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []devices.Hold
+	for rows.Next() {
+		hold, err := scanDeviceHold(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, hold)
+	}
+	return out, rows.Err()
+}

@@ -1,0 +1,198 @@
+package app
+
+// ai.task —— 「一句话 + 模型」型的定时任务能力。
+//
+// 【为什么要有它】在此之前，控制台里"让模型操作手机"只有一条路：控制台 WebSocket 的
+// brain 消息。而定时任务是按「能力(capability)」执行的 —— 能力清单里没有 AI，
+// 于是"每天 8 点让模型打开抖音搜番茄炒蛋"这种任务**根本创建不出来**。
+//
+// 这个能力把 brain.Manager 包成一个普通能力：
+//   input  {prompt, model?, maxSteps?, timeoutSec?}
+//   target device（操作哪台手机）
+// 调度器、审计、幂等、重试全部沿用已有机制，不再另起一套。
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"autogov1/v2/adapters/integration"
+	"autogov1/v2/capability"
+	brain "autogov1/v2/core/ai"
+	perm "autogov1/v2/core/identity/access"
+	"autogov1/v2/core/operation"
+)
+
+const aiTaskInputSchema = `{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["prompt", "device"],
+  "properties": {
+    "prompt":     {"type": "string", "maxLength": 8000, "description": "用一句话描述要做的事，例如：打开抖音搜索番茄炒蛋"},
+    "device":     {"type": "string", "maxLength": 128, "description": "要操作哪台设备（设备 id）"},
+    "model":      {"type": "string", "maxLength": 96, "description": "模型管理里的模型 id；留空用默认模型"},
+    "maxSteps":   {"type": "integer", "minimum": 1, "maximum": 120, "description": "最多执行多少步（默认 40）"},
+    "timeoutSec": {"type": "integer", "minimum": 30, "maximum": 280, "description": "整次任务超时秒数（默认 240，上限受能力 5 分钟约束）"}
+  }
+}`
+
+// serviceTokenForTenant 取这个租户的一张可用卡密，给 AI 执行时调 MCP 用。
+//
+// brain 调 MCP 必须带 Bearer，而且这个 token 必须是**这个租户自己的**（否则跨租户）。
+// 定时任务没有浏览器会话，所以从库里取一张未吊销、未过期的卡。
+func serviceTokenForTenant(ctx context.Context, tenant string) (string, error) {
+	list, err := db.ListTokens(ctx, tenant)
+	if err != nil {
+		return "", fmt.Errorf("读取卡密失败: %w", err)
+	}
+	now := time.Now().Unix()
+	for _, item := range list {
+		if item.Status != "active" {
+			continue
+		}
+		if item.ExpiresAt > 0 && item.ExpiresAt < now {
+			continue
+		}
+		plain, err := db.RevealToken(ctx, tenant, item.ID)
+		if err != nil || plain == "" {
+			continue
+		}
+		return plain, nil
+	}
+	return "", fmt.Errorf("该账号没有可用卡密；AI 执行需要一张有效卡密")
+}
+
+func registerAITaskOperation() error {
+	def := capability.Definition{
+		Name:        "ai.task",
+		Version:     "1",
+		Description: "用一句话让模型操作设备（看屏幕→决策→点击，多步执行）",
+		// 【为什么是 function 而不是 device】
+		//
+		// 操作执行时会按 target 抢一把目标锁（tenant+kind+id），并持有到结束。
+		// 如果这里声明成 device:xxx，模型随后下发的每条设备指令都要抢同一把锁，
+		// 等 5 秒拿不到就记 canceled_before_start —— 整次 AI 执行全废（真机踩过）。
+		// 声明成 function:ai.task，锁是独立的；具体设备走 input.device，
+		// 权限校验在 execute 里用同一个 authorizeDeviceTarget 做。
+		TargetKind:    "function",
+		TargetID:      "ai.task",
+		DynamicTarget: false,
+		Permission:    string(perm.DeviceControl),
+		ReadOnly:      false,
+		TimeoutMS:     300000, // 上限 5 分钟（能力注册的硬上限）；模型执行实测一次 100 秒左右
+		InputSchema:   json.RawMessage(aiTaskInputSchema),
+	}
+	validator, err := integration.Validator(def.InputSchema)
+	if err != nil {
+		return err
+	}
+	return operations.Register(def, validator, func(ctx context.Context, p operation.Principal, input json.RawMessage) (json.RawMessage, error) {
+		if _, ok := operation.RecordFromContext(ctx); !ok {
+			return nil, fmt.Errorf("%w: 缺少操作上下文", operation.ErrNotExecuted)
+		}
+		var req struct {
+			Prompt     string `json:"prompt"`
+			Device     string `json:"device"`
+			Model      string `json:"model"`
+			MaxSteps   int    `json:"maxSteps"`
+			TimeoutSec int    `json:"timeoutSec"`
+		}
+		if err := json.Unmarshal(input, &req); err != nil {
+			return nil, fmt.Errorf("%w: 参数不是合法 JSON", operation.ErrNotExecuted)
+		}
+		if strings.TrimSpace(req.Prompt) == "" {
+			return nil, fmt.Errorf("%w: 缺少任务描述（prompt）", operation.ErrNotExecuted)
+		}
+		if strings.TrimSpace(req.Device) == "" {
+			return nil, fmt.Errorf("%w: 缺少目标设备（device）", operation.ErrNotExecuted)
+		}
+		// 目标锁在 ai.task 自己身上，所以设备级权限必须在这里显式校验：
+		// 不能因为"能力是 function 类型"就跳过"这台设备是不是你的"。
+		if err := authorizeDeviceTarget(ctx, p, capability.Definition{Name: "ai.task", TargetKind: "device"},
+			operation.Target{Kind: "device", ID: req.Device}); err != nil {
+			return nil, fmt.Errorf("%w: %v", operation.ErrNotExecuted, err)
+		}
+		if rtr == nil || rtr.BrainManager() == nil {
+			return nil, fmt.Errorf("%w: AI 执行器未就绪", operation.ErrNotExecuted)
+		}
+		cfg, err := brain.PickConfig(p.TenantID, req.Model)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", operation.ErrNotExecuted, err)
+		}
+		token, err := serviceTokenForTenant(ctx, p.TenantID)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", operation.ErrNotExecuted, err)
+		}
+		maxSteps := req.MaxSteps
+		if maxSteps <= 0 {
+			maxSteps = 40
+		}
+		device := req.Device
+		done := make(chan brain.RunResult, 1)
+		// 【收尾清理本次运行留下的控制会话】
+		//
+		// 模型的每次点击都走 MCP 工具，工具会拿一次设备控制权。正常路径会 release，
+		// 但"人工接管"那条路会把会话留着 —— 之后整台设备对所有人都是
+		// "正在被其他控制会话使用"，只能重启服务。真机踩过一次。
+		// 这里只清理【本次运行开始之后、mode=tool】的会话，不动别人的。
+		startedAt := time.Now().UnixMilli()
+		defer func() {
+			for _, s := range h.Controls.Sessions() {
+				if s.DeviceID == device && s.Mode == "tool" && s.CreatedAt >= startedAt-1000 {
+					h.Controls.CancelSession(device, s.ID)
+				}
+			}
+		}()
+		logf := func(kind, msg string) {
+			level := "info"
+			switch kind {
+			case "done", "resume":
+				level = "ok"
+			case "err", "pause":
+				level = "warn"
+			}
+			h.Logf(device, level, "🧠[%s] %s", kind, msg)
+		}
+		start := time.Now()
+		// 先摸清"本机装了哪些相关应用"，拼进任务描述。
+		//
+		// 模型是纯视觉的：看不见已安装列表，不告诉它就只能猜应用名
+		// （真机猜过「小米笔记」「飞书」，而设备上实际是「笔记」）。这里只发**过滤后的几条**，
+		// 不发全量 —— 一台机器 100+ 应用，全量既烧 token 又打散注意力。
+		goal := req.Prompt
+		if hint := appHintLine(ctx, device, req.Prompt, 8); hint != "" {
+			goal = req.Prompt + "\n\n（已知信息，无需再查）" + hint
+			h.Logf(device, "info", "🧠 应用线索: %s", hint)
+		}
+		h.Logf(device, "info", "🧠 MCP 执行开始〔%s〕: %q", cfg.Label, req.Prompt)
+		if err := rtr.BrainManager().Start(device, goal, token, cfg,
+			brain.RunOptions{Principal: p, MaxSteps: maxSteps}, logf,
+			func(res brain.RunResult) { done <- res }); err != nil {
+			return nil, fmt.Errorf("%w: %v", operation.ErrNotExecuted, err)
+		}
+		select {
+		case res := <-done:
+			out, _ := json.Marshal(map[string]any{
+				"ok":        res.OK(),
+				"outcome":   string(res.Outcome),
+				"message":   res.Human(),
+				"steps":     res.Steps,
+				"elapsedMs": time.Since(start).Milliseconds(),
+				"model":     cfg.Label,
+				// 模型用 Note 记下的条目 —— 这就是"记录到笔记"的产物，直接给调用方。
+				"notes": res.Notes,
+			})
+			if !res.OK() {
+				h.Logf(device, "warn", "🧠 未达成目标: %s", res.Human())
+				return out, fmt.Errorf("%w: %s", operation.ErrNotExecuted, res.Human())
+			}
+			h.Logf(device, "ok", "🧠 完成: %s（%d 步）", res.Human(), res.Steps)
+			return out, nil
+		case <-ctx.Done():
+			rtr.BrainManager().Stop(device)
+			return nil, fmt.Errorf("%w: 任务超时或被取消", operation.ErrNotExecuted)
+		}
+	})
+}

@@ -66,6 +66,17 @@ func registerDeviceOperations() error {
 		if err := authorizeDeviceTarget(ctx, p, d, target); err != nil {
 			return nil, nil, err
 		}
+		// ai.task 不能拿外层设备锁。
+		//
+		// 真机踩过：AI 任务本身先 AcquireWithin 锁住设备，模型随后通过 MCP 下发
+		// 截图/点击 —— 那些也是"设备写命令"，会再去拿同一把锁，于是卡满 5 秒超时，
+		// 整次 AI 执行第 0 步就报 "context deadline exceeded"。等于自己把自己锁死。
+		//
+		// 正确做法：AI 任务只做编排，真正碰设备的每一条指令各自拿锁、各自释放；
+		// 设备级的互斥由 brain.Manager 的"每设备一个任务"保证（同设备并发启动会被拒）。
+		if d.Name == "ai.task" {
+			return ctx, func() {}, nil
+		}
 		owner := "operation:" + rand.Text()
 		if record, ok := operation.RecordFromContext(ctx); ok {
 			owner = "operation:" + record.ID
@@ -87,6 +98,10 @@ func registerDeviceOperations() error {
 	// 否则会出现"这条路径放过、那条路径仍然锁"的怪现象（刚才就踩了一次）。
 	operations.OnUncertain = func(ctx context.Context, record operation.Record) {
 		if record.Target.Kind != "device" {
+			return
+		}
+		// AI 任务失败不锁设备：它没有直接下发设备命令，锁了只会让下一次任务连不上。
+		if record.Capability == "ai.task" {
 			return
 		}
 		if selfCorrectingCommand(record.Capability) {
@@ -123,8 +138,35 @@ func registerDeviceOperations() error {
 				return nil, fmt.Errorf("%w: 命令参数无效", operation.ErrNotExecuted)
 			}
 			cmd.Cmd = name
-			if name == "shell" && (cmd.Value < 1 || cmd.Value > 120 || len(cmd.Text) > 1<<20) {
-				return nil, operation.ErrNotExecuted
+			// 【shell 的参数校验必须给出原因】
+			//
+			// 这里原来是一行：
+			//     if name == "shell" && (cmd.Value < 1 || cmd.Value > 120 || len(cmd.Text) > 1<<20) {
+			//         return nil, operation.ErrNotExecuted
+			//     }
+			// 直接返回裸 ErrNotExecuted → 上层只能记 errorCode=execution_failed，
+			// 调用方看到的是"执行失败"，完全不知道为什么（真机案例：传了 script 却要 text、
+			// 没传 value=超时秒数，结果定时任务每次都在 120 毫秒内失败，日志一片空白）。
+			//
+			// 同时把两个容易踩的点做兼容：
+			//   · script 是"脚本"的自然叫法，但 proto.Cmd 里脚本在 text 字段；
+			//   · value 是超时秒数，绝大多数调用方不该关心，缺省给 30 秒。
+			if name == "shell" {
+				if cmd.Text == "" && cmd.Script != "" {
+					cmd.Text = cmd.Script
+				}
+				if cmd.Text == "" {
+					return nil, fmt.Errorf("%w: shell 缺少要执行的脚本（字段 text，也可用 script）", operation.ErrNotExecuted)
+				}
+				if cmd.Value == 0 {
+					cmd.Value = 30
+				}
+				if cmd.Value < 1 || cmd.Value > 120 {
+					return nil, fmt.Errorf("%w: shell 的超时必须是 1~120 秒，收到 %d", operation.ErrNotExecuted, cmd.Value)
+				}
+				if len(cmd.Text) > 1<<20 {
+					return nil, fmt.Errorf("%w: shell 脚本超过 1MB（收到 %d 字节）", operation.ErrNotExecuted, len(cmd.Text))
+				}
 			}
 			if err := authorizeDeviceTarget(ctx, p, definition, record.Target); err != nil {
 				return nil, fmt.Errorf("%w: %v", operation.ErrNotExecuted, err)

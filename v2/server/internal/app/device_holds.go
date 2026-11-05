@@ -68,6 +68,21 @@ func installDeviceHolds() {
 		// 真机踩过：抢福袋控制台每点一次"停止"就锁一次设备，日志刷
 		// "设备有未核对的执行结果，已阻止自动执行"。
 		sc := selfCorrectingCommand(command)
+		// 【AI 执行期间也不锁设备】
+		//
+		// 模型的每一步都是"做一下 → 重新看屏幕"，下一步的观察天然会纠正上一步的未知：
+		// 点错了它看得见，输入错了它也看得见。可一旦这一步回执是 unknown，按通用规则
+		// 就要把整台设备锁起来等人核对 —— 而 AI 任务往往是无人值守跑几十次，
+		// 于是"一次网络抖动 → 设备永久隔离 → 后面所有任务全失败"。
+		// 真机踩过：17:24 一次 AI 执行被中断，紧接着 17:25 的控制台操作全部报
+		// execution_resource_unavailable，只能人工核对那一条 open_app 才能解。
+		// 这里用运行上下文判定：AI 运行（core/ai/createRun 生成的 id 以 "ai" 开头）
+		// 按自纠正处理，不落 unknown、不锁设备。
+		if !sc {
+			if run, ok := execution.RunFromContext(ctx); ok && strings.HasPrefix(run.RunID, "ai") {
+				sc = true
+			}
+		}
 		return devices.WriteReservation{Fence: hold.Version, Finish: func(unknown bool) error {
 			if unknown && !sc {
 				h.Controls.Block(device)

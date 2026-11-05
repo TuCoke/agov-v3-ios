@@ -597,7 +597,12 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		// 而且每台设备装的东西不一样。
 		pkg, ok := automation.ResolveOnDevice(h, id, name)
 		if !ok {
-			return mcp.NewToolResultError(fmt.Sprintf("设备上没找到应用 %q —— 先用 list_apps 看看装了什么,或直接给包名", name)), nil
+			// 【别再让模型"去调 list_apps"】它没有这个动作。
+			// brain 走文本动作协议（不传 tools），动作空间只有 Launch/Tap/Type/…，
+			// 没有"列应用"。原来那句提示等于让模型去做一件做不到的事 ——
+			// 真机上它读完就去按 HOME，然后换个名字继续猜（小米笔记 → 飞书）。
+			return mcp.NewToolResultError(fmt.Sprintf(
+				"设备上没有名为 %q 的应用。请改用任务描述里列出的应用名；任务里没给就用屏幕上看得见的名字，不要猜新名字", name)), nil
 		}
 		// 等 agent 校验前台后再回:agent 侧 openApp 会等 ~1.2s 看前台是不是真变成了该包,
 		// 把真实结果放进 op_result。原来 SendCmd 发完就返回"已拉起",App 没装或闪退时
@@ -1152,7 +1157,9 @@ func queryT(ctx context.Context, h *hub.Hub, id string, cmd *proto.Cmd, timeout 
 		if errors.Is(err, hub.ErrAcknowledgmentUnsupported) {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		return mcp.NewToolResultError("设备命令未执行，可能被隔离或连接不可用"), nil
+		// 带上真实原因：泛化文案曾让"控制权被占"/"写预约冲突"/"设备离线"三种完全不同的
+		// 故障看起来一模一样，只能靠重启试。模型自己也读得到这句，能据此换招。
+		return mcp.NewToolResultError("设备命令未执行: " + err.Error()), nil
 	}
 	if !rep.OK {
 		return mcp.NewToolResultError(rep.Msg), nil

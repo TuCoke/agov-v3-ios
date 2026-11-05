@@ -860,6 +860,13 @@ func Run() {
 	route("/api/dispatch/status", perm.DeviceView, handleDispatchStatus)
 	route("/api/runs", perm.DeviceView, handleRuns)
 	route("/api/devices/hold", perm.DeviceAdmin, handleDeviceHold)
+	// 强制释放设备的控制权。
+	//
+	// 【为什么需要它】控制会话没有 TTL：持有者（工具/流程/接管）异常退出时，
+	// 会话会一直挂在内存里，之后所有写命令都回"设备正在被其他控制会话使用"，
+	// 只能重启服务才能恢复。真机踩过：AI 执行进入"人工接管"后退出，
+	// 会话留在那儿，紧接着的定时任务全部失败。
+	route("/api/devices/release-control", perm.DeviceAdmin, handleDeviceReleaseControl)
 	route("/api/devices/receipt", perm.DeviceAdmin, handleDeviceReceipt)
 	route("/api/credentials", perm.SettingsEdit, handleCredentials)
 	artifacts.Repository = db

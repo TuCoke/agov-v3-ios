@@ -89,7 +89,7 @@ func (h *Hub) QueryContext(ctx context.Context, deviceID string, cmd *proto.Cmd,
 	cleanup := sessionCmd
 	metadata := cmd.Cmd == "command_result" || cmd.Cmd == "command_cancel"
 	// 内核升级同样修改设备程序，必须复用持久写入预约并携带栅栏。
-	if permission, known := perm.DeviceCommand[cmd.Cmd]; (!known || permission != perm.DeviceView) && h.BeginDeviceWrite != nil && !cleanup && !metadata {
+	if permission, known := perm.DeviceCommand[cmd.Cmd]; (!known || permission != perm.DeviceView) && h.BeginDeviceWrite != nil && !metadata {
 		if !slices.Contains(d.Features, protocol.CommandFenceV1) {
 			return OpReply{}, fmt.Errorf("设备未声明写入栅栏能力，请升级 Agent")
 		}
@@ -106,7 +106,7 @@ func (h *Hub) QueryContext(ctx context.Context, deviceID string, cmd *proto.Cmd,
 				resultErr = fmt.Errorf("设备命令处理异常，%w", ErrExecutionUnknown)
 			}
 			unknown := errors.Is(resultErr, ErrExecutionUnknown)
-			if err := finish(unknown); err != nil {
+			if err := finish(unknown && !cleanup); err != nil {
 				resultErr = fmt.Errorf("设备命令结果登记失败，%w", ErrExecutionUnknown)
 			}
 		}()

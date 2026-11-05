@@ -150,6 +150,58 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "调度定义无效", 400)
 			return
 		}
+		// 删除：列表里那些建错的测试任务（"1"、"2"、"313"…）必须有办法清掉。
+		if request.Action == "delete" {
+			old, err := db.GetSchedule(r.Context(), actor.TenantID, request.ID)
+			if err != nil || !ownsSchedule(actor, old) || request.Version != old.Version {
+				http.Error(w, "调度不存在或版本已变化", 409)
+				return
+			}
+			if err := db.DeleteSchedule(r.Context(), actor.TenantID, old.ID); err != nil {
+				http.Error(w, "删除调度失败", 500)
+				return
+			}
+			if scheduleWorker != nil {
+				scheduleWorker.Cancel(old.TenantID, old.ID)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+			return
+		}
+		// 重新启用：停用之后想再跑，不必重新建一条（重建就丢了原来的触发记录）。
+		if request.Action == "enable" {
+			old, err := db.GetSchedule(r.Context(), actor.TenantID, request.ID)
+			if err != nil || !ownsSchedule(actor, old) || request.Version != old.Version {
+				http.Error(w, "调度不存在或版本已变化", 409)
+				return
+			}
+			old.Enabled = true
+			// 下次时间必须按现在的时钟重算：停用期间 cron 早就过点了，
+			// 沿用旧 nextAt 会让它一启用就立刻补跑一次。
+			//
+			// 单次任务（没有 cron、也没有间隔）要单独处理：它们的 NextAt 是"某个具体时刻"，
+			// 早就过去了，而 SaveSchedule 要求 NextAt >= 1、且不能停在过去 ——
+			// 所以"重新启用一个单次任务"的语义只能是【立刻再跑一次】。
+			switch {
+			case old.EverySeconds > 0:
+				old.NextAt = time.Now().Add(time.Duration(old.EverySeconds) * time.Second).UnixMilli()
+			case old.Cron != "":
+				next, err := old.Next(time.Now().Add(time.Second))
+				if err != nil {
+					http.Error(w, "重新计算下次执行时间失败: "+err.Error(), 400)
+					return
+				}
+				old.NextAt = next
+			default:
+				old.NextAt = time.Now().Add(5 * time.Second).UnixMilli()
+			}
+			saved, err := db.SaveSchedule(r.Context(), old, request.Version)
+			if err != nil {
+				http.Error(w, "启用调度失败或版本已变化", 409)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(saved)
+			return
+		}
 		if request.Action == "disable" {
 			old, err := db.GetSchedule(r.Context(), actor.TenantID, request.ID)
 			if err != nil || !ownsSchedule(actor, old) || request.Version != old.Version {
@@ -220,8 +272,17 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 			request.Request.Input = json.RawMessage(`{}`)
 		}
 		validate, err := integration.Validator(definition.InputSchema)
-		if err != nil || validate(request.Request.Input) != nil {
-			http.Error(w, "能力输入无效", 400)
+		if err != nil {
+			// 定义本身坏了（启动时就该拦下），照实说，别再当成"用户填错"。
+			http.Error(w, "能力定义异常: "+err.Error(), 500)
+			return
+		}
+		if inputErr := validate(request.Request.Input); inputErr != nil {
+			// 必须带上具体哪一项不合法。
+			// 原来只回"能力输入无效"，前端只能猜 —— 真机上就出现过：ai.task 改成
+			// function 目标后要求 input.device，而前端还在传 target.id，于是每次
+			// 创建都被这一句挡回去，看不出缺的是哪个字段。
+			http.Error(w, "能力输入无效: "+inputErr.Error(), 400)
 			return
 		}
 		rule := scheduling.Definition{Cron: request.Cron, TimeZone: request.TimeZone, Calendar: request.Calendar, EverySeconds: request.EverySeconds}
@@ -339,6 +400,19 @@ func runScheduleOccurrence(ctx context.Context, definition scheduling.Definition
 	}
 	request := definition.Request
 	request.IdempotencyKey = "schedule:" + occurrence.ID
+	// 定时任务都在"人不在"时触发：先点亮并解锁，再执行。
+	//
+	// 不做这一步的后果是真机实测过的：屏幕黑着时脚本空点（还判成功），
+	// 模型则直接判"敏感屏幕"拒绝执行。前置动作是确定性的，不该交给任务去猜。
+	if device := scheduleTargetDevice(request); device != "" {
+		if controlled, release, err := h.Controls.AcquireWithin(ctx, device, definition.TenantID,
+			"schedule:preflight", "tool", 5*time.Second); err == nil {
+			schedulePreflight(controlled, device)
+			release()
+		} else {
+			log.Printf("[定时] %s 前置：拿不到控制权（%v），任务照常执行", device, err)
+		}
+	}
 	result, err := operations.Execute(ctx, operationPrincipal(actor), request)
 	operationID = result.Operation.ID
 	if definition.Request.Capability == "workflow.dispatch" && result.Operation.State == operation.Succeeded {
