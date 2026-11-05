@@ -77,6 +77,18 @@ func (d *DB) GetSchedule(ctx context.Context, tenant, id string) (scheduling.Def
 }
 
 func (d *DB) SaveSchedule(ctx context.Context, schedule scheduling.Definition, expected int64) (scheduling.Definition, error) {
+	return d.saveSchedule(ctx, schedule, expected, schedule.Principal.ActorID)
+}
+
+// SaveScheduleAs 将实际修改人写入同一事务的审计记录，不改变计划的执行身份。
+func (d *DB) SaveScheduleAs(ctx context.Context, schedule scheduling.Definition, expected int64, editor string) (scheduling.Definition, error) {
+	if editor == "" {
+		return schedule, scheduling.ErrConflict
+	}
+	return d.saveSchedule(ctx, schedule, expected, editor)
+}
+
+func (d *DB) saveSchedule(ctx context.Context, schedule scheduling.Definition, expected int64, editor string) (scheduling.Definition, error) {
 	if err := schedule.ValidateRule(); err != nil {
 		return schedule, err
 	}
@@ -134,7 +146,7 @@ func (d *DB) SaveSchedule(ctx context.Context, schedule scheduling.Definition, e
 	if err != nil {
 		return schedule, err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO interaction_events(tenant_id,id,actor_id,source,action,target_kind,target_id,run_id,phase,at_ms) VALUES(?,?,?,?,?,?,?,?,?,?)`, schedule.TenantID, "ev"+rand.Text(), schedule.Principal.ActorID, "scheduler", "schedule.save", "schedule", schedule.ID, "", "saved", schedule.UpdatedAt)
+	_, err = tx.ExecContext(ctx, `INSERT INTO interaction_events(tenant_id,id,actor_id,source,action,target_kind,target_id,run_id,phase,at_ms) VALUES(?,?,?,?,?,?,?,?,?,?)`, schedule.TenantID, "ev"+rand.Text(), editor, "scheduler", "schedule.save", "schedule", schedule.ID, "", "saved", schedule.UpdatedAt)
 	if err != nil {
 		return schedule, err
 	}
@@ -328,6 +340,18 @@ func consecutiveFailures(ctx context.Context, tx *sql.Tx, tenant, scheduleID str
 // 【为什么连触发记录一起删】触发记录没有独立价值：它只描述"这条调度什么时候跑过"，
 // 调度没了它就是一串无主的孤儿行，界面上也查不到。审计结论在 audit_logs 里，不在这儿。
 func (d *DB) DeleteSchedule(ctx context.Context, tenant, id string) error {
+	return d.deleteSchedule(ctx, tenant, id, -1, "scheduler")
+}
+
+// DeleteScheduleAs 按用户读取的版本删除，实际操作人与删除结果在同一事务中保存。
+func (d *DB) DeleteScheduleAs(ctx context.Context, tenant, id string, expected int64, editor string) error {
+	if expected < 1 || editor == "" {
+		return scheduling.ErrConflict
+	}
+	return d.deleteSchedule(ctx, tenant, id, expected, editor)
+}
+
+func (d *DB) deleteSchedule(ctx context.Context, tenant, id string, expected int64, editor string) error {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -336,12 +360,18 @@ func (d *DB) DeleteSchedule(ctx context.Context, tenant, id string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM schedule_occurrences WHERE tenant_id=? AND schedule_id=?`, tenant, id); err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM schedules WHERE tenant_id=? AND id=?`, tenant, id)
+	res, err := tx.ExecContext(ctx, `DELETE FROM schedules WHERE tenant_id=? AND id=? AND (? < 0 OR version=?)`, tenant, id, expected, expected)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
-		return ErrNotFound
+		if expected < 0 {
+			return ErrNotFound
+		}
+		return scheduling.ErrConflict
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO interaction_events(tenant_id,id,actor_id,source,action,target_kind,target_id,run_id,phase,at_ms) VALUES(?,?,?,?,?,?,?,?,?,?)`, tenant, "ev"+rand.Text(), editor, "scheduler", "schedule.delete", "schedule", id, "", "deleted", time.Now().UnixMilli()); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

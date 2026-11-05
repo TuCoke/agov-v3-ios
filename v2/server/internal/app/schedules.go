@@ -33,6 +33,18 @@ func ownsSchedule(actor perm.Identity, schedule scheduling.Definition) bool {
 	return actor.Anonymous && p.Anonymous
 }
 
+// canManageSchedule 区分创建身份与管理权限，同租户管理员可以管理 Token 或其他成员创建的计划。
+// audit:view 只允许查看，不代表管理权限；管理员仍受设备分组范围约束。
+func canManageSchedule(actor perm.Identity, schedule scheduling.Definition) bool {
+	if actor.TenantID == "" || actor.TenantID != schedule.TenantID {
+		return false
+	}
+	if ownsSchedule(actor, schedule) {
+		return true
+	}
+	return (actor.Role == perm.RoleOwner || actor.PlatformAdmin) && actor.Can(perm.ToolInvoke) && scheduleDevicesAllowed(actor, schedule.Request)
+}
+
 func visibleSchedule(actor perm.Identity, schedule scheduling.Definition) bool {
 	if actor.TenantID == "" || actor.TenantID != schedule.TenantID || (!ownsSchedule(actor, schedule) && !actor.Can(perm.AuditView)) {
 		return false
@@ -80,6 +92,30 @@ func scheduleDevicesAllowed(actor perm.Identity, request operation.Request) bool
 	return true
 }
 
+// authorizeScheduleExecutor 校验保存后仍使用的原执行身份，管理员编辑不能替原身份扩大权限。
+func authorizeScheduleExecutor(ctx context.Context, principal operation.Principal, request operation.Request) error {
+	actor, err := currentPrincipal(ctx, principal)
+	if err != nil || !actor.Can(perm.ToolInvoke) || !scheduleDevicesAllowed(actor, request) {
+		return operation.ErrDenied
+	}
+	definition, ok := operations.Registry.GetFor(actor.TenantID, request.Capability)
+	if !ok || !actor.Can(perm.Point(definition.Permission)) {
+		return operation.ErrDenied
+	}
+	if request.Capability == "automation.dispatch" {
+		var batch automationDispatchInput
+		if json.Unmarshal(request.Input, &batch) != nil {
+			return operation.ErrInvalid
+		}
+		for _, device := range batch.DeviceIDs {
+			if _, err := automationChildRequest(ctx, actor, batch, device); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 type scheduleView struct {
 	scheduling.Definition
 	CanManage  bool     `json:"canManage"`
@@ -123,8 +159,8 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if r.URL.Query().Get("definition") == "1" {
-				if !ownsSchedule(actor, schedule) {
-					http.Error(w, "仅创建者可读取调度输入", 403)
+				if !canManageSchedule(actor, schedule) {
+					http.Error(w, "仅创建者或本租户有设备权限的管理员可读取调度输入", 403)
 					return
 				}
 				_ = json.NewEncoder(w).Encode(struct {
@@ -144,7 +180,7 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 		visible := []scheduleView{}
 		for _, item := range items {
 			if visibleSchedule(actor, item) {
-				visible = append(visible, scheduleView{Definition: item, CanManage: ownsSchedule(actor, item), Capability: item.Request.Capability, DeviceIDs: scheduleDeviceIDs(item.Request)})
+				visible = append(visible, scheduleView{Definition: item, CanManage: canManageSchedule(actor, item), Capability: item.Request.Capability, DeviceIDs: scheduleDeviceIDs(item.Request)})
 			}
 		}
 		_ = json.NewEncoder(w).Encode(visible)
@@ -172,12 +208,16 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 		// 删除：列表里那些建错的测试任务（"1"、"2"、"313"…）必须有办法清掉。
 		if request.Action == "delete" {
 			old, err := db.GetSchedule(r.Context(), actor.TenantID, request.ID)
-			if err != nil || !ownsSchedule(actor, old) || request.Version != old.Version {
+			if err != nil || !canManageSchedule(actor, old) || request.Version != old.Version {
 				http.Error(w, "调度不存在或版本已变化", 409)
 				return
 			}
-			if err := db.DeleteSchedule(r.Context(), actor.TenantID, old.ID); err != nil {
-				http.Error(w, "删除调度失败", 500)
+			if err := db.DeleteScheduleAs(r.Context(), actor.TenantID, old.ID, request.Version, auditActor(actor)); err != nil {
+				status := http.StatusInternalServerError
+				if errors.Is(err, scheduling.ErrConflict) {
+					status = http.StatusConflict
+				}
+				http.Error(w, "删除失败或版本已变化，请刷新任务后重新核对", status)
 				return
 			}
 			if scheduleWorker != nil {
@@ -193,7 +233,7 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			old, err := db.GetSchedule(r.Context(), actor.TenantID, request.ID)
-			if err != nil || !ownsSchedule(actor, old) || request.Version != old.Version {
+			if err != nil || !canManageSchedule(actor, old) || request.Version != old.Version {
 				http.Error(w, "调度不存在或版本已变化", 409)
 				return
 			}
@@ -205,6 +245,10 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 			capability, ok := operations.Registry.GetFor(actor.TenantID, old.Request.Capability)
 			if !ok || !actor.Can(perm.Point(capability.Permission)) || capability.Version != old.CapabilityVersion {
 				http.Error(w, "能力权限或版本已变化，请编辑任务重新核对", 403)
+				return
+			}
+			if err := authorizeScheduleExecutor(r.Context(), old.Principal, old.Request); err != nil {
+				http.Error(w, "原执行身份或设备权限已失效，不能启用；请重新核对或新建计划", 403)
 				return
 			}
 			// 下次时间必须按现在的时钟重算：停用期间 cron 早就过点了，
@@ -227,7 +271,7 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			saved, err := db.SaveSchedule(r.Context(), old, request.Version)
+			saved, err := db.SaveScheduleAs(r.Context(), old, request.Version, auditActor(actor))
 			if err != nil {
 				http.Error(w, "启用调度失败或版本已变化", 409)
 				return
@@ -237,12 +281,12 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 		}
 		if request.Action == "disable" {
 			old, err := db.GetSchedule(r.Context(), actor.TenantID, request.ID)
-			if err != nil || !ownsSchedule(actor, old) || request.Version != old.Version {
+			if err != nil || !canManageSchedule(actor, old) || request.Version != old.Version {
 				http.Error(w, "调度不存在或版本已变化", 409)
 				return
 			}
 			old.Enabled = false
-			saved, err := db.SaveSchedule(r.Context(), old, request.Version)
+			saved, err := db.SaveScheduleAs(r.Context(), old, request.Version, auditActor(actor))
 			if err != nil {
 				http.Error(w, "停用调度失败或版本已变化", 409)
 				return
@@ -277,12 +321,15 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 			digest := sha256.Sum256(body)
 			creationFingerprint = hex.EncodeToString(digest[:])
 		}
+		executionPrincipal := operationPrincipal(actor)
 		if request.ID != "" {
 			old, err := db.GetSchedule(r.Context(), actor.TenantID, request.ID)
-			if err != nil || !ownsSchedule(actor, old) || !visibleSchedule(actor, old) || request.Version != old.Version {
+			if err != nil || !canManageSchedule(actor, old) || !visibleSchedule(actor, old) || request.Version != old.Version {
 				http.Error(w, "调度不存在或版本已变化", 409)
 				return
 			}
+			// 编辑不接管执行身份，避免管理员保存时把原操作员计划提升为管理员任务。
+			executionPrincipal = old.Principal
 		} else {
 			if request.Version != 0 {
 				http.Error(w, "新调度版本必须为0", 400)
@@ -333,6 +380,10 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		if err := authorizeScheduleExecutor(r.Context(), executionPrincipal, request.Request); err != nil {
+			http.Error(w, "原执行身份已失效或无权操作新配置的设备，请由有权限的身份新建计划", 403)
+			return
+		}
 		rule := scheduling.Definition{Cron: request.Cron, TimeZone: request.TimeZone, Calendar: request.Calendar, EverySeconds: request.EverySeconds}
 		if err := rule.ValidateRule(); err != nil {
 			http.Error(w, err.Error(), 400)
@@ -352,13 +403,13 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "下次执行时间必须在未来", 400)
 			return
 		}
-		schedule := scheduling.Definition{ID: request.ID, TenantID: actor.TenantID, Name: request.Name, Principal: operationPrincipal(actor), Request: request.Request, CapabilityVersion: definition.Version, Enabled: request.Enabled, EverySeconds: request.EverySeconds, NextAt: request.NextAt}
+		schedule := scheduling.Definition{ID: request.ID, TenantID: actor.TenantID, Name: request.Name, Principal: executionPrincipal, Request: request.Request, CapabilityVersion: definition.Version, Enabled: request.Enabled, EverySeconds: request.EverySeconds, NextAt: request.NextAt}
 		schedule.Cron = request.Cron
 		schedule.TimeZone = request.TimeZone
 		schedule.Calendar = request.Calendar
 		schedule.CreationKey = creationKey
 		schedule.CreationFingerprint = creationFingerprint
-		saved, err := db.SaveSchedule(r.Context(), schedule, request.Version)
+		saved, err := db.SaveScheduleAs(r.Context(), schedule, request.Version, auditActor(actor))
 		if err != nil {
 			status := 503
 			if errors.Is(err, scheduling.ErrConflict) {

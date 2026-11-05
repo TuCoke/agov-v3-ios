@@ -24,7 +24,7 @@
 .schedule-title-icon { width: 30px; height: 30px; border-radius: 8px; }
 .schedule-body { padding: 10px 16px; }
 .schedule-search { width: 260px; max-width: 100%; }
-.schedule-table { border-collapse: separate; border-spacing: 0; }
+.schedule-table { border-collapse: separate; border-spacing: 0; table-layout: fixed; }
 .schedule-table thead { background: #1f252c; }
 .schedule-table th { color: #94a1af; font-size: 12px; font-weight: 500; border-bottom-color: #303842; }
 .schedule-table td { border-bottom-color: #2a3139; }

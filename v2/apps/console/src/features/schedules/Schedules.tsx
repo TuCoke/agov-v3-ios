@@ -580,23 +580,23 @@ export function Schedules() {
 
       {!!items.length && (
         <ScrollArea.Autosize mah={240}>
-          <Table highlightOnHover verticalSpacing="xs" horizontalSpacing="sm" miw={920} className="schedule-table">
+          <Table highlightOnHover verticalSpacing="xs" horizontalSpacing="sm" miw={1100} className="schedule-table">
             <Table.Thead>
               <Table.Tr>
-                <Table.Th>任务名称</Table.Th><Table.Th w={100}>计划状态</Table.Th><Table.Th>指定设备</Table.Th>
+                <Table.Th w="23%">任务名称</Table.Th><Table.Th w={90}>计划状态</Table.Th><Table.Th w="23%">指定设备</Table.Th>
                 <Table.Th>触发规则</Table.Th><Table.Th w={155}>下次触发</Table.Th><Table.Th w={210} ta="right">操作</Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
               {visibleItems.map((item) => (
                 <Table.Tr key={item.id} style={{ cursor: 'pointer' }} onClick={() => setDetailId(item.id)}>
-                  <Table.Td><Group gap="sm" wrap="nowrap"><span className="schedule-row-icon"><ScheduleIcon /></span><div><Text size="sm" fw={600}>{item.name}</Text><Text size="xs" c="dimmed" mt={3}>{capabilityLabel(item.capability)} · {item.id.slice(0, 12)}</Text></div></Group></Table.Td>
+                  <Table.Td><Group gap="sm" wrap="nowrap"><span className="schedule-row-icon"><ScheduleIcon /></span><div style={{ minWidth: 0 }}><Text size="sm" fw={600} truncate title={item.name}>{item.name}</Text><Text size="xs" c="dimmed" mt={3} truncate>{capabilityLabel(item.capability)} · {item.id.slice(0, 12)}</Text></div></Group></Table.Td>
                   <Table.Td>
                     <Badge size="sm" variant="light" color={item.enabled ? 'green' : 'gray'}>
                       {item.enabled ? '启用中' : '已停用'}
                     </Badge>
                   </Table.Td>
-                  <Table.Td><Text size="sm">{item.deviceIds?.length ? item.deviceIds.length === 1 ? deviceLabel(item.deviceIds[0]) : `${item.deviceIds.length} 台设备` : '—'}</Text><Text size="xs" c="dimmed" lineClamp={1}>{item.deviceIds?.length === 1 ? item.deviceIds[0] : item.deviceIds?.map(deviceLabel).join('、')}</Text></Table.Td>
+                  <Table.Td><Text size="sm" truncate title={item.deviceIds?.map(deviceLabel).join('、')}>{item.deviceIds?.length ? item.deviceIds.length === 1 ? deviceLabel(item.deviceIds[0]) : `${item.deviceIds.length} 台设备` : '—'}</Text><Text size="xs" c="dimmed" lineClamp={1}>{item.deviceIds?.length === 1 ? item.deviceIds[0] : item.deviceIds?.map(deviceLabel).join('、')}</Text></Table.Td>
                   <Table.Td><Text size="sm">{scheduleRule(item)}</Text><Text size="xs" c="dimmed" mt={3}>{item.cron ? item.timeZone || '服务端时区' : '按计划触发'}</Text></Table.Td>
                   <Table.Td>
                     <Text size="xs">{item.enabled ? fmtTime(item.nextAt) : '—'}</Text>
@@ -605,12 +605,12 @@ export function Schedules() {
                   <Table.Td>
                     <Group gap={4} justify="flex-end" onClick={(e) => e.stopPropagation()}>
                       <Button size="compact-xs" variant="subtle" onClick={() => setDetailId(item.id)}>详情</Button>
-                      <Tooltip label={item.canManage && canCreate ? '修改任务配置与设备' : '仅创建者且具有调用权限时可编辑'}><span><Button size="compact-xs" variant="subtle" disabled={busy || !item.canManage || !canCreate} onClick={() => editTask(item)}>编辑</Button></span></Tooltip>
+                      <Tooltip disabled={item.canManage && canCreate} label="需要创建者或本租户管理员管理权限，以及工具调用权限" color="dark.5" c="gray.1" fz="xs" multiline w={220} withArrow openDelay={400}><span><Button size="compact-xs" variant="subtle" disabled={busy || !item.canManage || !canCreate} onClick={() => editTask(item)}>编辑</Button></span></Tooltip>
                       {item.enabled && item.canManage && (
                         <Button size="compact-xs" variant="subtle" color="red" loading={busy} onClick={() => stop(item)}>停用</Button>
                       )}
                       {!item.enabled && item.canManage && <Button size="compact-xs" variant="subtle" loading={busy} onClick={() => enable(item)}>启用</Button>}
-                      <Tooltip label={item.canManage ? '删除前需要确认' : '仅创建者可删除'}><span><Button size="compact-xs" variant="subtle" color="red" disabled={busy || !item.canManage} onClick={() => { setError(''); setDeleteTarget(item) }}>删除</Button></span></Tooltip>
+                      <Tooltip disabled={item.canManage} label="仅创建者或本租户有设备权限的管理员可删除" color="dark.5" c="gray.1" fz="xs" multiline w={220} withArrow openDelay={400}><span><Button size="compact-xs" variant="subtle" color="red" disabled={busy || !item.canManage} onClick={() => { setError(''); setDeleteTarget(item) }}>删除</Button></span></Tooltip>
                     </Group>
                   </Table.Td>
                 </Table.Tr>

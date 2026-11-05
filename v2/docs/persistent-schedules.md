@@ -18,9 +18,9 @@
 
 ## API
 
-`GET /api/schedules` 需要 tool:view，返回当前租户可见的最近 200 个定义元数据；额外返回 capability、deviceIds，便于展示任务类型和设备，仍不返回输入正文。canManage 表示属于当前创建者；修改仍需 tool:invoke 及实际能力权限。管理员的历史查看仍检查设备当前分组，包括 ai.task 输入中的 device、workflow.dispatch 与 automation.dispatch 的 deviceIds。
+`GET /api/schedules` 需要 tool:view，返回当前租户可见的最近 200 个定义元数据；额外返回 capability、deviceIds，便于展示任务类型和设备，仍不返回输入正文。canManage 表示当前创建者或本租户具有设备范围权限的管理员可管理；修改仍需 tool:invoke 及实际能力权限。管理员的历史查看仍检查设备当前分组，包括 ai.task 输入中的 device、workflow.dispatch 与 automation.dispatch 的 deviceIds。
 
-`GET /api/schedules?id=ID&definition=1` 仅创建者可读取包含调用输入的完整定义。`occurrences=1` 查询最近 100 次触发，并复核关联 Operation 的可见范围。响应不允许缓存。
+`GET /api/schedules?id=ID&definition=1` 允许创建者或上述管理员读取完整定义；普通成员不能因为能看历史就读取他人输入。`occurrences=1` 查询最近 100 次触发，并复核关联 Operation 的可见范围。响应不允许缓存。
 
 创建或修改使用 `POST /api/schedules`，需要 tool:invoke 和实际能力权限。新建省略 id 且 version=0；修改需要 id 和当前 version。固定能力的 target 必须和能力登记一致；设备能力可指定经授权的实际设备 ID。request.idempotencyKey 不能由调度定义填写。
 
@@ -42,7 +42,9 @@
 
 上例目标以 `/api/capabilities` 实际登记为准，不会凭示例自动创建外部连接。
 
-停用使用 `POST /api/schedules`：`{"action":"disable","id":"调度ID","version":当前版本}`。创建者即使已失去调用权限，只要仍可访问工具目录，也可停用自己的预约；不能停用他人的任务。停用不是停止本次执行；已开始任务继续使用原配置。
+停用使用 `POST /api/schedules`：`{"action":"disable","id":"调度ID","version":当前版本}`。创建者即使已失去调用权限，只要仍可访问工具目录，也可停用自己的预约；本租户有设备范围权限的管理员也可管理他人计划，普通成员不可。停用不是停止本次执行；已开始任务继续使用原配置。
+
+管理员编辑保留原 Principal，不把原操作员或 Token 任务改成管理员身份执行；保存和启用时校验原身份仍有效、仍可调用配置能力和设备。原身份失效时需要有权限的身份新建计划，不能悄悄提权。编辑、启停、删除的 interaction_events 记录实际操作人；保存和删除审计与修改同事务提交，删除还在事务内检查版本。
 
 ## 控制台创建与编辑
 
