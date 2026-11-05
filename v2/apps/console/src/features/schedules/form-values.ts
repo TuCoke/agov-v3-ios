@@ -23,6 +23,7 @@ export function readTiming(schedule: { cron?: string; timeZone?: string; nextAt:
 }
 
 export function capabilityLabel(name?: string) {
+  if (name === 'automation.dispatch') return '设备批次'
   if (name === 'ai.task') return 'AI 任务'
   if (name === 'workflow.dispatch') return '工作流'
   if (name?.startsWith('device.')) return '设备动作'

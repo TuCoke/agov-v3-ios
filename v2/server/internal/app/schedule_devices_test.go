@@ -37,6 +37,8 @@ func TestScheduleDeviceScopeForAIAndWorkflow(t *testing.T) {
 		{"工作流本组设备", "workflow.dispatch", `{"deviceIds":["allowed"]}`, true},
 		{"工作流混合越权", "workflow.dispatch", `{"deviceIds":["allowed","other-tenant"]}`, false},
 		{"工作流空设备", "workflow.dispatch", `{"deviceIds":[]}`, false},
+		{"设备批次本组", "automation.dispatch", `{"deviceIds":["allowed"]}`, true},
+		{"设备批次跨组", "automation.dispatch", `{"deviceIds":["allowed","other-group"]}`, false},
 		{"输入损坏", "workflow.dispatch", `{`, false},
 	}
 	for _, item := range cases {

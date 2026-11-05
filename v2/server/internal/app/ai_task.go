@@ -74,13 +74,14 @@ func registerAITaskOperation() error {
 		// 操作执行时会按 target 抢一把目标锁（tenant+kind+id），并持有到结束。
 		// 如果这里声明成 device:xxx，模型随后下发的每条设备指令都要抢同一把锁，
 		// 等 5 秒拿不到就记 canceled_before_start —— 整次 AI 执行全废（真机踩过）。
-		// 声明成 function:ai.task，锁是独立的；具体设备走 input.device，
-		// 权限校验在 execute 里用同一个 authorizeDeviceTarget 做。
+		// function:设备ID 让不同手机独立编排，且不与内部 device:设备ID 的命令锁冲突。
+		// 旧调用 function:ai.task 继续接受；新批次必须按设备设置目标。
 		TargetKind:    "function",
-		TargetID:      "ai.task",
-		DynamicTarget: false,
+		TargetID:      "",
+		DynamicTarget: true,
 		Permission:    string(perm.DeviceControl),
 		ReadOnly:      false,
+		Orchestrator:  true,
 		TimeoutMS:     300000, // 上限 5 分钟（能力注册的硬上限）；模型执行实测一次 100 秒左右
 		InputSchema:   json.RawMessage(aiTaskInputSchema),
 	}
@@ -89,7 +90,8 @@ func registerAITaskOperation() error {
 		return err
 	}
 	return operations.Register(def, validator, func(ctx context.Context, p operation.Principal, input json.RawMessage) (json.RawMessage, error) {
-		if _, ok := operation.RecordFromContext(ctx); !ok {
+		record, ok := operation.RecordFromContext(ctx)
+		if !ok {
 			return nil, fmt.Errorf("%w: 缺少操作上下文", operation.ErrNotExecuted)
 		}
 		var req struct {
@@ -108,9 +110,12 @@ func registerAITaskOperation() error {
 		if strings.TrimSpace(req.Device) == "" {
 			return nil, fmt.Errorf("%w: 缺少目标设备（device）", operation.ErrNotExecuted)
 		}
+		if record.Target.ID != "ai.task" && record.Target.ID != req.Device {
+			return nil, fmt.Errorf("%w: AI 编排目标与输入设备不一致", operation.ErrNotExecuted)
+		}
 		// 目标锁在 ai.task 自己身上，所以设备级权限必须在这里显式校验：
 		// 不能因为"能力是 function 类型"就跳过"这台设备是不是你的"。
-		if err := authorizeDeviceTarget(ctx, p, capability.Definition{Name: "ai.task", TargetKind: "device"},
+		if err := authorizeDeviceTarget(ctx, p, capability.Definition{Name: "device.ai_execution", TargetKind: "device", DynamicTarget: true, Permission: string(perm.DeviceControl)},
 			operation.Target{Kind: "device", ID: req.Device}); err != nil {
 			return nil, fmt.Errorf("%w: %v", operation.ErrNotExecuted, err)
 		}

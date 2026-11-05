@@ -89,6 +89,9 @@ func initOperations() error {
 	if err := registerAITaskOperation(); err != nil {
 		return err
 	}
+	if err := registerAutomationDispatch(); err != nil {
+		return err
+	}
 	// 上次进程是被"重启"打断的：把租约丢失型隔离自动收掉，否则设备会一直挡着。
 	go releaseLeaseLostHolds(context.Background())
 	operations.Authorize = func(ctx context.Context, p operation.Principal, d capability.Definition) error {

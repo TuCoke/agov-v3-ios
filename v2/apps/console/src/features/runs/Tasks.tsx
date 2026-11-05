@@ -7,6 +7,7 @@ import { useStore, usePerm } from '../../app/store'
 import { DeviceSafety } from './DeviceSafety'
 import { RunEvidence } from './RunEvidence'
 import { Schedules } from '../schedules/Schedules'
+import './tasks.css'
 
 // 任务页 —— 每次派发的进度与结果。
 //
@@ -195,8 +196,8 @@ export function Tasks() {
     it.startedAt && it.endedAt ? `${Math.round((it.endedAt - it.startedAt) / 1000)}s` : ''
 
   return (
-    <Stack gap="lg" p="md">
-      <Card withBorder radius="md" p="lg" bg="dark.7">
+    <Stack gap="sm" p="sm" className="tasks-page">
+      <Card withBorder radius="md" p="sm" bg="dark.7">
         <Group justify="space-between" align="flex-start">
           <div>
             <Group gap="xs">

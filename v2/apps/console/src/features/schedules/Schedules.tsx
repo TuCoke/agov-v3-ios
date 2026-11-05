@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Accordion, Alert, Badge, Button, Card, Code, Divider, Drawer, Group,
+  Accordion, Alert, Badge, Button, Card, Code, Collapse, Divider, Drawer, Group, Tooltip,
   Modal, MultiSelect, NumberInput, Paper, ScrollArea, SegmentedControl, Select, SimpleGrid, Switch,
   Skeleton, Stack, Table, Text, Textarea, TextInput, Timeline, UnstyledButton,
 } from '@mantine/core'
@@ -44,6 +44,7 @@ type Occurrence = { id: string; dueAt: number; state: string; operationId?: stri
 type SchemaField = { type?: string; enum?: unknown[]; description?: string }
 type Capability = {
   name: string
+  version: string
   description: string
   targetKind: string
   targetId: string
@@ -218,6 +219,8 @@ export function Schedules() {
   const [notice, setNotice] = useState('')
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
+  const [collapsed, setCollapsed] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<Schedule | null>(null)
 
   const [createOpen, setCreateOpen] = useState(false)
   const [detailId, setDetailId] = useState('')
@@ -343,7 +346,9 @@ export function Schedules() {
       const saved: ScheduleDefinition = await response.json()
       if (requestId !== editRequest.current) return
       if (!saved.request || !saved.version) throw new Error('服务端没有返回完整的任务定义')
-      const input = saved.request.input || {}
+      const envelope = saved.request.capability === 'automation.dispatch' ? saved.request.input : null
+      const effectiveRequest = envelope ? { ...saved.request, capability: String(envelope.capability), input: envelope.input as Record<string, unknown> } : saved.request
+      const input = effectiveRequest.input || {}
       const timing = readTiming(saved)
       setEditing(saved); setFormEnabled(saved.enabled); setName(saved.name)
       setCalendar(saved.calendar || {}); setBaseInput(input)
@@ -351,18 +356,19 @@ export function Schedules() {
       setMonthDay(timing.monthDay); setIntervalValue(timing.intervalValue); setIntervalUnit('min')
       setAdvancedCron(timing.advancedCron); setTimeZone(timing.timeZone); setOnceAt(timing.onceAt)
       setValues({}); setAdvancedParams({}); setAdvancedCapability(''); setUseAdvancedCapability(false)
-      setDeviceIds(Array.isArray(input.deviceIds) ? input.deviceIds as string[] : [])
-      setDeviceId(saved.request.target.kind === 'device' ? saved.request.target.id : String(input.device || ''))
-      if (saved.request.capability === 'ai.task') {
+      const selectedDevices = envelope && Array.isArray(envelope.deviceIds) ? envelope.deviceIds as string[] : Array.isArray(input.deviceIds) ? input.deviceIds as string[] : effectiveRequest.target.kind === 'device' ? [effectiveRequest.target.id] : input.device ? [String(input.device)] : []
+      setDeviceIds(selectedDevices)
+      setDeviceId(selectedDevices[0] || '')
+      if (effectiveRequest.capability === 'ai.task') {
         setMode('ai'); setPrompt(String(input.prompt || '')); setModelId(String(input.model || ''))
         setMaxSteps(Number(input.maxSteps ?? 40)); setTimeoutSec(Number(input.timeoutSec ?? 240))
       } else {
         setMode('script')
-        if (saved.request.capability === 'workflow.dispatch') {
+        if (effectiveRequest.capability === 'workflow.dispatch') {
           setKindId('run-flow'); setValues({ flowName: String(input.flow || ''), revision: String(input.revision || '') })
         } else {
           // 原始参数完整回填，未在模板中列出的字段不能在保存时被静默丢弃。
-          setUseAdvancedCapability(true); setAdvancedCapability(saved.request.capability)
+          setUseAdvancedCapability(true); setAdvancedCapability(effectiveRequest.capability)
           setAdvancedParams(Object.fromEntries(Object.entries(input).map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)])))
         }
       }
@@ -401,7 +407,7 @@ export function Schedules() {
     if (mode === 'ai' && !prompt.trim()) { setError('先用一句话说清楚要做什么'); return }
     const targetCap = mode === 'ai' ? aiCap : useAdvancedCapability ? advancedCap : capability
     if (!targetCap) { setError('这个操作暂时不可用，请换一个'); return }
-    if ((mode === 'ai' || targetCap.dynamicTarget) && !deviceId) { setError('先选一台设备'); return }
+    if ((mode === 'ai' || targetCap.dynamicTarget) && !deviceIds.length) { setError('至少选择一台执行设备'); return }
     if (isWorkflow && !deviceIds.length) { setError('至少选择一台工作流执行设备'); return }
     if (!advancedCron.trim() && repeat === 'weekly' && !weekdays.length) { setError('至少选择一个星期'); return }
     if (!advancedCron.trim() && repeat === 'once' && (!Number.isFinite(new Date(onceAt).getTime()) || (formEnabled && new Date(onceAt).getTime() <= Date.now()))) { setError('请选择有效的单次执行时间；启用时必须晚于现在'); return }
@@ -433,6 +439,16 @@ export function Schedules() {
         if (isWorkflow) input.deviceIds = deviceIds
       }
       const t = timing()
+      let request = {
+        capability: targetCap.name,
+        target: { kind: targetCap.targetKind, id: targetCap.dynamicTarget ? deviceId : targetCap.targetId },
+        input,
+      }
+      if (mode === 'ai' || (targetCap.targetKind === 'device' && targetCap.dynamicTarget)) {
+        const dispatcher = capabilities.find(cap => cap.name === 'automation.dispatch')
+        if (!dispatcher) throw new Error('服务端尚未提供多设备批次能力，请更新服务端后再保存')
+        request = { capability: dispatcher.name, target: { kind: dispatcher.targetKind, id: dispatcher.targetId }, input: { name: name.trim(), capability: targetCap.name, capabilityVersion: targetCap.version, deviceIds, input } }
+      }
       const response = await fetch('/api/schedules', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(!editing ? { 'Idempotency-Key': creationKey.current || (creationKey.current = 'schedule-' + crypto.randomUUID()) } : {}) },
@@ -445,11 +461,7 @@ export function Schedules() {
           cron: t.cron,
           timeZone: t.timeZone,
           calendar: t.cron ? calendar || {} : {},
-          request: {
-            capability: targetCap.name,
-            target: { kind: targetCap.targetKind, id: targetCap.dynamicTarget ? deviceId : targetCap.targetId },
-            input,
-          },
+          request,
         }),
       })
       if (!response.ok) {
@@ -505,6 +517,7 @@ export function Schedules() {
       })
       if (!response.ok) throw new Error(await response.text())
       setNotice('已删除：' + item.name)
+      setDeleteTarget(null)
       setDetailId('')
       load()
     } catch (e) { setError(String((e as Error).message || e)) } finally { setBusy(false) }
@@ -523,27 +536,24 @@ export function Schedules() {
       <Group justify="space-between" align="flex-start" gap="md">
         <div>
           <Text className="schedule-eyebrow">自动化 / 任务计划</Text>
-          <Group gap="sm" mt={8}>
+          <Group gap="sm" mt={4}>
             <span className="schedule-title-icon"><ScheduleIcon /></span>
-            <Text fw={650} size="xl">定时任务</Text>
+            <Text fw={650} size="md">定时任务</Text>
             <Badge variant="light" color="green" size="sm">{items.length} 个计划</Badge>
           </Group>
-          <Text size="sm" c="dimmed" mt={10}>安排设备自动执行，让每一次操作都有计划可循。</Text>
+          <Text size="xs" c="dimmed" mt={4}>启用 {enabledCount} · 停用 {items.length - enabledCount}{nextRun ? ` · 下次 ${fmtTime(nextRun.nextAt)}` : ''}</Text>
         </div>
         <Group gap="xs">
-          <Button variant="default" size="sm" radius="md" onClick={load} loading={loading}>刷新</Button>
-          {canCreate && <Button size="sm" radius="md" disabled={busy} onClick={newTask}>＋ 新建任务</Button>}
+          <Button variant="subtle" size="compact-xs" onClick={() => setCollapsed(value => !value)} aria-expanded={!collapsed}>{collapsed ? '展开计划' : '收起计划'}</Button>
+          <Button variant="default" size="xs" radius="md" onClick={load} loading={loading}>刷新</Button>
+          {canCreate && <Button size="xs" radius="md" disabled={busy} onClick={newTask}>＋ 新建任务</Button>}
         </Group>
       </Group>
-      <SimpleGrid cols={{ base: 1, xs: 3 }} spacing="sm" mt="xl">
-        <div className="schedule-stat"><Text size="xs" c="dimmed">启用中的计划</Text><div className="schedule-stat-value">{enabledCount}<span className="schedule-stat-dot" /></div><Text size="xs" c="dimmed">按设定时间自动触发</Text></div>
-        <div className="schedule-stat"><Text size="xs" c="dimmed">已停用的计划</Text><div className="schedule-stat-value">{items.length - enabledCount}</div><Text size="xs" c="dimmed">当前不会产生新的触发</Text></div>
-        <div className="schedule-stat"><Text size="xs" c="dimmed">最近一次计划触发</Text><div className="schedule-next-value">{nextRun ? fmtTime(nextRun.nextAt) : '暂无安排'}</div><Text size="xs" c="dimmed" truncate>{nextRun?.name || '创建并启用一个任务开始使用'}</Text></div>
-      </SimpleGrid>
       </div>
 
+      <Collapse in={!collapsed}>
       <div className="schedule-body">
-      <Group justify="space-between" gap="sm" mb="lg">
+      <Group justify="space-between" gap="sm" mb="xs">
         <SegmentedControl value={statusFilter} onChange={setStatusFilter} radius="md" size="sm"
           data={[{ label: `全部 ${items.length}`, value: 'all' }, { label: `启用中 ${enabledCount}`, value: 'enabled' }, { label: '已停用', value: 'disabled' }]} />
         <TextInput aria-label="搜索任务" placeholder="搜索任务名称或 ID" value={search}
@@ -569,12 +579,12 @@ export function Schedules() {
       )}
 
       {!!items.length && (
-        <ScrollArea.Autosize mah={520}>
-          <Table highlightOnHover verticalSpacing="md" horizontalSpacing="md" miw={920} className="schedule-table">
+        <ScrollArea.Autosize mah={240}>
+          <Table highlightOnHover verticalSpacing="xs" horizontalSpacing="sm" miw={920} className="schedule-table">
             <Table.Thead>
               <Table.Tr>
                 <Table.Th>任务名称</Table.Th><Table.Th w={100}>计划状态</Table.Th><Table.Th>指定设备</Table.Th>
-                <Table.Th>触发规则</Table.Th><Table.Th w={170}>下次触发</Table.Th><Table.Th w={155} ta="right">操作</Table.Th>
+                <Table.Th>触发规则</Table.Th><Table.Th w={155}>下次触发</Table.Th><Table.Th w={210} ta="right">操作</Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
@@ -595,11 +605,12 @@ export function Schedules() {
                   <Table.Td>
                     <Group gap={4} justify="flex-end" onClick={(e) => e.stopPropagation()}>
                       <Button size="compact-xs" variant="subtle" onClick={() => setDetailId(item.id)}>详情</Button>
-                      {item.canManage && canCreate && <Button size="compact-xs" variant="subtle" disabled={busy} onClick={() => editTask(item)}>编辑</Button>}
+                      <Tooltip label={item.canManage && canCreate ? '修改任务配置与设备' : '仅创建者且具有调用权限时可编辑'}><span><Button size="compact-xs" variant="subtle" disabled={busy || !item.canManage || !canCreate} onClick={() => editTask(item)}>编辑</Button></span></Tooltip>
                       {item.enabled && item.canManage && (
                         <Button size="compact-xs" variant="subtle" color="red" loading={busy} onClick={() => stop(item)}>停用</Button>
                       )}
                       {!item.enabled && item.canManage && <Button size="compact-xs" variant="subtle" loading={busy} onClick={() => enable(item)}>启用</Button>}
+                      <Tooltip label={item.canManage ? '删除前需要确认' : '仅创建者可删除'}><span><Button size="compact-xs" variant="subtle" color="red" disabled={busy || !item.canManage} onClick={() => { setError(''); setDeleteTarget(item) }}>删除</Button></span></Tooltip>
                     </Group>
                   </Table.Td>
                 </Table.Tr>
@@ -609,8 +620,17 @@ export function Schedules() {
           </Table>
         </ScrollArea.Autosize>
       )}
-      <Text size="xs" c="dimmed" mt="md">{loading ? '正在更新计划…' : `共 ${visibleItems.length} 个计划`} · 点击任务查看配置与触发记录</Text>
+      <Text size="xs" c="dimmed" mt={6}>{loading ? '正在更新计划…' : `共 ${visibleItems.length} 个计划`} · 下方为执行记录，可收起计划扩大查看区域</Text>
       </div>
+      </Collapse>
+
+      <Modal opened={!!deleteTarget} onClose={() => { if (!busy) setDeleteTarget(null) }} title="删除定时任务" centered radius="md" closeOnEscape={!busy} closeOnClickOutside={!busy}>
+        <Stack gap="md">
+          <Text size="sm">确认删除「{deleteTarget?.name}」？定义和触发记录会被删除，此操作不可恢复。</Text>
+          {error && <Alert color="red">{error}</Alert>}
+          <Group justify="flex-end"><Button variant="default" disabled={busy} onClick={() => setDeleteTarget(null)}>取消</Button><Button color="red" loading={busy} onClick={() => deleteTarget && remove(deleteTarget)}>确认删除</Button></Group>
+        </Stack>
+      </Modal>
 
       {/* ---------------- 新建 ---------------- */}
       <Modal opened={createOpen} onClose={() => { if (!busy) setCreateOpen(false) }} closeOnClickOutside={false} closeOnEscape={!busy} withCloseButton={!busy} title={<div><Text fw={650} size="lg">{editing ? '编辑定时任务' : '新建定时任务'}</Text><Text size="xs" c="dimmed" mt={4}>{editing ? '保存只影响后续触发，已开始的执行保持原配置' : '配置执行内容、目标设备与触发规则'}</Text></div>} size="xl" centered radius="lg" classNames={{ content: 'schedule-modal', header: 'schedule-modal-header', body: 'schedule-modal-body' }}>
@@ -744,11 +764,9 @@ export function Schedules() {
 
           {/* 在哪台设备 */}
           <div><Text className="schedule-section-label" mb={10}>04 / 执行设备</Text>
-          {isWorkflow ? <MultiSelect label="工作流执行设备" required searchable clearable maxValues={100} data={deviceOptions} value={deviceIds} onChange={setDeviceIds} placeholder="可选择多台设备，最多 100 台" /> : needsDevice ? <Select label="目标设备" required searchable
-            data={deviceOptions}
-            value={deviceId} onChange={(v) => setDeviceId(v || '')} placeholder="搜索并选择设备" />
+          {(isWorkflow || needsDevice) ? <MultiSelect label="执行设备（可多选）" required searchable clearable maxValues={100} data={deviceOptions} value={deviceIds} onChange={ids => { setDeviceIds(ids); setDeviceId(ids[0] || '') }} placeholder="可选择多台设备，最多 100 台" />
             : <Text size="sm" c="dimmed">此工具使用已登记的服务目标，无需另外选择手机。</Text>}
-          <Text size="xs" c="dimmed" mt={6}>{isWorkflow ? `已选择 ${deviceIds.length} 台设备；保存固定设备清单，触发时再次校验权限。` : needsDevice ? deviceId ? `设备 ID：${deviceId}` : '请选择本次计划要操作的设备' : '目标和权限由服务端校验。'}</Text></div>
+          <Text size="xs" c="dimmed" mt={6}>{isWorkflow || needsDevice ? `已选择 ${deviceIds.length} 台设备；不同设备按队列额度并行，每台结果独立记录。` : '目标和权限由服务端校验。'}</Text></div>
 
           {/* 高级 */}
           <Accordion variant="contained" radius="md">
@@ -761,7 +779,7 @@ export function Schedules() {
                     value={advancedCron} onChange={(e) => setAdvancedCron(e.currentTarget.value)} />
                   <Divider label="其它能力" labelPosition="left" />
                   <Select searchable clearable disabled={!!editing || mode === 'ai'} label="直接选能力（面向开发者）"
-                    data={capabilities.map((c) => ({ value: c.name, label: c.name }))}
+                    data={capabilities.filter(c => c.name !== 'automation.dispatch').map((c) => ({ value: c.name, label: c.name }))}
                     value={advancedCapability} onChange={(v) => {
                       setAdvancedCapability(v || ''); setAdvancedParams({}); setBaseInput({}); setUseAdvancedCapability(!!v)
                     }} />
@@ -791,7 +809,7 @@ export function Schedules() {
               const what = mode === 'ai'
                 ? `模型执行「${(prompt || '（未填写）').slice(0, 24)}」`
                 : useAdvancedCapability ? (advancedCapability || '（未选能力）') : `${kind.label}`
-              return `${formEnabled ? '启用后按' : '保存为停用计划：'} ${when} 触发；执行：${what}；${isWorkflow ? `设备：${deviceIds.map(deviceLabel).join('、') || '（未选）'}` : needsDevice ? `设备：${deviceLabel(deviceId) || '（未选）'}` : '使用已登记的服务目标'}`
+              return `${formEnabled ? '启用后按' : '保存为停用计划：'} ${when} 触发；执行：${what}；${isWorkflow || needsDevice ? `设备：${deviceIds.map(deviceLabel).join('、') || '（未选）'}` : '使用已登记的服务目标'}`
             })()}
           </Text></Paper>
           {!!editing && <Text size="xs" c="dimmed">任务类型保持不变。修改内容、设备和时间不影响已有执行记录；如需更换任务类型，请新建计划。</Text>}
@@ -837,7 +855,7 @@ export function Schedules() {
               {!!occurrences.length && (
                 <Timeline active={occurrences.length} bulletSize={14} lineWidth={2}>
                   {occurrences.map((entry) => {
-                    const meta = STATE_LABEL[entry.state] || { label: entry.state, color: 'gray' }
+                    const meta = entry.batchId && entry.state === 'succeeded' ? { label: '已派发', color: 'blue' } : STATE_LABEL[entry.state] || { label: entry.state, color: 'gray' }
                     return (
                       <Timeline.Item key={entry.id} color={meta.color}
                         title={<Group gap="xs"><Text size="sm">{fmtTime(entry.dueAt)}</Text>

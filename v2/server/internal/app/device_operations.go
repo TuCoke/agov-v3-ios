@@ -25,6 +25,10 @@ func authorizeDeviceTarget(ctx context.Context, p operation.Principal, d capabil
 	if err := authorizeScheduleExecution(ctx); err != nil {
 		return err
 	}
+	// AI 编排使用 function 目标避免嵌套设备锁；设备绑定和范围在其执行器中校验。
+	if d.Name == "ai.task" && target.Kind == "function" {
+		return nil
+	}
 	if !d.DynamicTarget {
 		return nil
 	}

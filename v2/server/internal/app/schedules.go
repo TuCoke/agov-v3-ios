@@ -49,14 +49,14 @@ func scheduleDeviceIDs(request operation.Request) []string {
 		Device  string   `json:"device"`
 		Devices []string `json:"deviceIds"`
 	}
-	if request.Capability == "ai.task" || request.Capability == "workflow.dispatch" {
+	if request.Capability == "ai.task" || request.Capability == "workflow.dispatch" || request.Capability == "automation.dispatch" {
 		if json.Unmarshal(request.Input, &input) != nil {
 			return nil
 		}
 		if request.Capability == "ai.task" && input.Device != "" {
 			return []string{input.Device}
 		}
-		if request.Capability == "workflow.dispatch" {
+		if request.Capability == "workflow.dispatch" || request.Capability == "automation.dispatch" {
 			return input.Devices
 		}
 	}
@@ -65,7 +65,7 @@ func scheduleDeviceIDs(request operation.Request) []string {
 
 func scheduleDevicesAllowed(actor perm.Identity, request operation.Request) bool {
 	ids := scheduleDeviceIDs(request)
-	if (request.Target.Kind == "device" || request.Capability == "ai.task" || request.Capability == "workflow.dispatch") && len(ids) == 0 {
+	if (request.Target.Kind == "device" || request.Capability == "ai.task" || request.Capability == "workflow.dispatch" || request.Capability == "automation.dispatch") && len(ids) == 0 {
 		return false
 	}
 	for _, device := range ids {
@@ -320,6 +320,19 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "指定设备不存在或超出当前租户与分组权限", 403)
 			return
 		}
+		if request.Request.Capability == "automation.dispatch" {
+			var batch automationDispatchInput
+			if json.Unmarshal(request.Request.Input, &batch) != nil {
+				http.Error(w, "批次参数无效", 400)
+				return
+			}
+			for _, device := range batch.DeviceIDs {
+				if _, err := automationChildRequest(r.Context(), actor, batch, device); err != nil {
+					http.Error(w, err.Error(), 400)
+					return
+				}
+			}
+		}
 		rule := scheduling.Definition{Cron: request.Cron, TimeZone: request.TimeZone, Calendar: request.Calendar, EverySeconds: request.EverySeconds}
 		if err := rule.ValidateRule(); err != nil {
 			http.Error(w, err.Error(), 400)
@@ -441,7 +454,7 @@ func runScheduleOccurrence(ctx context.Context, definition scheduling.Definition
 	//
 	// 不做这一步的后果是真机实测过的：屏幕黑着时脚本空点（还判成功），
 	// 模型则直接判"敏感屏幕"拒绝执行。前置动作是确定性的，不该交给任务去猜。
-	if device := scheduleTargetDevice(request); device != "" {
+	if device := scheduleTargetDevice(request); device != "" && request.Capability != "automation.dispatch" {
 		if controlled, release, err := h.Controls.AcquireWithin(ctx, device, definition.TenantID,
 			"schedule:preflight", "tool", 5*time.Second); err == nil {
 			schedulePreflight(controlled, device)
@@ -452,7 +465,7 @@ func runScheduleOccurrence(ctx context.Context, definition scheduling.Definition
 	}
 	result, err := operations.Execute(ctx, operationPrincipal(actor), request)
 	operationID = result.Operation.ID
-	if definition.Request.Capability == "workflow.dispatch" && result.Operation.State == operation.Succeeded {
+	if (definition.Request.Capability == "workflow.dispatch" || definition.Request.Capability == "automation.dispatch") && result.Operation.State == operation.Succeeded {
 		var accepted struct {
 			BatchID string `json:"batchId"`
 		}

@@ -38,18 +38,20 @@ func (c Class) Valid() bool {
 }
 
 type Definition struct {
-	Name          string          `json:"name"`
-	Version       string          `json:"version"`
-	Description   string          `json:"description"`
-	TargetKind    string          `json:"targetKind"`
-	TargetID      string          `json:"targetId"`
-	DynamicTarget bool            `json:"dynamicTarget,omitempty"`
-	Permission    string          `json:"permission"`
-	TenantID      string          `json:"-"`
-	ReadOnly      bool            `json:"readOnly"`
-	Class         Class           `json:"class,omitempty"`
-	TimeoutMS     int             `json:"timeoutMs"`
-	InputSchema   json.RawMessage `json:"inputSchema"`
+	Name          string `json:"name"`
+	Version       string `json:"version"`
+	Description   string `json:"description"`
+	TargetKind    string `json:"targetKind"`
+	TargetID      string `json:"targetId"`
+	DynamicTarget bool   `json:"dynamicTarget,omitempty"`
+	Permission    string `json:"permission"`
+	TenantID      string `json:"-"`
+	ReadOnly      bool   `json:"readOnly"`
+	// Orchestrator 仅由服务端注册，使用独立额度，避免长任务占满内部动作的执行名额。
+	Orchestrator bool            `json:"orchestrator,omitempty"`
+	Class        Class           `json:"class,omitempty"`
+	TimeoutMS    int             `json:"timeoutMs"`
+	InputSchema  json.RawMessage `json:"inputSchema"`
 }
 
 type Registry struct {

@@ -6,7 +6,7 @@
   overflow: hidden;
 }
 .schedule-heading {
-  padding: 28px;
+  padding: 12px 16px;
   background: radial-gradient(ellipse at 100% 0, #20433855, transparent 55%), #1a1f25;
   border-bottom: 1px solid #2b323b;
 }
@@ -21,12 +21,8 @@
   border: 1px solid #38604c80;
   border-radius: 12px;
 }
-.schedule-title-icon { width: 42px; height: 42px; }
-.schedule-stat { padding: 17px 20px; border: 1px solid #354039; border-radius: 12px; background: #161c2080; min-width: 0; }
-.schedule-stat-value { display: flex; align-items: center; gap: 12px; font-size: 30px; font-weight: 600; line-height: 1.6; font-variant-numeric: tabular-nums; }
-.schedule-stat-dot { width: 7px; height: 7px; border-radius: 50%; background: #76d5a5; box-shadow: 0 0 0 4px #76d5a514; }
-.schedule-next-value { font-size: 21px; font-weight: 550; line-height: 2.3; font-variant-numeric: tabular-nums; }
-.schedule-body { padding: 24px 28px; }
+.schedule-title-icon { width: 30px; height: 30px; border-radius: 8px; }
+.schedule-body { padding: 10px 16px; }
 .schedule-search { width: 260px; max-width: 100%; }
 .schedule-table { border-collapse: separate; border-spacing: 0; }
 .schedule-table thead { background: #1f252c; }
@@ -34,7 +30,7 @@
 .schedule-table td { border-bottom-color: #2a3139; }
 .schedule-table tbody tr { transition: background-color .15s ease; }
 .schedule-table tbody tr:hover { background: #222b30; }
-.schedule-row-icon { width: 38px; height: 38px; border-radius: 10px; background: #222e2a; }
+.schedule-row-icon { width: 28px; height: 28px; border-radius: 7px; background: #222e2a; }
 .schedule-row-icon svg { width: 19px; height: 19px; }
 .schedule-empty { padding: 52px 20px; border: 1px dashed #36433d; background: #1b2325; }
 .schedule-empty-icon { width: 62px; height: 62px; margin-bottom: 10px; border-radius: 18px; }
@@ -55,11 +51,9 @@
 .schedule-form-footer { position: sticky; bottom: 0; z-index: 2; padding: 16px 0; background: #1b2026; border-top: 1px solid #303841; }
 .schedule-detail .mantine-Drawer-body { padding: 24px; }
 @media (max-width: 600px) {
-  .schedule-heading { padding: 20px 16px; }
-  .schedule-body { padding: 18px 12px; }
+  .schedule-heading { padding: 12px 14px; }
+  .schedule-body { padding: 10px 12px; }
   .schedule-search { width: 100%; }
-  .schedule-stat { padding: 12px 16px; }
-  .schedule-stat-value { font-size: 25px; }
   .schedule-modal-body { padding: 16px 14px 0; }
   .schedule-modal-header { padding: 18px 14px; }
 }

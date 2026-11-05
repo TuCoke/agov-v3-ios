@@ -129,6 +129,7 @@ type Service struct {
 	mu               sync.RWMutex
 	bindings         map[string]binding
 	sem              chan struct{}
+	orchestratorSem  chan struct{}
 	locks            map[string]*targetLock
 }
 type targetLock struct {
@@ -141,7 +142,7 @@ func New(store Store, concurrency int) *Service {
 		concurrency = 16
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Service{baseCtx: ctx, cancel: cancel, Store: store, bindings: map[string]binding{}, sem: make(chan struct{}, concurrency), locks: map[string]*targetLock{}}
+	return &Service{baseCtx: ctx, cancel: cancel, Store: store, bindings: map[string]binding{}, sem: make(chan struct{}, concurrency), orchestratorSem: make(chan struct{}, concurrency), locks: map[string]*targetLock{}}
 }
 func (s *Service) Register(d capability.Definition, validate Validator, execute Executor) error {
 	if validate == nil || execute == nil {
@@ -307,9 +308,13 @@ func (s *Service) Execute(ctx context.Context, p Principal, req Request) (Result
 	waitCtx, waitCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer waitCancel()
 	// 等待并发名额也受调用方取消约束；未执行的操作可明确记为失败。
+	budget := s.sem
+	if d.Orchestrator {
+		budget = s.orchestratorSem
+	}
 	select {
-	case s.sem <- struct{}{}:
-		defer func() { <-s.sem }()
+	case budget <- struct{}{}:
+		defer func() { <-budget }()
 	case <-waitCtx.Done():
 		return s.finishQueued(record, "canceled_before_start")
 	}
