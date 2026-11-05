@@ -9,5 +9,7 @@
 - [构建与隔离](deployment/build-and-isolation.md)
 - [故障核对](operations/recovery.md)
 - [用户可见记录](product/records.md)
+- [定时任务：配置、编辑与触发规则](persistent-schedules.md)
+- [控制台 UI 重构备忘（暂缓）](proposals/console-ui-refactor.md)
 
 旧批次的设计与接口记录继续保留在本目录。新版运行配置以 `AUTOGO_V2_` 为前缀；历史文档中的旧目录和环境变量不能直接当作新版启动方式。

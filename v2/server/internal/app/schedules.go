@@ -37,27 +37,44 @@ func visibleSchedule(actor perm.Identity, schedule scheduling.Definition) bool {
 	if actor.TenantID == "" || actor.TenantID != schedule.TenantID || (!ownsSchedule(actor, schedule) && !actor.Can(perm.AuditView)) {
 		return false
 	}
-	if schedule.Request.Target.Kind == "device" {
-		if hub.DeviceScopeResolver == nil {
-			return false
+	return scheduleDevicesAllowed(actor, schedule.Request)
+}
+
+// scheduleDeviceIDs 统一解析已登记能力的设备位置，不把 function 目标当成设备 ID。
+func scheduleDeviceIDs(request operation.Request) []string {
+	if request.Target.Kind == "device" {
+		return []string{request.Target.ID}
+	}
+	var input struct {
+		Device  string   `json:"device"`
+		Devices []string `json:"deviceIds"`
+	}
+	if request.Capability == "ai.task" || request.Capability == "workflow.dispatch" {
+		if json.Unmarshal(request.Input, &input) != nil {
+			return nil
 		}
-		tenant, group := hub.DeviceScopeResolver(schedule.Request.Target.ID)
-		if tenant != actor.TenantID || !actor.CanTouchDevice(tenant, group) {
-			return false
+		if request.Capability == "ai.task" && input.Device != "" {
+			return []string{input.Device}
+		}
+		if request.Capability == "workflow.dispatch" {
+			return input.Devices
 		}
 	}
-	if schedule.Request.Capability == "workflow.dispatch" {
-		var input struct {
-			Devices []string `json:"deviceIds"`
-		}
-		if json.Unmarshal(schedule.Request.Input, &input) != nil || len(input.Devices) == 0 || hub.DeviceScopeResolver == nil {
+	return nil
+}
+
+func scheduleDevicesAllowed(actor perm.Identity, request operation.Request) bool {
+	ids := scheduleDeviceIDs(request)
+	if (request.Target.Kind == "device" || request.Capability == "ai.task" || request.Capability == "workflow.dispatch") && len(ids) == 0 {
+		return false
+	}
+	for _, device := range ids {
+		if device == "" || hub.DeviceScopeResolver == nil {
 			return false
 		}
-		for _, device := range input.Devices {
-			tenant, group := hub.DeviceScopeResolver(device)
-			if tenant != actor.TenantID || !actor.CanTouchDevice(tenant, group) {
-				return false
-			}
+		tenant, group := hub.DeviceScopeResolver(device)
+		if tenant != actor.TenantID || !actor.CanTouchDevice(tenant, group) {
+			return false
 		}
 	}
 	return true
@@ -65,7 +82,9 @@ func visibleSchedule(actor perm.Identity, schedule scheduling.Definition) bool {
 
 type scheduleView struct {
 	scheduling.Definition
-	CanManage bool `json:"canManage"`
+	CanManage  bool     `json:"canManage"`
+	Capability string   `json:"capability"`
+	DeviceIDs  []string `json:"deviceIds"`
 }
 
 func handleSchedules(w http.ResponseWriter, r *http.Request) {
@@ -125,7 +144,7 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 		visible := []scheduleView{}
 		for _, item := range items {
 			if visibleSchedule(actor, item) {
-				visible = append(visible, scheduleView{item, ownsSchedule(actor, item)})
+				visible = append(visible, scheduleView{Definition: item, CanManage: ownsSchedule(actor, item), Capability: item.Request.Capability, DeviceIDs: scheduleDeviceIDs(item.Request)})
 			}
 		}
 		_ = json.NewEncoder(w).Encode(visible)
@@ -169,18 +188,29 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 		}
 		// 重新启用：停用之后想再跑，不必重新建一条（重建就丢了原来的触发记录）。
 		if request.Action == "enable" {
+			if !actor.Can(perm.ToolInvoke) {
+				http.Error(w, "无权启用调度", 403)
+				return
+			}
 			old, err := db.GetSchedule(r.Context(), actor.TenantID, request.ID)
 			if err != nil || !ownsSchedule(actor, old) || request.Version != old.Version {
 				http.Error(w, "调度不存在或版本已变化", 409)
 				return
 			}
 			old.Enabled = true
+			if !scheduleDevicesAllowed(actor, old.Request) {
+				http.Error(w, "设备范围已变化，请编辑任务重新选择", 403)
+				return
+			}
+			capability, ok := operations.Registry.GetFor(actor.TenantID, old.Request.Capability)
+			if !ok || !actor.Can(perm.Point(capability.Permission)) || capability.Version != old.CapabilityVersion {
+				http.Error(w, "能力权限或版本已变化，请编辑任务重新核对", 403)
+				return
+			}
 			// 下次时间必须按现在的时钟重算：停用期间 cron 早就过点了，
 			// 沿用旧 nextAt 会让它一启用就立刻补跑一次。
 			//
-			// 单次任务（没有 cron、也没有间隔）要单独处理：它们的 NextAt 是"某个具体时刻"，
-			// 早就过去了，而 SaveSchedule 要求 NextAt >= 1、且不能停在过去 ——
-			// 所以"重新启用一个单次任务"的语义只能是【立刻再跑一次】。
+			// 单次任务保留原定时刻；已过期时要求用户编辑时间，不能把启用变成立刻执行。
 			switch {
 			case old.EverySeconds > 0:
 				old.NextAt = time.Now().Add(time.Duration(old.EverySeconds) * time.Second).UnixMilli()
@@ -192,7 +222,10 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 				}
 				old.NextAt = next
 			default:
-				old.NextAt = time.Now().Add(5 * time.Second).UnixMilli()
+				if old.NextAt <= time.Now().UnixMilli() {
+					http.Error(w, "单次执行时间已过，请编辑并指定新的执行时间", 400)
+					return
+				}
 			}
 			saved, err := db.SaveSchedule(r.Context(), old, request.Version)
 			if err != nil {
@@ -214,9 +247,7 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "停用调度失败或版本已变化", 409)
 				return
 			}
-			if scheduleWorker != nil {
-				scheduleWorker.Cancel(saved.TenantID, saved.ID)
-			}
+			// 停用只阻止后续触发，不取消已通过准入检查的执行。
 			_ = json.NewEncoder(w).Encode(saved)
 			return
 		}
@@ -285,6 +316,10 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "能力输入无效: "+inputErr.Error(), 400)
 			return
 		}
+		if !scheduleDevicesAllowed(actor, request.Request) {
+			http.Error(w, "指定设备不存在或超出当前租户与分组权限", 403)
+			return
+		}
 		rule := scheduling.Definition{Cron: request.Cron, TimeZone: request.TimeZone, Calendar: request.Calendar, EverySeconds: request.EverySeconds}
 		if err := rule.ValidateRule(); err != nil {
 			http.Error(w, err.Error(), 400)
@@ -319,9 +354,7 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "保存定时任务失败或版本已变化", status)
 			return
 		}
-		if request.Version > 0 && scheduleWorker != nil {
-			scheduleWorker.Cancel(saved.TenantID, saved.ID)
-		}
+		// 修改保留当前执行的配置快照，只影响后续触发。
 		_ = json.NewEncoder(w).Encode(saved)
 	default:
 		http.Error(w, "请求方法不支持", 405)
@@ -329,15 +362,17 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 }
 
 type scheduleExecutionKey struct{}
+type scheduleStartedKey struct{}
 
-// authorizeScheduleExecution 在实际副作用前复核调度版本，跨实例修改也会使旧预约失效。
+// authorizeScheduleExecution 拒绝失效预约；已开始的执行保留原配置，身份权限仍由各入口实时复核。
 func authorizeScheduleExecution(ctx context.Context) error {
 	definition, ok := ctx.Value(scheduleExecutionKey{}).(scheduling.Definition)
 	if !ok {
 		return nil
 	}
 	current, err := db.GetSchedule(ctx, definition.TenantID, definition.ID)
-	if err != nil || current.Version != definition.Version {
+	started, _ := ctx.Value(scheduleStartedKey{}).(bool)
+	if err != nil || (!started && current.Version != definition.Version) {
 		return operation.ErrDenied
 	}
 	return nil
@@ -390,8 +425,10 @@ func runScheduleOccurrence(ctx context.Context, definition scheduling.Definition
 	if err != nil || current.Version != definition.Version {
 		return
 	}
+	// 此次版本检查是执行准入点。其后的配置编辑与停用不打断已开始的任务。
+	ctx = context.WithValue(ctx, scheduleStartedKey{}, true)
 	actor, err := currentPrincipal(ctx, definition.Principal)
-	if err != nil || !actor.Can(perm.ToolInvoke) {
+	if err != nil || !actor.Can(perm.ToolInvoke) || !scheduleDevicesAllowed(actor, definition.Request) {
 		return
 	}
 	capability, ok := operations.Registry.GetFor(definition.TenantID, definition.Request.Capability)

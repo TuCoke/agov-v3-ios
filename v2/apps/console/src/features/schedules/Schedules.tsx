@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Accordion, Alert, Badge, Button, Card, Code, Divider, Drawer, Group, Indicator,
-  Modal, NumberInput, Paper, ScrollArea, SegmentedControl, Select, SimpleGrid,
-  Skeleton, Stack, Table, Text, Textarea, TextInput, Timeline, Tooltip, UnstyledButton,
+  Accordion, Alert, Badge, Button, Card, Code, Divider, Drawer, Group,
+  Modal, MultiSelect, NumberInput, Paper, ScrollArea, SegmentedControl, Select, SimpleGrid, Switch,
+  Skeleton, Stack, Table, Text, Textarea, TextInput, Timeline, UnstyledButton,
 } from '@mantine/core'
 import { usePerm, useStore } from '../../app/store'
+import './schedules.css'
+import { capabilityLabel, localDateTime, readTiming, type Repeat } from './form-values'
 
 // 定时任务。
 //
@@ -26,6 +28,15 @@ type Schedule = {
   nextAt: number
   everySeconds: number
   canManage: boolean
+  cron?: string
+  timeZone?: string
+  capability?: string
+  deviceIds?: string[]
+}
+
+type ScheduleDefinition = Schedule & {
+  calendar?: { weekdays?: number[]; excludedDates?: string[] }
+  request: { capability: string; target: { kind: string; id: string }; input: Record<string, unknown> }
 }
 
 type Occurrence = { id: string; dueAt: number; state: string; operationId?: string; batchId?: string }
@@ -157,6 +168,27 @@ function humanInterval(s?: number) {
   if (s % 60 === 0) return `每 ${s / 60} 分钟`
   return `每 ${s} 秒`
 }
+
+// 展示服务端保存的规则，不能把 everySeconds=0 的 Cron 任务当作单次任务。
+function scheduleRule(item: Schedule) {
+  if (!item.cron) return humanInterval(item.everySeconds)
+  const [minute, hour, day, month, weekday] = item.cron.trim().split(/\s+/)
+  const clock = `${hour?.padStart(2, '0')}:${minute?.padStart(2, '0')}`
+  if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && month === '*') {
+    if (day === '*' && weekday === '*') return `每天 ${clock}`
+    if (day === '*' && /^[0-7](,[0-7])*$/.test(weekday)) {
+      return `每周${weekday.split(',').map(v => '日一二三四五六日'[Number(v)]).join('、')} ${clock}`
+    }
+    if (/^\d+$/.test(day) && weekday === '*') return `每月 ${day} 日 ${clock}`
+  }
+  return `Cron · ${item.cron}`
+}
+
+function ScheduleIcon() {
+  return <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+    <rect x="3" y="5" width="18" height="16" rx="4" /><path d="M7 3v4M17 3v4M3 10h18M8 14h3M8 17h6" />
+  </svg>
+}
 function relative(ms?: number) {
   if (!ms) return ''
   const diff = ms - Date.now()
@@ -176,6 +208,7 @@ export function Schedules() {
   const [capabilities, setCapabilities] = useState<Capability[]>([])
   const [flows, setFlows] = useState<Flow[]>([])
   const [devices, setDevices] = useState<Device[]>([])
+  const [deviceProfiles, setDeviceProfiles] = useState<Device[]>([])
   // 在线状态/电量来自 WS 推送（store.devices）；/api/devices 只有设备档案，没有 online
   const storeDevices = useStore((s) => s.devices)
   const [models, setModels] = useState<ModelItem[]>([])
@@ -183,11 +216,24 @@ export function Schedules() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState('all')
 
   const [createOpen, setCreateOpen] = useState(false)
   const [detailId, setDetailId] = useState('')
   const [occurrences, setOccurrences] = useState<Occurrence[]>([])
-  const [definition, setDefinition] = useState<{ request?: { capability?: string; target?: { id?: string }; input?: unknown } } | null>(null)
+  const [definition, setDefinition] = useState<ScheduleDefinition | null>(null)
+  const [editing, setEditing] = useState<ScheduleDefinition | null>(null)
+  const [formEnabled, setFormEnabled] = useState(true)
+  const [calendar, setCalendar] = useState<ScheduleDefinition['calendar']>({})
+  const [baseInput, setBaseInput] = useState<Record<string, unknown>>({})
+  const [deviceIds, setDeviceIds] = useState<string[]>([])
+  const [onceAt, setOnceAt] = useState(() => localDateTime(Date.now() + 3600000))
+  const [timeZone, setTimeZone] = useState('Asia/Shanghai')
+  const [timeoutSec, setTimeoutSec] = useState<number | string>(240)
+  // 创建重试复用同一幂等键，编辑则由服务端版本号防止覆盖。
+  const creationKey = useRef('')
+  const editRequest = useRef(0)
   const [confirmStop, setConfirmStop] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
@@ -201,7 +247,7 @@ export function Schedules() {
   const [kindId, setKindId] = useState('open-app')
   const [values, setValues] = useState<Record<string, string>>({})
   // 时间
-  const [repeat, setRepeat] = useState<'once' | 'daily' | 'weekly' | 'monthly' | 'interval'>('daily')
+  const [repeat, setRepeat] = useState<Repeat>('daily')
   const [clock, setClock] = useState('08:00')
   const [weekdays, setWeekdays] = useState<number[]>([1])
   const [monthDay, setMonthDay] = useState<string>('1')
@@ -223,24 +269,23 @@ export function Schedules() {
     const props = advancedCap?.inputSchema.properties || {}
     return Object.entries(props).filter(([k]) => !HIDDEN_FIELDS.includes(k))
   }, [advancedCap])
+  const isWorkflow = mode === 'script' && !useAdvancedCapability && kindId === 'run-flow'
+  const needsDevice = mode === 'ai' || (useAdvancedCapability ? advancedCap?.dynamicTarget : capability?.dynamicTarget)
+  const deviceOptions = devices.map(d => ({ value: d.id, label: `${d.name || d.model || '未命名设备'} · ${d.id}${d.online ? ' · 在线' : ' · 离线'}` }))
+  // 已选设备即使暂时不可见也必须显示出来，保存时再明确报错，不能自动换机。
+  for (const id of [...deviceIds, deviceId].filter(Boolean)) {
+    if (!deviceOptions.some(option => option.value === id)) deviceOptions.push({ value: id, label: `${id} · 当前不可见，请核对` })
+  }
+  const deviceLabel = (id: string) => devices.find(device => device.id === id)?.name || id
 
-  // 【设备列表必须来自 WS 推送，不是 /api/devices】
-  //
-  // /api/devices 回的是"设备档案"（id/name/model，库里存的那份），**没有 online 字段**；
-  // 在线状态、电量、前台应用都是连接态信息，由服务端通过 WS 的 devices 消息推过来。
-  // 之前这里拉 /api/devices 当候选，于是下拉里永远没有"在线设备"，只能用档案名去猜 —— 
-  // 真机上表现为"在线设备怎么没有呢"。
+  // 档案提供已登记的离线设备；在线状态只信 WS，不能把档案默认当在线。
   useEffect(() => {
     if (!allowed) return
-    const arr = (storeDevices || []) as Device[]
-    if (!arr.length) return
-    setDevices(arr)
-    // 默认选中第一台在线的；没有在线就选第一台
-    if (!deviceId || !arr.some((d) => d.id === deviceId)) {
-      const online = arr.find((d) => d.online) || arr[0]
-      if (online) setDeviceId(online.id)
-    }
-  }, [allowed, storeDevices])
+    const merged = new Map(deviceProfiles.map(device => [device.id, { ...device, online: false }]))
+    for (const device of (storeDevices || []) as Device[]) merged.set(device.id, { ...merged.get(device.id), ...device })
+    setDevices([...merged.values()])
+    // 设备断线或移出范围时保留原选择，不悄悄替换为另一台手机。
+  }, [allowed, storeDevices, deviceProfiles])
 
   const load = () => {
     if (!allowed) return
@@ -261,36 +306,94 @@ export function Schedules() {
       .then((v: { items?: ModelItem[] }) => setModels(v.items || [])).catch(() => {})
     fetch('/api/flows').then((r) => (r.ok ? r.json() : []))
       .then((v: Flow[]) => setFlows(Array.isArray(v) ? v : [])).catch(() => {})
+    fetch('/api/devices').then(r => r.ok ? r.json() : [])
+      .then((v: Device[]) => setDeviceProfiles(Array.isArray(v) ? v : [])).catch(() => {})
   }, [allowed, canCreate])
 
   useEffect(() => {
-    if (!detailId) { setOccurrences([]); setDefinition(null); setConfirmStop(false); return }
+    setOccurrences([]); setDefinition(null); setConfirmStop(false); setConfirmDelete(false)
+    if (!detailId) return
+    let active = true
     const q = (extra: string) => fetch('/api/schedules?id=' + encodeURIComponent(detailId) + extra)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-    q('&occurrences=1').then(setOccurrences).catch(() => setOccurrences([]))
-    q('&definition=1').then(setDefinition).catch(() => setDefinition(null))
+    q('&occurrences=1').then(v => { if (active) setOccurrences(v) }).catch(() => {})
+    q('&definition=1').then(v => { if (active) setDefinition(v) }).catch(() => {})
+    return () => { active = false }
   }, [detailId])
+
+  const newTask = () => {
+    editRequest.current++
+    setEditing(null); setName(''); setFormEnabled(true); setCalendar({}); setBaseInput({})
+    setMode('ai'); setPrompt(''); setModelId(''); setMaxSteps(40); setTimeoutSec(240)
+    setKindId('open-app'); setValues({}); setDeviceId(''); setDeviceIds([])
+    setRepeat('daily'); setClock('08:00'); setWeekdays([1]); setMonthDay('1')
+    setIntervalValue(60); setIntervalUnit('min'); setAdvancedCron(''); setTimeZone('Asia/Shanghai')
+    setOnceAt(localDateTime(Date.now() + 3600000))
+    setUseAdvancedCapability(false); setAdvancedCapability(''); setAdvancedParams({})
+    creationKey.current = 'schedule-' + crypto.randomUUID()
+    setError(''); setCreateOpen(true)
+  }
+
+  const editTask = async (item: Schedule) => {
+    const requestId = ++editRequest.current
+    setBusy(true); setError('')
+    try {
+      const response = await fetch('/api/schedules?id=' + encodeURIComponent(item.id) + '&definition=1')
+      if (!response.ok) throw new Error(await response.text())
+      const saved: ScheduleDefinition = await response.json()
+      if (requestId !== editRequest.current) return
+      if (!saved.request || !saved.version) throw new Error('服务端没有返回完整的任务定义')
+      const input = saved.request.input || {}
+      const timing = readTiming(saved)
+      setEditing(saved); setFormEnabled(saved.enabled); setName(saved.name)
+      setCalendar(saved.calendar || {}); setBaseInput(input)
+      setRepeat(timing.repeat); setClock(timing.clock); setWeekdays(timing.weekdays)
+      setMonthDay(timing.monthDay); setIntervalValue(timing.intervalValue); setIntervalUnit('min')
+      setAdvancedCron(timing.advancedCron); setTimeZone(timing.timeZone); setOnceAt(timing.onceAt)
+      setValues({}); setAdvancedParams({}); setAdvancedCapability(''); setUseAdvancedCapability(false)
+      setDeviceIds(Array.isArray(input.deviceIds) ? input.deviceIds as string[] : [])
+      setDeviceId(saved.request.target.kind === 'device' ? saved.request.target.id : String(input.device || ''))
+      if (saved.request.capability === 'ai.task') {
+        setMode('ai'); setPrompt(String(input.prompt || '')); setModelId(String(input.model || ''))
+        setMaxSteps(Number(input.maxSteps ?? 40)); setTimeoutSec(Number(input.timeoutSec ?? 240))
+      } else {
+        setMode('script')
+        if (saved.request.capability === 'workflow.dispatch') {
+          setKindId('run-flow'); setValues({ flowName: String(input.flow || ''), revision: String(input.revision || '') })
+        } else {
+          // 原始参数完整回填，未在模板中列出的字段不能在保存时被静默丢弃。
+          setUseAdvancedCapability(true); setAdvancedCapability(saved.request.capability)
+          setAdvancedParams(Object.fromEntries(Object.entries(input).map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)])))
+        }
+      }
+      setDetailId(''); setCreateOpen(true)
+    } catch (e) { if (requestId === editRequest.current) setError((e as Error).message) }
+    finally { if (requestId === editRequest.current) setBusy(false) }
+  }
 
   // 时间 → cron / everySeconds
   const timing = (): { cron: string; everySeconds: number; nextAt: number; timeZone: string } => {
-    if (advancedCron.trim()) return { cron: advancedCron.trim(), everySeconds: 0, nextAt: 0, timeZone: 'Asia/Shanghai' }
-    // 立刻执行：不排期，直接把 nextAt 设成 5 秒后跑一次；跑完自动变"单次已领取"。
-    // 留 5 秒是给"保存 → 列表刷新"的时间，不是等调度轮询（worker 每 5 秒扫一次）。
-    if (repeat === 'once') return { cron: '', everySeconds: 0, nextAt: Date.now() + 5000, timeZone: '' }
+    if (advancedCron.trim()) return { cron: advancedCron.trim(), everySeconds: 0, nextAt: 0, timeZone }
+    if (repeat === 'once') return { cron: '', everySeconds: 0, nextAt: new Date(onceAt).getTime(), timeZone: '' }
     if (repeat === 'interval') {
       const n = Number(intervalValue) || 60
-      return { cron: '', everySeconds: Math.max(60, intervalUnit === 'hour' ? n * 3600 : n * 60), nextAt: 0, timeZone: '' }
+      const everySeconds = Math.max(60, Math.round(intervalUnit === 'hour' ? n * 3600 : n * 60))
+      // 只改设备或内容时保留未来的下次时间；新间隔从保存时刻开始计时。
+      const nextAt = editing?.everySeconds === everySeconds && editing.nextAt > Date.now()
+        ? editing.nextAt : Date.now() + everySeconds * 1000
+      return { cron: '', everySeconds, nextAt, timeZone: '' }
     }
     const [hh, mm] = (clock || '08:00').split(':').map((x) => parseInt(x, 10) || 0)
-    if (repeat === 'daily') return { cron: `${mm} ${hh} * * *`, everySeconds: 0, nextAt: 0, timeZone: 'Asia/Shanghai' }
+    if (repeat === 'daily') return { cron: `${mm} ${hh} * * *`, everySeconds: 0, nextAt: 0, timeZone }
     if (repeat === 'weekly') {
       const days = (weekdays.length ? weekdays : [1]).join(',')
-      return { cron: `${mm} ${hh} * * ${days}`, everySeconds: 0, nextAt: 0, timeZone: 'Asia/Shanghai' }
+      return { cron: `${mm} ${hh} * * ${days}`, everySeconds: 0, nextAt: 0, timeZone }
     }
-    return { cron: `${mm} ${hh} ${monthDay} * *`, everySeconds: 0, nextAt: 0, timeZone: 'Asia/Shanghai' }
+    return { cron: `${mm} ${hh} ${monthDay} * *`, everySeconds: 0, nextAt: 0, timeZone }
   }
 
   const submit = async () => {
+    if (busy) return
     if (!name.trim()) { setError('给任务起个名字'); return }
     // AI 模式：能力固定是 ai.task，参数就是那段话 + 模型
     const aiCap = capabilities.find((c) => c.name === 'ai.task')
@@ -298,42 +401,50 @@ export function Schedules() {
     if (mode === 'ai' && !prompt.trim()) { setError('先用一句话说清楚要做什么'); return }
     const targetCap = mode === 'ai' ? aiCap : useAdvancedCapability ? advancedCap : capability
     if (!targetCap) { setError('这个操作暂时不可用，请换一个'); return }
-    if (targetCap.dynamicTarget && !deviceId) { setError('先选一台设备'); return }
+    if ((mode === 'ai' || targetCap.dynamicTarget) && !deviceId) { setError('先选一台设备'); return }
+    if (isWorkflow && !deviceIds.length) { setError('至少选择一台工作流执行设备'); return }
+    if (!advancedCron.trim() && repeat === 'weekly' && !weekdays.length) { setError('至少选择一个星期'); return }
+    if (!advancedCron.trim() && repeat === 'once' && (!Number.isFinite(new Date(onceAt).getTime()) || (formEnabled && new Date(onceAt).getTime() <= Date.now()))) { setError('请选择有效的单次执行时间；启用时必须晚于现在'); return }
     setBusy(true); setError('')
     try {
       let input: Record<string, unknown>
       if (mode === 'ai') {
         // ai.task 是 function 目标（避免和设备指令抢目标锁），所以设备要放进 input，
         // 不能只放在 target.id 里 —— 否则后端校验会说"能力输入无效: device 必填"。
-        input = { prompt: prompt.trim(), device: deviceId }
+        input = { ...baseInput, prompt: prompt.trim(), device: deviceId }
+        delete input.model
         if (modelId) input.model = modelId
         const steps = Number(maxSteps)
         if (Number.isFinite(steps) && steps > 0) input.maxSteps = Math.min(120, Math.floor(steps))
+        input.timeoutSec = Number(timeoutSec)
       } else if (useAdvancedCapability) {
-        input = {}
+        input = { ...baseInput }
         for (const [key, raw] of Object.entries(advancedParams)) {
-          if (raw === '') continue
-          const f = advancedCap?.inputSchema.properties?.[key]
-          if (f?.type === 'integer' || f?.type === 'number') input[key] = Number(raw)
-          else if (f?.type === 'boolean') input[key] = raw === 'true'
-          else if (f?.type === 'object' || f?.type === 'array') input[key] = JSON.parse(raw)
+          if (raw === '') { input[key] = ''; continue }
+          const type = advancedCap?.inputSchema.properties?.[key]?.type || (Array.isArray(baseInput[key]) ? 'array' : typeof baseInput[key])
+          if (type === 'integer' || type === 'number') input[key] = Number(raw)
+          else if (type === 'boolean') input[key] = raw === 'true'
+          else if (type === 'object' || type === 'array') input[key] = JSON.parse(raw)
           else input[key] = raw
         }
       } else {
-        input = kind.build(values, { deviceId })
+        const effectiveValues = Object.fromEntries(kind.fields.map(field => [field.key, values[field.key] ?? field.default ?? '']))
+        input = { ...baseInput, ...kind.build(effectiveValues, { deviceId }) }
+        if (isWorkflow) input.deviceIds = deviceIds
       }
       const t = timing()
       const response = await fetch('/api/schedules', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'schedule-' + crypto.randomUUID() },
+        headers: { 'Content-Type': 'application/json', ...(!editing ? { 'Idempotency-Key': creationKey.current || (creationKey.current = 'schedule-' + crypto.randomUUID()) } : {}) },
         body: JSON.stringify({
+          ...(editing ? { id: editing.id, version: editing.version } : { version: 0 }),
           name: name.trim(),
-          enabled: true,
+          enabled: formEnabled,
           nextAt: t.nextAt,
           everySeconds: t.everySeconds,
           cron: t.cron,
           timeZone: t.timeZone,
-          calendar: { excludedDates: [] },
+          calendar: t.cron ? calendar || {} : {},
           request: {
             capability: targetCap.name,
             target: { kind: targetCap.targetKind, id: targetCap.dynamicTarget ? deviceId : targetCap.targetId },
@@ -341,10 +452,13 @@ export function Schedules() {
           },
         }),
       })
-      if (!response.ok) throw new Error(await response.text())
+      if (!response.ok) {
+        const message = await response.text()
+        throw new Error(response.status === 409 ? '任务版本已变化，请关闭表单后重新点击编辑加载最新配置。当前填写内容仍保留。' : message)
+      }
       setCreateOpen(false)
       setName(''); setValues({}); setAdvancedCron(''); setUseAdvancedCapability(false)
-      setNotice('已创建：' + name.trim())
+      setNotice(editing ? `已保存：${name.trim()}。修改只影响后续触发，当前执行保持原配置。` : '已创建：' + name.trim())
       load()
     } catch (e) {
       setError(String((e as Error).message || e))
@@ -399,22 +513,41 @@ export function Schedules() {
   if (!allowed) return null
   const enabledCount = items.filter((i) => i.enabled).length
   const nextRun = items.filter((i) => i.enabled && i.nextAt).sort((a, b) => a.nextAt - b.nextAt)[0]
+  const visibleItems = items.filter(item =>
+    (statusFilter === 'all' || item.enabled === (statusFilter === 'enabled')) &&
+    `${item.name} ${item.id} ${item.deviceIds?.map(id => `${deviceLabel(id)} ${id}`).join(' ') || ''}`.toLowerCase().includes(search.trim().toLowerCase()))
 
   return (
-    <Card withBorder radius="md" p="lg" bg="dark.7">
-      <Group justify="space-between" align="flex-start" mb="xs">
+    <Card withBorder radius="lg" p={0} className="schedule-panel">
+      <div className="schedule-heading">
+      <Group justify="space-between" align="flex-start" gap="md">
         <div>
-          <Group gap="xs">
-            <Text fw={600} size="lg">定时任务</Text>
-            <Badge variant="light" color={enabledCount ? 'green' : 'gray'}>{enabledCount} / {items.length} 启用</Badge>
-            {nextRun && <Tooltip label={fmtTime(nextRun.nextAt)}><Badge variant="dot" color="blue">下次 {relative(nextRun.nextAt)}</Badge></Tooltip>}
+          <Text className="schedule-eyebrow">自动化 / 任务计划</Text>
+          <Group gap="sm" mt={8}>
+            <span className="schedule-title-icon"><ScheduleIcon /></span>
+            <Text fw={650} size="xl">定时任务</Text>
+            <Badge variant="light" color="green" size="sm">{items.length} 个计划</Badge>
           </Group>
-          <Text size="xs" c="dimmed" mt={4}>到点自动执行一条操作。连续 5 次失败自动停用。</Text>
+          <Text size="sm" c="dimmed" mt={10}>安排设备自动执行，让每一次操作都有计划可循。</Text>
         </div>
         <Group gap="xs">
-          <Button variant="default" size="xs" onClick={load} loading={loading}>刷新</Button>
-          {canCreate && <Button size="xs" onClick={() => { setError(''); setCreateOpen(true) }}>+ 新建任务</Button>}
+          <Button variant="default" size="sm" radius="md" onClick={load} loading={loading}>刷新</Button>
+          {canCreate && <Button size="sm" radius="md" disabled={busy} onClick={newTask}>＋ 新建任务</Button>}
         </Group>
+      </Group>
+      <SimpleGrid cols={{ base: 1, xs: 3 }} spacing="sm" mt="xl">
+        <div className="schedule-stat"><Text size="xs" c="dimmed">启用中的计划</Text><div className="schedule-stat-value">{enabledCount}<span className="schedule-stat-dot" /></div><Text size="xs" c="dimmed">按设定时间自动触发</Text></div>
+        <div className="schedule-stat"><Text size="xs" c="dimmed">已停用的计划</Text><div className="schedule-stat-value">{items.length - enabledCount}</div><Text size="xs" c="dimmed">当前不会产生新的触发</Text></div>
+        <div className="schedule-stat"><Text size="xs" c="dimmed">最近一次计划触发</Text><div className="schedule-next-value">{nextRun ? fmtTime(nextRun.nextAt) : '暂无安排'}</div><Text size="xs" c="dimmed" truncate>{nextRun?.name || '创建并启用一个任务开始使用'}</Text></div>
+      </SimpleGrid>
+      </div>
+
+      <div className="schedule-body">
+      <Group justify="space-between" gap="sm" mb="lg">
+        <SegmentedControl value={statusFilter} onChange={setStatusFilter} radius="md" size="sm"
+          data={[{ label: `全部 ${items.length}`, value: 'all' }, { label: `启用中 ${enabledCount}`, value: 'enabled' }, { label: '已停用', value: 'disabled' }]} />
+        <TextInput aria-label="搜索任务" placeholder="搜索任务名称或 ID" value={search}
+          onChange={event => setSearch(event.currentTarget.value)} radius="md" className="schedule-search" />
       </Group>
 
       {error && <Alert color="red" variant="light" mb="sm" withCloseButton onClose={() => setError('')}>{error}</Alert>}
@@ -423,39 +556,38 @@ export function Schedules() {
       {loading && !items.length && <Stack gap="xs">{[0, 1, 2].map((i) => <Skeleton key={i} height={44} radius="sm" />)}</Stack>}
 
       {!loading && !items.length && (
-        <Paper withBorder radius="md" p="xl" bg="dark.6">
-          <Stack align="center" gap={6}>
-            <Text size="xl">🕒</Text>
-            <Text fw={500}>还没有定时任务</Text>
+        <Paper radius="md" p="xl" className="schedule-empty">
+          <Stack align="center" gap={10}>
+            <span className="schedule-empty-icon"><ScheduleIcon /></span>
+            <Text fw={600}>从第一个自动化计划开始</Text>
             <Text size="xs" c="dimmed" ta="center" maw={460}>
-              到点自动做一件事：打开 App、点屏幕上的字、输入文字、跑一个流程……
-              建好之后你就不用管了。
+              选择设备，填写执行内容，再安排触发时间。任务的每次触发都可以在详情中查看。
             </Text>
-            {canCreate && <Button mt="xs" onClick={() => setCreateOpen(true)}>创建第一个任务</Button>}
+            {canCreate && <Button mt="xs" onClick={newTask}>创建第一个任务</Button>}
           </Stack>
         </Paper>
       )}
 
       {!!items.length && (
-        <ScrollArea.Autosize mah={420}>
-          <Table highlightOnHover verticalSpacing="xs" horizontalSpacing="sm">
+        <ScrollArea.Autosize mah={520}>
+          <Table highlightOnHover verticalSpacing="md" horizontalSpacing="md" miw={920} className="schedule-table">
             <Table.Thead>
               <Table.Tr>
-                <Table.Th w={90}>状态</Table.Th><Table.Th>名称</Table.Th>
-                <Table.Th w={120}>频率</Table.Th><Table.Th w={170}>下次触发</Table.Th><Table.Th w={120} />
+                <Table.Th>任务名称</Table.Th><Table.Th w={100}>计划状态</Table.Th><Table.Th>指定设备</Table.Th>
+                <Table.Th>触发规则</Table.Th><Table.Th w={170}>下次触发</Table.Th><Table.Th w={155} ta="right">操作</Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
-              {items.map((item) => (
+              {visibleItems.map((item) => (
                 <Table.Tr key={item.id} style={{ cursor: 'pointer' }} onClick={() => setDetailId(item.id)}>
+                  <Table.Td><Group gap="sm" wrap="nowrap"><span className="schedule-row-icon"><ScheduleIcon /></span><div><Text size="sm" fw={600}>{item.name}</Text><Text size="xs" c="dimmed" mt={3}>{capabilityLabel(item.capability)} · {item.id.slice(0, 12)}</Text></div></Group></Table.Td>
                   <Table.Td>
-                    <Badge size="sm" variant="light" color={item.enabled ? 'green' : 'gray'}
-                      leftSection={<Indicator size={6} color={item.enabled ? 'green' : 'gray'} processing={item.enabled} />}>
+                    <Badge size="sm" variant="light" color={item.enabled ? 'green' : 'gray'}>
                       {item.enabled ? '启用中' : '已停用'}
                     </Badge>
                   </Table.Td>
-                  <Table.Td><Text size="sm" fw={500}>{item.name}</Text></Table.Td>
-                  <Table.Td><Text size="xs" c="dimmed">{humanInterval(item.everySeconds)}</Text></Table.Td>
+                  <Table.Td><Text size="sm">{item.deviceIds?.length ? item.deviceIds.length === 1 ? deviceLabel(item.deviceIds[0]) : `${item.deviceIds.length} 台设备` : '—'}</Text><Text size="xs" c="dimmed" lineClamp={1}>{item.deviceIds?.length === 1 ? item.deviceIds[0] : item.deviceIds?.map(deviceLabel).join('、')}</Text></Table.Td>
+                  <Table.Td><Text size="sm">{scheduleRule(item)}</Text><Text size="xs" c="dimmed" mt={3}>{item.cron ? item.timeZone || '服务端时区' : '按计划触发'}</Text></Table.Td>
                   <Table.Td>
                     <Text size="xs">{item.enabled ? fmtTime(item.nextAt) : '—'}</Text>
                     {item.enabled && <Text size="xs" c="dimmed">{relative(item.nextAt)}</Text>}
@@ -463,30 +595,37 @@ export function Schedules() {
                   <Table.Td>
                     <Group gap={4} justify="flex-end" onClick={(e) => e.stopPropagation()}>
                       <Button size="compact-xs" variant="subtle" onClick={() => setDetailId(item.id)}>详情</Button>
+                      {item.canManage && canCreate && <Button size="compact-xs" variant="subtle" disabled={busy} onClick={() => editTask(item)}>编辑</Button>}
                       {item.enabled && item.canManage && (
                         <Button size="compact-xs" variant="subtle" color="red" loading={busy} onClick={() => stop(item)}>停用</Button>
                       )}
+                      {!item.enabled && item.canManage && <Button size="compact-xs" variant="subtle" loading={busy} onClick={() => enable(item)}>启用</Button>}
                     </Group>
                   </Table.Td>
                 </Table.Tr>
               ))}
+              {!visibleItems.length && <Table.Tr><Table.Td colSpan={6}><Text ta="center" c="dimmed" py="xl">没有符合筛选条件的任务</Text></Table.Td></Table.Tr>}
             </Table.Tbody>
           </Table>
         </ScrollArea.Autosize>
       )}
+      <Text size="xs" c="dimmed" mt="md">{loading ? '正在更新计划…' : `共 ${visibleItems.length} 个计划`} · 点击任务查看配置与触发记录</Text>
+      </div>
 
       {/* ---------------- 新建 ---------------- */}
-      <Modal opened={createOpen} onClose={() => setCreateOpen(false)} title="新建定时任务" size="xl" centered>
+      <Modal opened={createOpen} onClose={() => { if (!busy) setCreateOpen(false) }} closeOnClickOutside={false} closeOnEscape={!busy} withCloseButton={!busy} title={<div><Text fw={650} size="lg">{editing ? '编辑定时任务' : '新建定时任务'}</Text><Text size="xs" c="dimmed" mt={4}>{editing ? '保存只影响后续触发，已开始的执行保持原配置' : '配置执行内容、目标设备与触发规则'}</Text></div>} size="xl" centered radius="lg" classNames={{ content: 'schedule-modal', header: 'schedule-modal-header', body: 'schedule-modal-body' }}>
         <Stack gap="lg">
+          {error && <Alert color="red" variant="light">{error}</Alert>}
+          <Text className="schedule-section-label">01 / 基本信息</Text>
           <TextInput label="任务名称" placeholder="例如：每天早上打开抖音" required
             value={name} onChange={(e) => setName(e.currentTarget.value)} maxLength={128} />
 
           {/* 做什么 */}
           <div>
             <Group justify="space-between" mb={8}>
-              <Text size="sm" fw={500}>要做什么</Text>
-              <SegmentedControl size="xs" value={mode}
-                onChange={(v) => { setMode(v as 'ai' | 'script'); setUseAdvancedCapability(false) }}
+              <Text className="schedule-section-label">02 / 执行内容</Text>
+              <SegmentedControl size="xs" value={mode} disabled={!!editing}
+                onChange={(v) => { setMode(v as 'ai' | 'script'); setUseAdvancedCapability(false); setBaseInput({}) }}
                 data={[{ label: '🤖 交给模型（推荐）', value: 'ai' }, { label: '⚙️ 固定动作', value: 'script' }]} />
             </Group>
 
@@ -496,24 +635,23 @@ export function Schedules() {
                   placeholder="例如：打开抖音，搜索番茄炒蛋，点开第一条视频"
                   description="模型会自己看屏幕、决定点哪里；App 改版也不用重配"
                   value={prompt} onChange={(e) => setPrompt(e.currentTarget.value)} />
-                <SimpleGrid cols={2}>
+                <SimpleGrid cols={{ base: 1, sm: 3 }}>
                   <Select label="用哪个模型" clearable
                     data={models.map((m) => ({ value: m.id, label: m.name + (m.isDefault ? '（默认）' : '') }))}
                     value={modelId} onChange={(v) => setModelId(v || '')}
                     placeholder="留空 = 账号默认模型" />
                   <NumberInput label="最多执行几步" min={1} max={120} value={maxSteps} onChange={setMaxSteps}
                     description="步数越多越慢越贵；一般 20~40 够用" />
+                  <NumberInput label="超时（秒）" min={30} max={280} value={timeoutSec} onChange={setTimeoutSec} description="超过时限进入任务停止流程" />
                 </SimpleGrid>
               </Stack>
+            ) : useAdvancedCapability ? (
+              <Alert color="gray" variant="light">正在编辑已登记工具：{advancedCapability}。参数位于下方高级设置中，原始字段会保留。</Alert>
             ) : (
-              <SimpleGrid cols={3} spacing="xs">
+              <SimpleGrid cols={{ base: 1, xs: 2, sm: 3 }} spacing="xs">
                 {TASK_KINDS.map((k) => (
-                  <UnstyledButton key={k.id} onClick={() => { setKindId(k.id); setValues({}) }}
-                    style={{
-                      padding: '10px 12px', borderRadius: 8, textAlign: 'left',
-                      border: '1px solid var(--mantine-color-dark-4)',
-                      background: kindId === k.id ? 'var(--mantine-color-dark-5)' : 'transparent',
-                    }}>
+                  <UnstyledButton key={k.id} disabled={!!editing} onClick={() => { setKindId(k.id); setValues({}); setBaseInput({}); setUseAdvancedCapability(false) }}
+                    className={'schedule-kind' + (kindId === k.id ? ' is-selected' : '')} aria-pressed={kindId === k.id}>
                     <Group gap={6} wrap="nowrap"><Text size="sm">{k.icon}</Text><Text size="sm" fw={500}>{k.label}</Text></Group>
                     <Text size="xs" c="dimmed" mt={2}>{k.hint}</Text>
                   </UnstyledButton>
@@ -523,14 +661,14 @@ export function Schedules() {
           </div>
 
           {/* 固定动作的参数 */}
-          {mode === 'script' && !!kind.fields.length && (
+          {mode === 'script' && !useAdvancedCapability && !!kind.fields.length && (
             <SimpleGrid cols={2}>
               {kind.fields.map((f) => {
                 const val = values[f.key] ?? (f.default || '')
                 const set = (v: string) => setValues((prev) => ({ ...prev, [f.key]: v }))
                 if (f.type === 'select') {
                   const data = f.key === 'flowName'
-                    ? flows.map((x) => ({ value: x.名称, label: x.名称 }))
+                    ? [...flows.map((x) => ({ value: x.名称, label: x.名称 })), ...(val && !flows.some(x => x.名称 === val) ? [{ value: val, label: `${val}（当前未列出，请核对）` }] : [])]
                     : (f.options || [])
                   return <Select key={f.key} label={f.label} description={f.hint} data={data} value={val} onChange={(v) => {
                     set(v || '')
@@ -556,18 +694,15 @@ export function Schedules() {
 
           {/* 什么时候跑 */}
           <div>
-            <Text size="sm" fw={500} mb={8}>什么时候跑</Text>
+            <Text className="schedule-section-label" mb={10}>03 / 触发时间</Text>
             <SegmentedControl fullWidth value={repeat}
               onChange={(v) => { setRepeat(v as typeof repeat); setAdvancedCron('') }}
-              data={[{ label: '立刻执行', value: 'once' }, { label: '每天', value: 'daily' },
+              data={[{ label: '指定时间', value: 'once' }, { label: '每天', value: 'daily' },
                      { label: '每周', value: 'weekly' }, { label: '每月', value: 'monthly' },
                      { label: '固定间隔', value: 'interval' }]} />
             <SimpleGrid cols={2} mt="sm">
               {repeat === 'once' && (
-                <Text size="sm" c="dimmed" style={{ gridColumn: '1 / -1' }}>
-                  保存后约 5 秒内执行一次，跑完不会重复（任务会显示为"已停用"）。
-                  适合先验证一遍再改成每天/每周。
-                </Text>
+                <TextInput type="datetime-local" step={1} label="执行日期和时间" required value={onceAt} onChange={e => setOnceAt(e.currentTarget.value)} description={`按本机时区 ${Intl.DateTimeFormat().resolvedOptions().timeZone} 输入，仅执行一次`} style={{ gridColumn: '1 / -1' }} />
               )}
               {(repeat === 'daily' || repeat === 'weekly' || repeat === 'monthly') && (
                 <TextInput type="time" label="时间" value={clock} onChange={(e) => setClock(e.currentTarget.value)} />
@@ -603,12 +738,17 @@ export function Schedules() {
                 </>
               )}
             </SimpleGrid>
+            {(advancedCron || ['daily', 'weekly', 'monthly'].includes(repeat)) && <Select mt="sm" searchable label="调度时区" value={timeZone} onChange={value => setTimeZone(value || 'Asia/Shanghai')} data={[...new Set(['Asia/Shanghai', 'UTC', 'Asia/Hong_Kong', 'Asia/Tokyo', 'America/New_York', 'Europe/London', timeZone])]} />}
+            {repeat === 'monthly' && <Text size="xs" c="dimmed" mt={6}>选择 29～31 日时，不包含该日期的月份不会触发。</Text>}
           </div>
 
           {/* 在哪台设备 */}
-          <Select label="在哪台设备上跑" required searchable
-            data={(devices || []).map((d) => ({ value: d.id, label: `${d.name || d.id}${d.online ? '' : '（离线）'}` }))}
-            value={deviceId} onChange={(v) => setDeviceId(v || '')} placeholder="选择设备" />
+          <div><Text className="schedule-section-label" mb={10}>04 / 执行设备</Text>
+          {isWorkflow ? <MultiSelect label="工作流执行设备" required searchable clearable maxValues={100} data={deviceOptions} value={deviceIds} onChange={setDeviceIds} placeholder="可选择多台设备，最多 100 台" /> : needsDevice ? <Select label="目标设备" required searchable
+            data={deviceOptions}
+            value={deviceId} onChange={(v) => setDeviceId(v || '')} placeholder="搜索并选择设备" />
+            : <Text size="sm" c="dimmed">此工具使用已登记的服务目标，无需另外选择手机。</Text>}
+          <Text size="xs" c="dimmed" mt={6}>{isWorkflow ? `已选择 ${deviceIds.length} 台设备；保存固定设备清单，触发时再次校验权限。` : needsDevice ? deviceId ? `设备 ID：${deviceId}` : '请选择本次计划要操作的设备' : '目标和权限由服务端校验。'}</Text></div>
 
           {/* 高级 */}
           <Accordion variant="contained" radius="md">
@@ -620,10 +760,10 @@ export function Schedules() {
                     description="五段：分 时 日 月 周。例：0 9 * * * = 每天 9 点；*/30 * * * * = 每 30 分钟"
                     value={advancedCron} onChange={(e) => setAdvancedCron(e.currentTarget.value)} />
                   <Divider label="其它能力" labelPosition="left" />
-                  <Select searchable clearable label="直接选能力（面向开发者）"
+                  <Select searchable clearable disabled={!!editing || mode === 'ai'} label="直接选能力（面向开发者）"
                     data={capabilities.map((c) => ({ value: c.name, label: c.name }))}
                     value={advancedCapability} onChange={(v) => {
-                      setAdvancedCapability(v || ''); setAdvancedParams({}); setUseAdvancedCapability(!!v)
+                      setAdvancedCapability(v || ''); setAdvancedParams({}); setBaseInput({}); setUseAdvancedCapability(!!v)
                     }} />
                   {useAdvancedCapability && advancedCap && (
                     <SimpleGrid cols={2}>
@@ -639,32 +779,34 @@ export function Schedules() {
             </Accordion.Item>
           </Accordion>
 
-          <Code block style={{ whiteSpace: 'pre-wrap' }}>
+          <Paper p="md" radius="md" className="schedule-summary"><Text size="xs" fw={600} c="green.3" mb={6}>计划摘要</Text><Text size="sm" style={{ whiteSpace: 'pre-wrap', lineHeight: 1.8 }}>
             {(() => {
-              const t = timing()
               const when = advancedCron.trim()
                 ? 'Cron：' + advancedCron.trim()
                 : repeat === 'once'
-                  ? '立刻（约 5 秒后跑一次）'
+                  ? `${onceAt.replace('T', ' ')}（本机时区，单次）`
                   : repeat === 'interval'
                     ? `每 ${intervalValue} ${intervalUnit === 'hour' ? '小时' : '分钟'}`
-                    : `${repeat === 'daily' ? '每天' : repeat === 'weekly' ? '每周' : '每月'} ${clock}`
+                    : `${repeat === 'daily' ? '每天' : repeat === 'weekly' ? '每周' + weekdays.map(day => '日一二三四五六'[day]).join('、') : '每月' + monthDay + '日'} ${clock}（${timeZone}）`
               const what = mode === 'ai'
                 ? `模型执行「${(prompt || '（未填写）').slice(0, 24)}」`
                 : useAdvancedCapability ? (advancedCapability || '（未选能力）') : `${kind.label}`
-              return `下次由 ${when} 触发；执行：${what}；设备：${deviceId || '（未选）'}`
+              return `${formEnabled ? '启用后按' : '保存为停用计划：'} ${when} 触发；执行：${what}；${isWorkflow ? `设备：${deviceIds.map(deviceLabel).join('、') || '（未选）'}` : needsDevice ? `设备：${deviceLabel(deviceId) || '（未选）'}` : '使用已登记的服务目标'}`
             })()}
-          </Code>
+          </Text></Paper>
+          {!!editing && <Text size="xs" c="dimmed">任务类型保持不变。修改内容、设备和时间不影响已有执行记录；如需更换任务类型，请新建计划。</Text>}
+          {(calendar?.weekdays?.length || calendar?.excludedDates?.length) ? <Text size="xs" c="dimmed">此任务已有工作日历限制，保存时保留原配置；改为单次或间隔时不使用工作日历。</Text> : null}
+          <Switch label="启用计划" description="停用只影响后续触发，不停止已经开始的执行" checked={formEnabled} onChange={event => setFormEnabled(event.currentTarget.checked)} />
 
-          <Group justify="flex-end">
-            <Button variant="default" onClick={() => setCreateOpen(false)}>取消</Button>
-            <Button onClick={submit} loading={busy}>创建并启用</Button>
+          <Group justify="flex-end" className="schedule-form-footer">
+            <Button variant="default" disabled={busy} onClick={() => setCreateOpen(false)}>取消</Button>
+            <Button onClick={submit} loading={busy}>{editing ? '保存修改' : formEnabled ? '创建并启用' : '保存计划'}</Button>
           </Group>
         </Stack>
       </Modal>
 
       {/* ---------------- 详情 ---------------- */}
-      <Drawer opened={!!detailId} onClose={() => setDetailId('')} position="right" size="md"
+      <Drawer opened={!!detailId} onClose={() => setDetailId('')} position="right" size="lg" classNames={{ content: 'schedule-detail', header: 'schedule-modal-header' }}
         title={<Group gap="xs"><Text fw={600}>{items.find((i) => i.id === detailId)?.name || '定时任务'}</Text>
           {(() => { const cur = items.find((i) => i.id === detailId); return cur ? (
             <Badge size="sm" variant="light" color={cur.enabled ? 'green' : 'gray'}>{cur.enabled ? '启用中' : '已停用'}</Badge>) : null })()}
@@ -675,10 +817,10 @@ export function Schedules() {
           return (
             <Stack gap="md">
               <SimpleGrid cols={2} spacing="xs">
-                <div><Text size="xs" c="dimmed">频率</Text><Text size="sm">{humanInterval(cur.everySeconds)}</Text></div>
+                <div><Text size="xs" c="dimmed">触发规则</Text><Text size="sm">{scheduleRule(cur)}</Text></div>
                 <div><Text size="xs" c="dimmed">下次触发</Text><Text size="sm">{cur.enabled ? fmtTime(cur.nextAt) : '—'}</Text></div>
                 <div><Text size="xs" c="dimmed">执行</Text><Text size="sm">{definition?.request?.capability || '—'}</Text></div>
-                <div><Text size="xs" c="dimmed">设备</Text><Text size="sm">{definition?.request?.target?.id || '—'}</Text></div>
+                <div><Text size="xs" c="dimmed">设备</Text><Text size="sm">{cur.deviceIds?.map(deviceLabel).join('、') || (definition?.request?.target?.kind === 'device' ? deviceLabel(definition.request.target.id) : String(definition?.request?.input?.device || '无需设备或无权读取'))}</Text></div>
               </SimpleGrid>
 
               {!!definition?.request?.input && (
@@ -712,12 +854,13 @@ export function Schedules() {
 
               <Divider />
               <Group justify="flex-end">
+                {cur.canManage && canCreate && <Button variant="light" disabled={busy} onClick={() => editTask(cur)}>编辑任务</Button>}
                 {cur.enabled && cur.canManage && !confirmStop && (
                   <Button color="red" variant="light" onClick={() => setConfirmStop(true)}>停用这个任务</Button>
                 )}
                 {confirmStop && (
                   <>
-                    <Text size="xs" c="dimmed">停用后不再触发，已排队的调用会取消。</Text>
+                    <Text size="xs" c="dimmed">停用后不再触发；已开始的执行继续使用原配置。</Text>
                     <Button variant="default" onClick={() => setConfirmStop(false)}>取消</Button>
                     <Button color="red" loading={busy} onClick={() => stop(cur)}>确认停用</Button>
                   </>
