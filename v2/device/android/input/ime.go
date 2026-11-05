@@ -105,7 +105,7 @@ func IMEInputText(s string) error {
 func waitIMEReady(timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for {
-		if IMEActive() {
+		if IMEActive() || imeActiveByDumpsys() {
 			time.Sleep(200 * time.Millisecond) // 再给它绑定到焦点框的时间
 			return true
 		}
@@ -114,6 +114,36 @@ func waitIMEReady(timeout time.Duration) bool {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// imeActiveByDumpsys 直接问 InputMethodManagerService "现在的输入法是谁"。
+//
+// 【为什么不能只看 secure setting】
+// IMEActive 读的是 `settings get secure default_input_method`，那是【持久化的那一份】，
+// 有些 ROM 上它不跟着 ime set 更新。实测（雷电 Android 9 与部分 MIUI）：
+//
+//	$ ime set com.android.adbkeyboard/.AdbIME
+//	Input method ... selected                       ← 切成功
+//	$ dumpsys input_method | grep mCurMethodId
+//	mCurMethodId=com.android.adbkeyboard/.AdbIME    ← 系统已经认了
+//	$ settings get secure default_input_method
+//	com.android.inputmethod.pinyin/.InputService    ← 这个值 4.8 秒都没变
+//
+// 于是 IMEBegin 判"切换后未就绪"，会话永远开不起来，日志里只剩一句
+// "IME 会话未开(可能没装 ADBKeyBoard)" —— 而 ADBKeyBoard 明明装着、也启用着，
+// 用户看到这句话只会去重装输入法，永远修不好。
+// 这里补一问：dumpsys 认了就算切成功。
+func imeActiveByDumpsys() bool {
+	out, err := shell.Out("dumpsys input_method")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "mCurMethodId") && strings.Contains(line, adbIMEPkg) {
+			return true
+		}
+	}
+	return false
 }
 
 // IMEType 通过 ADBKeyBoard 输入文本(中文走 base64,免 shell 转义丢字符)。

@@ -207,10 +207,10 @@ func verifyInput(want string) (bool, string) {
 		if n.Password {
 			return true, "" // 密码框拿不到明文,无从校验
 		}
-		if strings.Contains(n.Text, want) {
+		if got := normInput(n.Text); got != "" && (strings.Contains(got, normInput(want)) || strings.HasSuffix(got, normInput(want))) {
 			return true, ""
 		}
-		return false, "焦点输入框当前内容是 " + strconv.Quote(n.Text)
+		return false, "焦点输入框里是别的内容（当前 " + strconv.Itoa(len([]rune(n.Text))) + " 个字符，开头：\"" + previewText(n.Text, 24) + "\"），要输入的「" + previewText(want, 24) + "」没出现在其中"
 	}
 
 	// 【没有"获得焦点的可编辑节点"≠ 输入失败】
@@ -248,4 +248,34 @@ func textShownAnywhere(nodes []uiacc.Node, want string) bool {
 		}
 	}
 	return false
+}
+
+// normInput 去掉所有空白后再比较。
+//
+// 【为什么必须去空白】输入框会自己重排文本：换行、缩进、markdown 里的 `**` 前后空格
+// 都可能在控件树里和模型给的原串不一致。真机踩过：笔记明明写进去了（屏幕上看得见
+// "**当前日期：2026年11月2日**"），控件树里却是 "** 当前日期：2026年11月2日**"，
+// 于是一路判"输入未生效"，模型重试把已经写好的内容搅乱。
+// 对用户来说这是同一段文字，判据就应该按"去掉空白后一致"来算。
+func normInput(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch r {
+		case ' ', '\t', '\n', '\r', '\u3000', '\u00a0':
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// previewText 截取开头 n 个字符，用于把"框里到底是什么"写进错误信息。
+// 只报"当前 N 个字符"没法排查 —— 看到 334 个字，谁也不知道那是笔记正文还是搜索框。
+func previewText(s string, n int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= n {
+		return string(r)
+	}
+	return string(r[:n]) + "…"
 }

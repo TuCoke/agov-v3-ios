@@ -69,7 +69,15 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 	// 无论从哪个 return 出去,都把这一趟的轨迹 + 结局留在 Brain 上(manager/RunOnce 取)。
 	defer func() {
 		b.lastTrace = st.Trace
-		b.lastResult = RunResult{Outcome: outcome, Err: err, Steps: st.Step, SuccessBy: "none"}
+		// Notes 要跟着结果一起带出去。
+		//
+		// 它是模型用 Note 动作记下的"这次做了什么"（完成/跳过都记）。之前只活在
+		// State 里，运行一结束就没了：用户说"记录到笔记中"，模型就算照规矩记了，
+		// 也没有任何界面能看到 —— 典型的"能力有、产物没有"。
+		b.lastResult = RunResult{
+			Outcome: outcome, Err: err, Steps: st.Step, SuccessBy: "none",
+			Notes: append([]string(nil), st.Notes...),
+		}
 	}()
 
 	// IME 会话:整段任务先切到 ADBKeyBoard —— 之后所有输入走 commitText,评论框(底部弹层)
@@ -80,7 +88,13 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 			tag(OutcomeTakeover)
 			return err
 		}
-		b.Log("info", "IME 会话未开(可能没装 ADBKeyBoard),按粘贴模式继续")
+		// 【别把真实原因丢掉】
+		//
+		// 这里原来只打一句"可能没装 ADBKeyBoard" —— 而真机上 ADBKeyBoard 明明装着、
+		// 也启用着（settings 和 dumpsys 都指向它）。那句话把人往"去重装输入法"上带，
+		// 排查方向直接错。ime_on 失败的原因有很多种：设备被隔离、控制权被占、切输入法超时、
+		// 系统不让改…… 每一种的处理方式都不一样，必须原样打出来。
+		b.Log("warn", "IME 会话未开，输入将退回粘贴（失败原因: "+err.Error()+"）")
 	} else {
 		b.Log("info", "IME 会话已开启(ADBKeyBoard),输入走 commitText")
 		defer func() {

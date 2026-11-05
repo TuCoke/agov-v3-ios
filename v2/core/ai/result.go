@@ -33,6 +33,12 @@ type RunResult struct {
 	Steps     int     // 实际跑了几步
 	Success   *bool   // 成没成:nil=未知(暂不填)
 	SuccessBy string  // 判定来源:model|verify|none(暂固定 none)
+	// Notes 是模型用 Note 动作记下的条目（"我做了什么/跳过了什么"）。
+	//
+	// 它本来就有、而且模型一直在用，但只活在运行内部的 State 里，跑完就丢 ——
+	// 于是"帮我把结果记到笔记里"这类需求，用户永远看不到产物。带出来之后，
+	// 调用方（ai.task / 控制台）才能把它当成结果展示或落库。
+	Notes []string
 }
 
 // Human 把结果翻成给人看的一句话(日志/通知用)。
