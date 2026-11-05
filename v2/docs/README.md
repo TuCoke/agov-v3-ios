@@ -11,5 +11,7 @@
 - [用户可见记录](product/records.md)
 - [定时任务：配置、编辑与触发规则](persistent-schedules.md)
 - [控制台 UI 重构备忘（暂缓）](proposals/console-ui-refactor.md)
+- [统一设备执行会话与 Agent 完善方案](proposals/device-execution-sessions.md)
+- [Session 修复与真机验证记录（2026-11-05）](operations/session-validation-2026-11-05.md)
 
 旧批次的设计与接口记录继续保留在本目录。新版运行配置以 `AUTOGO_V2_` 为前缀；历史文档中的旧目录和环境变量不能直接当作新版启动方式。

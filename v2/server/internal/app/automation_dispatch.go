@@ -101,8 +101,8 @@ func registerAutomationDispatch() error {
 		if err != nil {
 			return outcome, err
 		}
-		if result.Operation.State != operation.Succeeded {
-			return outcome, operation.ErrUncertain
+		if err := result.ExecutionError(); err != nil {
+			return outcome, err
 		}
 		outcome.StopReason = "finished"
 		if request.Capability == "ai.task" {

@@ -497,11 +497,13 @@ func (q *Queue) run(it *Item) {
 	if err != nil {
 		state = execution.Failed
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, hub.ErrExecutionUnknown) || errors.Is(err, operation.ErrUncertain) || errors.Is(err, execution.ErrDispatchLeaseLost) {
+	uncertain := errors.Is(err, hub.ErrExecutionUnknown) || errors.Is(err, operation.ErrUncertain) || errors.Is(err, execution.ErrDispatchLeaseLost)
+	if uncertain {
 		state = execution.Interrupted
 	}
-	uncertain := errors.Is(err, hub.ErrExecutionUnknown) || errors.Is(err, operation.ErrUncertain) || errors.Is(err, execution.ErrDispatchLeaseLost)
-	if it.canceled && !uncertain {
+	// 准备或模型阶段取消并不证明手机有未知动作；在途未知必须由命令层明确上报。
+	if (it.canceled || errors.Is(err, context.Canceled)) && !uncertain {
+		it.canceled = true
 		state = execution.Canceled
 	}
 	step := it.Step
@@ -635,6 +637,16 @@ func (q *Queue) executeSafely(it *Item) (err error) {
 			err = fmt.Errorf("任务内部异常: %v", value)
 		}
 	}()
+	if q.h != nil && q.h.Controller() != nil {
+		// 整趟设备任务持有同一会话，前置解锁、工作流、AI 和 MCP 都只借用。
+		ctx := hub.WithSessionRun(it.ctx, it.tenantID, it.ID)
+		controlled, release, acquireErr := q.h.Controller().AcquireWithin(ctx, it.DeviceID, it.tenantID, "dispatch:"+it.ID, "task", 5*time.Second)
+		if acquireErr != nil {
+			return fmt.Errorf("设备任务会话准备失败: %w", acquireErr)
+		}
+		defer release()
+		it.ctx = controlled
+	}
 	if it.work != nil {
 		return q.runWork(it)
 	}

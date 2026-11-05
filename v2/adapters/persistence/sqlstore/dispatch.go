@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 
+	"autogov1/v2/core/devices"
 	"autogov1/v2/core/execution"
 )
 
@@ -354,7 +355,8 @@ func (d *DB) checkDispatchAccessTx(ctx context.Context, tx *sql.Tx, device strin
 	if err := tx.QueryRowContext(ctx, `SELECT state FROM execution_runs WHERE tenant_id=? AND id=?`, tenant, run).Scan(&state); err != nil {
 		return err
 	}
-	if state != execution.Running {
+	// 停止中的根任务只允许可信会话执行受限收尾，租约身份和有效期仍须匹配。
+	if state != execution.Running && !(state == execution.Canceling && devices.IsCleanup(ctx, device)) {
 		return fmt.Errorf("%w: 关联运行已不在执行中(%s)", execution.ErrDispatchLeaseLost, state)
 	}
 	return nil

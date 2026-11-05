@@ -1,6 +1,7 @@
 package brain
 
 import (
+	"autogov1/v2/core/devices"
 	"autogov1/v2/core/execution"
 	"autogov1/v2/core/operation"
 	"context"
@@ -40,15 +41,33 @@ func NewManager() *Manager { return &Manager{tasks: map[string]*runningTask{}} }
 // Start 启动一个任务。log 每步打点;onDone 结束回调(带结构化结局 RunResult)。
 // 一台设备已有任务在跑时返回错误(不自动顶替,更安全)。
 //
-// token 是发起者的凭证,原样带给 MCP —— 任务跑在自己的 goroutine 里,
-// 用的是 context.Background()(它得活过发起它的那个请求),身份不会自己跟过来,
-// 必须显式传。传空 = 匿名,只在本地开发说得通。
+// token 是发起者的凭证，原样带给远程 MCP。独立异步入口不绑定网页请求生命周期；
+// 已有任务调用必须使用 StartContext，继承根任务的会话、租约与取消信号。
 //
 // cfg 由调用方用 PickConfig 解析好再传进来,【不在这里读全局配置】。
 // 原来这里是 ConfigFromEnv() —— 那意味着整个进程只能有一个模型,
 // 两个任务想用不同模型时后一个会悄悄用上前一个的配置。
 func (m *Manager) Start(deviceID, goal, token string, cfg Config, opts RunOptions,
 	log func(kind, msg string), onDone func(res RunResult)) error {
+	return m.StartContext(context.Background(), deviceID, goal, token, cfg, opts, log, onDone)
+}
+
+// StartContext 启动受根任务管理的 AI，不能重建空白上下文丢失执行权。
+// 完成回调只在桥接器、控制会话和运行占位均收尾后触发。
+func (m *Manager) StartContext(parent context.Context, deviceID, goal, token string, cfg Config, opts RunOptions,
+	log func(kind, msg string), onDone func(res RunResult)) error {
+	if parent == nil {
+		return fmt.Errorf("AI运行缺少任务上下文")
+	}
+	if err := parent.Err(); err != nil {
+		return err
+	}
+	if lease, ok := execution.DispatchLeaseFromContext(parent); ok && (lease.DeviceID != deviceID || lease.TenantID != opts.Principal.TenantID) {
+		return fmt.Errorf("AI运行与继承的设备执行权不一致")
+	}
+	if run, ok := execution.RunFromContext(parent); ok && run.TenantID != opts.Principal.TenantID {
+		return fmt.Errorf("AI运行与根任务租户不一致")
+	}
 	if log == nil {
 		log = func(string, string) {}
 	}
@@ -69,7 +88,7 @@ func (m *Manager) Start(deviceID, goal, token string, cfg Config, opts RunOption
 		m.mu.Unlock()
 		return fmt.Errorf("该设备已有任务在执行,请先停止")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	t := &runningTask{cancel: cancel}
 	if err := m.createRun(t, deviceID, goal, cfg, opts); err != nil {
 		cancel()
@@ -77,83 +96,67 @@ func (m *Manager) Start(deviceID, goal, token string, cfg Config, opts RunOption
 		return err
 	}
 	m.tasks[deviceID] = t
-	ctx = execution.WithRun(operation.WithPrincipal(ctx, opts.Principal), opts.Principal.TenantID, t.run.ID)
+	ctx = operation.WithPrincipal(ctx, opts.Principal)
+	// AI 子运行单独记账，但设备命令继续关联实际领取租约的根任务。
+	if _, inherited := execution.RunFromContext(ctx); !inherited {
+		ctx = execution.WithRun(ctx, opts.Principal.TenantID, t.run.ID)
+	}
 	m.active.Add(1)
 	m.mu.Unlock()
-	callback := onDone
-	var finished sync.Once
-	onDone = func(res RunResult) {
-		finished.Do(func() {
-			if err := m.finishRun(t, res); err != nil {
-				res = RunResult{Outcome: OutcomeSetupFailed, Err: fmt.Errorf("运行结果保存失败，需要核对"), SuccessBy: "none"}
-			}
-			if callback != nil {
-				callback(res)
-			}
-		})
-	}
-
 	go func() {
 		defer m.active.Done()
-		defer cancel()
+		res := RunResult{Outcome: OutcomeSetupFailed, SuccessBy: "none"}
 		defer func() {
+			if value := recover(); value != nil {
+				buf := make([]byte, 8192)
+				buf = buf[:runtime.Stack(buf, false)]
+				log("err", fmt.Sprintf("任务内部崩溃: %v\n%s", value, buf))
+				res = RunResult{Outcome: OutcomeCrashed, Err: fmt.Errorf("任务内部错误: %v", value), SuccessBy: "none"}
+			}
+			cancel()
+			if err := m.finishRun(t, res); err != nil {
+				res = RunResult{Outcome: OutcomeSetupFailed, Err: fmt.Errorf("%w: 运行结果保存失败，需要核对", devices.ErrExecutionUnknown), SuccessBy: "none"}
+			}
 			m.mu.Lock()
 			if m.tasks[deviceID] == t {
 				delete(m.tasks, deviceID)
 			}
 			m.mu.Unlock()
-		}()
-		// 【绝不能让一个任务的 panic 拖垮整个服务进程】——它会带走所有设备/别的用户,
-		// systemd 再拉起,表现成"服务每隔几分钟 502 一次"的崩溃循环(踩过)。
-		// 兜住 panic:打印栈(定位真因)、清理占位、当作失败收场,服务照常活着。
-		defer func() {
-			if r := recover(); r != nil {
-				buf := make([]byte, 8192)
-				buf = buf[:runtime.Stack(buf, false)]
-				log("err", fmt.Sprintf("⚠️ 任务内部崩溃(已兜住,服务不受影响): %v\n%s", r, buf))
-				m.mu.Lock()
-				if m.tasks[deviceID] == t {
-					delete(m.tasks, deviceID)
-				}
-				m.mu.Unlock()
-				onDone(RunResult{Outcome: OutcomeCrashed,
-					Err: fmt.Errorf("任务内部错误: %v", r), SuccessBy: "none"})
+			// executeTask 的清理已完成，调用方此时才可以收尾根任务或启动下一任务。
+			if onDone != nil {
+				// 回调属于入口逻辑；回调异常也不能拖垮其他设备的任务。
+				func() {
+					defer func() {
+						if value := recover(); value != nil {
+							log("err", fmt.Sprintf("AI完成通知异常: %v", value))
+						}
+					}()
+					onDone(res)
+				}()
 			}
 		}()
-
-		// res 是这趟的结构化结局。RunControlled 内部把它攒在 Brain.lastResult 上
-		// (和 lastTrace 同一套路,见 orchestrator),这里事后取出来 —— 从而不必改
-		// RunControlled 的返回签名。连 MCP 都没连上时循环根本没跑,单独造一个结局。
-		var res RunResult
-		if err := m.startRun(t); err != nil {
-			onDone(RunResult{Outcome: OutcomeSetupFailed, Err: fmt.Errorf("运行领取保存失败"), SuccessBy: "none"})
-			return
-		}
-		executionCtx, bridge, release, err := openExecutionBridge(ctx, cfg.MCPURL, token, deviceID)
-		if err != nil {
-			res = RunResult{Outcome: OutcomeSetupFailed, Err: err, SuccessBy: "none"}
-		} else {
-			defer release()
-			defer bridge.Close()
-			model := NewOpenAIClient(cfg.BaseURL, cfg.APIKey, cfg.Model)
-			b := New(cfg, model, bridge, log)
-			b.MaxSteps = pickSteps(opts, cfg)
-			// 返回的 error 已被 lastResult.Err 收下,这里只认 lastResult:
-			// 它连"被停止/超步数/打转"都分得清,而 error 分不清。
-			_ = b.RunControlled(executionCtx, Task{Goal: goal, DeviceID: deviceID}, opts,
-				func() bool { return t.paused.Load() })
-			res = b.lastResult
-		}
-
-		m.mu.Lock()
-		if m.tasks[deviceID] == t {
-			delete(m.tasks, deviceID)
-		}
-		m.mu.Unlock()
-
-		onDone(res)
+		res = m.executeTask(ctx, t, deviceID, goal, token, cfg, opts, log)
 	}()
 	return nil
+}
+
+func (m *Manager) executeTask(ctx context.Context, task *runningTask, deviceID, goal, token string, cfg Config, opts RunOptions,
+	log func(string, string)) RunResult {
+	if err := m.startRun(task); err != nil {
+		return RunResult{Outcome: OutcomeSetupFailed, Err: fmt.Errorf("运行领取保存失败: %w", err), SuccessBy: "none"}
+	}
+	executionCtx, bridge, release, err := openExecutionBridge(ctx, cfg.MCPURL, token, deviceID)
+	if err != nil {
+		return RunResult{Outcome: OutcomeSetupFailed, Err: err, SuccessBy: "none"}
+	}
+	defer release()
+	defer bridge.Close()
+	model := NewOpenAIClient(cfg.BaseURL, cfg.APIKey, cfg.Model)
+	b := New(cfg, model, bridge, log)
+	b.MaxSteps = pickSteps(opts, cfg)
+	_ = b.RunControlled(executionCtx, Task{Goal: goal, DeviceID: deviceID}, opts,
+		func() bool { return task.paused.Load() })
+	return b.lastResult
 }
 
 func (m *Manager) Shutdown(ctx context.Context) error {

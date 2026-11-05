@@ -15,6 +15,7 @@ var ErrControlClosed = errors.New("设备控制服务已关闭")
 
 type ControlSession struct {
 	ID        string `json:"id"`
+	RunID     string `json:"runId,omitempty"`
 	DeviceID  string `json:"deviceId"`
 	TenantID  string `json:"-"`
 	Owner     string `json:"owner"`
@@ -126,11 +127,14 @@ func (c *Controller) acquire(ctx, waitCtx context.Context, device, tenant, owner
 		}
 		if active != nil && ctx.Value(sessionKey{c, device}) == active.session.ID {
 			c.mu.Unlock()
+			if active.session.TenantID != tenant {
+				return nil, nil, ErrControlBusy
+			}
 			return ctx, func() {}, nil
 		}
 		if active == nil {
 			child, cancel := context.WithCancel(ctx)
-			e := &entry{session: ControlSession{ID: "cs" + rand.Text(), DeviceID: device, TenantID: tenant, Owner: owner, Mode: mode, CreatedAt: time.Now().UnixMilli()}, cancel: cancel}
+			e := &entry{session: ControlSession{ID: "cs" + rand.Text(), RunID: sessionRunID(ctx, tenant), DeviceID: device, TenantID: tenant, Owner: owner, Mode: mode, CreatedAt: time.Now().UnixMilli()}, cancel: cancel}
 			c.current[device] = e
 			c.notify()
 			c.mu.Unlock()

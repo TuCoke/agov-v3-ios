@@ -7,6 +7,8 @@ import (
 
 	"autogov1/v2/adapters/mcp"
 	"autogov1/v2/core/ai"
+	"autogov1/v2/core/devices"
+	"autogov1/v2/core/execution"
 	"autogov1/v2/core/operation"
 	"autogov1/v2/core/workflow/engine"
 )
@@ -24,6 +26,9 @@ func installLocalAIBridge() {
 		}
 		if err := flows.AuthorizeRun(ctx, device); err != nil {
 			return ctx, nil, nil, err
+		}
+		if run, ok := execution.RunFromContext(ctx); ok && run.TenantID == principal.TenantID {
+			ctx = devices.WithSessionRun(ctx, run.TenantID, run.RunID)
 		}
 		controlled, release, err := h.Controls.AcquireWithin(ctx, device, principal.TenantID, "ai:"+rand.Text(), "ai", 5*time.Second)
 		if err != nil {

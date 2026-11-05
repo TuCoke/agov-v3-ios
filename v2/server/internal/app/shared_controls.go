@@ -2,8 +2,8 @@ package app
 
 import (
 	"context"
-	"errors"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -102,7 +102,10 @@ func ensureSharedControl(ctx context.Context, session devices.ControlSession) (c
 }
 
 func beforeSharedControl(ctx context.Context, tenant, device string) error {
-	if _, ok := execution.DispatchLeaseFromContext(ctx); ok {
+	if lease, ok := execution.DispatchLeaseFromContext(ctx); ok {
+		if lease.TenantID != tenant || lease.DeviceID != device {
+			return execution.ErrDispatchLeaseLost
+		}
 		return db.CheckDispatchAccess(ctx, device)
 	}
 	for _, session := range h.Controls.Sessions() {

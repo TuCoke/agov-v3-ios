@@ -70,14 +70,8 @@ func registerDeviceOperations() error {
 		if err := authorizeDeviceTarget(ctx, p, d, target); err != nil {
 			return nil, nil, err
 		}
-		// ai.task 不能拿外层设备锁。
-		//
-		// 真机踩过：AI 任务本身先 AcquireWithin 锁住设备，模型随后通过 MCP 下发
-		// 截图/点击 —— 那些也是"设备写命令"，会再去拿同一把锁，于是卡满 5 秒超时，
-		// 整次 AI 执行第 0 步就报 "context deadline exceeded"。等于自己把自己锁死。
-		//
-		// 正确做法：AI 任务只做编排，真正碰设备的每一条指令各自拿锁、各自释放；
-		// 设备级的互斥由 brain.Manager 的"每设备一个任务"保证（同设备并发启动会被拒）。
+		// AI 是编排能力，不与内部设备命令争抢操作目标锁。
+		// 设备独占由根任务/AI 桥接器持有的会话及数据库租约保证，内部工具继承会话。
 		if d.Name == "ai.task" {
 			return ctx, func() {}, nil
 		}

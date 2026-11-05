@@ -27,14 +27,15 @@ const (
 )
 
 var (
-	ErrDenied      = errors.New("能力不存在或无权访问")
-	ErrInvalid     = errors.New("操作参数无效")
-	ErrConflict    = errors.New("幂等键对应的操作参数不一致")
-	ErrNotFound    = errors.New("操作不存在或无权访问")
-	ErrUncertain   = errors.New("操作结果未知，需要核对")
-	ErrUnavailable = errors.New("操作服务正在关闭")
-	ErrNotExecuted = errors.New("操作未开始执行")
-	ErrCapacity    = errors.New("工具调用已达到全局或租户预算")
+	ErrDenied          = errors.New("能力不存在或无权访问")
+	ErrInvalid         = errors.New("操作参数无效")
+	ErrConflict        = errors.New("幂等键对应的操作参数不一致")
+	ErrNotFound        = errors.New("操作不存在或无权访问")
+	ErrUncertain       = errors.New("操作结果未知，需要核对")
+	ErrUnavailable     = errors.New("操作服务正在关闭")
+	ErrNotExecuted     = errors.New("操作未开始执行")
+	ErrExecutionFailed = errors.New("操作执行失败，结果已确认")
+	ErrCapacity        = errors.New("工具调用已达到全局或租户预算")
 )
 
 // Principal 只能由入口认证结果构造，不能从操作参数反序列化。
@@ -384,7 +385,7 @@ func (s *Service) Execute(ctx context.Context, p Principal, req Request) (Result
 	state, code := Succeeded, ""
 	if execErr != nil {
 		state, code = Unknown, "execution_uncertain"
-		if d.ReadOnly || errors.Is(execErr, ErrNotExecuted) {
+		if d.ReadOnly || errors.Is(execErr, ErrNotExecuted) || errors.Is(execErr, ErrExecutionFailed) {
 			state, code = Failed, "execution_failed"
 		}
 	}

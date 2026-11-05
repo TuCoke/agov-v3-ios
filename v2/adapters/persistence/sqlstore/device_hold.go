@@ -44,6 +44,10 @@ func (d *DB) CheckDeviceHold(ctx context.Context, device string) error {
 
 // BeginDeviceCommand 先保存不确定性再发命令。崩溃遗留 pending，禁止按时间自动清理。
 func (d *DB) BeginDeviceCommand(ctx context.Context, tenant, device, command, run, operationID string) (devices.Hold, error) {
+	// 收尾标记不能被复用为任意写命令的取消绕过入口。
+	if devices.IsCleanup(ctx, device) && command != "ime_on" && command != "ime_off" {
+		return devices.Hold{}, ErrForbidden
+	}
 	if tenant == "" || device == "" || len(tenant) > 64 || len(device) > 128 || len(command) > 128 || len(run) > 96 || len(operationID) > 96 {
 		return devices.Hold{}, ErrForbidden
 	}

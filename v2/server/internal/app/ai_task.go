@@ -14,6 +14,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -21,6 +22,8 @@ import (
 	"autogov1/v2/adapters/integration"
 	"autogov1/v2/capability"
 	brain "autogov1/v2/core/ai"
+	"autogov1/v2/core/devices"
+	"autogov1/v2/core/execution"
 	perm "autogov1/v2/core/identity/access"
 	"autogov1/v2/core/operation"
 )
@@ -136,20 +139,13 @@ func registerAITaskOperation() error {
 		}
 		device := req.Device
 		done := make(chan brain.RunResult, 1)
-		// 【收尾清理本次运行留下的控制会话】
-		//
-		// 模型的每次点击都走 MCP 工具，工具会拿一次设备控制权。正常路径会 release，
-		// 但"人工接管"那条路会把会话留着 —— 之后整台设备对所有人都是
-		// "正在被其他控制会话使用"，只能重启服务。真机踩过一次。
-		// 这里只清理【本次运行开始之后、mode=tool】的会话，不动别人的。
-		startedAt := time.Now().UnixMilli()
-		defer func() {
-			for _, s := range h.Controls.Sessions() {
-				if s.DeviceID == device && s.Mode == "tool" && s.CreatedAt >= startedAt-1000 {
-					h.Controls.CancelSession(device, s.ID)
-				}
-			}
-		}()
+		// 只取消本次子上下文，不按设备和创建时间猜测会话归属。
+		timeoutSec := req.TimeoutSec
+		if timeoutSec <= 0 {
+			timeoutSec = 240
+		}
+		runCtx, cancelRun := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+		defer cancelRun()
 		logf := func(kind, msg string) {
 			level := "info"
 			switch kind {
@@ -167,37 +163,59 @@ func registerAITaskOperation() error {
 		// （真机猜过「小米笔记」「飞书」，而设备上实际是「笔记」）。这里只发**过滤后的几条**，
 		// 不发全量 —— 一台机器 100+ 应用，全量既烧 token 又打散注意力。
 		goal := req.Prompt
-		if hint := appHintLine(ctx, device, req.Prompt, 8); hint != "" {
+		if hint := appHintLine(runCtx, device, req.Prompt, 8); hint != "" {
 			goal = req.Prompt + "\n\n（已知信息，无需再查）" + hint
 			h.Logf(device, "info", "🧠 应用线索: %s", hint)
 		}
 		h.Logf(device, "info", "🧠 MCP 执行开始〔%s〕: %q", cfg.Label, req.Prompt)
-		if err := rtr.BrainManager().Start(device, goal, token, cfg,
+		if err := rtr.BrainManager().StartContext(runCtx, device, goal, token, cfg,
 			brain.RunOptions{Principal: p, MaxSteps: maxSteps}, logf,
 			func(res brain.RunResult) { done <- res }); err != nil {
 			return nil, fmt.Errorf("%w: %v", operation.ErrNotExecuted, err)
 		}
-		select {
-		case res := <-done:
-			out, _ := json.Marshal(map[string]any{
-				"ok":        res.OK(),
-				"outcome":   string(res.Outcome),
-				"message":   res.Human(),
-				"steps":     res.Steps,
-				"elapsedMs": time.Since(start).Milliseconds(),
-				"model":     cfg.Label,
-				// 模型用 Note 记下的条目 —— 这就是"记录到笔记"的产物，直接给调用方。
-				"notes": res.Notes,
-			})
-			if !res.OK() {
-				h.Logf(device, "warn", "🧠 未达成目标: %s", res.Human())
-				return out, fmt.Errorf("%w: %s", operation.ErrNotExecuted, res.Human())
-			}
-			h.Logf(device, "ok", "🧠 完成: %s（%d 步）", res.Human(), res.Steps)
-			return out, nil
-		case <-ctx.Done():
-			rtr.BrainManager().Stop(device)
-			return nil, fmt.Errorf("%w: 任务超时或被取消", operation.ErrNotExecuted)
+		res, err := awaitAITaskResult(runCtx, done)
+		if err != nil {
+			return nil, err
 		}
+		out, _ := json.Marshal(map[string]any{
+			"ok": res.OK(), "outcome": string(res.Outcome), "message": res.Human(),
+			"steps": res.Steps, "elapsedMs": time.Since(start).Milliseconds(), "model": cfg.Label,
+			"notes": res.Notes,
+		})
+		if err := aiTaskResultError(res); err != nil {
+			h.Logf(device, "warn", "🧠 未达成目标: %s", res.Human())
+			return out, err
+		}
+		h.Logf(device, "ok", "🧠 完成: %s（%d 步）", res.Human(), res.Steps)
+		return out, nil
 	})
+}
+
+// awaitAITaskResult 等待本次 AI 的清理完成通知，不能刚发停止信号就交接设备。
+// 若执行器不能在清理期限内退出，结果保守为未知；不强制释放它持有的本地会话。
+func awaitAITaskResult(ctx context.Context, done <-chan brain.RunResult) (brain.RunResult, error) {
+	select {
+	case res := <-done:
+		return res, nil
+	case <-ctx.Done():
+	}
+	timer := time.NewTimer(15 * time.Second)
+	defer timer.Stop()
+	select {
+	case res := <-done:
+		return res, nil
+	case <-timer.C:
+		return brain.RunResult{}, fmt.Errorf("%w: AI停止后尚未确认收尾完成", operation.ErrUncertain)
+	}
+}
+
+// aiTaskResultError 保留真正未知的设备结果，不把业务失败伪装成“从未执行”。
+func aiTaskResultError(res brain.RunResult) error {
+	if errors.Is(res.Err, devices.ErrExecutionUnknown) || errors.Is(res.Err, operation.ErrUncertain) || errors.Is(res.Err, execution.ErrDispatchLeaseLost) || res.Outcome == brain.OutcomeCrashed {
+		return fmt.Errorf("%w: %s", operation.ErrUncertain, res.Human())
+	}
+	if !res.OK() {
+		return fmt.Errorf("%w: %s", operation.ErrExecutionFailed, res.Human())
+	}
+	return nil
 }

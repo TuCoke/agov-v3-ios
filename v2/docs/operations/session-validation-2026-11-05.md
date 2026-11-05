@@ -1,0 +1,76 @@
+# Session 执行链修复验证记录
+
+日期：2026-11-05。时间表使用服务器记录，时区 Asia/Shanghai。设备为用户指定的 `mgk-6301f9c4`，型号 `2211133C`，Android 14。
+
+## 修复内容
+
+- 队列领取租约后，为整次设备执行建立控制会话；解锁、AI 与本地 MCP 继承同一会话。
+- AI 新增 StartContext，保留根任务身份、租约及取消信号；独立异步 Start 的原接口保留。
+- 资源清理、运行记录保存及运行占位移除完成后，才通知调用者。
+- 取消通过本次上下文传播，最多等待 15 秒确认 AI 收尾；不再按设备/时间范围取消其他会话。
+- 明确失败与未知分开：批次不再将 Failed 转为 ErrUncertain；普通取消和超时不直接触发未知隔离。
+- 停止中的有效租约仅允许可信输入法收尾；不能使用清理标记下发任意写命令。
+- ControlSession 返回关联根 runId，便于定位占用任务；完整 UI 与跨请求会话工具仍待后续阶段。
+
+## 构建与自动化回归
+
+Linux amd64、CGO_ENABLED=0 服务端构建成功：
+
+```text
+GOWORK=off GOOS=linux GOARCH=amd64 CGO_ENABLED=0
+go build -mod=readonly -trimpath -o <工作区制品路径> ./server/cmd/server
+```
+
+9 项新增回归测试通过：
+
+1. 根任务 AI 继承租约/会话，连续启动时完成通知晚于清理。
+2. 根上下文取消传到 AI 桥接器。
+3. 拒绝借用其他租户的设备租约。
+4. 操作 Failed 与 Unknown/Running/Queued 分类不同。
+5. 队列明确失败、取消、超时与未知分类，后续任务继续调度。
+6. 数据库明确失败后交接，不留下隔离，旧租约失效。
+7. 数据库取消阶段允许受限清理，拒绝普通写入和伪装清理写入。
+8. AI 准备失败不转未知，真实设备未知仍转未知。
+9. ai.task 取消后等待清理通知，不提前返回。
+
+执行命令：
+
+```text
+go test -v ./core/ai ./core/operation ./core/execution/dispatch ./adapters/persistence/sqlstore ./server/internal/app -run 'TestManagedAI|TestExecutionErrorKeeps|TestAITaskDoesNot|TestAITaskWaits|TestSessionDefinite|TestCancelingSession|TestDefiniteSession' -count=1
+```
+
+另外运行了 core/devices、core/ai、core/operation、dispatch、sqlstore、server/internal/app、adapters/mcp 的完整测试。devices、operation、mcp 通过；其他目录出现既有加密装配、状态断言及恢复处理器重复注册等失败。使用 `git archive 207ba07 v2` 建立独立基线，在基线复现相同失败项，未将这些失败隐瞒或通过改变业务逻辑绕过。完整测试集尚未全部通过。
+
+## 真实设备结果
+
+通过一次性定时计划触发现有 automation.dispatch，测试仅回到桌面、观察、截图和输入法正常清理，不发布内容、不发送业务消息。
+
+| 场景 | 根运行 ID | 服务器时间与结果 |
+| --- | --- | --- |
+| 定时 AI 回到桌面并确认 | bYABY55KBMZ3TCFJHTZR4UBGJOZ-1 | 21:33:14.606–21:33:25.047，completed |
+| AI 期间排队的 HOME | bDQDB4WGIUIMVKIZ6URKVSALNUZ-1 | 21:33:25.055–21:33:26.944，completed |
+| 指定不存在模型的准备失败 | bCPK6U2CWGZP3JFS6PDJCSR3QLF-1 | 21:33:29.648–21:33:31.385，failed，未隔离 |
+| 明确失败后的 HOME | bQTZDBU762E46ERHP6R5TVIRZON-1 | 21:33:35.652–21:33:37.717，completed |
+| 模型阶段主动停止 AI | bFL4Q5654OCZPMGLNMWSGXWOMHI-1 | 21:34:28.606–21:34:39.693，canceled |
+| 取消期间排队的 HOME | bZDLZZIJHZADRAWQDUZPDOMUJ7R-1 | 21:34:39.701–21:34:41.601，completed |
+
+观察到第二任务为 waiting，开始时间晚于第一任务结束；活动 Session 的 runId 与根任务一致。各组结束后活动会话为空，设备 hold 为 released。取消日志确认输入法清理结束后才记录任务取消。
+
+原有外部 MCP 调用无需增加会话参数，也验证通过：
+
+- `invoke_tool -> ai.task`，仍使用原 target_id=ai.task：操作 `oTBB3JEQWRX5JJNAIQC7R4TZKB4` succeeded，AI finished，1 步。
+- 随后立即调用 `device.key`：操作 `oMEILD5P2YLRHB2MCDRZHRXQ7J5` succeeded。
+- MCP screenshot 返回 JPEG，89,177 字节；人工查看截图为手机桌面。
+- 最终 hold 为 released，活动会话为空。没有手工解除隔离。
+
+completed 表示执行结束，不提升为独立验证器确认的业务成功。
+
+## 部署与边界
+
+已备份线上程序并更新 autogo-server.service，健康检查 HTTP 200。本次没有更换手机内核、修改投屏前端或新增数据库结构迁移。验证后删除了本次创建的 6 个已结束一次性测试计划，保留设备任务执行记录；未修改用户原有计划。
+
+部署程序 SHA256：`510529b9bac80be8589c00edef176efffbe41fbcd40372e3984d77c71889a980`。
+
+回退程序：`/opt/autogo-server/backups/autogov-server.before-session-20261105T132723Z`。
+
+未覆盖：真机在途回执丢失、进程强杀、跨实例竞争、热更新、多设备压力和完整持久等待回归。没有据一次真机验证宣称所有异常路径已验证。完整扩展规划见 [设备执行会话方案](../proposals/device-execution-sessions.md)。
