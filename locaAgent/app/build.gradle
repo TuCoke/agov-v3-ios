@@ -12,7 +12,7 @@ android {
         targetSdk 33         // 避开 34 的前台服务类型强校验
         // 同 AutoAgent:版本号用构建时间戳,免得"改了内核忘了 +1"导致旧内核不被覆盖。
         versionCode = (int) (System.currentTimeMillis() / 1000)
-        versionName "0.1.3"
+        versionName "0.1.4"
 
         // 【只带本包要的那个架构】Conscrypt 这类依赖会把四套原生库全塞进来(+8MB),
         // 而我们本来就是一个架构出一个包(见 build-apk.ps1)—— 带别的架构纯属白背。
@@ -58,6 +58,22 @@ android {
                 storePassword ksPass
                 keyAlias kAlias
                 keyPassword kPass
+                // 【三种签名方案全开：v1 + v2 + v3】
+                //
+                // 只开 v2 会在部分国产 ROM 的安装器上报"安装包没有签名文件"——
+                // 那些安装器是看 META-INF/*.RSA（v1/JAR 签名）来判定"已签名"的。
+                // 实测：0.1.2 的发布包 apksigner 显示 v1=false / v2=true，
+                // 在小米 Android 12 上能装，但鸿蒙/部分华为机型直接拒绝。
+                //
+                // v3 是 Android 9+ 的原生方案（支持密钥轮换），v1 兜底老 ROM，
+                // 三者同时存在时系统会挑它认识的最新一种，不会互相冲突。
+                //
+                // 【注意 API 名字】AGP 里 v3 不是 v3SigningEnabled（没有这个属性，
+                // 写了会直接 "Could not find method v3SigningEnabled"），
+                // 新 API 叫 enableV3Signing；v1/v2 的老名字还在，可以继续用。
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
                 // 【用一个显式标志,别在 buildTypes 里去读 signingConfigs.release.storeFile】
                 // 那样读到的可能还是 null(配置块的求值时机),结果**静默回退到 debug 签名**
                 // —— 打出来的"发布包"证书是 CN=Android Debug,换台机器就装不上。
