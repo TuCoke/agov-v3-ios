@@ -196,6 +196,7 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 			Enabled      bool                `json:"enabled"`
 			EverySeconds int64               `json:"everySeconds"`
 			NextAt       int64               `json:"nextAt"`
+			TriggerNow   bool                `json:"triggerNow"`
 			Request      operation.Request   `json:"request"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
@@ -389,7 +390,14 @@ func handleSchedules(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), 400)
 			return
 		}
-		if request.Cron != "" {
+		if request.TriggerNow {
+			if !request.Enabled || request.Cron != "" || request.EverySeconds != 0 {
+				http.Error(w, "立即执行需启用任务，且不能同时设置循环规则", 400)
+				return
+			}
+			// 保留持久调度和触发幂等链路，只用服务端时钟安排一次最近触发。
+			request.NextAt = time.Now().Add(time.Second).UnixMilli()
+		} else if request.Cron != "" {
 			next, err := rule.Next(time.Now())
 			if err != nil {
 				http.Error(w, err.Error(), 400)

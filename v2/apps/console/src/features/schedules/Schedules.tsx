@@ -380,6 +380,8 @@ export function Schedules() {
   // 时间 → cron / everySeconds
   const timing = (): { cron: string; everySeconds: number; nextAt: number; timeZone: string } => {
     if (advancedCron.trim()) return { cron: advancedCron.trim(), everySeconds: 0, nextAt: 0, timeZone }
+    // 立即执行由服务端时钟计算，避免本机时钟误差或网络延迟导致时间已过。
+    if (repeat === 'now') return { cron: '', everySeconds: 0, nextAt: 0, timeZone: '' }
     if (repeat === 'once') return { cron: '', everySeconds: 0, nextAt: new Date(onceAt).getTime(), timeZone: '' }
     if (repeat === 'interval') {
       const n = Number(intervalValue) || 60
@@ -457,6 +459,7 @@ export function Schedules() {
           name: name.trim(),
           enabled: formEnabled,
           nextAt: t.nextAt,
+          triggerNow: repeat === 'now' && !advancedCron.trim(),
           everySeconds: t.everySeconds,
           cron: t.cron,
           timeZone: t.timeZone,
@@ -716,11 +719,12 @@ export function Schedules() {
           <div>
             <Text className="schedule-section-label" mb={10}>03 / 触发时间</Text>
             <SegmentedControl fullWidth value={repeat}
-              onChange={(v) => { setRepeat(v as typeof repeat); setAdvancedCron('') }}
-              data={[{ label: '指定时间', value: 'once' }, { label: '每天', value: 'daily' },
+              onChange={(v) => { setRepeat(v as typeof repeat); setAdvancedCron(''); if (v === 'now') setFormEnabled(true) }}
+              data={[{ label: '立即执行', value: 'now' }, { label: '指定时间', value: 'once' }, { label: '每天', value: 'daily' },
                      { label: '每周', value: 'weekly' }, { label: '每月', value: 'monthly' },
                      { label: '固定间隔', value: 'interval' }]} />
             <SimpleGrid cols={2} mt="sm">
+              {repeat === 'now' && <Alert color="green" variant="light" style={{ gridColumn: '1 / -1' }}>保存后尽快领取并执行一次；多台设备按队列额度并行，设备忙时排队。不会重复触发。</Alert>}
               {repeat === 'once' && (
                 <TextInput type="datetime-local" step={1} label="执行日期和时间" required value={onceAt} onChange={e => setOnceAt(e.currentTarget.value)} description={`按本机时区 ${Intl.DateTimeFormat().resolvedOptions().timeZone} 输入，仅执行一次`} style={{ gridColumn: '1 / -1' }} />
               )}
@@ -768,6 +772,8 @@ export function Schedules() {
             : <Text size="sm" c="dimmed">此工具使用已登记的服务目标，无需另外选择手机。</Text>}
           <Text size="xs" c="dimmed" mt={6}>{isWorkflow || needsDevice ? `已选择 ${deviceIds.length} 台设备；不同设备按队列额度并行，每台结果独立记录。` : '目标和权限由服务端校验。'}</Text></div>
 
+          {(isWorkflow || needsDevice) && <Text size="xs" c="dimmed">任务执行前会自动唤醒手机并尝试解锁屏幕，无需额外操作。</Text>}
+
           {/* 高级 */}
           <Accordion variant="contained" radius="md">
             <Accordion.Item value="adv">
@@ -801,6 +807,8 @@ export function Schedules() {
             {(() => {
               const when = advancedCron.trim()
                 ? 'Cron：' + advancedCron.trim()
+                : repeat === 'now'
+                  ? '保存后尽快执行一次'
                 : repeat === 'once'
                   ? `${onceAt.replace('T', ' ')}（本机时区，单次）`
                   : repeat === 'interval'
@@ -814,11 +822,11 @@ export function Schedules() {
           </Text></Paper>
           {!!editing && <Text size="xs" c="dimmed">任务类型保持不变。修改内容、设备和时间不影响已有执行记录；如需更换任务类型，请新建计划。</Text>}
           {(calendar?.weekdays?.length || calendar?.excludedDates?.length) ? <Text size="xs" c="dimmed">此任务已有工作日历限制，保存时保留原配置；改为单次或间隔时不使用工作日历。</Text> : null}
-          <Switch label="启用计划" description="停用只影响后续触发，不停止已经开始的执行" checked={formEnabled} onChange={event => setFormEnabled(event.currentTarget.checked)} />
+          <Switch label="启用计划" disabled={repeat === 'now' && !advancedCron.trim()} description={repeat === 'now' && !advancedCron.trim() ? '立即执行会启用一次任务，领取后不再重复触发' : '停用只影响后续触发，不停止已经开始的执行'} checked={formEnabled} onChange={event => setFormEnabled(event.currentTarget.checked)} />
 
           <Group justify="flex-end" className="schedule-form-footer">
             <Button variant="default" disabled={busy} onClick={() => setCreateOpen(false)}>取消</Button>
-            <Button onClick={submit} loading={busy}>{editing ? '保存修改' : formEnabled ? '创建并启用' : '保存计划'}</Button>
+            <Button onClick={submit} loading={busy}>{formEnabled && repeat === 'now' && !advancedCron.trim() ? editing ? '保存并立即执行' : '创建并立即执行' : editing ? '保存修改' : formEnabled ? '创建并启用' : '保存计划'}</Button>
           </Group>
         </Stack>
       </Modal>

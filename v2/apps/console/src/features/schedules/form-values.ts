@@ -1,5 +1,5 @@
 // 时间表单转换集中管理，编辑时保留不能被可视化控件准确表达的规则。
-export type Repeat = 'once' | 'daily' | 'weekly' | 'monthly' | 'interval'
+export type Repeat = 'now' | 'once' | 'daily' | 'weekly' | 'monthly' | 'interval'
 
 export function localDateTime(ms: number): string {
   const date = new Date(ms)
