@@ -1,18 +1,22 @@
 import { useEffect, useState } from 'react'
+import {
+  ActionIcon, Alert, Badge, Button, Card, Collapse, Divider, Group, Loader,
+  Progress, ScrollArea, SimpleGrid, Skeleton, Stack, Table, Text, Timeline, Tooltip,
+} from '@mantine/core'
 import { useStore, usePerm } from '../../app/store'
 import { DeviceSafety } from './DeviceSafety'
 import { RunEvidence } from './RunEvidence'
 import { Schedules } from '../schedules/Schedules'
 
-// 任务页:看每次派发的进度。
+// 任务页 —— 每次派发的进度与结果。
 //
-// 存在的理由很直接 —— 点完"立即派发"之后,在此之前你完全不知道发没发成功。
-// 一次派发可能是 3 条素材 × 2 台设备 = 6 份活,跑上好几分钟,期间必须能回答:
-// 哪份在跑、跑到第几步、哪份排着队、哪份失败了、为什么失败。
+// 这一页只回答四个问题：哪份在跑、跑到第几步、哪份失败了、为什么失败。
+// 之前用原生 div/span 拼，字号、间距、状态色全靠手写 class，和旁边用 Mantine 的
+// 页面完全不是一个观感。这次统一到 Mantine：卡片分组、状态徽章、进度条、时间线。
 
 type ItemState = 'waiting' | 'working' | 'suspended' | 'done' | 'completed' | 'failed' | 'canceled' | 'canceling' | 'interrupted'
 type Item = {
-	 outcome?: { stopReason: string; success?: boolean; successBy: string }
+  outcome?: { stopReason: string; success?: boolean; successBy: string }
   id: string
   deviceId: string
   title: string
@@ -32,6 +36,7 @@ type SavedRun = Omit<Item, 'state' | 'queuedAt'> & {
 }
 type RunEvent = { runId: string; sequence: number; state: SavedRun['state']; step: number; at: number }
 type EventPage = { items: RunEvent[]; nextSequence: number; throughSequence: number; hasMore: boolean }
+
 const EVENT_LABEL: Record<SavedRun['state'], string> = {
   queued: '已入队', running: '执行进度', succeeded: '已完成', failed: '执行失败',
   waiting: '等待人工确认或回调，进度已保存',
@@ -48,6 +53,12 @@ const LABEL: Record<ItemState, string> = {
   suspended: '等待确认或回调',
   canceling: '正在取消', interrupted: '已中断，需核对',
   completed: '待验证',
+}
+
+// 状态 → 颜色。一个地方定义，徽章/进度条/时间线都用它，避免同一种状态三种颜色。
+const TONE: Record<ItemState, string> = {
+  waiting: 'gray', working: 'blue', suspended: 'yellow', done: 'green',
+  completed: 'teal', failed: 'red', canceled: 'gray', canceling: 'orange', interrupted: 'orange',
 }
 
 const STOP_REASON: Record<string, string> = {
@@ -77,9 +88,13 @@ export function Tasks() {
   const [eventAfter, setEventAfter] = useState(0)
   const [eventThrough, setEventThrough] = useState(0)
   const [moreEvents, setMoreEvents] = useState(false)
-	const canControl = usePerm('device:control')
+  const canControl = usePerm('device:control')
   const canRun = usePerm('flow:run')
-	const [stopping, setStopping] = useState<Record<string, boolean>>({})
+  const [stopping, setStopping] = useState<Record<string, boolean>>({})
+  const [loaded, setLoaded] = useState(false)
+  // 列表分页：一次全渲染几十个批次，页面会长到看不见底（真机上截图都截不全）。
+  // 先显示最近 8 个，想往回看再点"加载更多"。
+  const [visible, setVisible] = useState(8)
 
   // 每次打开重新读取，避免把旧事件当作运行中的最新结果。
   const showEvents = async (id: string) => {
@@ -109,20 +124,20 @@ export function Tasks() {
     return () => controller.abort()
   }, [expanded, eventAfter])
 
-	const stopBatch = async (id: string) => {
-		setStopping((state) => ({ ...state, [id]: true }))
-		try {
-			const response = await fetch('/api/dispatch/stop', {
-				method: 'POST', headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ batchId: id }),
-			})
-			if (!response.ok) throw new Error(await response.text())
-			await load()
-		} catch (error) {
-			setErr(error instanceof Error ? error.message : String(error))
-			setStopping((state) => ({ ...state, [id]: false }))
-		}
-	}
+  const stopBatch = async (id: string) => {
+    setStopping((state) => ({ ...state, [id]: true }))
+    try {
+      const response = await fetch('/api/dispatch/stop', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ batchId: id }),
+      })
+      if (!response.ok) throw new Error(await response.text())
+      await load()
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : String(error))
+      setStopping((state) => ({ ...state, [id]: false }))
+    }
+  }
 
   const stopRun = async (id: string) => {
     setStopping((state) => ({ ...state, [id]: true }))
@@ -163,10 +178,10 @@ export function Tasks() {
       setBatches([...merged.values()].sort((a, b) => b.createdAt - a.createdAt))
       setErr('')
     } catch (error) { setErr(error instanceof Error ? error.message : String(error)) }
+    finally { setLoaded(true) }
   }
 
-  // 轮询而不是只靠 WS 推送:推送会在页面没打开时错过,进来看到的就是空的。
-  // 3 秒一次足够 —— 一份活要跑几分钟,再快也没有新信息。
+  // 轮询而不是只靠 WS 推送：推送会在页面没打开时错过，进来看到的就是空的。
   useEffect(() => {
     load()
     const t = setInterval(load, 3000)
@@ -175,96 +190,191 @@ export function Tasks() {
 
   const nameOf = (id: string) => devices.find((d) => d.id === id)?.name || id
   const fmt = (ms?: number) => (ms ? new Date(ms).toLocaleTimeString('zh-CN', { hour12: false }) : '')
+  const fmtDay = (ms?: number) => (ms ? new Date(ms).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '')
   const dur = (it: Item) =>
     it.startedAt && it.endedAt ? `${Math.round((it.endedAt - it.startedAt) / 1000)}s` : ''
 
   return (
-    <main className="tasks">
-      <div className="tk-head">
-        <h3>任务</h3>
-        <span className="hint">同一台设备上的任务排队依次执行,不同设备并行</span>
-        <div className="spacer" />
-        <button className="btn" onClick={load}>刷新</button>
-      </div>
+    <Stack gap="lg" p="md">
+      <Card withBorder radius="md" p="lg" bg="dark.7">
+        <Group justify="space-between" align="flex-start">
+          <div>
+            <Group gap="xs">
+              <Text fw={600} size="lg">任务</Text>
+              <Badge variant="light" color="blue">{batches.length} 批</Badge>
+            </Group>
+            <Text size="xs" c="dimmed" mt={4}>
+              同一台设备上的任务排队依次执行，不同设备并行。历史区最多展示最近 100 条。
+            </Text>
+          </div>
+          <Button size="xs" variant="default" onClick={load}>刷新</Button>
+        </Group>
+        {err && <Alert color="red" variant="light" mt="md" withCloseButton onClose={() => setErr('')}>{err}</Alert>}
+      </Card>
 
-      {err && <div className="mat-err">{err}</div>}
       <DeviceSafety />
       <Schedules />
-      <p className="hint">历史区最多展示最近 100 条运行记录，较早批次可能只展示部分任务。事件记录反映执行状态，具体手机操作仍以设备结果为准。</p>
-      {!batches.length && !err && <p className="hint">还没有派发过任务。去素材库选素材 → 派发到设备。</p>}
 
-      {batches.map((b) => {
+      {!loaded && (
+        <Stack gap="xs">{[0, 1].map((i) => <Skeleton key={i} height={90} radius="md" />)}</Stack>
+      )}
+
+      {loaded && !batches.length && !err && (
+        <Card withBorder radius="md" p="xl" bg="dark.7">
+          <Stack align="center" gap={6}>
+            <Text size="xl">📤</Text>
+            <Text fw={500}>还没有派发过任务</Text>
+            <Text size="xs" c="dimmed" ta="center" maw={420}>
+              去「素材库」选素材 → 派发到设备。也可以在上面建一个定时任务，到点自动跑。
+            </Text>
+          </Stack>
+        </Card>
+      )}
+
+      {batches.slice(0, visible).map((b) => {
         const done = b.jobs.filter((t) => t.state === 'done' || verifiedUpgrade(t)).length
         const failed = b.jobs.filter((t) => t.state === 'failed').length
-		const canceled = b.jobs.filter((t) => t.state === 'canceled').length
+        const canceled = b.jobs.filter((t) => t.state === 'canceled').length
         const interrupted = b.jobs.filter((t) => t.state === 'interrupted').length
         const completed = b.jobs.filter((t) => t.state === 'completed' && !verifiedUpgrade(t)).length
         const active = b.jobs.length - done - failed - canceled - interrupted - completed
         return (
-          <div key={b.id} className="tk-batch">
-            <div className="tk-batch-head">
-              <b>{b.flow}</b>
-              <span className="hint">{fmt(b.createdAt)}</span>
-              <div className="spacer" />
-              {/* 一眼看清这批的结果,不用去数下面那些行 */}
-              <span className="tk-sum">
-                {done > 0 && <span className="ok">完成 {done}</span>}
-                {failed > 0 && <span className="bad">失败 {failed}</span>}
-				{canceled > 0 && <span className="hint">已取消 {canceled}</span>}
-                {interrupted > 0 && <span className="bad">已中断 {interrupted}</span>}
-                {completed > 0 && <span className="hint">结果待验证 {completed}</span>}
-                {active > 0 && <span className="run">{b.live ? '进行中' : '状态待核对'} {active}</span>}
-                <span className="hint">/ 共 {b.jobs.length}</span>
-              </span>
-			  {canControl && b.live && active > 0 && <button className="btn" disabled={stopping[b.id]} onClick={() => stopBatch(b.id)}>
-				{stopping[b.id] ? '正在停止…' : '停止批次'}
-			  </button>}
-            </div>
-            {!b.live && <p className="hint">此批次来自持久记录，可能由其他实例执行；未开始任务和已保存的等待节点可被重新领取，在途动作不会自动重放。</p>}
+          <Card key={b.id} withBorder radius="md" p="md" bg="dark.7">
+            <Group justify="space-between" align="flex-start" mb="xs">
+              <div>
+                <Group gap="xs">
+                  <Text fw={600}>{b.flow}</Text>
+                  {b.live
+                    ? <Badge size="sm" variant="dot" color="blue">实时</Badge>
+                    : <Badge size="sm" variant="light" color="gray">持久记录</Badge>}
+                </Group>
+                <Text size="xs" c="dimmed" mt={2}>{fmtDay(b.createdAt)} · 共 {b.jobs.length} 份</Text>
+              </div>
+              <Group gap={6}>
+                {done > 0 && <Badge color="green" variant="light">完成 {done}</Badge>}
+                {failed > 0 && <Badge color="red" variant="light">失败 {failed}</Badge>}
+                {interrupted > 0 && <Badge color="orange" variant="light">已中断 {interrupted}</Badge>}
+                {completed > 0 && <Badge color="teal" variant="light">待验证 {completed}</Badge>}
+                {canceled > 0 && <Badge color="gray" variant="light">已取消 {canceled}</Badge>}
+                {active > 0 && <Badge color="blue" variant="light">{b.live ? '进行中' : '待核对'} {active}</Badge>}
+                {canControl && b.live && active > 0 && (
+                  <Button size="compact-xs" color="red" variant="light" loading={stopping[b.id]} onClick={() => stopBatch(b.id)}>
+                    停止批次
+                  </Button>
+                )}
+              </Group>
+            </Group>
 
-            {b.jobs.map((it) => {
-              const pct = it.steps > 0 ? Math.round((it.step / it.steps) * 100) : 0
-              return (
-                <div key={it.id}>
-                <div className={'tk-item ' + it.state}>
-                  <span className="tk-dev">{nameOf(it.deviceId)}</span>
-                  <span className="tk-mat">{it.title}</span>
-                  <span className={'tk-state ' + it.state}>{verifiedUpgrade(it) ? '内核已核对' : LABEL[it.state]}</span>
-                  {/* 进度条只在跑起来之后才有意义;排队中显示 0 会让人以为卡在第一步 */}
-                  {it.state === 'working' && (
+            {!b.live && (
+              <Text size="xs" c="dimmed" mb="xs">
+                此批次来自持久记录，可能由其他实例执行；未开始任务和已保存的等待节点可被重新领取，在途动作不会自动重放。
+              </Text>
+            )}
+
+            <Table verticalSpacing="xs" horizontalSpacing="sm" highlightOnHover>
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th w={130}>设备</Table.Th>
+                  <Table.Th>任务</Table.Th>
+                  <Table.Th w={110}>状态</Table.Th>
+                  <Table.Th w={170}>进度</Table.Th>
+                  <Table.Th w={150} />
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {b.jobs.map((it) => {
+                  const pct = it.steps > 0 ? Math.round((it.step / it.steps) * 100) : 0
+                  const tone = TONE[it.state]
+                  const canStop = canControl && canRun && ['waiting', 'working', 'suspended'].includes(it.state)
+                  return (
                     <>
-                      <span className="tk-bar"><i style={{ width: pct + '%' }} /></span>
-                      <span className="tk-step">{it.step}/{it.steps}</span>
+                      <Table.Tr key={it.id}>
+                        <Table.Td><Text size="sm">{nameOf(it.deviceId)}</Text></Table.Td>
+                        <Table.Td>
+                          <Text size="sm">{it.title}</Text>
+                          {it.error && <Text size="xs" c="red.4" lineClamp={1} title={it.error}>{it.error}</Text>}
+                          {it.outcome && <Text size="xs" c="dimmed">{STOP_REASON[it.outcome.stopReason] || it.outcome.stopReason}</Text>}
+                        </Table.Td>
+                        <Table.Td>
+                          <Badge size="sm" variant="light" color={tone}>
+                            {verifiedUpgrade(it) ? '内核已核对' : LABEL[it.state]}
+                          </Badge>
+                        </Table.Td>
+                        <Table.Td>
+                          {it.state === 'working' ? (
+                            <Group gap={6} wrap="nowrap">
+                              <Progress value={pct} size="sm" radius="xl" style={{ width: 90 }} color={tone} animated striped />
+                              <Text size="xs" c="dimmed">{it.step}/{it.steps}</Text>
+                            </Group>
+                          ) : (it.state === 'done' || it.state === 'completed') ? (
+                            <Text size="xs" c="dimmed">{it.step}/{it.steps} 步 · {dur(it)}</Text>
+                          ) : b.live && it.state === 'waiting' ? (
+                            <Text size="xs" c="dimmed">等前面的跑完</Text>
+                          ) : (
+                            <Text size="xs" c="dimmed">—</Text>
+                          )}
+                        </Table.Td>
+                        <Table.Td>
+                          <Group gap={4} justify="flex-end" wrap="nowrap">
+                            {canStop && (
+                              <Button size="compact-xs" variant="subtle" color="orange"
+                                loading={stopping[it.id]} onClick={() => void stopRun(it.id)}>取消</Button>
+                            )}
+                            <Button size="compact-xs" variant="subtle"
+                              onClick={() => showEvents(it.id)}>{expanded === it.id ? '收起' : '记录'}</Button>
+                          </Group>
+                        </Table.Td>
+                      </Table.Tr>
+                      <Table.Tr key={it.id + '-events'}>
+                        <Table.Td colSpan={5} p={0}>
+                          <Collapse in={expanded === it.id}>
+                            <Stack gap="xs" p="md" bg="dark.6">
+                              {it.state === 'suspended' && (
+                                <Text size="xs" c="dimmed">
+                                  进度已保存，等待返回后会重新检查权限并接续。此设备保留给当前流程；如需人工操作，请先停止任务。
+                                </Text>
+                              )}
+                              {loadingEvents && <Group gap="xs"><Loader size="xs" /><Text size="xs" c="dimmed">正在读取记录…</Text></Group>}
+                              {eventError && <Alert color="red" variant="light">{eventError}</Alert>}
+                              {!loadingEvents && !eventError && !events.length && <Text size="xs" c="dimmed">暂无持久事件记录。</Text>}
+                              {!!events.length && (
+                                <ScrollArea.Autosize mah={240}>
+                                  <Timeline bulletSize={12} lineWidth={1} active={events.length}>
+                                    {events.map((event) => (
+                                      <Timeline.Item key={event.sequence}
+                                        color={event.state === 'failed' ? 'red' : event.state === 'succeeded' ? 'green' : 'gray'}
+                                        title={<Text size="xs">{fmtDay(event.at)} · {EVENT_LABEL[event.state]}</Text>}>
+                                        <Text size="xs" c="dimmed">进度 {event.step}/{it.steps}</Text>
+                                      </Timeline.Item>
+                                    ))}
+                                  </Timeline>
+                                </ScrollArea.Autosize>
+                              )}
+                              {moreEvents && (
+                                <Button size="compact-xs" variant="default" loading={loadingEvents}
+                                  onClick={() => setEventAfter(events[events.length - 1]?.sequence || 0)}>加载后续记录</Button>
+                              )}
+                              <Divider />
+                              <RunEvidence runId={it.id} runState={it.state} />
+                            </Stack>
+                          </Collapse>
+                        </Table.Td>
+                      </Table.Tr>
                     </>
-                  )}
-                  {(it.state === 'done' || it.state === 'completed') && <span className="tk-step">{it.step}/{it.steps} 步 · {dur(it)}</span>}
-                  {b.live && it.state === 'waiting' && <span className="hint">等前面的跑完</span>}
-                  {it.error && <span className="tk-err" title={it.error}>{it.error}</span>}
-                  {it.outcome && <span className="hint">{STOP_REASON[it.outcome.stopReason] || it.outcome.stopReason}</span>}
-                  {it.state === 'suspended' && <p className="hint">进度已保存，等待返回后会重新检查权限并接续。此设备保留给当前流程；如需人工操作，请先停止任务。</p>}
-                  {canControl && canRun && ['waiting', 'working', 'suspended'].includes(it.state) && <button className="btn" disabled={stopping[it.id]} onClick={() => void stopRun(it.id)}>
-                    {stopping[it.id] ? '正在请求…' : '请求取消运行'}
-                  </button>}
-                  <button className="btn" aria-expanded={expanded === it.id} onClick={() => showEvents(it.id)}>
-                    {expanded === it.id ? '收起记录' : '查看记录'}
-                  </button>
-                </div>
-                {expanded === it.id && <div className="hint" aria-live="polite">
-                  {loadingEvents && <p>正在读取记录…</p>}
-                  {eventError && <p className="mat-err">{eventError}</p>}
-                  {!loadingEvents && !eventError && events.length === 0 && <p>暂无持久事件记录。</p>}
-                  <ol>{events.map((event) => <li key={event.sequence}>
-                    {new Date(event.at).toLocaleString('zh-CN', { hour12: false })} · {EVENT_LABEL[event.state]} · 进度 {event.step}/{it.steps}
-                  </li>)}</ol>
-                  {moreEvents && <button className="btn" disabled={loadingEvents} onClick={() => setEventAfter(events[events.length - 1]?.sequence || 0)}>加载后续记录</button>}
-                  <RunEvidence runId={it.id} runState={it.state} />
-                </div>}
-                </div>
-              )
-            })}
-          </div>
+                  )
+                })}
+              </Table.Tbody>
+            </Table>
+          </Card>
         )
       })}
-    </main>
+      {batches.length > visible && (
+        <Group justify="center">
+          <Button variant="default" size="xs" onClick={() => setVisible((v) => v + 8)}>
+            加载更多（已显示 {Math.min(visible, batches.length)} / {batches.length}）
+          </Button>
+        </Group>
+      )}
+    </Stack>
   )
 }
