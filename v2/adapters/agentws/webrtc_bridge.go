@@ -67,6 +67,9 @@ func (h *Hub) StartPublish(deviceID string) {
 	conn := d.conn
 	h.mu.Unlock()
 	if conn != nil {
+		// 先点亮屏幕再开编码：熄屏时采集端拿不到帧，画面全黑、统计 0 fps，
+		// 而信令早已 connected —— 看起来像连接问题，实际是设备息屏（真机复现过）。
+		h.wakeForViewing(conn)
 		_ = conn.WriteJSONTimeout(cmd, deviceWriteTimeout)
 	}
 	h.Logf(deviceID, "info", "开始投屏(WebRTC)")

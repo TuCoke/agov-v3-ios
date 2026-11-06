@@ -77,6 +77,22 @@ const defaultFPS = 30
 // 协议字段(proto.Cmd.VWidth)和 SetVideoCfg 的宽度分支都【保留】:
 // agent 的 -vwidth 仍可手动压尺寸,排查问题时用得上;只是控制台不再往里传值。
 
+// wakeForViewing 在开始投屏前把屏幕点亮。
+//
+// 【为什么必须点亮】Android 的屏幕采集(MediaProjection / 虚拟屏合成)在物理屏幕
+// 熄灭时拿不到画面：SurfaceFlinger 停止合成，采集端只能拿到黑帧甚至完全不出帧。
+// 控制台的表现是"画面一直是黑的、统计 0 fps、顶部一直显示连接中" ——
+// 而 WebRTC 信令其实早就 connected 了，看起来像连接问题，实际是设备熄屏。
+// 真机复现：内核热更新后设备自动息屏，客户打开设备只看到黑屏 + 0 fps。
+//
+// 唤醒是幂等的(醒来再点一次只是亮一下)，失败也不影响投屏本身，所以只发不管回执。
+func (h *Hub) wakeForViewing(conn *SafeConn) {
+	if conn == nil {
+		return
+	}
+	_ = conn.WriteJSON(proto.Cmd{Type: "cmd", Cmd: "wake"})
+}
+
 // Subscribe 客户端订阅某设备视频流。首个观看者触发 Agent 开始编码;
 // 中途加入者补发缓存的整组 GOP —— 秒开且不花屏。
 func (h *Hub) Subscribe(c *Client, deviceID string) {
@@ -104,6 +120,7 @@ func (h *Hub) Subscribe(c *Client, deviceID string) {
 
 	if wasEmpty {
 		h.Logf(deviceID, "info", "开始投屏")
+		h.wakeForViewing(conn)
 		if err := conn.WriteJSONTimeout(startCmd, deviceWriteTimeout); err != nil {
 			conn.Close()
 		}
