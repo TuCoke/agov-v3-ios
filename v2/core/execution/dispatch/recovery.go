@@ -214,6 +214,7 @@ func (q *Queue) claimRun(it *Item) (bool, func(), error) {
 
 func (q *Queue) deferUnclaimed(it *Item, err error) {
 	q.mu.Lock()
+	canceledBeforeClaim := it.canceled && !q.closed
 	delete(q.running, it.DeviceID)
 	q.executing--
 	q.perTenant[it.tenantID]--
@@ -240,4 +241,7 @@ func (q *Queue) deferUnclaimed(it *Item, err error) {
 	}
 	q.mu.Unlock()
 	q.changed()
+	if canceledBeforeClaim {
+		q.kickPending()
+	}
 }

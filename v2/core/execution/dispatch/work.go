@@ -84,6 +84,7 @@ func (q *Queue) CancelDeviceRequests(actor perm.Identity, resolve func(string) (
 	if tenant != actor.TenantID || !actor.CanTouchDevice(tenant, group) {
 		return fmt.Errorf("设备不存在或无权访问")
 	}
+	_, durable := q.Journal.(execution.DurableDispatchStore)
 	if store, ok := q.Journal.(execution.DurableDispatchStore); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		err := store.CancelDispatchesForDevice(ctx, tenant, device, "tenant:"+actor.TenantID+":"+actor.UserID)
@@ -99,6 +100,16 @@ func (q *Queue) CancelDeviceRequests(actor perm.Identity, resolve func(string) (
 		}
 		for _, it := range batch.Items {
 			if it.DeviceID == device && (it.State == Waiting || it.State == Working || it.State == Suspended) {
+				if !durable && q.Journal != nil {
+					state := execution.Canceling
+					if it.State != Working {
+						state = execution.Canceled
+					}
+					if err := q.record(it, state, it.Step); err != nil {
+						q.mu.Unlock()
+						return err
+					}
+				}
 				it.canceled = true
 				q.finishPendingCancel(it)
 				if it.cancel != nil {

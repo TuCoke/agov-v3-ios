@@ -17,6 +17,14 @@ import (
 )
 
 func TestDurablePendingCancelKeepsFollowingTaskRunnable(t *testing.T) {
+	testDurablePendingCancel(t, false)
+}
+
+func TestDurableSingleRunCancelKeepsFollowingTaskRunnable(t *testing.T) {
+	testDurablePendingCancel(t, true)
+}
+
+func testDurablePendingCancel(t *testing.T, byRun bool) {
 	t.Setenv("AUTOGO_V2_TOKEN_KEY", strings.Repeat("12", 32))
 	if err := store.InitSecretKey(t.TempDir()); err != nil {
 		t.Fatal(err)
@@ -64,7 +72,13 @@ func TestDurablePendingCancelKeepsFollowingTaskRunnable(t *testing.T) {
 	}
 	b := submit("B")
 	c := submit("C")
-	if err := q.CancelFor(actor, resolve, b.ID); err != nil {
+	var cancelErr error
+	if byRun {
+		cancelErr = q.CancelRunFor(context.Background(), actor, resolve, b.ID+"-1")
+	} else {
+		cancelErr = q.CancelFor(actor, resolve, b.ID)
+	}
+	if err := cancelErr; err != nil {
 		t.Fatal(err)
 	}
 	for _, snapshot := range q.Batches() {

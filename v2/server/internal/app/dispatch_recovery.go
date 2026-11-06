@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/http"
 
+	"autogov1/v2/adapters/agentws"
+
 	"autogov1/v2/core/execution"
 	"autogov1/v2/core/identity/access"
 )
@@ -15,7 +17,7 @@ func handleRunCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := identityOf(r.Context())
-	if !actor.Can(perm.FlowRun) || !actor.Can(perm.DeviceControl) {
+	if (!actor.Can(perm.FlowRun) && !actor.Can(perm.ToolInvoke)) || !actor.Can(perm.DeviceControl) {
 		http.Error(w, "无权取消运行", 403)
 		return
 	}
@@ -24,7 +26,7 @@ func handleRunCancel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "运行不存在或无权访问", 404)
 		return
 	}
-	if err := db.RequestCancelDispatch(r.Context(), actor.TenantID, run.ID, auditActor(actor)); err != nil {
+	if err := dispatchQ.CancelRunFor(r.Context(), actor, hub.DeviceScopeResolver, run.ID); err != nil {
 		if errors.Is(err, execution.ErrNotFound) {
 			http.Error(w, "此运行不属于持久派发队列，请使用对应任务入口取消", 409)
 		} else {
