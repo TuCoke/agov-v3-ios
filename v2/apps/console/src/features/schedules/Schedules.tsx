@@ -279,10 +279,43 @@ export function Schedules() {
   }, [advancedCap])
   const isWorkflow = mode === 'script' && !useAdvancedCapability && kindId === 'run-flow'
   const needsDevice = mode === 'ai' || mode === 'template' || (useAdvancedCapability ? advancedCap?.dynamicTarget : capability?.dynamicTarget)
-  const deviceOptions = devices.map(d => ({ value: d.id, label: `${d.name || d.model || '未命名设备'} · ${d.id}${d.online ? ' · 在线' : ' · 离线'}` }))
-  // 已选设备即使暂时不可见也必须显示出来，保存时再明确报错，不能自动换机。
-  for (const id of [...deviceIds, deviceId].filter(Boolean)) {
-    if (!deviceOptions.some(option => option.value === id)) deviceOptions.push({ value: id, label: `${id} · 当前不可见，请核对` })
+  // 【设备下拉必须能一眼看出在线状态】
+  //
+  // 原来只在标签末尾拼"· 在线/· 离线"这几个字，一长串设备里扫过去根本认不出来，
+  // 客户会挑到离线设备、任务建好之后必然失败（真机反馈：不知道哪台在线）。
+  // 这里改成：在线排在前面 + 前面带一个绿点，离线置灰并标注。
+  // 只改展示，不动可选项：离线设备仍然可选（有些机型是暂时断线，保存时服务端还会校验）。
+  const deviceOptions = useMemo(() => {
+    const options = devices.map(d => ({
+      value: d.id,
+      label: `${d.name || d.model || '未命名设备'} · ${d.id}${d.online ? ' · 在线' : ' · 离线'}`,
+      online: Boolean(d.online),
+    }))
+    // 已选设备即使暂时不可见也必须显示出来，保存时再明确报错，不能自动换机。
+    for (const id of [...deviceIds, deviceId].filter(Boolean)) {
+      if (!options.some(option => option.value === id)) options.push({ value: id, label: `${id} · 当前不可见，请核对`, online: false })
+    }
+    // 在线优先，同状态内保持原有顺序（稳定排序）
+    return options.sort((a, b) => Number(b.online) - Number(a.online))
+  }, [devices, deviceIds, deviceId])
+
+  const renderDeviceOption: Parameters<typeof MultiSelect>[0]['renderOption'] = ({ option }) => {
+    const online = (option as { online?: boolean }).online
+    return (
+      <Group gap={8} wrap="nowrap">
+        <span
+          aria-hidden
+          style={{
+            width: 8, height: 8, borderRadius: 999, flex: '0 0 8px',
+            background: online ? '#2f9e44' : '#868e96',
+            boxShadow: online ? '0 0 0 2px rgba(47,158,68,.18)' : 'none',
+          }}
+        />
+        <Text size="sm" c={online ? undefined : 'dimmed'} style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          {option.label}
+        </Text>
+      </Group>
+    )
   }
   const deviceLabel = (id: string) => devices.find(device => device.id === id)?.name || id
 
@@ -792,7 +825,7 @@ export function Schedules() {
 
           {/* 在哪台设备 */}
           <div><Text className="schedule-section-label" mb={10}>04 / 执行设备</Text>
-          {(isWorkflow || needsDevice) ? <MultiSelect label="执行设备（可多选）" required searchable clearable maxValues={100} data={deviceOptions} value={deviceIds} onChange={ids => { setDeviceIds(ids); setDeviceId(ids[0] || '') }} placeholder="可选择多台设备，最多 100 台" />
+          {(isWorkflow || needsDevice) ? <MultiSelect label="执行设备（可多选）" required searchable clearable maxValues={100} data={deviceOptions} value={deviceIds} onChange={ids => { setDeviceIds(ids); setDeviceId(ids[0] || '') }} placeholder="可选择多台设备，最多 100 台" renderOption={renderDeviceOption} />
             : <Text size="sm" c="dimmed">此工具使用已登记的服务目标，无需另外选择手机。</Text>}
           <Text size="xs" c="dimmed" mt={6}>{isWorkflow || needsDevice ? `已选择 ${deviceIds.length} 台设备；不同设备按队列额度并行，每台结果独立记录。` : '目标和权限由服务端校验。'}</Text></div>
 
