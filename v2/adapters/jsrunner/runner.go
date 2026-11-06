@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -261,6 +262,17 @@ func (r *Runner) Run(parent context.Context, template Template, input RunInput, 
 			}
 			return append(json.RawMessage(nil), message.Output...), nil
 		case "failed":
+			// 【模板自己的错误摘要只进日志，不回给调用方】
+			//
+			// 设计上模板异常不向普通用户暴露（runner_test 有用例守着：错误里不能出现
+			// 脚本内部信息）。但只回一句"执行失败"又让排查退化成猜 —— 线上真发生过：
+			// 闲鱼模板卡在返回首页，日志完全看不出原因。
+			//
+			// 折中：摘要经 sanitizeTemplateError 清洗后写进设备日志（[JS] 行），
+			// 运维看得到，调用方拿到的仍是通用错误。
+			if input.Log != nil {
+				input.Log("模板失败原因: " + sanitizeTemplateError(message.Message))
+			}
 			return nil, fmt.Errorf("模板执行失败，请检查模板逻辑与工具记录")
 		default:
 			return nil, fmt.Errorf("模板协议类型无效")
@@ -273,6 +285,33 @@ func (r *Runner) Run(parent context.Context, template Template, input RunInput, 
 		return nil, fmt.Errorf("模板协议读取失败")
 	}
 	return nil, fmt.Errorf("Node 异常退出，未返回模板结果")
+}
+
+// sanitizeTemplateError 把模板给出的错误摘要变成可以展示给用户的文本。
+//
+// 模板是我们自己的固定脚本（随服务端发布、用户改不了），摘要里就是
+// "等待闲鱼首页超时，停止操作"这类业务描述，本身可以展示。
+// 但要先抹掉两类东西，避免把宿主机信息漏给普通用户：
+//
+//	· 临时目录/绝对路径（Node 的异常有时会带文件路径）
+//	· 任意 URL（防止模板把请求地址打进错误）
+var (
+	templatePathPattern = regexp.MustCompile(`(?:/[A-Za-z0-9._-]+){2,}`)
+	templateURLPattern  = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+`)
+)
+
+func sanitizeTemplateError(message string) string {
+	text := strings.TrimSpace(message)
+	if text == "" {
+		return "模板未给出原因（请查看设备日志与工具记录）"
+	}
+	text = templateURLPattern.ReplaceAllString(text, "<地址已隐藏>")
+	text = templatePathPattern.ReplaceAllString(text, "<路径已隐藏>")
+	text = strings.Join(strings.Fields(text), " ")
+	if runes := []rune(text); len(runes) > 200 {
+		text = string(runes[:200]) + "…"
+	}
+	return text
 }
 
 // Shutdown 拒绝新运行，取消全部等待项和在途进程，并等待 Wait/临时目录清理完成。

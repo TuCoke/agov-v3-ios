@@ -50,7 +50,12 @@ try {
   if (Buffer.byteLength(JSON.stringify(output)) > 16384) throw new Error('模板结果超过 16KB，请保存证据引用');
   // 写完终态立即退出，遗留定时器和打开的句柄不能让已完成任务常驻。
   send({ type: 'done', output }, () => exit(0));
-} catch {
-  // 不把源码、服务器路径和堆栈发送给普通用户。
-  send({ type: 'failed' }, () => exit(1));
+} catch (error) {
+  // 只回错误摘要，不回堆栈：模板源码和宿主机路径不进普通用户视野。
+  //
+  // 【为什么必须回摘要】模板是平台自己的固定脚本，失败时只回一句"执行失败"
+  // 会让排查退化成猜。线上真实案例：闲鱼模板失败，日志只有
+  // "模板执行失败，请检查模板逻辑与工具记录"，完全看不出卡在哪一步。
+  const message = String((error && error.message) || '').slice(0, 300);
+  send({ type: 'failed', message }, () => exit(1));
 }
