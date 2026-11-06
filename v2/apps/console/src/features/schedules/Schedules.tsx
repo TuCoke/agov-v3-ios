@@ -8,6 +8,8 @@ import { usePerm, useStore } from '../../app/store'
 import './schedules.css'
 import { TemplateParameters, parameterDefaults, templateKey, type ScriptTemplate, type TemplateCatalog } from '../workflows/TemplateParameters'
 import { capabilityLabel, localDateTime, readTiming, type Repeat } from './form-values'
+import { OutputSettings } from '../results/OutputSettings'
+import { defaultDestination, type Destination } from '../results/api'
 
 // 定时任务。
 //
@@ -231,6 +233,7 @@ export function Schedules() {
   const [formEnabled, setFormEnabled] = useState(true)
   const [calendar, setCalendar] = useState<ScheduleDefinition['calendar']>({})
   const [baseInput, setBaseInput] = useState<Record<string, unknown>>({})
+  const [destination, setDestination] = useState(defaultDestination)
   const [deviceIds, setDeviceIds] = useState<string[]>([])
   const [onceAt, setOnceAt] = useState(() => localDateTime(Date.now() + 3600000))
   const [timeZone, setTimeZone] = useState('Asia/Shanghai')
@@ -367,6 +370,7 @@ export function Schedules() {
   const newTask = () => {
     editRequest.current++
     setEditing(null); setName(''); setFormEnabled(true); setCalendar({}); setBaseInput({})
+    setDestination(defaultDestination())
     setTemplateId(''); setTemplateParams({})
     setMode('ai'); setPrompt(''); setModelId(''); setMaxSteps(40); setTimeoutSec(240)
     setKindId('open-app'); setValues({}); setDeviceId(''); setDeviceIds([])
@@ -390,6 +394,7 @@ export function Schedules() {
       const envelope = saved.request.capability === 'automation.dispatch' ? saved.request.input : null
       const effectiveRequest = envelope ? { ...saved.request, capability: String(envelope.capability), input: envelope.input as Record<string, unknown> } : saved.request
       const input = effectiveRequest.input || {}
+      setDestination({ ...defaultDestination(), ...((envelope?.results || input.results || {}) as Partial<Destination>) })
       const timing = readTiming(saved)
       setEditing(saved); setFormEnabled(saved.enabled); setName(saved.name)
       setCalendar(saved.calendar || {}); setBaseInput(input)
@@ -456,6 +461,7 @@ export function Schedules() {
     if (!targetCap) { setError('这个操作暂时不可用，请换一个'); return }
     if ((mode === 'ai' || mode === 'template' || targetCap.dynamicTarget) && !deviceIds.length) { setError('至少选择一台执行设备'); return }
     if (isWorkflow && !deviceIds.length) { setError('至少选择一台工作流执行设备'); return }
+    if (destination.enabled && !destination.categoryId) { setError('请选择成果归档分类'); return }
     if (!advancedCron.trim() && repeat === 'weekly' && !weekdays.length) { setError('至少选择一个星期'); return }
     if (!advancedCron.trim() && repeat === 'once' && (!Number.isFinite(new Date(onceAt).getTime()) || (formEnabled && new Date(onceAt).getTime() <= Date.now()))) { setError('请选择有效的单次执行时间；启用时必须晚于现在'); return }
     setBusy(true); setError('')
@@ -497,6 +503,11 @@ export function Schedules() {
         const dispatcher = capabilities.find(cap => cap.name === 'automation.dispatch')
         if (!dispatcher) throw new Error('服务端尚未提供多设备批次能力，请更新服务端后再保存')
         request = { capability: dispatcher.name, target: { kind: dispatcher.targetKind, id: dispatcher.targetId }, input: { name: name.trim(), capability: targetCap.name, capabilityVersion: targetCap.version, deviceIds, input } }
+      }
+      // 归档配置属于本次执行信封，不能混入业务脚本参数或 AI 提示词。
+      if (['automation.dispatch', 'script.dispatch', 'workflow.dispatch'].includes(request.capability)) {
+        delete request.input.results
+        if (destination.enabled) request.input.results = destination
       }
       const response = await fetch('/api/schedules', {
         method: 'POST',
@@ -860,6 +871,7 @@ export function Schedules() {
             </Accordion.Item>
           </Accordion>
 
+          {(mode === 'ai' || mode === 'template' || isWorkflow || needsDevice) && <OutputSettings value={destination} disabled={busy} onChange={value => { setDestination(value); if (!editing) creationKey.current = 'schedule-' + crypto.randomUUID() }} />}
           <Paper p="md" radius="md" className="schedule-summary"><Text size="xs" fw={600} c="green.3" mb={6}>计划摘要</Text><Text size="sm" style={{ whiteSpace: 'pre-wrap', lineHeight: 1.8 }}>
             {(() => {
               const when = advancedCron.trim()

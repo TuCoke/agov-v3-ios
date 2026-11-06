@@ -21,10 +21,12 @@ import { Materials } from '../features/materials/Materials'
 import { Tasks } from '../features/runs/Tasks'
 import { Models } from '../features/ai/Models'
 import { TokenGate } from '../features/admin/TokenGate'
+import { Results } from '../features/results/Results'
 
 export function App() {
   const connect = useStore((s) => s.connect)
   const view = useStore((s) => s.view)
+  const resultIdentity = useStore(s => `${s.me?.tenant || ''}:${s.me?.username || s.me?.name || ''}`)
   const openId = useStore((s) => s.openId)
   const settingsOpen = useStore((s) => s.settingsOpen)
   const kernelOpen = useStore((s) => s.kernelOpen)
@@ -58,6 +60,7 @@ export function App() {
         {view === 'scripts' && <Automation />}
         {view === 'content' && <Materials />}
         {view === 'tasks' && <Tasks />}
+        {view === 'results' && <Results key={resultIdentity} />}
         {view === 'members' && <Members />}
         {view === 'customers' && <Customers />}
         {view === 'tokens' && <Tokens />}

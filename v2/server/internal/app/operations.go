@@ -68,6 +68,9 @@ func initOperations() error {
 		}
 	}
 	operations = operation.New(db, 16)
+	if err := registerResultTools(); err != nil {
+		return err
+	}
 	if err := registerDeviceOperations(); err != nil {
 		return err
 	}

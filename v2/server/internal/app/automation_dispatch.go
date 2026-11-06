@@ -16,16 +16,18 @@ import (
 	"autogov1/v2/core/execution/dispatch"
 	"autogov1/v2/core/identity/access"
 	"autogov1/v2/core/operation"
+	"autogov1/v2/core/results"
 	"autogov1/v2/core/workflow/engine"
 )
 
 // automationDispatchInput 是多设备计划的固定快照。只允许 AI 和已注册设备动作，禁止递归派发。
 type automationDispatchInput struct {
-	Name              string          `json:"name"`
-	Capability        string          `json:"capability"`
-	CapabilityVersion string          `json:"capabilityVersion"`
-	DeviceIDs         []string        `json:"deviceIds"`
-	Input             json.RawMessage `json:"input"`
+	Results           *results.Destination `json:"results,omitempty"`
+	Name              string               `json:"name"`
+	Capability        string               `json:"capability"`
+	CapabilityVersion string               `json:"capabilityVersion"`
+	DeviceIDs         []string             `json:"deviceIds"`
+	Input             json.RawMessage      `json:"input"`
 }
 
 type automationDeviceWork struct {
@@ -106,6 +108,11 @@ func registerAutomationDispatch() error {
 			return outcome, fmt.Errorf("设备前置控制权不可用: %w", err)
 		}
 		result, err := operations.Execute(ctx, principal, request)
+		// 保留 AI 的总结、记账和工具返回，供通用成果归档使用。
+		outcome.Output = result.Output
+		if len(outcome.Output) > 16<<10 {
+			outcome.Output, _ = json.Marshal(map[string]any{"operationId": result.Operation.ID, "message": "返回内容超过任务摘要上限，请查看工具操作结果", "truncated": true})
+		}
 		if err != nil {
 			return outcome, err
 		}
@@ -123,7 +130,7 @@ func registerAutomationDispatch() error {
 	}
 	definition := capability.Definition{Name: "automation.dispatch", Version: "1", Description: "将同一 AI 任务或设备动作预约到多台设备，返回批次标识；业务结果需查看各设备执行记录", TargetKind: "function", TargetID: "automation.dispatch", Permission: string(perm.DeviceControl), TimeoutMS: 15000,
 		DeviceInput: "deviceIds", DeviceInputArray: true, TaskSubmission: true,
-		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["name","capability","capabilityVersion","deviceIds","input"],"properties":{"name":{"type":"string","minLength":1,"maxLength":128},"capability":{"type":"string","minLength":1,"maxLength":96},"capabilityVersion":{"type":"string","minLength":1,"maxLength":32},"deviceIds":{"type":"array","minItems":1,"maxItems":100,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128}},"input":{"type":"object"}}}`)}
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["name","capability","capabilityVersion","deviceIds","input"],"properties":{"name":{"type":"string","minLength":1,"maxLength":128},"capability":{"type":"string","minLength":1,"maxLength":96},"capabilityVersion":{"type":"string","minLength":1,"maxLength":32},"deviceIds":{"type":"array","minItems":1,"maxItems":100,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128}},"input":{"type":"object"},"results":` + results.DestinationSchema + `}}`)}
 	return integration.RegisterFunction(operations, definition, func(ctx context.Context, principal operation.Principal, raw json.RawMessage) (json.RawMessage, error) {
 		if _, running := execution.RunFromContext(ctx); running {
 			return nil, operation.ErrNotExecuted
@@ -140,6 +147,9 @@ func registerAutomationDispatch() error {
 		if !ok {
 			return nil, operation.ErrNotExecuted
 		}
+		if err := validateResultDestination(ctx, principal, input.Results); err != nil {
+			return nil, fmt.Errorf("%w: 归档位置不可用", operation.ErrNotExecuted)
+		}
 		jobs := make([]dispatch.WorkJob, 0, len(input.DeviceIDs))
 		for _, device := range input.DeviceIDs {
 			request, err := automationChildRequest(ctx, actor, input, device)
@@ -153,7 +163,14 @@ func registerAutomationDispatch() error {
 			if err != nil {
 				return nil, operation.ErrNotExecuted
 			}
-			jobs = append(jobs, dispatch.WorkJob{DeviceID: device, Title: input.Name, Steps: 1, Recovery: &dispatch.RecoverableWork{Type: "automation.device", Version: "1", Input: payload}})
+			snapshot, err := execution.NewSnapshot("automation", map[string]string{"capability": input.Capability, "version": input.CapabilityVersion}, json.RawMessage(request.Input), nil)
+			if err != nil {
+				return nil, operation.ErrNotExecuted
+			}
+			if err := results.Attach(snapshot, principal, input.Results); err != nil {
+				return nil, operation.ErrNotExecuted
+			}
+			jobs = append(jobs, dispatch.WorkJob{DeviceID: device, Title: input.Name, Steps: 1, Snapshot: snapshot, Recovery: &dispatch.RecoverableWork{Type: "automation.device", Version: "1", Input: payload}})
 		}
 		digest := sha256.Sum256(raw)
 		batch, err := dispatchQ.SubmitWorkForKey(actor, hub.DeviceScopeResolver, input.Name, jobs, "automation:"+record.ID, hex.EncodeToString(digest[:]))

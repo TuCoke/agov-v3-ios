@@ -40,6 +40,9 @@ func (d *DB) prepareSchema() error {
 	if err := d.initCredentials(ctx); err != nil {
 		return err
 	}
+	if err := d.initResults(ctx); err != nil {
+		return err
+	}
 	if err := d.initArtifacts(ctx); err != nil {
 		return err
 	}

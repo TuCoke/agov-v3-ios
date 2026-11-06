@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react'
-import { Button, Menu, Modal, NumberInput, Select, TextInput, SegmentedControl } from '@mantine/core'
+import { useEffect, useRef, useState } from 'react'
+import { Alert, Button, Menu, Modal, NumberInput, Select, TextInput, SegmentedControl } from '@mantine/core'
 import { useMediaQuery } from '@mantine/hooks'
 import { useStore } from '../../app/store'
 import { ScriptTemplates } from './ScriptTemplates'
+import { OutputSettings } from '../results/OutputSettings'
+import { defaultDestination } from '../results/api'
 import type { Flow, Step } from '../../shared/types'
 
 // Agent 自动化 —— 流程编辑器。
@@ -395,27 +397,46 @@ function RunDialog({ flow, onClose }: { flow: Flow; onClose: () => void }) {
   const send = useStore((s) => s.send)
   const [params, setParams] = useState<Record<string, string>>({})
   const [picked, setPicked] = useState<Set<string>>(new Set(selected))
+  const [destination, setDestination] = useState(defaultDestination)
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false)
+  const submitKey = useRef('flow-results-' + crypto.randomUUID())
   const isMobile = useMediaQuery('(max-width: 720px)') ?? false
 
   const toggle = (id: string) =>
-    setPicked((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n })
+    { if (busy) return; submitKey.current = 'flow-results-' + crypto.randomUUID(); setPicked((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n }) }
 
-  const run = () => {
+  const run = async () => {
     const ids = [...picked]
     if (!ids.length) { alert('先选至少一台设备'); return }
+    if (busy) return
+    if (destination.enabled) {
+      if (!destination.categoryId) { setError('请选择归档分类'); return }
+      const revision = (flow as Flow & { revision?: string }).revision
+      if (!revision) { setError('此流程没有固定版本，请先保存并核验流程后再启用归档'); return }
+      setBusy(true); setError('')
+      try {
+        const response = await fetch('/api/operations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ capability: 'workflow.dispatch', target: { kind: 'function', id: 'workflow.dispatch' }, idempotencyKey: submitKey.current, input: { flow: flow.名称, revision, deviceIds: ids, params, results: destination } }) })
+        if (!response.ok) throw new Error(await response.text())
+        const value = await response.json()
+        if (value.operation?.state !== 'succeeded' || !value.output?.batchId) throw new Error('流程未成功预约，请查看操作记录')
+        onClose()
+      } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
+      return
+    }
     send({ type: 'flow_run', flow: flow.名称, deviceIds: ids, params })
     onClose()
   }
 
   return (
-    <Modal opened onClose={onClose} title={`运行「${flow.名称}」`} zIndex={90} fullScreen={isMobile}>
+    <Modal opened onClose={() => { if (!busy) onClose() }} title={`运行「${flow.名称}」`} zIndex={90} fullScreen={isMobile} closeOnClickOutside={!busy} closeOnEscape={!busy} withCloseButton={!busy}>
       <div className="nj">
+        {error && <Alert color="red">{error}</Alert>}
         {flow.变量?.length ? (
           <>
             <label>填写内容</label>
             {flow.变量.map((v) => (
-              <TextInput key={v} size="xs" label={v} value={params[v] || ''}
-                onChange={(e) => setParams((p) => ({ ...p, [v]: e.currentTarget.value }))} />
+              <TextInput key={v} size="xs" label={v} value={params[v] || ''} disabled={busy}
+                onChange={(e) => { submitKey.current = 'flow-results-' + crypto.randomUUID(); setParams((p) => ({ ...p, [v]: e.currentTarget.value })) }} />
             ))}
           </>
         ) : (
@@ -430,9 +451,10 @@ function RunDialog({ flow, onClose }: { flow: Flow; onClose: () => void }) {
             </span>
           ))}
         </div>
+        <OutputSettings value={destination} disabled={busy} onChange={value => { setDestination(value); submitKey.current = 'flow-results-' + crypto.randomUUID() }} />
         <div className="njactions">
-          <Button variant="default" onClick={onClose}>取消</Button>
-          <Button onClick={run} disabled={!picked.size}>运行 {picked.size} 台</Button>
+          <Button variant="default" disabled={busy} onClick={onClose}>取消</Button>
+          <Button onClick={() => void run()} loading={busy} disabled={!picked.size}>运行 {picked.size} 台</Button>
         </div>
       </div>
     </Modal>

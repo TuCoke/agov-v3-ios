@@ -131,7 +131,7 @@ let videoSink: ((d: Uint8Array) => void) | null = null
 // 'flash' 是【客户端壳独有】的装机页 —— 服务端的菜单表里没有它,
 // 因为网页版根本做不了(浏览器里没有 adb)。它由 Sidebar 在 inTauri() 时补上。
 export type View =
-  | 'devices' | 'scripts' | 'content' | 'tasks'
+  | 'devices' | 'scripts' | 'content' | 'tasks' | 'results'
   | 'members'    // 团队里的人:共享你名下的设备和卡
   | 'customers'  // 独立客户:自己的设备和卡,和你互不可见
   | 'tokens' | 'models' | 'audit' | 'flash'
@@ -360,6 +360,8 @@ export interface Job {
 }
 
 interface Store {
+	resultRunId: string
+	setResultRunId: (id: string) => void
   conn: Conn
   view: View
   // 素材库当前选中的平台;null = 全部平台。素材本身平台无关,这只是筛选维度。
@@ -469,6 +471,8 @@ function intoChat(chats: Record<string, ChatMsg[]>, e: LogEntry): Record<string,
 }
 
 export const useStore = create<Store>((set, get) => ({
+	resultRunId: '',
+	setResultRunId: (id) => set({ resultRunId: id, view: 'results' }),
   conn: 'connecting',
   view: 'devices',
   matPlatform: null,

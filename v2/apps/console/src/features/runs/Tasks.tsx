@@ -94,6 +94,8 @@ export function Tasks() {
   const canControl = usePerm('device:control')
   const canFlow = usePerm('flow:run')
   const canTool = usePerm('tool:invoke')
+  const canResults = usePerm('result:view')
+  const showResults = useStore(s => s.setResultRunId)
   const [stopping, setStopping] = useState<Record<string, boolean>>({})
   const [loaded, setLoaded] = useState(false)
   // 列表分页：一次全渲染几十个批次，页面会长到看不见底（真机上截图都截不全）。
@@ -321,6 +323,7 @@ export function Tasks() {
                         </Table.Td>
                         <Table.Td>
                           <Group gap={4} justify="flex-end" wrap="nowrap">
+                            {canResults && <Button size="compact-xs" variant="subtle" onClick={() => showResults(it.id)}>成果</Button>}
                             {canStop && (
                               <Button size="compact-xs" variant="subtle" color="orange"
                                 loading={stopping[it.id]} onClick={() => void stopRun(it.id)}>取消</Button>

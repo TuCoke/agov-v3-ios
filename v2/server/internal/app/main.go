@@ -869,6 +869,8 @@ func Run() {
 	route("/api/devices/release-control", perm.DeviceAdmin, handleDeviceReleaseControl)
 	route("/api/devices/receipt", perm.DeviceAdmin, handleDeviceReceipt)
 	route("/api/credentials", perm.SettingsEdit, handleCredentials)
+	route("/api/result-categories", perm.ResultView, handleResultCategories)
+	route("/api/results", perm.ResultView, handleResults)
 	artifacts.Repository = db
 	artifacts.Blobs = artifactstore.SharedWithLegacy{Primary: store.ArtifactBlobs{DB: db}, Legacy: artifacts.Blobs}
 	route("/api/artifacts", perm.AuditView, handleArtifacts)
@@ -3065,6 +3067,7 @@ var menuDefs = []struct {
 	{menuItem{"scripts", "工作流", "🔀"}, perm.FlowView},
 	{menuItem{"content", "素材库", "🗂"}, perm.MaterialView},
 	{menuItem{"tasks", "任务", "📋"}, perm.DeviceView},
+	{menuItem{"results", "成果中心", "📚"}, perm.ResultView},
 	// 成员和客户【必须分成两项】。它们产出的东西完全不同(团队里的人 vs 独立客户),
 	// 挤在一起的话,想开客户的人只会看到"添加成员"然后建错 —— 已经发生过一次,
 	// 后果是新账号一登录就看到了别人的全部设备。名字本身就是最好的说明。

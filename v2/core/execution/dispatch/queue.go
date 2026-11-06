@@ -49,6 +49,7 @@ type Item struct {
 	leaseLost  bool
 	Revision   string `json:"flowRevision,omitempty"`
 	work       *WorkJob
+	snapshot   *execution.Snapshot
 	Outcome    *execution.Outcome `json:"outcome,omitempty"`
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -222,6 +223,7 @@ func (q *Queue) submit(tenantID, flowName string, jobs []Job, canExecute func(st
 		it := &Item{
 			Revision:   j.Revision,
 			work:       j.work,
+			snapshot:   j.Snapshot,
 			tenantID:   tenantID,
 			canExecute: canExecute,
 			ID:         fmt.Sprintf("%s-%d", b.ID, i+1),
@@ -251,7 +253,7 @@ func (q *Queue) submit(tenantID, flowName string, jobs []Job, canExecute func(st
 		}
 		runs := make([]execution.Run, 0, len(b.Items))
 		for _, item := range b.Items {
-			snapshot := (*execution.Snapshot)(nil)
+			snapshot := item.snapshot
 			if item.work != nil {
 				snapshot = item.work.Snapshot
 			}

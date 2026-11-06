@@ -1,10 +1,15 @@
 package dispatch
 
-import "autogov1/v2/core/workflow/engine"
+import (
+	"autogov1/v2/core/execution"
+	"autogov1/v2/core/workflow/engine"
+)
 
 // Job 一台设备要跑的一份活。
 type Job struct {
-	Revision   string `json:"flowRevision,omitempty"`
+	// Snapshot 是入口固定的可选提交快照，调度器只透传，不理解业务扩展字段。
+	Snapshot   *execution.Snapshot `json:"-"`
+	Revision   string              `json:"flowRevision,omitempty"`
 	work       *WorkJob
 	DeviceID   string            `json:"deviceId"`
 	MaterialID string            `json:"materialId"`

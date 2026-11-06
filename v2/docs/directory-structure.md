@@ -1,6 +1,6 @@
 # v2 实际目录与迁移状态
 
-更新：2026-10-29。代码根目录是仓库下的 `v2/`；旧目录保留。
+更新：2026-11-06（补充通用成果中心；其他迁移说明保留原核查结论）。代码根目录是仓库下的 `v2/`；旧目录保留。
 
 此处列实际源码布局，不把尚未实现的目录画成已经完成。原完整规划保存在 [proposals/directory-target-original.md](proposals/directory-target-original.md)，代码缺项见 [implementation-status.md](implementation-status.md)。
 
@@ -31,6 +31,7 @@ agent-cgo/
     │   ├── scheduling/              调度定义、cron、时区和工作日历
     │   ├── ai/                      AI 决策、反思、记忆、模型与工具接口
     │   ├── integration/             工具配置和凭据引用契约
+    │   ├── results/                 通用成果、分类、资料与归档配置契约
     │   ├── artifact/                证据、摘要和过期清理
     │   │   └── materials/           素材仓库契约、租户视图与旧文件迁移读取
     │   ├── audit/                   操作审计及诊断日志契约
@@ -47,6 +48,7 @@ agent-cgo/
     │   ├── models/                  模型 HTTP 协议
     │   ├── persistence/
     │   │   ├── sqlstore/            SQL 仓库、事务、租约及加密日志
+    │   │   │   └── results.go       成果三表、私有归属、幂等与运行结果投影
     │   │   └── migrations/          原有 MySQL / SQLite 迁移定义
     │   ├── artifactstore/           共享证据后端与旧私有文件兼容读取
     │   ├── credentials/             运行时凭据解析
@@ -60,6 +62,8 @@ agent-cgo/
     │   ├── cmd/                     server、migrate、material-import、rotate-key 等入口
     │   ├── internal/
     │   │   ├── app/                 装配、HTTP 入口和当前业务服务
+    │   │   │   ├── results.go       成果 API 和统一工具注册
+    │   │   │   └── result_archiving.go  后台数据库归档投影
     │   │   ├── consolews/           控制台 WS 路由
     │   │   ├── campaign/            素材与流程的批量计划组装
     │   │   ├── scheduler/           有界调度工作池与取消
@@ -85,6 +89,7 @@ agent-cgo/
     │   ├── console/src/
     │   │   ├── app/                 启动与全局状态
     │   │   ├── features/            设备、控制、投屏、流程、任务、AI、集成等
+    │   │   │   └── results/         成果中心、详情、Markdown 展示与归档设置
     │   │   ├── services/            共用请求处理
     │   │   └── shared/              类型、样式和公共组件
     │   ├── console/src-tauri/       桌面壳

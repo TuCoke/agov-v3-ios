@@ -52,6 +52,10 @@ const (
 	MaterialView Point = "material:view"
 	MaterialEdit Point = "material:edit"
 
+	// 成果使用独立权限，并在仓库内继续检查租户和所属身份。
+	ResultView Point = "result:view"
+	ResultEdit Point = "result:edit"
+
 	// 外部工具与内部函数采用独立权限，不继承设备操控权限。
 	ToolView      Point = "tool:view"
 	ToolInvoke    Point = "tool:invoke"
@@ -73,6 +77,7 @@ var All = []Point{
 	TokenView, TokenIssue, TokenRevoke,
 	FlowView, FlowEdit, FlowRun,
 	MaterialView, MaterialEdit,
+	ResultView, ResultEdit,
 	ToolView, ToolInvoke, ToolReconcile,
 	MemberManage, SettingsEdit, AuditView,
 }
@@ -103,6 +108,7 @@ var Matrix = map[Role][]Point{
 		TokenView, TokenIssue, TokenRevoke,
 		FlowView, FlowEdit, FlowRun,
 		MaterialView, MaterialEdit,
+		ResultView, ResultEdit,
 		MemberManage, SettingsEdit, AuditView,
 		ToolView, ToolInvoke, ToolReconcile,
 	},
@@ -110,12 +116,14 @@ var Matrix = map[Role][]Point{
 		DeviceView, DeviceControl, DeviceEdit,
 		FlowView, FlowRun,
 		MaterialView, MaterialEdit,
+		ResultView, ResultEdit,
 		ToolView, ToolInvoke,
 	},
 	RoleViewer: {
 		DeviceView,
 		FlowView,
 		MaterialView,
+		ResultView,
 		ToolView,
 	},
 }

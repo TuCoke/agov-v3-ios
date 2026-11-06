@@ -35,7 +35,10 @@ func (d *DB) insertRunSnapshot(ctx context.Context, tx *sql.Tx, run execution.Ru
 	}
 	digest := sha256.Sum256(body)
 	_, err = tx.ExecContext(ctx, `INSERT INTO execution_run_snapshots(tenant_id,run_id,digest,body) VALUES(?,?,?,?)`, run.TenantID, run.ID, hex.EncodeToString(digest[:]), sealed)
-	return err
+	if err != nil {
+		return err
+	}
+	return d.insertResultArchive(ctx, tx, run)
 }
 
 func (d *DB) GetRunSnapshot(ctx context.Context, tenant, id string) (*execution.Snapshot, error) {

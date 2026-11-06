@@ -63,7 +63,7 @@ func initScriptTemplates() error {
 		}
 		return hub.DeviceScopeResolver(id)
 	}
-	plugin, err := jsrunner.Register(jsrunner.Host{Operations: operations, Queue: dispatchQ, Identity: currentPrincipal, ResolveDevice: resolveDevice, Admission: db.CheckDeviceAdmission, Preflight: schedulePreflight, Log: func(device, message string) { h.Logf(device, "info", "[JS] %s", message) }}, runner, catalog)
+	plugin, err := jsrunner.Register(jsrunner.Host{Operations: operations, Queue: dispatchQ, Identity: currentPrincipal, ResolveDevice: resolveDevice, Admission: db.CheckDeviceAdmission, Preflight: schedulePreflight, ValidateResults: validateResultDestination, Log: func(device, message string) { h.Logf(device, "info", "[JS] %s", message) }}, runner, catalog)
 	if err != nil {
 		_ = runner.Shutdown(context.Background())
 		return err

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { Alert, Badge, Button, Card, Group, Modal, MultiSelect, SimpleGrid, Stack, Text } from '@mantine/core'
 import { usePerm, useStore } from '../../app/store'
 import { parameterDefaults, TemplateParameters, templateKey, type ScriptTemplate, type TemplateCatalog } from './TemplateParameters'
+import { OutputSettings } from '../results/OutputSettings'
+import { defaultDestination } from '../results/api'
 
 export function ScriptTemplates() {
   const devices = useStore(s => s.devices)
@@ -18,6 +20,7 @@ export function ScriptTemplates() {
   const [accepted, setAccepted] = useState('')
   const [busy, setBusy] = useState(false)
   const [devicePickerOpen, setDevicePickerOpen] = useState(false)
+  const [destination, setDestination] = useState(defaultDestination)
   const submissionKey = useRef('')
   const load = () => {
     setError('')
@@ -34,17 +37,19 @@ export function ScriptTemplates() {
   const open = (item: ScriptTemplate) => {
     setTemplate(item); setParams(parameterDefaults(item.inputSchema)); setDeviceIds([...selected])
     setDevicePickerOpen(false)
+    setDestination(defaultDestination())
     submissionKey.current = 'template-' + crypto.randomUUID(); setError(''); setAccepted('')
   }
   const submit = async () => {
     if (busy || !template || !deviceIds.length) return
+    if (destination.enabled && !destination.categoryId) { setError('请选择成果归档分类'); return }
     setBusy(true); setError('')
     try {
       const response = await fetch('/api/operations', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ capability: 'script.dispatch', target: { kind: 'function', id: 'script.dispatch' },
           idempotencyKey: submissionKey.current,
-          input: { templateId: template.id, version: template.version, digest: template.digest, deviceIds, params } }),
+          input: { templateId: template.id, version: template.version, digest: template.digest, deviceIds, params, ...(destination.enabled ? { results: destination } : {}) } }),
       })
       if (!response.ok) throw new Error(await response.text())
       const result = await response.json()
@@ -87,6 +92,7 @@ export function ScriptTemplates() {
         {offlineCount > 0 && <Alert color="yellow">已选 {offlineCount} 台离线或当前不可见的设备。离线设备会排队等待上线，不会立即操作；不可见设备由服务端重新核对权限。</Alert>}
         {!deviceIds.length && <Text size="xs" c="dimmed">请先选择至少一台执行设备。</Text>}
         <Text size="xs" c="dimmed">任务执行前自动尝试唤醒与解锁。同设备排队，不同设备按额度并行。</Text>
+        <OutputSettings value={destination} disabled={busy} onChange={value => { setDestination(value); submissionKey.current = 'template-' + crypto.randomUUID() }} />
         <Button loading={busy} disabled={!deviceIds.length} onClick={submit}>预约执行 {deviceIds.length} 台设备</Button>
       </Stack>}
     </Modal>

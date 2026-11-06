@@ -16,6 +16,7 @@ import (
 	"autogov1/v2/core/execution/dispatch"
 	perm "autogov1/v2/core/identity/access"
 	"autogov1/v2/core/operation"
+	"autogov1/v2/core/results"
 	flows "autogov1/v2/core/workflow/engine"
 )
 
@@ -71,17 +72,24 @@ func TestPluginUsesExistingQueueIdentityAndPersistedResults(t *testing.T) {
 		return "b", ""
 	}
 	identity := func(_ context.Context, p operation.Principal) (perm.Identity, error) {
-		return perm.Identity{TenantID: p.TenantID, Role: perm.RoleOwner, Scope: perm.ScopeAll}, nil
+		return perm.Identity{TenantID: p.TenantID, UserID: p.ActorID, Role: perm.RoleOwner, Scope: perm.ScopeAll}, nil
 	}
-	if _, err := Register(Host{Operations: ops, Queue: q, Identity: identity, ResolveDevice: resolve, Admission: func(context.Context, string) error { return nil }}, r, c); err != nil {
+	category, err := db.SaveResultCategory(ctx, "a", "owner", results.Category{Name: "自动归档"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkResults := func(ctx context.Context, p operation.Principal, dest *results.Destination) error {
+		return db.CheckResultCategory(ctx, p.TenantID, results.Owner(p), dest.CategoryID)
+	}
+	if _, err := Register(Host{Operations: ops, Queue: q, Identity: identity, ResolveDevice: resolve, ValidateResults: checkResults, Admission: func(context.Context, string) error { return nil }}, r, c); err != nil {
 		t.Fatal(err)
 	}
 	template, _ := c.Lookup("test", "1")
 	inputFor := func(device string) json.RawMessage {
-		body, _ := json.Marshal(SubmitInput{TemplateID: "test", Version: "1", Digest: template.Digest(), DeviceIDs: []string{device}, Params: json.RawMessage(`{}`)})
+		body, _ := json.Marshal(SubmitInput{TemplateID: "test", Version: "1", Digest: template.Digest(), DeviceIDs: []string{device}, Params: json.RawMessage(`{}`), Results: &results.Destination{Enabled: true, CategoryID: category.ID}})
 		return body
 	}
-	p := (perm.Identity{TenantID: "a", Role: perm.RoleOwner, Scope: perm.ScopeAll}).OperationPrincipal()
+	p := (perm.Identity{TenantID: "a", UserID: "owner", Role: perm.RoleOwner, Scope: perm.ScopeAll}).OperationPrincipal()
 	request := operation.Request{Capability: "script.dispatch", Target: operation.Target{Kind: "function", ID: "script.dispatch"}, IdempotencyKey: "submit", Input: inputFor("a-phone")}
 	result, err := ops.Execute(ctx, p, request)
 	if err != nil || result.ExecutionError() != nil {
@@ -109,6 +117,13 @@ func TestPluginUsesExistingQueueIdentityAndPersistedResults(t *testing.T) {
 			t.Fatal("模板未结束")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	if err := db.ProjectResultReports(ctx); err != nil {
+		t.Fatal(err)
+	}
+	archived, err := db.GetResultReport(ctx, "a", "owner", results.RunReportID("a", batch.BatchID+"-1"))
+	if err != nil || archived.State != "ready" || !strings.Contains(string(archived.Data), `"tenant":"a"`) {
+		t.Fatal("真实 Node 返回未归档到数据库", archived, err)
 	}
 	replayed, err := ops.Execute(ctx, p, request)
 	if err != nil || !replayed.Replayed || calls.Load() != 1 || string(replayed.Output) != string(result.Output) {

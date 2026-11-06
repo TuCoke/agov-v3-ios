@@ -13,18 +13,20 @@ import (
 	"autogov1/v2/core/execution/dispatch"
 	perm "autogov1/v2/core/identity/access"
 	"autogov1/v2/core/operation"
+	"autogov1/v2/core/results"
 	flows "autogov1/v2/core/workflow/engine"
 )
 
 // Host 是插件的一次性装配点；身份、队列、设备范围、工具治理仍由原系统提供。
 type Host struct {
-	Operations    *operation.Service
-	Queue         *dispatch.Queue
-	Identity      func(context.Context, operation.Principal) (perm.Identity, error)
-	ResolveDevice func(string) (string, string)
-	Admission     func(context.Context, string) error
-	Preflight     func(context.Context, string)
-	Log           func(device, message string)
+	Operations      *operation.Service
+	Queue           *dispatch.Queue
+	Identity        func(context.Context, operation.Principal) (perm.Identity, error)
+	ResolveDevice   func(string) (string, string)
+	Admission       func(context.Context, string) error
+	Preflight       func(context.Context, string)
+	Log             func(device, message string)
+	ValidateResults func(context.Context, operation.Principal, *results.Destination) error
 }
 
 type Plugin struct {
@@ -33,11 +35,12 @@ type Plugin struct {
 	catalog *Catalog
 }
 type SubmitInput struct {
-	Digest     string          `json:"digest"`
-	TemplateID string          `json:"templateId"`
-	Version    string          `json:"version"`
-	DeviceIDs  []string        `json:"deviceIds"`
-	Params     json.RawMessage `json:"params"`
+	Results    *results.Destination `json:"results,omitempty"`
+	Digest     string               `json:"digest"`
+	TemplateID string               `json:"templateId"`
+	Version    string               `json:"version"`
+	DeviceIDs  []string             `json:"deviceIds"`
+	Params     json.RawMessage      `json:"params"`
 }
 type deviceWork struct {
 	TemplateID string          `json:"templateId"`
@@ -55,7 +58,7 @@ func RegisterUnavailable(queue *dispatch.Queue) error {
 	})
 }
 
-const submitSchema = `{"type":"object","additionalProperties":false,"required":["templateId","version","digest","deviceIds","params"],"properties":{"digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"templateId":{"type":"string","minLength":1,"maxLength":64},"version":{"type":"string","minLength":1,"maxLength":32},"deviceIds":{"type":"array","minItems":1,"maxItems":100,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128}},"params":{"type":"object"}}}`
+const submitSchema = `{"type":"object","additionalProperties":false,"required":["templateId","version","digest","deviceIds","params"],"properties":{"digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"templateId":{"type":"string","minLength":1,"maxLength":64},"version":{"type":"string","minLength":1,"maxLength":32},"deviceIds":{"type":"array","minItems":1,"maxItems":100,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128}},"params":{"type":"object"},"results":` + results.DestinationSchema + `}}`
 
 // Register 只在启动时调用。新增业务模板不再修改核心、调度器或路由。
 func Register(host Host, runner *Runner, catalog *Catalog) (*Plugin, error) {
@@ -136,6 +139,14 @@ func (p *Plugin) submit(ctx context.Context, principal operation.Principal, raw 
 	if json.Unmarshal(raw, &input) != nil {
 		return nil, operation.ErrNotExecuted
 	}
+	if input.Results != nil && input.Results.Enabled {
+		if p.host.ValidateResults == nil {
+			return nil, operation.ErrNotExecuted
+		}
+		if err := p.host.ValidateResults(ctx, principal, input.Results); err != nil {
+			return nil, fmt.Errorf("%w: 归档位置不可用", operation.ErrNotExecuted)
+		}
+	}
 	t, ok := p.catalog.Lookup(input.TemplateID, input.Version)
 	if !ok || input.Digest != t.digest {
 		return nil, operation.ErrNotExecuted
@@ -158,6 +169,9 @@ func (p *Plugin) submit(ctx context.Context, principal operation.Principal, raw 
 		payload, _ := json.Marshal(deviceWork{TemplateID: input.TemplateID, Version: input.Version, Digest: t.digest, Device: device, Params: input.Params})
 		snapshot, err := execution.NewSnapshot("script", t.Manifest(), json.RawMessage(input.Params), map[string]string{"templateDigest": t.digest, "templateVersion": input.Version})
 		if err != nil {
+			return nil, operation.ErrNotExecuted
+		}
+		if err := results.Attach(snapshot, principal, input.Results); err != nil {
 			return nil, operation.ErrNotExecuted
 		}
 		jobs = append(jobs, dispatch.WorkJob{DeviceID: device, Title: t.manifest.Name, Steps: 1, Snapshot: snapshot, Recovery: &dispatch.RecoverableWork{Type: "script.device", Version: "1", Input: payload}})

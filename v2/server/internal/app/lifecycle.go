@@ -50,6 +50,7 @@ func serveApplication(addr string, handler http.Handler) error {
 	retentionCtx, stopRetention := context.WithCancel(ctx)
 	retentionDone := startArtifactRetention(retentionCtx)
 	runtimeLogsDone := startRuntimeLogs(retentionCtx)
+	resultsDone := startResultArchiving(retentionCtx)
 	defer stopRetention()
 	dispatchCtx, stopDispatchRecovery := context.WithCancel(ctx)
 	dispatchQ.OnRecoveryError = func(err error) { log.Printf("持久派发恢复暂未完成: %v", err) }
@@ -111,6 +112,14 @@ func serveApplication(addr string, handler http.Handler) error {
 	closeStep("证据保留清理", func(ctx context.Context) error {
 		select {
 		case <-retentionDone:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	closeStep("成果归档", func(ctx context.Context) error {
+		select {
+		case <-resultsDone:
 			return nil
 		case <-ctx.Done():
 			return ctx.Err()

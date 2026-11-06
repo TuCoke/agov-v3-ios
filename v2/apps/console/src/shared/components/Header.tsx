@@ -19,6 +19,7 @@ const TITLES: Record<string, string> = {
   scripts: '工作流',
   content: '素材库',
   tasks: '任务',
+  results: '成果中心',
   members: '成员',
   customers: '客户',
   tokens: '卡密',
