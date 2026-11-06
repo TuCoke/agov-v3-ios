@@ -1,6 +1,33 @@
 import { randomInt } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 
+// 设备交接：脚本结束（成功或失败）都把手机恢复成可再次执行的状态。
+// 只发按键、不碰业务页面；失败只记日志，绝不覆盖业务结果。
+export const HANDOFF_KEYS = { home: 3, sleep: 223 };
+
+export async function handoff({ tools, log, sleep }, endAction) {
+  if (endAction === 'none') { log('收尾：按配置保持当前页面'); return; }
+  const press = async (label, key) => {
+    try {
+      const result = await tools.call('device.key', { key });
+      log(result?.OK === false ? `收尾未完成（${label}）：${result.Msg || '设备未确认'}` : `收尾完成：${label}`);
+      return result?.OK !== false;
+    } catch (error) {
+      log(`收尾未完成（${label}）：${String(error?.message || error).slice(0, 80)}`);
+      return false;
+    }
+  };
+  if (endAction === 'lock') {
+    // 先回桌面再锁屏：直接锁屏会停在视频页，解锁后仍是上一个任务的残局。
+    if (await press('回到桌面', HANDOFF_KEYS.home)) {
+      await sleep(400);
+      await press('锁定屏幕', HANDOFF_KEYS.sleep);
+    }
+    return;
+  }
+  await press('回到桌面', HANDOFF_KEYS.home);
+}
+
 // 计划在动作开始前生成，记录每次抽样，不把随机化当作业务成功或平台识别保证。
 export function makePlan(params, choose = randomInt) {
   const limits = {
@@ -54,11 +81,17 @@ export default async ({ params, tools, log, sleep }) => {
   const id = name => `${pkg}:id/${name}`;
   const keyword = String(params.keyword ?? '美食').trim();
   const useAI = params.useAI ?? true;
-  if (!keyword || Array.from(keyword).length > 40 || typeof useAI !== 'boolean') {
-    throw new Error('关键词或AI开关无效');
+  // endAction：脚本结束后把手机交还成什么状态（home 回桌面 / lock 回桌面并锁屏 / none 保持）。
+  const endAction = params.endAction ?? 'home';
+  if (!keyword || Array.from(keyword).length > 40 || typeof useAI !== 'boolean' ||
+      !['home', 'lock', 'none'].includes(endAction)) {
+    throw new Error('关键词、AI开关或收尾方式无效');
   }
   const plan = makePlan(params);
   const count = plan.count;
+  // 整个流程包在 try 里，finally 负责把设备交还 —— 失败路径尤其需要：
+  // 中途抛错时手机往往停在视频详情，下一次任务会从残局起跑。
+  try {
   const clip = (text, size) => Array.from(String(text ?? '')).slice(0, size).join('');
   const line = text => clip(text ?? '未读取到', 180).replace(/\s+/g, ' ').replace(/[\\`*_[\]<>|]/g, '\\$&');
   // 预算与耗时使用单调时钟，服务器校时不能让任务超时检查失效。
@@ -287,4 +320,7 @@ export default async ({ params, tools, log, sleep }) => {
   if (Buffer.byteLength(JSON.stringify(output)) > 16384) throw new Error('结果超过运行记录上限，请减少浏览数量');
   log(`执行结束：固定记录${records.length}条，AI整理状态${analysisState}`);
   return output;
+  } finally {
+    await handoff({ tools, log, sleep }, endAction);
+  }
 };

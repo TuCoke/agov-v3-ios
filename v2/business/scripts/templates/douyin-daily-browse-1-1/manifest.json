@@ -19,7 +19,10 @@
       "commentMaxCount": { "type": "integer", "title": "每次评论抽样数量上限", "minimum": 0, "maximum": 3, "default": 3 },
       "commentMinSec": { "type": "integer", "title": "每条评论停留下限（秒）", "minimum": 1, "maximum": 10, "default": 2 },
       "commentMaxSec": { "type": "integer", "title": "每条评论停留上限（秒）", "minimum": 1, "maximum": 10, "default": 5 },
-      "useAI": { "type": "boolean", "title": "完成后由AI整理资料", "default": true }
+      "useAI": { "type": "boolean", "title": "完成后由AI整理资料", "default": true },
+      "endAction": { "type": "string", "title": "结束后设备状态", "enum": ["home", "lock", "none"],
+        "enumNames": ["回到桌面（推荐）", "回到桌面并锁屏", "保持当前页面"], "default": "home",
+        "description": "脚本结束（含失败）后把手机交还成什么状态；回桌面让下一次任务从干净页面起跑" }
     }
   },
   "tools": [

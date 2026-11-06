@@ -14,7 +14,10 @@
       "dwellMinSec": { "type": "integer", "title": "详情停留下限（秒）", "minimum": 3, "maximum": 30, "default": 5 },
       "dwellMaxSec": { "type": "integer", "title": "详情停留上限（秒）", "minimum": 3, "maximum": 30, "default": 12 },
       "checkAccount": { "type": "boolean", "title": "读取我的账号概览", "default": true },
-      "useAI": { "type": "boolean", "title": "完成后由AI整理选品建议", "default": false }
+      "useAI": { "type": "boolean", "title": "完成后由AI整理选品建议", "default": false },
+      "endAction": { "type": "string", "title": "结束后设备状态", "enum": ["home", "lock", "none"],
+        "enumNames": ["回到桌面（推荐）", "回到桌面并锁屏", "保持当前页面"], "default": "home",
+        "description": "脚本结束（含失败）后把手机交还成什么状态；回桌面让下一次任务从干净页面起跑" }
     }
   },
   "tools": [

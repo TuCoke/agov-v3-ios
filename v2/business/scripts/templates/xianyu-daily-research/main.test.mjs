@@ -226,9 +226,37 @@ test('导航区分首页、输入页、结果页、详情页；陌生页不当�
 test('从既有详情页返回后继续任务；导航没有进展时停止而非连续盲退', async () => {
   const f = phone({initialPage:'detail'});
   assert.equal((await run(f)).data.recordedCount, 3);
-  assert.equal(f.calls.filter(c => c.name === 'device.key').length, 2, '系统返回只用于商品浏览后的两次返回');
+  // 只数"返回键"：收尾回桌面会额外按一次 HOME，那是设备交接动作，不是导航盲退。
+  const backs = f.calls.filter(c => c.name === 'device.key' && c.input?.key === 4);
+  assert.equal(backs.length, 2, '系统返回只用于商品浏览后的两次返回');
   const stuck = phone({initialPage:'detail',navigationStuck:true});
   await assert.rejects(run(stuck), /页面没有进展/);
   assert.equal(stuck.calls.filter(c => c.name === 'device.tap').length, 2);
   assert.equal(stuck.calls.filter(c => c.name === 'device.ime_on').length, 0);
+});
+
+test('脚本结束后把设备交还：默认回桌面，可选锁屏或保持当前页面', async () => {
+  const homeRun = phone();
+  await run(homeRun);
+  const homeKeys = homeRun.calls.filter(c => c.name === 'device.key').map(c => c.input.key);
+  assert.equal(homeKeys.at(-1), 3, '默认用 HOME 键回桌面');
+
+  const lockRun = phone();
+  lockRun.params.endAction = 'lock';
+  await run(lockRun);
+  const lockKeys = lockRun.calls.filter(c => c.name === 'device.key').map(c => c.input.key);
+  assert.equal(lockKeys.at(-2), 3, '先回桌面');
+  assert.equal(lockKeys.at(-1), 223, '再锁屏，避免锁屏后仍停在业务页面');
+
+  const keepRun = phone();
+  keepRun.params.endAction = 'none';
+  await run(keepRun);
+  const keepKeys = keepRun.calls.filter(c => c.name === 'device.key').map(c => c.input.key);
+  assert.equal(keepKeys.includes(3) || keepKeys.includes(223), false, '保持页面时不按 HOME/锁屏');
+
+  // 失败路径同样要收尾：脚本抛错后设备不能停在商品详情页。
+  const failRun = phone({ aiFails: true });
+  await run(failRun);
+  const failKeys = failRun.calls.filter(c => c.name === 'device.key').map(c => c.input.key);
+  assert.equal(failKeys.at(-1), 3, '失败也要回桌面');
 });
