@@ -43,7 +43,7 @@ func registerWorkflowDispatch() error {
 			if tenant != actor.TenantID || !actor.CanTouchDevice(tenant, group) {
 				return nil, operation.ErrNotExecuted
 			}
-			if err := db.CheckDeviceHold(ctx, device); err != nil {
+			if err := db.CheckDeviceAdmission(ctx, device); err != nil {
 				return nil, operation.ErrNotExecuted
 			}
 		}

@@ -137,7 +137,7 @@ func registerAutomationDispatch() error {
 			if err != nil {
 				return nil, fmt.Errorf("%w: %v", operation.ErrNotExecuted, err)
 			}
-			if err := db.CheckDeviceHold(ctx, device); err != nil {
+			if err := db.CheckDeviceAdmission(ctx, device); err != nil {
 				return nil, fmt.Errorf("%w: 设备存在待核对操作", operation.ErrNotExecuted)
 			}
 			payload, err := json.Marshal(automationDeviceWork{Device: device, CapabilityVersion: input.CapabilityVersion, Request: request})

@@ -93,17 +93,21 @@ func (q *Queue) CancelDeviceRequests(actor perm.Identity, resolve func(string) (
 		}
 	}
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	for _, batch := range q.batches {
 		if batch.TenantID != actor.TenantID {
 			continue
 		}
 		for _, it := range batch.Items {
-			if it.DeviceID == device && (it.State == Waiting || it.State == Working) {
+			if it.DeviceID == device && (it.State == Waiting || it.State == Working || it.State == Suspended) {
 				it.canceled = true
-				it.cancel()
+				q.finishPendingCancel(it)
+				if it.cancel != nil {
+					it.cancel()
+				}
 			}
 		}
 	}
+	q.mu.Unlock()
+	q.changed()
 	return nil
 }

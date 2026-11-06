@@ -220,7 +220,11 @@ func (q *Queue) deferUnclaimed(it *Item, err error) {
 	if q.perTenant[it.tenantID] == 0 {
 		delete(q.perTenant, it.tenantID)
 	}
-	if q.closed || errors.Is(err, execution.ErrConflict) {
+	if it.canceled && !q.closed {
+		// 领取前已持久取消，不能把数据库中已删除的派发误报为结果未知。
+		it.State, it.Err, it.Ended = Canceled, "任务已取消", time.Now().UnixMilli()
+		it.work, it.steps, it.params = nil, nil, nil
+	} else if q.closed || errors.Is(err, execution.ErrConflict) {
 		it.State, it.Err, it.Ended = Interrupted, "任务已在其他实例处理或过期，请查持久记录", time.Now().UnixMilli()
 		it.work, it.steps, it.params = nil, nil, nil
 		if it.cancel != nil {

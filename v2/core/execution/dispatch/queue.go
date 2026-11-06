@@ -699,6 +699,7 @@ func (q *Queue) CancelFor(actor perm.Identity, resolve func(string) (string, str
 					return fmt.Errorf("取消保存失败: %w", cancelErr)
 				}
 				item.canceled = true
+				q.finishPendingCancel(item)
 				if item.cancel != nil {
 					item.cancel()
 				}
@@ -708,6 +709,32 @@ func (q *Queue) CancelFor(actor perm.Identity, resolve func(string) (string, str
 	q.mu.Unlock()
 	q.changed()
 	return nil
+}
+
+// finishPendingCancel 在持久取消成功且持有队列锁时调用。
+// 未领取项立即从等待链移除；在途项必须等执行器收尾后才能交接设备。
+func (q *Queue) finishPendingCancel(item *Item) {
+	if item.State != Waiting && item.State != Suspended {
+		return
+	}
+	item.State, item.Ended = Canceled, time.Now().UnixMilli()
+	item.Err = "任务已取消"
+	item.work, item.steps, item.params = nil, nil, nil
+	list := q.pending[item.DeviceID]
+	kept := list[:0]
+	for _, pending := range list {
+		if pending != item {
+			kept = append(kept, pending)
+		}
+	}
+	for i := len(kept); i < len(list); i++ {
+		list[i] = nil
+	}
+	if len(kept) == 0 {
+		delete(q.pending, item.DeviceID)
+	} else {
+		q.pending[item.DeviceID] = kept
+	}
 }
 
 // Batches 返回全部批次快照(新→旧)。

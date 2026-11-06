@@ -42,6 +42,23 @@ func (d *DB) CheckDeviceHold(ctx context.Context, device string) error {
 	return nil
 }
 
+// CheckDeviceAdmission 只检查能否预约下一任务。pending 表示前一命令尚在执行，
+// 允许排队，但绝不授予执行权；领取任务及下发命令仍使用原有严格检查。
+// 即使 pending 来自崩溃，后续任务也只能等待，不会越过它操作手机。
+func (d *DB) CheckDeviceAdmission(ctx context.Context, device string) error {
+	hold, err := d.DeviceHold(ctx, device)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if hold.State == "released" || hold.State == "pending" {
+		return nil
+	}
+	return devices.ErrDeviceHeld
+}
+
 // BeginDeviceCommand 先保存不确定性再发命令。崩溃遗留 pending，禁止按时间自动清理。
 func (d *DB) BeginDeviceCommand(ctx context.Context, tenant, device, command, run, operationID string) (devices.Hold, error) {
 	// 收尾标记不能被复用为任意写命令的取消绕过入口。
