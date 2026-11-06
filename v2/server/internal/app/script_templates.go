@@ -50,7 +50,20 @@ func initScriptTemplates() error {
 		log.Printf("内置 JS 模板未启用：%v", err)
 		return jsrunner.RegisterUnavailable(dispatchQ)
 	}
-	plugin, err := jsrunner.Register(jsrunner.Host{Operations: operations, Queue: dispatchQ, Identity: currentPrincipal, ResolveDevice: hub.DeviceScopeResolver, Admission: db.CheckDeviceAdmission, Preflight: schedulePreflight, Log: func(device, message string) { h.Logf(device, "info", "[JS] %s", message) }}, runner, catalog)
+	// 【设备归属解析必须延迟取】
+	//
+	// hub.DeviceScopeResolver 是在 main 里较晚才赋值的（initOperations 之后），
+	// 直接把它写进 Host 会拿到 nil —— JS 插件因此判定"装配缺少依赖"，
+	// 而该错误会让 initOperations 整体失败、服务起不来（线上真机踩过：
+	// 装好 Node 22 之后重启直接 初始化工具服务失败: JS 插件装配缺少依赖）。
+	// 这里传一个包装函数：注册时不要求解析器已就绪，真正调用时再取当前值。
+	resolveDevice := func(id string) (string, string) {
+		if hub.DeviceScopeResolver == nil {
+			return "", ""
+		}
+		return hub.DeviceScopeResolver(id)
+	}
+	plugin, err := jsrunner.Register(jsrunner.Host{Operations: operations, Queue: dispatchQ, Identity: currentPrincipal, ResolveDevice: resolveDevice, Admission: db.CheckDeviceAdmission, Preflight: schedulePreflight, Log: func(device, message string) { h.Logf(device, "info", "[JS] %s", message) }}, runner, catalog)
 	if err != nil {
 		_ = runner.Shutdown(context.Background())
 		return err
