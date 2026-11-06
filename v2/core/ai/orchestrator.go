@@ -65,6 +65,7 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 	// 结局标签:每个 return 出口用 tag(...) 贴一个 outcome。默认 stuck —— 万一哪个出口
 	// 漏贴,也绝不谎报成 finished(宁可误报"卡住",不能把放弃说成成功)。
 	outcome := OutcomeStuck
+	var finalMessage string
 	tag := func(o Outcome) { outcome = o }
 	// 无论从哪个 return 出去,都把这一趟的轨迹 + 结局留在 Brain 上(manager/RunOnce 取)。
 	defer func() {
@@ -76,7 +77,7 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 		// 也没有任何界面能看到 —— 典型的"能力有、产物没有"。
 		b.lastResult = RunResult{
 			Outcome: outcome, Err: err, Steps: st.Step, SuccessBy: "none",
-			Notes: append([]string(nil), st.Notes...),
+			Notes: append([]string(nil), st.Notes...), FinalMessage: finalMessage,
 		}
 	}()
 
@@ -189,6 +190,7 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 			continue
 		}
 		if act.Done {
+			finalMessage = act.FinalMessage
 			b.Log("done", "任务判定完成: "+act.Reason)
 			tag(OutcomeFinished)
 			return nil

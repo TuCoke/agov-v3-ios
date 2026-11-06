@@ -27,6 +27,8 @@ type Action struct {
 	Args   map[string]any
 	Reason string
 	Done   bool
+	// FinalMessage 只接收 finish(message=...) 的公开答复，不使用思考内容兜底。
+	FinalMessage string
 	// Takeover:遇到登录/验证码/支付这类只能由人来做的事,交还给用户而不是硬闯。
 	// 对标 Open-AutoGLM 的 Take_over —— 成熟方案都留了这条退路,
 	// 没有它模型只会在登录页上反复空转到步数耗尽。

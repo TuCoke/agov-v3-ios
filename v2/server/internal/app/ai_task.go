@@ -179,7 +179,8 @@ func registerAITaskOperation() error {
 			return nil, err
 		}
 		out, _ := json.Marshal(map[string]any{
-			"ok": res.OK(), "outcome": string(res.Outcome), "message": res.Human(),
+			"ok": res.OK(), "outcome": string(res.Outcome), "message": res.Message(),
+			"summary": res.FinalMessage, "statusMessage": res.Human(),
 			"steps": res.Steps, "elapsedMs": time.Since(start).Milliseconds(), "model": cfg.Label,
 			"notes": res.Notes,
 		})

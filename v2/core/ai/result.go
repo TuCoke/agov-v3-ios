@@ -33,6 +33,8 @@ type RunResult struct {
 	Steps     int     // 实际跑了几步
 	Success   *bool   // 成没成:nil=未知(暂不填)
 	SuccessBy string  // 判定来源:model|verify|none(暂固定 none)
+	// FinalMessage 是模型 finish 动作的公开答复，可作为成果正文；不代表独立业务验收。
+	FinalMessage string
 	// Notes 是模型用 Note 动作记下的条目（"我做了什么/跳过了什么"）。
 	//
 	// 它本来就有、而且模型一直在用，但只活在运行内部的 State 里，跑完就丢 ——
@@ -57,6 +59,15 @@ func (r RunResult) Human() string {
 		return r.Err.Error()
 	}
 	return string(r.Outcome)
+}
+
+// Message 返回对外展示的实际结果，状态提示仍由 Human 单独提供。
+// 收尾失败时保留已有答复，但调用方必须同时检查 outcome/ok，不能据此误报成功。
+func (r RunResult) Message() string {
+	if r.FinalMessage != "" {
+		return r.FinalMessage
+	}
+	return r.Human()
 }
 
 // OK 是给旧布尔通道的兼容视图:只有真正判定完成才算成功。

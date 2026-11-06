@@ -82,5 +82,30 @@ func (m *Manager) finishRun(task *runningTask, result RunResult) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return m.Journal.FinishRun(ctx, task.run.TenantID, task.run.ID, state, step, execution.Outcome{StopReason: string(result.Outcome), Success: result.Success, SuccessBy: result.SuccessBy})
+	return m.Journal.FinishRun(ctx, task.run.TenantID, task.run.ID, state, step, execution.Outcome{StopReason: string(result.Outcome), Success: result.Success, SuccessBy: result.SuccessBy, Output: result.journalOutput()})
+}
+
+// journalOutput 持久保存公开答复和进度记录，不能再只留下“执行完成”。
+// 超长内容明确标记截断，避免超过运行记录 16KiB 的契约而导致收尾失败、设备无法交接。
+func (r RunResult) journalOutput() json.RawMessage {
+	if r.FinalMessage == "" && len(r.Notes) == 0 {
+		return nil
+	}
+	payload := struct {
+		Summary   string   `json:"summary,omitempty"`
+		Notes     []string `json:"notes,omitempty"`
+		Truncated bool     `json:"truncated,omitempty"`
+	}{Summary: r.FinalMessage, Notes: r.Notes}
+	for {
+		out, _ := json.Marshal(payload)
+		if len(out) <= 16<<10 {
+			return out
+		}
+		payload.Truncated = true
+		if len(payload.Notes) > 0 {
+			payload.Notes = payload.Notes[:len(payload.Notes)-1]
+		} else {
+			payload.Summary = truncate(payload.Summary, len(payload.Summary)/2)
+		}
+	}
 }

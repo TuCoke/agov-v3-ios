@@ -270,10 +270,11 @@ func parseArgValue(raw string) any {
 func (p parsedAction) toAction() (Action, error) {
 	if p.Fn == "finish" {
 		msg, _ := p.Args["message"].(string)
+		finalMessage := strings.TrimSpace(msg)
 		if msg == "" {
 			msg = p.Think
 		}
-		return Action{Done: true, Reason: msg}, nil
+		return Action{Done: true, Reason: msg, FinalMessage: finalMessage}, nil
 	}
 
 	// 动作名大小写/空格/下划线都可能飘("Long Press" / "long_press" / "LongPress")

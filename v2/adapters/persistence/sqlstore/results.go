@@ -525,14 +525,25 @@ func (d *DB) projectResult(ctx context.Context, tenant, owner, id, runID string)
 				// 固定脚本可以直接返回通用成果契约，不必为每个业务新增页面或调用模型。
 				var reportOutput struct {
 					Markdown string          `json:"markdown"`
+					Summary  string          `json:"summary"`
+					Message  string          `json:"message"`
 					Data     json.RawMessage `json:"data"`
 				}
-				if json.Unmarshal(body.Data, &reportOutput) == nil && reportOutput.Markdown != "" && len(reportOutput.Markdown) <= 256<<10 {
+				parsed := json.Unmarshal(body.Data, &reportOutput) == nil
+				if parsed && reportOutput.Markdown != "" && len(reportOutput.Markdown) <= 256<<10 {
 					body.Markdown = reportOutput.Markdown
 					if len(reportOutput.Data) > 0 {
 						body.Data = reportOutput.Data
 					}
 				} else {
+					// 兼容只转发 message 的固定模板；保留原始 JSON，不按业务名称猜测结果。
+					message := reportOutput.Summary
+					if message == "" {
+						message = reportOutput.Message
+					}
+					if parsed && message != "" {
+						body.Markdown += "\n## 执行返回内容\n\n" + message + "\n"
+					}
 					var data any
 					if json.Unmarshal(body.Data, &data) == nil {
 						formatted, _ := json.MarshalIndent(data, "", "  ")

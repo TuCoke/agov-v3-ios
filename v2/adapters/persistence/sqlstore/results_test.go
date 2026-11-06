@@ -207,3 +207,42 @@ func TestResultsProjectsMarkdownWithoutUpgradingModelVerification(t *testing.T) 
 		t.Fatal("归档提升了业务成功等级", stored, err)
 	}
 }
+
+// 旧的只读模板只返回 message，新工具可返回 summary；两者都应展示正文并保留原始数据。
+func TestResultsProjectsTextOutputWithoutBusinessSpecificTemplate(t *testing.T) {
+	for _, field := range []string{"message", "summary"} {
+		t.Run(field, func(t *testing.T) {
+			d := resultDB(t)
+			ctx := context.Background()
+			c, err := d.SaveResultCategory(ctx, "a", "author", results.Category{Name: "通用成果"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot, _ := execution.NewSnapshot("script", nil, nil, nil)
+			if err := results.Attach(snapshot, operation.Principal{TenantID: "a", ActorID: "author"}, &results.Destination{Enabled: true, CategoryID: c.ID}); err != nil {
+				t.Fatal(err)
+			}
+			run := execution.Run{ID: "text-run", TenantID: "a", BatchID: "text-batch", DeviceID: "phone", Title: "脚本", Flow: "通用脚本", Steps: 1, Snapshot: snapshot}
+			if _, _, err := d.CreateBatch(ctx, []execution.Run{run}, "text-key", strings.Repeat("d", 64)); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.Transition(ctx, "a", run.ID, execution.Running, 0); err != nil {
+				t.Fatal(err)
+			}
+			output, _ := json.Marshal(map[string]any{field: "## 实际汇报\n读取到的内容", "steps": 2})
+			if err := d.FinishRun(ctx, "a", run.ID, execution.Completed, 1, execution.Outcome{StopReason: "script_returned", SuccessBy: "none", Output: output}); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.ProjectResultReports(ctx); err != nil {
+				t.Fatal(err)
+			}
+			r, err := d.GetResultReport(ctx, "a", "author", results.RunReportID("a", run.ID))
+			if err != nil || !strings.Contains(r.Markdown, "## 实际汇报\n读取到的内容") || !strings.Contains(r.Markdown, "不代表业务效果已经验证") || string(r.Data) != string(output) || r.SuccessBy != "none" {
+				t.Fatal("正文未展示、数据被改写或误报验证成功", r, err)
+			}
+			if _, err := d.GetResultReport(ctx, "a", "other-user", r.ID); !errors.Is(err, results.ErrNotFound) {
+				t.Fatal("展示公开答复改变了报告归属", err)
+			}
+		})
+	}
+}

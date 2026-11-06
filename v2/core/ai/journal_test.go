@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,11 @@ import (
 
 func journalManager(t *testing.T) (*Manager, *store.DB) {
 	t.Helper()
+	// 运行快照需要加密，测试使用临时密钥，不依赖开发机配置。
+	t.Setenv("AUTOGO_V2_TOKEN_KEY", strings.Repeat("12", 32))
+	if err := store.InitSecretKey(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
 	db, err := store.Open(filepath.Join(t.TempDir(), "brain.db"))
 	if err != nil {
 		t.Fatal(err)
