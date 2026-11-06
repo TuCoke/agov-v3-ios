@@ -36,6 +36,14 @@ type automationDeviceWork struct {
 
 // automationChildRequest 由服务端绑定单台设备，不接受调用方另传目标。
 func automationChildRequest(ctx context.Context, actor perm.Identity, batch automationDispatchInput, device string) (operation.Request, error) {
+	// 批次绑定的设备必须独立校验，不能只依赖能力参数位置的声明。
+	if hub.DeviceScopeResolver == nil {
+		return operation.Request{}, operation.ErrDenied
+	}
+	tenant, group := hub.DeviceScopeResolver(device)
+	if tenant != actor.TenantID || !actor.CanTouchDevice(tenant, group) {
+		return operation.Request{}, operation.ErrDenied
+	}
 	definition, ok := operations.Registry.GetFor(actor.TenantID, batch.Capability)
 	if !ok || definition.Version != batch.CapabilityVersion || !actor.Can(perm.Point(definition.Permission)) ||
 		(batch.Capability != "ai.task" && (!strings.HasPrefix(batch.Capability, "device.") || !definition.DynamicTarget || definition.TargetKind != "device")) {
@@ -114,6 +122,7 @@ func registerAutomationDispatch() error {
 		return err
 	}
 	definition := capability.Definition{Name: "automation.dispatch", Version: "1", Description: "将同一 AI 任务或设备动作预约到多台设备，返回批次标识；业务结果需查看各设备执行记录", TargetKind: "function", TargetID: "automation.dispatch", Permission: string(perm.DeviceControl), TimeoutMS: 15000,
+		DeviceInput: "deviceIds", DeviceInputArray: true, TaskSubmission: true,
 		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["name","capability","capabilityVersion","deviceIds","input"],"properties":{"name":{"type":"string","minLength":1,"maxLength":128},"capability":{"type":"string","minLength":1,"maxLength":96},"capabilityVersion":{"type":"string","minLength":1,"maxLength":32},"deviceIds":{"type":"array","minItems":1,"maxItems":100,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128}},"input":{"type":"object"}}}`)}
 	return integration.RegisterFunction(operations, definition, func(ctx context.Context, principal operation.Principal, raw json.RawMessage) (json.RawMessage, error) {
 		if _, running := execution.RunFromContext(ctx); running {

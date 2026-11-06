@@ -17,7 +17,7 @@ import './tasks.css'
 
 type ItemState = 'waiting' | 'working' | 'suspended' | 'done' | 'completed' | 'failed' | 'canceled' | 'canceling' | 'interrupted'
 type Item = {
-  outcome?: { stopReason: string; success?: boolean; successBy: string }
+  outcome?: { stopReason: string; success?: boolean; successBy: string; output?: unknown }
   id: string
   deviceId: string
   title: string
@@ -63,6 +63,8 @@ const TONE: Record<ItemState, string> = {
 }
 
 const STOP_REASON: Record<string, string> = {
+  script_unavailable: '当前服务未启用脚本执行器',
+  script_returned: '脚本执行结束，业务效果待验证', script_failed: '脚本执行失败',
   finished: '执行结束', canceled: '已停止', takeover: '需要人工接管',
   stuck: '连续无进展', max_steps: '达到步数上限', model_failed: '模型调用失败',
   perceive_failed: '设备观察失败', no_action: '模型未给出动作', crashed: '执行器异常',
@@ -90,7 +92,8 @@ export function Tasks() {
   const [eventThrough, setEventThrough] = useState(0)
   const [moreEvents, setMoreEvents] = useState(false)
   const canControl = usePerm('device:control')
-  const canRun = usePerm('flow:run')
+  const canFlow = usePerm('flow:run')
+  const canTool = usePerm('tool:invoke')
   const [stopping, setStopping] = useState<Record<string, boolean>>({})
   const [loaded, setLoaded] = useState(false)
   // 列表分页：一次全渲染几十个批次，页面会长到看不见底（真机上截图都截不全）。
@@ -286,7 +289,7 @@ export function Tasks() {
                 {b.jobs.map((it) => {
                   const pct = it.steps > 0 ? Math.round((it.step / it.steps) * 100) : 0
                   const tone = TONE[it.state]
-                  const canStop = canControl && canRun && ['waiting', 'working', 'suspended'].includes(it.state)
+                  const canStop = canControl && (canFlow || canTool) && ['waiting', 'working', 'suspended'].includes(it.state)
                   return (
                     <>
                       <Table.Tr key={it.id}>
@@ -295,6 +298,7 @@ export function Tasks() {
                           <Text size="sm">{it.title}</Text>
                           {it.error && <Text size="xs" c="red.4" lineClamp={1} title={it.error}>{it.error}</Text>}
                           {it.outcome && <Text size="xs" c="dimmed">{STOP_REASON[it.outcome.stopReason] || it.outcome.stopReason}</Text>}
+                          {it.outcome?.output !== undefined && <details><summary style={{ cursor: 'pointer', fontSize: 12 }}>查看脚本结果</summary><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 180, overflow: 'auto', fontSize: 12 }}>{JSON.stringify(it.outcome.output, null, 2)}</pre></details>}
                         </Table.Td>
                         <Table.Td>
                           <Badge size="sm" variant="light" color={tone}>

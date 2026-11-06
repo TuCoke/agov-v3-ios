@@ -12,6 +12,7 @@ import (
 
 // 管理员可管理本租户 Token 创建的任务，但不能借管理员身份跨租户或跨设备分组。
 func TestScheduleManagementAcrossLoginIdentities(t *testing.T) {
+	installScheduleTestCapabilities(t)
 	previous := hub.DeviceScopeResolver
 	t.Cleanup(func() { hub.DeviceScopeResolver = previous })
 	hub.DeviceScopeResolver = func(string) (string, string) { return "tenant-a", "group-a" }

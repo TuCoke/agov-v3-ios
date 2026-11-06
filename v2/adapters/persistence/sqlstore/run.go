@@ -193,7 +193,7 @@ func (d *DB) Transition(ctx context.Context, tenant, id string, to execution.Sta
 }
 
 func (d *DB) FinishRun(ctx context.Context, tenant, id string, to execution.State, step int, outcome execution.Outcome) error {
-	if !execution.Terminal(to) || len(outcome.StopReason) > 64 || len(outcome.SuccessBy) > 32 {
+	if !execution.Terminal(to) || !outcome.Valid() {
 		return execution.ErrConflict
 	}
 	return d.transitionRun(ctx, tenant, id, to, step, &outcome)

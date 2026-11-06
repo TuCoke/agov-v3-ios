@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Button, Menu, Modal, NumberInput, Select, TextInput } from '@mantine/core'
+import { Button, Menu, Modal, NumberInput, Select, TextInput, SegmentedControl } from '@mantine/core'
 import { useMediaQuery } from '@mantine/hooks'
 import { useStore } from '../../app/store'
+import { ScriptTemplates } from './ScriptTemplates'
 import type { Flow, Step } from '../../shared/types'
 
 // Agent 自动化 —— 流程编辑器。
@@ -61,6 +62,7 @@ const defOf = (d: string): ActionDef =>
 
 // ---------- 页面 ----------
 export function Automation() {
+  const [view, setView] = useState('templates')
   const [flows, setFlows] = useState<Flow[]>([])
   const [editing, setEditing] = useState<Flow | null>(null)
   const [running, setRunning] = useState<Flow | null>(null)
@@ -94,20 +96,21 @@ export function Automation() {
       <div className="scripts">
         <div className="sc-head">
           <h3>Agent 自动化</h3>
-          <span className="hint">把一串操作存成流程,交给设备批量执行</span>
+          <SegmentedControl size="xs" value={view} onChange={setView} data={[{ value: 'templates', label: '内置脚本模板' }, { value: 'flows', label: '流程编辑器' }]} />
           <span className="spacer" />
-          <Button size="xs" variant="default" onClick={load}>刷新</Button>
-          <Button size="xs" onClick={create}>+ 新建流程</Button>
+          {view === 'flows' && <Button size="xs" variant="default" onClick={load}>刷新</Button>}
+          {view === 'flows' && <Button size="xs" onClick={create}>+ 新建流程</Button>}
         </div>
 
-        {err && <div className="empty">加载失败:{err}</div>}
-        {!flows.length && !err && (
+        {view === 'templates' && <ScriptTemplates />}
+        {view === 'flows' && err && <div className="empty">加载失败:{err}</div>}
+        {view === 'flows' && !flows.length && !err && (
           <div className="empty">
             还没有流程。可以【新建流程】手动搭,或在手机上录制一遍自动生成。
           </div>
         )}
 
-        <div className="flowgrid">
+        <div className="flowgrid" style={{ display: view === 'flows' ? undefined : 'none' }}>
           {flows.map((f) => (
             <div key={f.名称} className="flowcard" onClick={() => setEditing(f)}>
               <div className="fc-name">{f.名称}</div>

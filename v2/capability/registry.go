@@ -52,6 +52,11 @@ type Definition struct {
 	Class        Class           `json:"class,omitempty"`
 	TimeoutMS    int             `json:"timeoutMs"`
 	InputSchema  json.RawMessage `json:"inputSchema"`
+	// DeviceInput 声明函数型能力的设备参数，调度/UI 无需为每种插件写名称分支。
+	DeviceInput      string `json:"deviceInput,omitempty"`
+	DeviceInputArray bool   `json:"deviceInputArray,omitempty"`
+	// TaskSubmission 表示只提交异步批次，返回成功不是设备任务已经完成。
+	TaskSubmission bool `json:"taskSubmission,omitempty"`
 }
 
 type Registry struct {
@@ -66,6 +71,9 @@ func copyDefinition(d Definition) Definition {
 
 // Register 在启动时校验，重复注册直接返回错误，不覆盖原定义。
 func (r *Registry) Register(d Definition) error {
+	if (d.DeviceInputArray && d.DeviceInput == "") || len(d.DeviceInput) > 64 || strings.ContainsAny(d.DeviceInput, ". /\\\x00") {
+		return fmt.Errorf("能力设备参数声明无效")
+	}
 	if strings.TrimSpace(d.Name) == "" || d.Version == "" || d.Permission == "" || d.TargetKind == "" || (!d.DynamicTarget && d.TargetID == "") || (d.DynamicTarget && d.TargetID != "") || d.TimeoutMS < 1 || d.TimeoutMS > 300000 || !json.Valid(d.InputSchema) {
 		return fmt.Errorf("能力定义无效: %s", d.Name)
 	}

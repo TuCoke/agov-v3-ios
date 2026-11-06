@@ -163,6 +163,24 @@ func (s *Service) Register(d capability.Definition, validate Validator, execute 
 func allowed(p Principal, d capability.Definition) bool {
 	return p.TenantID != "" && (d.TenantID == "" || d.TenantID == p.TenantID) && p.Can(d.Permission)
 }
+
+// ValidateInput 供保存定时等入口复用插件已注册的校验器，不运行工具、不创建操作。
+func (s *Service) ValidateInput(p Principal, name string, input json.RawMessage) error {
+	d, ok := s.Registry.GetFor(p.TenantID, name)
+	if !ok || !allowed(p, d) {
+		return ErrDenied
+	}
+	s.mu.RLock()
+	b, ok := s.bindings[d.TenantID+"\x00"+name]
+	s.mu.RUnlock()
+	if !ok || b.validate == nil {
+		return ErrDenied
+	}
+	if err := b.validate(input); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	return nil
+}
 func (s *Service) Definitions(p Principal) []capability.Definition {
 	out := []capability.Definition{}
 	for _, d := range s.Registry.List() {

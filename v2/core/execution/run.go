@@ -3,6 +3,7 @@ package execution
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 )
 
@@ -51,6 +52,12 @@ type Outcome struct {
 	StopReason string `json:"stopReason"`
 	Success    *bool  `json:"success,omitempty"`
 	SuccessBy  string `json:"successBy"`
+	// Output 仅保存小型业务结果；截图等大对象应返回证据引用，不得放凭据或源码。
+	Output json.RawMessage `json:"output,omitempty"`
+}
+
+func (o Outcome) Valid() bool {
+	return len(o.StopReason) <= 64 && len(o.SuccessBy) <= 32 && len(o.Output) <= 16<<10 && (len(o.Output) == 0 || json.Valid(o.Output))
 }
 
 type Event struct {

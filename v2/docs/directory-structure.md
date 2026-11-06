@@ -41,6 +41,7 @@ agent-cgo/
     │   ├── mcp/                     对外 MCP 服务与统一工具入口
     │   ├── mcpclient/               外部 MCP 调用
     │   ├── httpapi/                 第三方 HTTP 调用
+    │   ├── jsrunner/                平台 JS 模板、受控工具桥及独立进程生命周期
     │   ├── functions/               内部 Go 函数注册
     │   ├── integration/             集成配置与适配装配
     │   ├── models/                  模型 HTTP 协议
@@ -95,6 +96,7 @@ agent-cgo/
     │   └── sdk/                     go、stub、cli、generators、ide、examples
     ├── business/
     │   ├── apps/                    原独立业务程序
+    │   ├── scripts/                 平台只读 JS 模板清单与脚本
     │   ├── workflows/               产品随包模板与注册
     │   ├── profiles/                应用别名、合法包标识与唯一安装匹配
     │   └── verifiers/               人工签署、只读核对规则、业务关联及后台轮询策略

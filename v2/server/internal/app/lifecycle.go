@@ -120,6 +120,9 @@ func serveApplication(addr string, handler http.Handler) error {
 		closeStep("定时调度", scheduleWorker.Shutdown)
 	}
 	closeStep("派发队列", dispatchQ.Shutdown)
+	if scriptRunner != nil {
+		closeStep("JS 执行器", scriptRunner.Shutdown)
+	}
 	closeStep("派发恢复", func(ctx context.Context) error {
 		select {
 		case <-dispatchRecoveryDone:

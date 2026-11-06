@@ -6,6 +6,7 @@ import {
 } from '@mantine/core'
 import { usePerm, useStore } from '../../app/store'
 import './schedules.css'
+import { TemplateParameters, parameterDefaults, templateKey, type ScriptTemplate, type TemplateCatalog } from '../workflows/TemplateParameters'
 import { capabilityLabel, localDateTime, readTiming, type Repeat } from './form-values'
 
 // 定时任务。
@@ -243,7 +244,11 @@ export function Schedules() {
   // ---- 表单
   const [name, setName] = useState('')
   const [deviceId, setDeviceId] = useState('')
-  const [mode, setMode] = useState<'ai' | 'script'>('ai')
+  const [mode, setMode] = useState<'ai' | 'script' | 'template'>('ai')
+  const [templates, setTemplates] = useState<ScriptTemplate[]>([])
+  const [templateId, setTemplateId] = useState('')
+  const [templateParams, setTemplateParams] = useState<Record<string, unknown>>({})
+  const selectedTemplate = templates.find(t => templateKey(t) === templateId)
   const [prompt, setPrompt] = useState('')
   const [modelId, setModelId] = useState('')
   const [maxSteps, setMaxSteps] = useState<number | string>(40)
@@ -273,7 +278,7 @@ export function Schedules() {
     return Object.entries(props).filter(([k]) => !HIDDEN_FIELDS.includes(k))
   }, [advancedCap])
   const isWorkflow = mode === 'script' && !useAdvancedCapability && kindId === 'run-flow'
-  const needsDevice = mode === 'ai' || (useAdvancedCapability ? advancedCap?.dynamicTarget : capability?.dynamicTarget)
+  const needsDevice = mode === 'ai' || mode === 'template' || (useAdvancedCapability ? advancedCap?.dynamicTarget : capability?.dynamicTarget)
   const deviceOptions = devices.map(d => ({ value: d.id, label: `${d.name || d.model || '未命名设备'} · ${d.id}${d.online ? ' · 在线' : ' · 离线'}` }))
   // 已选设备即使暂时不可见也必须显示出来，保存时再明确报错，不能自动换机。
   for (const id of [...deviceIds, deviceId].filter(Boolean)) {
@@ -307,6 +312,8 @@ export function Schedules() {
       .then((v: Capability[]) => setCapabilities(Array.isArray(v) ? v : [])).catch(() => {})
     fetch('/api/models').then((r) => (r.ok ? r.json() : { items: [] }))
       .then((v: { items?: ModelItem[] }) => setModels(v.items || [])).catch(() => {})
+    fetch('/api/script-templates').then(r => r.ok ? r.json() : { items: [] })
+      .then((v: TemplateCatalog) => setTemplates(v.items || [])).catch(() => {})
     fetch('/api/flows').then((r) => (r.ok ? r.json() : []))
       .then((v: Flow[]) => setFlows(Array.isArray(v) ? v : [])).catch(() => {})
     fetch('/api/devices').then(r => r.ok ? r.json() : [])
@@ -327,6 +334,7 @@ export function Schedules() {
   const newTask = () => {
     editRequest.current++
     setEditing(null); setName(''); setFormEnabled(true); setCalendar({}); setBaseInput({})
+    setTemplateId(''); setTemplateParams({})
     setMode('ai'); setPrompt(''); setModelId(''); setMaxSteps(40); setTimeoutSec(240)
     setKindId('open-app'); setValues({}); setDeviceId(''); setDeviceIds([])
     setRepeat('daily'); setClock('08:00'); setWeekdays([1]); setMonthDay('1')
@@ -359,7 +367,10 @@ export function Schedules() {
       const selectedDevices = envelope && Array.isArray(envelope.deviceIds) ? envelope.deviceIds as string[] : Array.isArray(input.deviceIds) ? input.deviceIds as string[] : effectiveRequest.target.kind === 'device' ? [effectiveRequest.target.id] : input.device ? [String(input.device)] : []
       setDeviceIds(selectedDevices)
       setDeviceId(selectedDevices[0] || '')
-      if (effectiveRequest.capability === 'ai.task') {
+      if (effectiveRequest.capability === 'script.dispatch') {
+        setMode('template'); setTemplateId(`${String(input.templateId)}@${String(input.version)}`)
+        setTemplateParams(input.params && typeof input.params === 'object' ? input.params as Record<string, unknown> : {})
+      } else if (effectiveRequest.capability === 'ai.task') {
         setMode('ai'); setPrompt(String(input.prompt || '')); setModelId(String(input.model || ''))
         setMaxSteps(Number(input.maxSteps ?? 40)); setTimeoutSec(Number(input.timeoutSec ?? 240))
       } else {
@@ -407,16 +418,19 @@ export function Schedules() {
     const aiCap = capabilities.find((c) => c.name === 'ai.task')
     if (mode === 'ai' && !aiCap) { setError('服务端还没有 ai.task 能力，请先升级服务端'); return }
     if (mode === 'ai' && !prompt.trim()) { setError('先用一句话说清楚要做什么'); return }
-    const targetCap = mode === 'ai' ? aiCap : useAdvancedCapability ? advancedCap : capability
+    const targetCap = mode === 'template' ? capabilities.find(c => c.name === 'script.dispatch') : mode === 'ai' ? aiCap : useAdvancedCapability ? advancedCap : capability
+    if (mode === 'template' && !selectedTemplate) { setError('请选择当前可用的内置模板版本'); return }
     if (!targetCap) { setError('这个操作暂时不可用，请换一个'); return }
-    if ((mode === 'ai' || targetCap.dynamicTarget) && !deviceIds.length) { setError('至少选择一台执行设备'); return }
+    if ((mode === 'ai' || mode === 'template' || targetCap.dynamicTarget) && !deviceIds.length) { setError('至少选择一台执行设备'); return }
     if (isWorkflow && !deviceIds.length) { setError('至少选择一台工作流执行设备'); return }
     if (!advancedCron.trim() && repeat === 'weekly' && !weekdays.length) { setError('至少选择一个星期'); return }
     if (!advancedCron.trim() && repeat === 'once' && (!Number.isFinite(new Date(onceAt).getTime()) || (formEnabled && new Date(onceAt).getTime() <= Date.now()))) { setError('请选择有效的单次执行时间；启用时必须晚于现在'); return }
     setBusy(true); setError('')
     try {
       let input: Record<string, unknown>
-      if (mode === 'ai') {
+      if (mode === 'template' && selectedTemplate) {
+        input = { templateId: selectedTemplate.id, version: selectedTemplate.version, digest: editing ? baseInput.digest : selectedTemplate.digest, deviceIds, params: templateParams }
+      } else if (mode === 'ai') {
         // ai.task 是 function 目标（避免和设备指令抢目标锁），所以设备要放进 input，
         // 不能只放在 target.id 里 —— 否则后端校验会说"能力输入无效: device 必填"。
         input = { ...baseInput, prompt: prompt.trim(), device: deviceId }
@@ -648,11 +662,21 @@ export function Schedules() {
             <Group justify="space-between" mb={8}>
               <Text className="schedule-section-label">02 / 执行内容</Text>
               <SegmentedControl size="xs" value={mode} disabled={!!editing}
-                onChange={(v) => { setMode(v as 'ai' | 'script'); setUseAdvancedCapability(false); setBaseInput({}) }}
-                data={[{ label: '🤖 交给模型（推荐）', value: 'ai' }, { label: '⚙️ 固定动作', value: 'script' }]} />
+                onChange={(v) => { setMode(v as 'ai' | 'script' | 'template'); setUseAdvancedCapability(false); setBaseInput({}) }}
+                data={[{ label: '🤖 交给模型（推荐）', value: 'ai' }, { label: '📜 内置脚本', value: 'template' }, { label: '⚙️ 固定动作', value: 'script' }]} />
             </Group>
 
-            {mode === 'ai' ? (
+            {mode === 'template' ? (
+              <Stack gap="sm">
+                <Select label="只读脚本模板" required disabled={!!editing} value={templateId || null}
+                  data={[...templates.map(t => ({ value: templateKey(t), label: `${t.name} · ${t.version}` })), ...(templateId && !selectedTemplate ? [{ value: templateId, label: `${templateId}（当前不可用）` }] : [])]}
+                  onChange={value => { const t = templates.find(item => templateKey(item) === value); setTemplateId(value || ''); setTemplateParams(t ? parameterDefaults(t.inputSchema) : {}) }} />
+                {selectedTemplate ? <>
+                  <Text size="sm" c="dimmed">{selectedTemplate.description}</Text>
+                  <TemplateParameters schema={selectedTemplate.inputSchema} value={templateParams} onChange={setTemplateParams} />
+                </> : <Alert color="yellow">请选择可用模板。若没有模板，请确认服务端已启用 JS 执行器且账号具备所需工具权限。</Alert>}
+              </Stack>
+            ) : mode === 'ai' ? (
               <Stack gap="sm">
                 <Textarea label="用一句话说清楚" required minRows={3}
                   placeholder="例如：打开抖音，搜索番茄炒蛋，点开第一条视频"
@@ -784,8 +808,8 @@ export function Schedules() {
                     description="五段：分 时 日 月 周。例：0 9 * * * = 每天 9 点；*/30 * * * * = 每 30 分钟"
                     value={advancedCron} onChange={(e) => setAdvancedCron(e.currentTarget.value)} />
                   <Divider label="其它能力" labelPosition="left" />
-                  <Select searchable clearable disabled={!!editing || mode === 'ai'} label="直接选能力（面向开发者）"
-                    data={capabilities.filter(c => c.name !== 'automation.dispatch').map((c) => ({ value: c.name, label: c.name }))}
+                  <Select searchable clearable disabled={!!editing || mode !== 'script'} label="直接选能力（面向开发者）"
+                    data={capabilities.filter(c => !['automation.dispatch', 'script.dispatch'].includes(c.name)).map((c) => ({ value: c.name, label: c.name }))}
                     value={advancedCapability} onChange={(v) => {
                       setAdvancedCapability(v || ''); setAdvancedParams({}); setBaseInput({}); setUseAdvancedCapability(!!v)
                     }} />

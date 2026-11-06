@@ -139,6 +139,9 @@ func initOperations() error {
 			return err
 		}
 	}
+	if err := initScriptTemplates(); err != nil {
+		return err
+	}
 	if err := initVerificationRules(); err != nil {
 		return err
 	}

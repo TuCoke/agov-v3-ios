@@ -752,6 +752,7 @@ func (q *Queue) Batches() []*Batch {
 			ic.work = nil
 			if item.Outcome != nil {
 				outcome := *item.Outcome
+				outcome.Output = append(json.RawMessage(nil), outcome.Output...)
 				if outcome.Success != nil {
 					success := *outcome.Success
 					outcome.Success = &success

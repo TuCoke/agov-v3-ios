@@ -372,7 +372,7 @@ func (d *DB) CheckDispatchAccess(ctx context.Context, device string) error {
 }
 
 func (d *DB) FinishDispatch(ctx context.Context, lease execution.DispatchLease, state execution.State, step int, outcome execution.Outcome) error {
-	if !execution.Terminal(state) {
+	if !execution.Terminal(state) || !outcome.Valid() {
 		return execution.ErrConflict
 	}
 	tx, err := d.db.BeginTx(ctx, nil)

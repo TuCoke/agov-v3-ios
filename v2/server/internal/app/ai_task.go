@@ -82,6 +82,7 @@ func registerAITaskOperation() error {
 		TargetKind:    "function",
 		TargetID:      "",
 		DynamicTarget: true,
+		DeviceInput:   "device",
 		Permission:    string(perm.DeviceControl),
 		ReadOnly:      false,
 		Orchestrator:  true,

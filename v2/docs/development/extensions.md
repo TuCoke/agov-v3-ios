@@ -9,3 +9,5 @@
 新增模型协议：实现 `core/ai.ModelClient`，在启动装配时注册工厂。HTTP 协议放在 `adapters/models`，不能重新把厂商请求写进核心决策循环。
 
 新增业务：使用业务包注册模板，保持流程内核不依赖业务平台。实际业务成功的证据、验证规则与补偿动作需要独立定义，不能把模型声称完成作为唯一依据。
+
+新增平台只读 JS 模板：在 business/scripts/templates 增加 manifest.json 与 main.mjs，使用 jsrunner 注入的 tools.call，复用现有队列和 Session；无需为每个模板修改调度器或启动新服务。接口、预算与部署要求见 [内置 JS 模板插件](builtin-js-templates.md)。
