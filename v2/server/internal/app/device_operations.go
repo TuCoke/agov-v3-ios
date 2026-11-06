@@ -147,6 +147,8 @@ func registerDeviceOperations() error {
 		name, point := command, permission
 		definition := definitions.Device(name, string(point))
 		definition.Class = deviceCommandClass(name, point)
+		// 只读查询失败不代表设备发生了未知写操作，不能占住后续动作目标。
+		definition.ReadOnly = point == perm.DeviceView
 		validator, err := integration.Validator(definition.InputSchema)
 		if err != nil {
 			return err

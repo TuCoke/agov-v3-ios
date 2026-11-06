@@ -1,11 +1,33 @@
 package app
 
 import (
+	"autogov1/v2/adapters/agentws"
 	"testing"
 
 	"autogov1/v2/capability"
 	"autogov1/v2/core/identity/access"
+	"autogov1/v2/core/operation"
 )
+
+// 观察失败不能转成未知写入，否则一次读控件树超时也会挡住后续设备操作。
+func TestRegisteredDeviceObservationsAreReadOnly(t *testing.T) {
+	previousService, previousHub := operations, h
+	operations = operation.New(nil, 1)
+	h = hub.New()
+	t.Cleanup(func() { operations, h = previousService, previousHub })
+	if err := registerDeviceOperations(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"device.ui_dump", "device.screenshot", "device.current_app", "device.device_info"} {
+		d, ok := operations.Registry.Get(name)
+		if !ok || !d.ReadOnly || d.Class != capability.ClassObservation {
+			t.Fatalf("只读能力定义不正确: %s", name)
+		}
+	}
+	if d, _ := operations.Registry.Get("device.tap"); d.ReadOnly {
+		t.Fatal("点击被错误标记成只读")
+	}
+}
 
 // TestDeviceCommandClass 固定"命令 → 执行通道"的判定。
 //

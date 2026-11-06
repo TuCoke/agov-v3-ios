@@ -7,6 +7,8 @@
 - [新增运行接口](contracts/runtime-additions.md)
 - [扩展开发](development/extensions.md)
 - [内置 JS 脚本模板：插件、定时与多设备执行](development/builtin-js-templates.md)
+- [工作流执行方式：AI、固定 JS 与组合使用](proposals/workflow-execution-modes.md)
+- [工作流模板实机验收（2026-11-06）](operations/workflow-template-validation-2026-11-06.md)
 - [构建与隔离](deployment/build-and-isolation.md)
 - [故障核对](operations/recovery.md)
 - [用户可见记录](product/records.md)

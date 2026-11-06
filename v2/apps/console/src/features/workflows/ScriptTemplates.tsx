@@ -6,6 +6,7 @@ import { parameterDefaults, TemplateParameters, templateKey, type ScriptTemplate
 export function ScriptTemplates() {
   const devices = useStore(s => s.devices)
   const selected = useStore(s => s.selected)
+  const setView = useStore(s => s.setView)
   const canInvoke = usePerm('tool:invoke')
   const canControl = usePerm('device:control')
   const [profiles, setProfiles] = useState<{ id: string; name?: string }[]>([])
@@ -16,6 +17,7 @@ export function ScriptTemplates() {
   const [error, setError] = useState('')
   const [accepted, setAccepted] = useState('')
   const [busy, setBusy] = useState(false)
+  const [devicePickerOpen, setDevicePickerOpen] = useState(false)
   const submissionKey = useRef('')
   const load = () => {
     setError('')
@@ -25,10 +27,13 @@ export function ScriptTemplates() {
   useEffect(load, [])
   useEffect(() => { fetch('/api/devices').then(r => r.ok ? r.json() : []).then(v => setProfiles(Array.isArray(v) ? v : [])).catch(() => {}) }, [])
   const options = new Map(profiles.map(d => [d.id, { value: d.id, label: `${d.name || d.id} · 离线` }]))
-  for (const d of devices) options.set(d.id, { value: d.id, label: d.name || d.id })
+  // store 同时包含在线设备与离线档案，不能把“有档案”当成“在线”。
+  for (const d of devices) options.set(d.id, { value: d.id, label: `${d.name || d.id} · ${d.online ? '在线' : '离线'}` })
   for (const id of deviceIds) if (!options.has(id)) options.set(id, { value: id, label: `${id} · 当前不可见，请核对` })
+  const offlineCount = deviceIds.filter(id => !devices.some(d => d.id === id && d.online)).length
   const open = (item: ScriptTemplate) => {
     setTemplate(item); setParams(parameterDefaults(item.inputSchema)); setDeviceIds([...selected])
+    setDevicePickerOpen(false)
     submissionKey.current = 'template-' + crypto.randomUUID(); setError(''); setAccepted('')
   }
   const submit = async () => {
@@ -52,7 +57,10 @@ export function ScriptTemplates() {
   return <Stack gap="md" mt="md">
     <Group justify="space-between"><Text size="sm" c="dimmed">选择平台维护的固定模板，只需填写参数和执行设备。</Text><Button size="xs" variant="default" onClick={load}>刷新模板</Button></Group>
     {error && <Alert color="red">{error}</Alert>}
-    {accepted && <Alert color="green">已预约批次 {accepted}。请在任务页查看排队、执行与每台设备的结果；预约成功不代表手机任务已完成。</Alert>}
+    {accepted && <Alert color="green"><Stack gap="xs">
+      <Text size="sm">已预约批次 {accepted}。设备忙时排队，离线时等待上线；预约成功不代表手机任务已完成。</Text>
+      <Button size="xs" variant="light" onClick={() => setView('tasks')}>查看任务执行进度</Button>
+    </Stack></Alert>}
     {catalog && !catalog.available && <Alert color="yellow">当前服务未启用 JS 执行器，请在服务端安装 Node.js 22 或以上并启用内置模板。</Alert>}
     {catalog?.available && !catalog.items.length && <Text c="dimmed">暂无当前账号可执行的模板。</Text>}
     <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }}>
@@ -71,7 +79,13 @@ export function ScriptTemplates() {
         {error && <Alert color="red">{error}</Alert>}
         <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0 }}><TemplateParameters schema={template.inputSchema} value={params} onChange={value => { setParams(value); submissionKey.current = 'template-' + crypto.randomUUID() }} /></fieldset>
         <MultiSelect label="执行设备" disabled={busy} required searchable maxValues={100} data={[...options.values()]}
+          maxDropdownHeight={220} dropdownOpened={devicePickerOpen}
+          onDropdownOpen={() => setDevicePickerOpen(true)} onDropdownClose={() => setDevicePickerOpen(false)}
+          // 多选列表默认保持展开，会遮挡下方执行按钮；选完一台收起，可再次展开继续多选。
+          onOptionSubmit={() => setDevicePickerOpen(false)}
           value={deviceIds} onChange={ids => { setDeviceIds(ids); submissionKey.current = 'template-' + crypto.randomUUID() }} />
+        {offlineCount > 0 && <Alert color="yellow">已选 {offlineCount} 台离线或当前不可见的设备。离线设备会排队等待上线，不会立即操作；不可见设备由服务端重新核对权限。</Alert>}
+        {!deviceIds.length && <Text size="xs" c="dimmed">请先选择至少一台执行设备。</Text>}
         <Text size="xs" c="dimmed">任务执行前自动尝试唤醒与解锁。同设备排队，不同设备按额度并行。</Text>
         <Button loading={busy} disabled={!deviceIds.length} onClick={submit}>预约执行 {deviceIds.length} 台设备</Button>
       </Stack>}

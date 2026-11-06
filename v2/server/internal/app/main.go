@@ -1229,6 +1229,11 @@ func handleAgent(w http.ResponseWriter, r *http.Request) {
 			case "ocr_result":
 				h.ForwardOCR(dev.ID, &m)
 			case "ui_result":
+				// 固定 JS 经 Operation 查询时等待 opWaiters；控件树的实际回执是 ui_result。
+				// 先按本次来源连接与请求 ID 交付，不能让已返回的查询一直等到超时。
+				if h.DeliverOpResult(dev, m.ID, m.OK, m.Msg, m.Nodes, "returned") {
+					continue
+				}
 				// 先看是不是 agentv2/brain/MCP 内部请求的控件树(按 id 精确配对);不是才广播给控制台。
 				// 动作类 ui_result(ui_click/ui_scroll/ui_long_click)无 id → 一律走广播,不会误消费 dump 等待者。
 				if !h.OnUITree(dev.ID, m.ID, m.Nodes) {
