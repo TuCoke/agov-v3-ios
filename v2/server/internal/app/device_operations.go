@@ -21,6 +21,35 @@ import (
 	"autogov1/v2/protocol/compat"
 )
 
+// observationCapability 判断一个只读命令要不要登记成"观察类能力"。
+//
+// 【为什么需要这份名单】
+// 只读命令原先只从 MCP 工具走，不登记成能力。于是平台内置的固定脚本
+// （business/scripts/templates/*）和工作流步骤"看不见东西"：
+// 想截图、想看当前是哪个 App、想读设备信息，都没有能力可调 ——
+// 内置模板 device-check 声明要用 device.device_info，因为查不到该能力，
+// 直接被权限过滤掉，界面上永远看不到它。
+//
+// 【为什么只挑一部分】
+// 其余只读命令是内部链路用的，暴露成能力只会增加误用面：
+//   · video_* / webrtc_*：投屏信令，必须由媒体网关按会话顺序驱动；
+//   · ui_wait：流程内部的等待原语，单独调用没有意义；
+//   · snap：screenshot 的别名，两个能力做同一件事会让调用方无从选择；
+//   · pixel / color_count / cmp_color：视觉底层，判断屏幕内容用 ocr 更稳。
+//
+// 名单是白名单而不是黑名单：新增只读命令默认不暴露，需要时显式加进来。
+func observationCapability(command string) bool {
+	switch command {
+	case "screenshot", "ui_dump", "observe", "ocr", "yolo",
+		"current_app", "device_info", "app_list", "app_info",
+		"notifications", "proc_info", "cpu_usage", "kernel_info",
+		"file_list", "file_info", "file_read", "view_file",
+		"kv_get", "kv_list", "get_clipboard", "get_ime_list":
+		return true
+	}
+	return false
+}
+
 func authorizeDeviceTarget(ctx context.Context, p operation.Principal, d capability.Definition, target operation.Target) error {
 	if err := authorizeScheduleExecution(ctx); err != nil {
 		return err
@@ -110,7 +139,9 @@ func registerDeviceOperations() error {
 		_ = h.HoldDevice(operation.WithRecord(ctx, record), record.Target.ID)
 	}
 	for command, permission := range perm.DeviceCommand {
-		if permission == perm.DeviceView {
+		if permission == perm.DeviceView && !observationCapability(command) {
+			// 观察类命令默认不登记成能力：它们只从 MCP 工具走。
+			// 但平台内置 JS 模板/工作流需要"先看一眼"，见 observationCapability 的说明。
 			continue
 		}
 		name, point := command, permission
