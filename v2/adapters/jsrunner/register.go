@@ -208,11 +208,7 @@ func (p *Plugin) execute(ctx context.Context, principal operation.Principal, raw
 	if p.host.Preflight != nil {
 		p.host.Preflight(ctx, work.Device)
 	}
-	output, err := p.runner.Run(ctx, t, RunInput{DeviceID: work.Device, Params: work.Params, Log: func(message string) {
-		if p.host.Log != nil {
-			p.host.Log(work.Device, "任务 "+run.RunID+": "+message)
-		}
-	}}, func(callCtx context.Context, call Call) (json.RawMessage, error) {
+	invoke := func(callCtx context.Context, call Call) (json.RawMessage, error) {
 		if _, err := p.authorize(callCtx, principal, work.Device, t); err != nil {
 			return nil, err
 		}
@@ -252,6 +248,13 @@ func (p *Plugin) execute(ctx context.Context, principal operation.Principal, raw
 			return nil, err
 		}
 		return result.Output, nil
+	}
+	output, err := withInputMethodCleanup(ctx, t, invoke, func(managed Invoke) (json.RawMessage, error) {
+		return p.runner.Run(ctx, t, RunInput{DeviceID: work.Device, Params: work.Params, Log: func(message string) {
+			if p.host.Log != nil {
+				p.host.Log(work.Device, "任务 "+run.RunID+": "+message)
+			}
+		}}, managed)
 	})
 	if err != nil {
 		return outcome, err

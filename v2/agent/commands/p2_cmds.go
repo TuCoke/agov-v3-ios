@@ -60,7 +60,10 @@ func imeOn(ctx *core.Ctx, c core.Cmd) {
 // imeOff 结束 IME 输入会话:切回会话开始前记住的原输入法。任务结束/异常都要调,
 // 不然人对着无键盘的 ADBKeyBoard 打不了字。
 func imeOff(ctx *core.Ctx, c core.Cmd) {
-	motion.IMEEnd()
+	if err := motion.IMEEndChecked(); err != nil {
+		opResult(ctx, c.ID, false, "输入法收尾失败: "+err.Error(), nil)
+		return
+	}
 	opResult(ctx, c.ID, true, "IME 会话已结束(切回原输入法)", nil)
 }
 

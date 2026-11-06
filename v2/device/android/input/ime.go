@@ -4,6 +4,7 @@ import (
 	"autogov1/v2/device/android/layout"
 	"encoding/base64"
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -212,28 +213,54 @@ func IMEBegin() error {
 	return fmt.Errorf("ADBKeyBoard 切换后未就绪(ime set 与 settings put 均未生效)")
 }
 
-// IMEEnd 结束 IME 会话:切回记住的原输入法,清掉标记文件。
-// 没有标记(没开过会话 / 开始时本就是 ADBKeyBoard)则什么都不做。
+// IMEEnd 保留已有无返回值接口；需要回报真实结果的命令使用IMEEndChecked。
 func IMEEnd() {
+	if err := IMEEndChecked(); err != nil {
+		log.Printf("[输入法] 恢复未确认，保留恢复记录: %v", err)
+	}
+}
+
+// IMEEndChecked 只有读回原输入法后才清掉恢复标记，失败留待接管或重启恢复。
+func IMEEndChecked() error {
 	b, err := os.ReadFile(imePrevFile)
 	if err != nil {
-		return
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("读取输入法恢复记录失败: %w", err)
 	}
 	prev := strings.TrimSpace(string(b))
-	if prev != "" && !strings.Contains(prev, adbIMEPkg) {
-		_, _ = shell.Out("ime set " + prev)
-		// 和 IMEBegin 同样的兜底:部分 ROM 上 ime set 只打印一句 selected,
-		// 设置并没变。切不回去的后果是人对着无键盘的 ADBKeyBoard 打不了字,
-		// 所以这里必须核实,不生效就直接写 secure 设置。
-		if !IMEActive() {
-			if cur, err := IMECurrent(); err == nil && cur == prev {
-				// 已经是原值,不用再写
-			} else {
-				_, _ = shell.Out("settings put secure default_input_method " + prev)
-			}
-		}
+	if prev == "" || strings.Contains(prev, adbIMEPkg) {
+		return fmt.Errorf("输入法恢复记录无效，未删除记录")
 	}
-	_ = os.Remove(imePrevFile)
+	if err := restoreIME(prev, func(command string) (string, error) {
+		return shell.OutCtx(command, 1500*time.Millisecond)
+	}); err != nil {
+		return err
+	}
+	if err := os.Remove(imePrevFile); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("输入法已恢复，清理恢复记录失败: %w", err)
+	}
+	return nil
+}
+
+// restoreIME 不用“当前是否仍是ADBKeyBoard”作为跳过校验的条件。
+// ime set可能假成功，必须核对目标值；两条路径都失败时绝不报成功。
+func restoreIME(previous string, run func(string) (string, error)) error {
+	quoted := "'" + strings.ReplaceAll(previous, "'", "'\\''") + "'"
+	_, _ = run("ime set " + quoted)
+	if current, err := run("settings get secure default_input_method"); err == nil && strings.TrimSpace(current) == previous {
+		return nil
+	}
+	_, _ = run("settings put secure default_input_method " + quoted)
+	current, err := run("settings get secure default_input_method")
+	if err != nil {
+		return fmt.Errorf("核对恢复后的输入法失败: %w", err)
+	}
+	if strings.TrimSpace(current) != previous {
+		return fmt.Errorf("系统未恢复原输入法，保留恢复记录")
+	}
+	return nil
 }
 
 // IMERestoreIfInterrupted agent 启动时调:若上次会话没正常结束(标记文件还在),

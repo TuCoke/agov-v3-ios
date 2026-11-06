@@ -1,0 +1,234 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import run, { makePlan, normalize, visibleNodes, readAccount, readCards, readDetail, tapPoint, historyTarget, navigationState } from './main.mjs';
+
+const pkg = 'com.taobao.idlefish';
+const id = name => `${pkg}:id/${name}`;
+const n = (name, text, desc, cx, cy, extra = {}) => ({ id: name ? id(name) : '', text, desc, cx, cy,
+  w: 0.12, h: 0.05, class: 'android.widget.TextView', enabled: true, ...extra });
+const positions = [[0.75, 0.45], [0.25, 0.65], [0.75, 0.82], [0.25, 0.84], [0.75, 0.91]];
+const title = index => `机械键盘型号${index}，成色及配置见卖家描述`;
+const cardNodes = count => Array.from({ length: count }, (_, i) => {
+  const [x, y] = positions[i];
+  return [n('', title(i + 1), '', x, y), n('', '', `${49 + i * 10}元`, x - 0.16, y + 0.04)];
+}).flat();
+const home = () => [n('tab_title', '闲鱼', '', 0.11, 0.97), n('tab_title', '我的', '', 0.887, 0.97),
+  n('search_bar_layout', '', '搜索', 0.49, 0.068)];
+const profile = () => [
+  ...home(), n('personal_user_info_nick_name', '不应进入报告的昵称', '', 0.2, 0.07),
+  n('', '4', '', 0.16, 0.357), n('', '我发布的', '', 0.14, 0.379),
+  n('', '122', '', 0.41, 0.357), n('', '我卖出的', '', 0.38, 0.379),
+  n('', '17', '', 0.65, 0.357), n('', '我买到的', '', 0.62, 0.379),
+];
+const detail = (index, longText = false) => [
+  n('detail_parent_recycler_view', '', '', 0.5, 0.5), n('back_appbar', '', '返回', 0.06, 0.06),
+  n('tv_price', String(49 + (index - 1) * 10), '', 0.11, 0.18), n('tv_price_suffix', '起', '', 0.2, 0.18),
+  n('detail_price_layout', '', '¥49，起，原价：¥103，856人想要，2.1万人浏览', 0.5, 0.2),
+  n('user_info_nick', '示例卖家', '', 0.25, 0.12),
+  n('', title(index) + (longText ? '长商品描述🙂'.repeat(200) : '。包含多种配置，最终价格需核实。'), '', 0.5, 0.6),
+  n('detail_right_button', '', '立即购买按钮', 0.85, 0.95),
+];
+
+function phone({ empty = false, fewer = false, inputFails = false, changed = false, aiFails = false, longText = false,
+  targetChanged = false, canceled = false, fakeInputSuccess = false, hasHistory = false,
+  initialPage = 'home', navigationStuck = false } = {}) {
+  let page = initialPage, keyword = '', focused = false, selected = initialPage === 'detail' ? 1 : 0, imeActive = false;
+  const calls = [];
+  let observations = 0;
+  const nodes = () => page === 'home' ? home() : page === 'profile' ? profile() : page === 'input' ? [
+    n('', '', '', 0.5, 0.08, { class: 'android.widget.EditText', editable: true }),
+    n('', '', keyword, 0.49, 0.068), n('', '', '搜索', 0.892, 0.129),
+    ...(hasHistory || fakeInputSuccess ? [n('', '', '历史搜索', 0.1, 0.18),
+      n('', '', hasHistory ? '机械键盘' : '机械键盘其他词', 0.2, 0.23), n('', '', '猜你可能在找', 0.2, 0.28)] : []),
+  ] : page === 'results' ? empty ? [n('', '暂无相关商品', '', 0.5, 0.4)] : [
+    n('keyword_text', keyword, '', 0.22, 0.068), n('nested_recycler_view', '', '', 0.5, 0.5), ...cardNodes(fewer ? 1 : 5),
+  ] : page === 'detail' ? detail(selected, longText) : [n('', '其他应用', '', 0.5, 0.5)];
+  return { calls, params: { keyword: '机械键盘', itemMinCount: 3, itemMaxCount: 3, dwellMinSec: 3, dwellMaxSec: 3, useAI: true },
+    log() {}, sleep: async ms => {
+      if (changed && ms === 3000) page = 'other';
+      if (canceled && ms === 3000) throw new Error('任务已取消');
+    }, tools: { call: async (name, input) => {
+      calls.push({ name, input });
+      if (name === 'device.wake') return { OK: true };
+      if (name === 'device.open_app') return { OK: true };
+      if (name === 'device.current_app') return { OK: true, Msg: pkg };
+      if (name === 'device.ime_on') { assert.notEqual(page, 'input', '打开输入框前先就位输入法'); imeActive = true; return { OK: true }; }
+      if (name === 'device.ime_off') { imeActive = false; return { OK: true }; }
+      if (name === 'device.ui_dump') {
+        observations++;
+        const data = nodes();
+        if (targetChanged && observations >= 3 && page === 'home') data.find(n => n.text === '我的').text = '已更换的目标';
+        return { OK: true, Data: data };
+      }
+      if (name === 'device.text') {
+        assert.equal(focused, true, '必须点击已识别的文字行后输入');
+        assert.equal(imeActive, true, '中文输入必须复用既有IME会话');
+        if (inputFails) throw new Error('命令结果未知');
+        if (!fakeInputSuccess) keyword = input.text; return { OK: true };
+      }
+      if (name === 'device.key') { page = page === 'detail' ? 'results' : 'home'; return { OK: true }; }
+      if (name === 'device.swipe') return { OK: true };
+      if (name === 'device.tap') {
+        const within = node => Math.abs(input.x - node.cx) < node.w / 2 && Math.abs(input.y - node.cy) < node.h / 2;
+        if (page === 'home' && within(home()[1])) page = 'profile';
+        else if (page === 'profile' && within(home()[0])) page = 'home';
+        else if (page === 'home' && within(home()[2])) { assert.equal(imeActive, true); page = 'input'; }
+        else if (page === 'input' && within(nodes()[0])) focused = true;
+        else if (page === 'input' && within(nodes()[2])) page = 'results';
+        else if (page === 'input' && hasHistory && within(nodes()[4])) { keyword = '机械键盘'; page = 'results'; }
+        else if (page === 'detail' && within(detail(selected)[1])) { if (!navigationStuck) page = 'home'; }
+        else if (page === 'results') {
+          const i = positions.findIndex(([x, y]) => within(n('', '', '', x, y)));
+          assert.ok(i >= 0, '不允许点击商品描述之外的购买或聊天入口');
+          selected = i + 1; page = 'detail';
+        } else throw new Error('未预期点击');
+        return { OK: true };
+      }
+      if (name === 'ai.task') {
+        assert.equal(imeActive, false, '调用AI整理前已经恢复原输入法');
+        assert.equal(selected, 3);
+        if (aiFails) throw new Error('模型暂不可用');
+        return { ok: true, outcome: 'finished', summary: '## 待核实\n请核对轴体和起价对应配置。' };
+      }
+      throw new Error(`未预期能力：${name}`);
+    } } };
+}
+
+test('区间抽样、零宽字符和错误配置', () => {
+  assert.equal(normalize('机\u200b械 键盘'), '机械 键盘');
+  assert.equal(makePlan({}, min => min).count, 2);
+  assert.equal(makePlan({}).useAI, false, '默认固定执行，AI整理由用户主动勾选');
+  assert.deepEqual(makePlan({}, (_min, max) => max - 1).dwellMs, [12000, 12000, 12000, 12000]);
+  assert.throws(() => makePlan({ itemMinCount: 5, itemMaxCount: 2 }), /区间/);
+  assert.throws(() => makePlan({ dwellMinSec: 15, dwellMaxSec: 4 }), /区间/);
+});
+
+test('排除离屏和广告；详情核对来源、区分起价与交易数据', () => {
+  const raw = [...cardNodes(2), n('', '离屏商品', '', -0.2, 0.5)];
+  const nodes = visibleNodes(raw);
+  assert.equal(nodes.length, 4);
+  const cards = readCards(nodes);
+  assert.equal(cards.length, 2);
+  const found = readDetail(detail(1), cards[0]);
+  assert.equal(found.askingPriceText, '¥49 起');
+  assert.equal(found.isStartingPrice, true);
+  assert.equal(found.wantsCountText, '856');
+  assert.equal(found.browseCountText, '2.1万');
+  assert.equal(found.transactionPrice, null);
+  assert.equal(found.soldCount, null);
+  const range = detail(1); range.find(n => n.id === id('tv_price')).text = '48-58';
+  range.find(n => n.id === id('tv_price_suffix')).text = '';
+  assert.equal(readDetail(range, cards[0]).askingPriceText, '¥48-58');
+  assert.equal(readDetail(range, cards[0]).isPriceRange, true);
+  assert.equal(readDetail(detail(2), cards[0]), null, '不能把另一商品记为本次来源');
+  assert.equal(readCards([...nodes, n('', '广告', '', 0.75, 0.44)]).length, 1);
+});
+
+test('账号仅保留可见累计计数，不复制昵称', () => {
+  const account = readAccount(profile());
+  assert.equal(account.publishedCountText, '4');
+  assert.equal(account.soldCountText, '122');
+  assert.equal(account.boughtCountText, '17');
+  assert.ok(!JSON.stringify(account).includes('昵称'));
+  assert.equal(readAccount(home()), null);
+});
+
+test('完整固定流程后调用一次AI，关闭与明确失败均保留资料', async () => {
+  const f = phone(); const result = await run(f);
+  assert.equal(result.data.recordedCount, 3);
+  assert.equal(result.data.completion, 'complete');
+  assert.equal(result.data.analysisState, 'completed');
+  assert.equal(new Set(result.data.records.map(r => r.sourceKey)).size, 3);
+  assert.equal(f.calls.filter(c => c.name === 'ai.task').length, 1);
+  assert.equal(result.data.searchMethod, 'ime_session');
+  const fixed = phone(); fixed.params.useAI = false;
+  assert.equal((await run(fixed)).data.analysisState, 'disabled');
+  assert.equal(fixed.calls.filter(c => c.name === 'ai.task').length, 0);
+  const failed = await run(phone({ aiFails: true }));
+  assert.equal(failed.data.records.length, 3); assert.equal(failed.data.analysisState, 'failed');
+});
+
+test('空结果及样本不足如实标记，滚动和重复浏览有上限', async () => {
+  const empty = await run(phone({ empty: true }));
+  assert.equal(empty.data.completion, 'partial'); assert.equal(empty.data.recordedCount, 0);
+  assert.equal(empty.data.analysisState, 'skipped_no_samples');
+  const fewer = phone({ fewer: true }); fewer.params.useAI = false;
+  const result = await run(fewer);
+  assert.equal(result.data.recordedCount, 1); assert.equal(result.data.completion, 'partial');
+  assert.equal(fewer.calls.filter(c => c.name === 'device.swipe').length, 3);
+});
+
+test('未知写入不重发，页面变化停止，非法参数不执行设备工具', async () => {
+  const unknown = phone({ inputFails: true }); await assert.rejects(run(unknown), /命令结果未知/);
+  assert.equal(unknown.calls.filter(c => c.name === 'device.text').length, 1);
+  assert.equal(unknown.calls.filter(c => c.name === 'ai.task').length, 0);
+  await assert.rejects(run(phone({ changed: true })), /商品或页面变化/);
+  const invalid = phone(); invalid.params.itemMaxCount = 1;
+  await assert.rejects(run(invalid), /区间/); assert.equal(invalid.calls.length, 0);
+});
+
+test('长商品描述限制体积且标记截断', async () => {
+  const result = await run(phone({ longText: true }));
+  assert.ok(result.data.records.every(r => r.descriptionTruncated));
+  assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 16384);
+});
+
+test('随机落点始终在目标内部，搜索输入使用文字行而非控件中心', () => {
+  const target = n('', '', '', 0.5, 0.08, { w: 0.8, h: 0.06 });
+  for (const choose of [min => min, (_min, max) => max - 1]) {
+    for (const textLine of [true, false]) {
+      const point = tapPoint(target, textLine, choose);
+      assert.ok(point.x > 0.1 && point.x < 0.9 && point.y > 0.05 && point.y < 0.11);
+      if (textLine) { assert.ok(point.x < target.cx); assert.ok(point.y < target.cy); }
+    }
+  }
+  assert.throws(() => tapPoint({ ...target, w: -1 }), /边界/);
+});
+
+test('目标变动不沿用旧坐标，取消后不继续处理', async () => {
+  const changed = phone({ targetChanged: true });
+  await assert.rejects(run(changed), /目标已经变化/);
+  assert.equal(changed.calls.filter(c => c.name === 'device.tap').length, 0);
+  const canceled = phone({ canceled: true });
+  await assert.rejects(run(canceled), /任务已取消/);
+  assert.equal(canceled.calls.filter(c => c.name === 'ai.task').length, 0);
+});
+
+test('历史入口须完全匹配并属于历史区域；不把推荐词或重复节点当入口', async () => {
+  const nodes = [n('', '', '历史搜索', 0.1, 0.18), n('', '', '机械键盘', 0.2, 0.23),
+    n('', '', '猜你可能在找', 0.2, 0.28), n('', '', '机械键盘', 0.2, 0.33)];
+  assert.equal(historyTarget(nodes, '机械键盘'), nodes[1]);
+  assert.equal(historyTarget(nodes, '键盘'), null);
+  assert.equal(historyTarget([...nodes, { ...nodes[1] }], '机械键盘'), null);
+  const f = phone({ hasHistory: true });
+  const result = await run(f);
+  assert.equal(result.data.searchMethod, 'exact_history');
+  assert.equal(result.data.recordedCount, 3);
+  assert.equal(f.calls.filter(c => c.name === 'device.text').length, 0);
+});
+
+test('输入假成功不得继续提交空搜索，也不擅自改用AI输入', async () => {
+  const blocked = phone({ fakeInputSuccess: true });
+  await assert.rejects(run(blocked), /关键词未写入/);
+  assert.equal(blocked.calls.filter(c => c.name === 'device.text').length, 1);
+  assert.equal(blocked.calls.filter(c => c.name === 'ai.task').length, 0);
+});
+
+test('导航区分首页、输入页、结果页、详情页；陌生页不当作可返回场景', () => {
+  assert.equal(navigationState(home()).kind, 'home');
+  assert.equal(navigationState([n('', '', '', 0.5, 0.08, {class:'android.widget.EditText'})]).kind, 'input');
+  assert.equal(navigationState([n('keyword_text','机械键盘','',0.2,0.07)]).key, 'results:机械键盘');
+  assert.equal(navigationState(detail(1)).kind, 'detail');
+  assert.notEqual(navigationState(detail(1)).key, navigationState(detail(2)).key);
+  assert.equal(navigationState([n('', '突然出现的页面', '', 0.5, 0.5)]).kind, 'unknown');
+});
+
+test('从既有详情页返回后继续任务；导航没有进展时停止而非连续盲退', async () => {
+  const f = phone({initialPage:'detail'});
+  assert.equal((await run(f)).data.recordedCount, 3);
+  assert.equal(f.calls.filter(c => c.name === 'device.key').length, 2, '系统返回只用于商品浏览后的两次返回');
+  const stuck = phone({initialPage:'detail',navigationStuck:true});
+  await assert.rejects(run(stuck), /页面没有进展/);
+  assert.equal(stuck.calls.filter(c => c.name === 'device.tap').length, 2);
+  assert.equal(stuck.calls.filter(c => c.name === 'device.ime_on').length, 0);
+});
