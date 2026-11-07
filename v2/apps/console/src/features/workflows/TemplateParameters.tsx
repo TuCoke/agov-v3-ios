@@ -71,6 +71,14 @@ export function TemplateParameters({ schema, value, onChange }: {
       if (field.type === 'boolean') return <Switch key={key} {...common} checked={current === true} onChange={e => set(e.currentTarget.checked)} />
       if (field.type === 'integer' || field.type === 'number') return <NumberInput key={key} {...common}
         min={field.minimum} max={field.maximum} allowDecimal={field.type !== 'integer'}
+        // 【聚焦即全选】数字框默认把光标放在末尾：用户想填 1，结果在默认值 2 后面追加成
+        // "21"，失焦又被夹到上限 5 —— 用户看到的就是"我填的值不见了/变成别的数"。
+        // 只写 onFocus 不够：鼠标点击会在 focus 之后重新定位光标；放到下一帧再选，
+        // 才能盖过这次默认定位（数字框不需要拖选文字）。
+        onFocus={event => { const input = event.currentTarget; requestAnimationFrame(() => input.select()) }}
+        // 【失焦不偷偷改数字】Mantine 默认会在 blur 时把越界值夹到 min/max，用户填 9 却
+        // 看到 5，等于程序替人改了参数。改成"原样保留、提交时由服务端与表单一起校验"。
+        clampBehavior="none"
         value={typeof current === 'number' ? current : current === '' || current === undefined ? '' : Number(current)}
         onChange={set} />
       if (field.type === 'object') return <Stack key={key} gap="xs" pl="sm" style={{ borderLeft: '2px solid var(--mantine-color-dark-4)' }}>
