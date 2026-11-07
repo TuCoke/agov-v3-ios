@@ -1,0 +1,37 @@
+{
+  "id": "xianyu-daily-research",
+  "version": "1.0.1",
+  "name": "闲鱼日常巡检与选品记录",
+  "description": "节点执行固定浏览，页面无法定位时由AI辅助导航并再次核对，可选AI整理建议。不会发布、聊天、收藏、下单或擦亮，不承诺养号提权。",
+  "timeoutSec": 900,
+  "maxCalls": 100,
+  "inputSchema": {
+    "type": "object", "additionalProperties": false,
+    "properties": {
+      "keyword": { "type": "string", "title": "商品关键词", "minLength": 1, "maxLength": 40, "default": "机械键盘" },
+      "itemMinCount": { "type": "integer", "title": "浏览商品数量下限", "minimum": 1, "maximum": 5, "default": 2 },
+      "itemMaxCount": { "type": "integer", "title": "浏览商品数量上限", "minimum": 1, "maximum": 5, "default": 4 },
+      "dwellMinSec": { "type": "integer", "title": "详情停留下限（秒）", "minimum": 3, "maximum": 30, "default": 5 },
+      "dwellMaxSec": { "type": "integer", "title": "详情停留上限（秒）", "minimum": 3, "maximum": 30, "default": 12 },
+      "checkAccount": { "type": "boolean", "title": "读取我的账号概览", "default": true },
+      "allowAIRecovery": { "type": "boolean", "title": "页面无法定位时允许AI辅助（最多2次）", "default": true },
+      "useAI": { "type": "boolean", "title": "完成后由AI整理选品建议", "default": false },
+      "endAction": { "type": "string", "title": "结束后设备状态", "enum": ["home", "lock", "none"],
+        "enumNames": ["回到桌面（推荐）", "回到桌面并锁屏", "保持当前页面"], "default": "home",
+        "description": "脚本结束（含失败）后把手机交还成什么状态；回桌面让下一次任务从干净页面起跑" }
+    }
+  },
+  "tools": [
+    { "capability": "device.wake", "version": "1" },
+    { "capability": "device.open_app", "version": "1" },
+    { "capability": "device.current_app", "version": "1" },
+    { "capability": "device.ui_dump", "version": "1" },
+    { "capability": "device.tap", "version": "1" },
+    { "capability": "device.text", "version": "1" },
+    { "capability": "device.ime_on", "version": "1" },
+    { "capability": "device.ime_off", "version": "1" },
+    { "capability": "device.swipe", "version": "1" },
+    { "capability": "device.key", "version": "1" },
+    { "capability": "ai.task", "version": "1" }
+  ]
+}
