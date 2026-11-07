@@ -364,7 +364,14 @@ export default async ({ params, tools, log, sleep }) => {
     const result = await call('device.current_app');
     if (result?.Msg !== pkg && !String(result?.Msg || '').startsWith(pkg + '/')) throw new Error('前台不是闲鱼，停止操作');
   };
-  const isHome = nodes => nodes.some(n => n.id === id('tab_title') && n.text === '闲鱼');
+  // isHome 必须同时看到"只有首页才有"的东西。
+  //
+  // 【踩过的坑】只判断"底部有没有写着闲鱼的标签"不够：标签栏在"我的""消息"页也在，
+  // 于是从我的页点回闲鱼后 wait('闲鱼首页') 会立刻判定成功，而页面其实还停在我的页，
+  // 接着找搜索框必然找不到，最后报出一个和真实原因无关的"目标已经变化"。
+  // 首页的专属标志：搜索栏（search_bar_layout）或首页内容区（view_pager_first）。
+  const isHome = nodes => nodes.some(n => n.id === id('tab_title') && n.text === '闲鱼') &&
+    nodes.some(n => n.id === id('search_bar_layout') || n.id === id('view_pager_first'));
   const input = nodes => nodes.find(n => n.class === 'android.widget.EditText' && n.cy < 0.16 && !n.password);
   const isResults = nodes => nodes.some(n => n.id === id('keyword_text') && label(n) === plan.keyword) &&
     nodes.some(n => n.id === id('nested_recycler_view'));
