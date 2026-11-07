@@ -6,7 +6,7 @@ import {
 } from '@mantine/core'
 import { usePerm, useStore } from '../../app/store'
 import './schedules.css'
-import { TemplateParameters, parameterDefaults, templateKey, type ScriptTemplate, type TemplateCatalog } from '../workflows/TemplateParameters'
+import { TemplateParameters, parameterDefaults, templateKey, validateParams, type ScriptTemplate, type TemplateCatalog } from '../workflows/TemplateParameters'
 import { capabilityLabel, localDateTime, readTiming, type Repeat } from './form-values'
 import { OutputSettings } from '../results/OutputSettings'
 import { defaultDestination, type Destination } from '../results/api'
@@ -458,6 +458,11 @@ export function Schedules() {
     if (mode === 'ai' && !prompt.trim()) { setError('先用一句话说清楚要做什么'); return }
     const targetCap = mode === 'template' ? capabilities.find(c => c.name === 'script.dispatch') : mode === 'ai' ? aiCap : useAdvancedCapability ? advancedCap : capability
     if (mode === 'template' && !selectedTemplate) { setError('请选择当前可用的内置模板版本'); return }
+    // 模板参数先在前端校验：越界/类型不符要说清楚是哪个字段，不把裸 400 丢给用户。
+    if (mode === 'template' && selectedTemplate) {
+      const invalid = validateParams(selectedTemplate.inputSchema, templateParams)
+      if (invalid) { setError(invalid); return }
+    }
     if (!targetCap) { setError('这个操作暂时不可用，请换一个'); return }
     if ((mode === 'ai' || mode === 'template' || targetCap.dynamicTarget) && !deviceIds.length) { setError('至少选择一台执行设备'); return }
     if (isWorkflow && !deviceIds.length) { setError('至少选择一台工作流执行设备'); return }

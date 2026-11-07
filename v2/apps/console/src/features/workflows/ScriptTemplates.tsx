@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Badge, Button, Card, Group, Modal, MultiSelect, SimpleGrid, Stack, Text } from '@mantine/core'
 import { usePerm, useStore } from '../../app/store'
-import { parameterDefaults, TemplateParameters, templateKey, type ScriptTemplate, type TemplateCatalog } from './TemplateParameters'
+import { parameterDefaults, TemplateParameters, templateKey, validateParams, type ScriptTemplate, type TemplateCatalog } from './TemplateParameters'
 import { OutputSettings } from '../results/OutputSettings'
 import { defaultDestination } from '../results/api'
 
@@ -43,6 +43,9 @@ export function ScriptTemplates() {
   const submit = async () => {
     if (busy || !template || !deviceIds.length) return
     if (destination.enabled && !destination.categoryId) { setError('请选择成果归档分类'); return }
+    // 参数先在前端校验：越界/类型不符直接说清楚是哪个字段，不把裸 400 丢给用户。
+    const invalid = validateParams(template.inputSchema, params)
+    if (invalid) { setError(invalid); return }
     setBusy(true); setError('')
     try {
       const response = await fetch('/api/operations', {

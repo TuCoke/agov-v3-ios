@@ -28,6 +28,52 @@ const sameValue = (a: unknown, b: unknown) => {
   try { return JSON.stringify(a) === JSON.stringify(b) } catch { return false }
 }
 
+// validateParams 在提交前把"服务端一定会拒绝的参数"翻译成人话。
+//
+// 【为什么必须有】服务端对越界/类型不符只回一个裸 400，前端不校验的话用户只看到
+// "400 Bad Request"，不知道是哪个字段错了。数字框现在不会再偷偷把值夹回范围
+// （那样等于程序替人改参数），所以这条前端校验是配套的安全网。
+export function validateParams(schema: ParameterSchema, value: Record<string, unknown>): string | null {
+  for (const [key, field] of Object.entries(schema.properties || {})) {
+    const title = field.title || key
+    const current = value[key]
+    const required = schema.required?.includes(key)
+    if (field.type === 'object') {
+      const nested = validateParams(field, (current && typeof current === 'object') ? current as Record<string, unknown> : {})
+      if (nested) return `${title}：${nested}`
+      continue
+    }
+    if (field.enum) {
+      if (current === undefined || current === null || current === '') {
+        if (required) return `${title} 不能为空`
+        continue
+      }
+      if (!field.enum.includes(current)) return `${title} 取值无效`
+      continue
+    }
+    if (field.type === 'boolean') continue
+    if (field.type === 'integer' || field.type === 'number') {
+      if (current === undefined || current === null || current === '') {
+        if (required) return `${title} 不能为空`
+        continue
+      }
+      const number = Number(current)
+      if (!Number.isFinite(number)) return `${title} 必须是数字`
+      if (field.type === 'integer' && !Number.isInteger(number)) return `${title} 必须是整数`
+      if (field.minimum !== undefined && number < field.minimum) return `${title} 不能小于 ${field.minimum}`
+      if (field.maximum !== undefined && number > field.maximum) return `${title} 不能大于 ${field.maximum}`
+      continue
+    }
+    if (field.type === 'array') continue
+    if (required && (current === undefined || current === null || String(current).trim() === '')) return `${title} 不能为空`
+    if (typeof current === 'string') {
+      if (field.minLength !== undefined && Array.from(current).length < field.minLength) return `${title} 至少 ${field.minLength} 个字`
+      if (field.maxLength !== undefined && Array.from(current).length > field.maxLength) return `${title} 最多 ${field.maxLength} 个字`
+    }
+  }
+  return null
+}
+
 // 参数表单只负责"收集输入"，最终校验始终由服务端完成。
 //
 // 【为什么表单自己持有一份草稿】原来完全受控于父组件：输入一个字 → 父组件 setState →
@@ -80,7 +126,15 @@ export function TemplateParameters({ schema, value, onChange }: {
         // 看到 5，等于程序替人改了参数。改成"原样保留、提交时由服务端与表单一起校验"。
         clampBehavior="none"
         value={typeof current === 'number' ? current : current === '' || current === undefined ? '' : Number(current)}
-        onChange={set} />
+        // 输入过程中 Mantine 可能给出字符串（"1." 这种中间态）：立刻归一成数字，
+        // 否则提交时服务端会按类型不符回 400。
+        onChange={event => {
+          if (typeof event === 'number') { set(event); return }
+          const text = String(event ?? '').trim()
+          if (text === '') { set(''); return }
+          const number = Number(text)
+          set(Number.isFinite(number) ? number : text)
+        }} />
       if (field.type === 'object') return <Stack key={key} gap="xs" pl="sm" style={{ borderLeft: '2px solid var(--mantine-color-dark-4)' }}>
         <Text size="sm" fw={500}>{label}</Text>
         <TemplateParameters schema={field} value={current && typeof current === 'object' && !Array.isArray(current) ? current as Record<string, unknown> : {}}
