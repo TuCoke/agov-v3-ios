@@ -1,4 +1,5 @@
 import { NumberInput, Select, Stack, Switch, Text, Textarea, TextInput } from '@mantine/core'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 export type ParameterSchema = {
   type?: string; title?: string; description?: string; default?: unknown; enum?: unknown[]
@@ -21,16 +22,46 @@ export function parameterDefaults(schema: ParameterSchema): Record<string, unkno
   }))
 }
 
-// 只生成参数表单，不接收脚本路径、源码或执行令牌。最终校验始终由服务端完成。
+const sameValue = (a: unknown, b: unknown) => {
+  if (a === b) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  try { return JSON.stringify(a) === JSON.stringify(b) } catch { return false }
+}
+
+// 参数表单只负责"收集输入"，最终校验始终由服务端完成。
+//
+// 【为什么表单自己持有一份草稿】原来完全受控于父组件：输入一个字 → 父组件 setState →
+// 重新渲染 → 把 value 再传回来。只要父组件在这期间因为别的原因（设备列表心跳、
+// 模板列表刷新、编辑数据回填）重建了一次 params，正在输入的值就会被打回默认值 ——
+// 真机表现就是"换到下一个文本框，上一个框刚填的数又回去了"。
+//
+// 现在改成：表单内部维护 draft，用户输入只写 draft 并向上汇报；只有当"外部值"
+// 与"我们最后汇报出去的值"不一致时（切换模板、编辑已有任务回填）才重置草稿。
 export function TemplateParameters({ schema, value, onChange }: {
   schema: ParameterSchema; value: Record<string, unknown>; onChange: (v: Record<string, unknown>) => void
 }) {
+  const schemaKey = useMemo(() => JSON.stringify(schema ?? null), [schema])
+  const [draft, setDraft] = useState<Record<string, unknown>>(() => ({ ...parameterDefaults(schema), ...value }))
+  const emitted = useRef<Record<string, unknown> | null>(null)
+
+  // 外部值变化才回灌：自己刚汇报出去的那一份不算"变化"，否则会把正在编辑的输入冲掉。
+  useEffect(() => {
+    if (emitted.current && sameValue(value, emitted.current)) return
+    setDraft({ ...parameterDefaults(schema), ...value })
+  }, [schemaKey, value, schema])
+
+  const commit = (next: Record<string, unknown>) => {
+    setDraft(next)
+    emitted.current = next
+    onChange(next)
+  }
+
   return <Stack gap="sm">
     {Object.entries(schema.properties || {}).map(([key, field]) => {
       const label = field.title || key
       const required = schema.required?.includes(key)
-      const current = value[key]
-      const set = (next: unknown) => onChange({ ...value, [key]: next })
+      const current = draft[key]
+      const set = (next: unknown) => commit({ ...draft, [key]: next })
       const common = { label, description: field.description, required }
       if (field.enum) return <Select key={key} {...common} clearable={!required}
         data={field.enum.map((item, index) => ({ value: String(index), label: String(item) }))}
@@ -39,10 +70,12 @@ export function TemplateParameters({ schema, value, onChange }: {
       if (field.type === 'boolean') return <Switch key={key} {...common} checked={current === true} onChange={e => set(e.currentTarget.checked)} />
       if (field.type === 'integer' || field.type === 'number') return <NumberInput key={key} {...common}
         min={field.minimum} max={field.maximum} allowDecimal={field.type !== 'integer'}
-        value={typeof current === 'number' ? current : ''} onChange={set} />
+        value={typeof current === 'number' ? current : current === '' || current === undefined ? '' : Number(current)}
+        onChange={set} />
       if (field.type === 'object') return <Stack key={key} gap="xs" pl="sm" style={{ borderLeft: '2px solid var(--mantine-color-dark-4)' }}>
         <Text size="sm" fw={500}>{label}</Text>
-        <TemplateParameters schema={field} value={current && typeof current === 'object' && !Array.isArray(current) ? current as Record<string, unknown> : {}} onChange={set} />
+        <TemplateParameters schema={field} value={current && typeof current === 'object' && !Array.isArray(current) ? current as Record<string, unknown> : {}}
+          onChange={next => set(next)} />
       </Stack>
       if (field.type === 'array') return <Textarea key={key} {...common} minRows={2}
         placeholder='例如 ["杭州", "上海"]' value={typeof current === 'string' ? current : current === undefined ? '' : JSON.stringify(current)}
