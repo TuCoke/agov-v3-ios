@@ -169,7 +169,7 @@ func focusLikelyInput(ctx *core.Ctx) bool {
 	if best == nil {
 		return false
 	}
-	motion.Tap(float64(best.CenterX())/float64(ctx.W), float64(best.CenterY())/float64(ctx.H))
+	motion.TapInside(best.X1, best.Y1, best.X2, best.Y2)
 	return true
 }
 

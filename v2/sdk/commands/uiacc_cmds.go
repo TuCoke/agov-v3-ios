@@ -244,15 +244,15 @@ func uiClick(ctx *core.Ctx, c core.Cmd) {
 		send(false, fmt.Sprintf("未找到控件 [%s=%q](共 %d 个控件)", c.By, c.Val, len(nodes)))
 		return
 	}
-	nx := float64(n.CenterX()) / float64(ctx.W)
-	ny := float64(n.CenterY()) / float64(ctx.H)
-	motion.Tap(nx, ny)
+	// 落点在控件矩形内部随机取(不永远点几何中心),偏移限制在矩形内。
+	tx, ty := motion.TapInside(n.X1, n.Y1, n.X2, n.Y2)
 	label := n.Text
 	if label == "" {
 		label = n.Desc
 	}
-	send(true, fmt.Sprintf("点击 %q @(%d,%d) [%s]", label, n.CenterX(), n.CenterY(), n.Class))
-	log.Printf("[uiacc] click %s=%q -> (%d,%d)", c.By, c.Val, n.CenterX(), n.CenterY())
+	send(true, fmt.Sprintf("点击 %q @(%d,%d) [%s]", label, tx, ty, n.Class))
+	log.Printf("[uiacc] click %s=%q 控件[%d,%d][%d,%d] 落点(%d,%d) 中心(%d,%d)",
+		c.By, c.Val, n.X1, n.Y1, n.X2, n.Y2, tx, ty, n.CenterX(), n.CenterY())
 }
 
 // uiDump 读控件树 → 回传有意义的控件(有文字/描述/可点),归一化坐标,供控制台展示/挑选。

@@ -27,6 +27,7 @@ import (
 	"time"
 	"unsafe"
 
+	"autogov1/v2/core/gesture"
 	"autogov1/v2/device/android/input/curve"
 	screenpkg "autogov1/v2/device/android/input/screen"
 	"autogov1/v2/device/android/system/shell"
@@ -196,8 +197,53 @@ func microMove(nx, ny float64) (float64, float64) {
 
 func clamp01(v float64) float64 { return math.Max(0, math.Min(1, v)) }
 
-// tapHoldMs 按压时长:真人 tap 大致 45~130ms,原来恒定 30ms。
-func tapHoldMs() int { return rndRange(45, 130) }
+// 手势参数(按压时长、落指前停顿、时长抖动、落点偏移)在 core/gesture 里,
+// 那里是纯计算、有单测钉住上下限;这里只负责"什么时候用"和"开关是否打开"。
+
+// tapHoldMs 一次点击的按压时长:50~120ms(原来恒定 30ms)。
+func tapHoldMs() int { return gesture.Hold() }
+
+// preTouchDelay 落指前的准备停顿:30~120ms。
+//
+// 只加在"一次新触摸的开始"(tap/swipe/long_press),不加在连续跟手的 TouchMove 上 ——
+// 连续手势中途停顿会直接改变手势本身。
+func preTouchDelay() {
+	if !Humanize {
+		return
+	}
+	time.Sleep(gesture.PreDelay())
+}
+
+// jitterDurMs 手势时长抖动 ±8%:同一个手势两次的耗时不该分毫不差。
+func jitterDurMs(durMs int) int {
+	if !Humanize {
+		return durMs
+	}
+	return gesture.JitterDur(durMs)
+}
+
+// TapInside 在控件矩形内取一个落点,而不是永远点几何中心。
+// 返回实际使用的像素落点,便于调用方记录"点在哪"(排查点不中时用)。
+//
+// 【为什么必须限制在矩形里】jitterPoint 是按全屏 σ 抖的(0.5dp),对宽高几十像素的
+// 小控件来说,抖动可能把落点推到控件外面 —— 表现就是"偶尔点不中",控件越小越频繁。
+func TapInside(x1, y1, x2, y2 int) (int, int) {
+	if x2 < x1 {
+		x1, x2 = x2, x1
+	}
+	if y2 < y1 {
+		y1, y2 = y2, y1
+	}
+	cx := (x1 + x2) / 2
+	cy := (y1 + y2) / 2
+	if Humanize {
+		cx += gesture.InnerOffset(x2 - x1)
+		cy += gesture.InnerOffset(y2 - y1)
+	}
+	w, h := screen()
+	Tap(clamp01(float64(cx)/float64(w)), clamp01(float64(cy)/float64(h)))
+	return cx, cy
+}
 
 // stepDelay 采样间隔加 ±25% 抖动:真实触摸事件受系统调度影响,间隔不可能齐整。
 func stepDelay(base int) time.Duration {
@@ -218,6 +264,7 @@ func Tap(nx, ny float64) {
 		hold = tapHoldMs()
 	}
 	x, y := px(nx, ny)
+	preTouchDelay() // 落指前的空白:30~120ms
 	// ① injectInputEvent(utils.dex,AutoGo 方案,首选)
 	if Humanize {
 		// 必须走逐点接口:桥内置的 tap 把按压时长写死了,控制不了
@@ -282,10 +329,11 @@ func Swipe(x1, y1, x2, y2 float64, durMs int) {
 		}
 	}
 	if Humanize {
-		durMs += rndRange(-durMs/6, durMs/6+1) // 时长本身也别每次一模一样
+		durMs = jitterDurMs(durMs) // 时长 ±8%,别每次都分毫不差
 	}
 	ax, ay := px(x1, y1)
 	bx, by := px(x2, y2)
+	preTouchDelay() // 落指前的空白:30~120ms
 
 	if Humanize {
 		steps := durMs / 16
@@ -458,6 +506,7 @@ func LongPress(nx, ny float64, durMs int) {
 		durMs += rndRange(-durMs/8, durMs/8+1) // 长按时长也别每次分毫不差
 	}
 	x, y := px(nx, ny)
+	preTouchDelay()                // 落指前的空白:30~120ms
 	if utilsPointer("d", 0, x, y) { // ① utils(injectInputEvent),按下后必须走同层抬起
 		time.Sleep(time.Duration(durMs) * time.Millisecond)
 		utilsPointer("u", 0, x, y)

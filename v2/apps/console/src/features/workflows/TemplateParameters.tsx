@@ -28,6 +28,15 @@ const sameValue = (a: unknown, b: unknown) => {
   try { return JSON.stringify(a) === JSON.stringify(b) } catch { return false }
 }
 
+// rangeHint 把清单里的取值范围写成一句人话（"范围 1 ~ 5"）。
+const rangeHint = (field: ParameterSchema) => {
+  const hasMin = field.minimum !== undefined
+  const hasMax = field.maximum !== undefined
+  if (!hasMin && !hasMax) return ''
+  if (hasMin && hasMax) return `范围 ${field.minimum} ~ ${field.maximum}`
+  return hasMin ? `不小于 ${field.minimum}` : `不大于 ${field.maximum}`
+}
+
 // validateParams 在提交前把"服务端一定会拒绝的参数"翻译成人话。
 //
 // 【为什么必须有】服务端对越界/类型不符只回一个裸 400，前端不校验的话用户只看到
@@ -117,14 +126,18 @@ export function TemplateParameters({ schema, value, onChange }: {
       if (field.type === 'boolean') return <Switch key={key} {...common} checked={current === true} onChange={e => set(e.currentTarget.checked)} />
       if (field.type === 'integer' || field.type === 'number') return <NumberInput key={key} {...common}
         min={field.minimum} max={field.maximum} allowDecimal={field.type !== 'integer'}
+        // 【把允许范围写在字段下方】用户看不到 1~5 就很容易填 12、13，最后只收到一句
+        // "不能大于 5"。范围直接摆出来，比事后报错有用。
+        description={[field.description, rangeHint(field)].filter(Boolean).join(' · ') || undefined}
         // 【聚焦即全选】数字框默认把光标放在末尾：用户想填 1，结果在默认值 2 后面追加成
         // "21"，失焦又被夹到上限 5 —— 用户看到的就是"我填的值不见了/变成别的数"。
         // 只写 onFocus 不够：鼠标点击会在 focus 之后重新定位光标；放到下一帧再选，
         // 才能盖过这次默认定位（数字框不需要拖选文字）。
         onFocus={event => { const input = event.currentTarget; requestAnimationFrame(() => input.select()) }}
-        // 【失焦不偷偷改数字】Mantine 默认会在 blur 时把越界值夹到 min/max，用户填 9 却
-        // 看到 5，等于程序替人改了参数。改成"原样保留、提交时由服务端与表单一起校验"。
-        clampBehavior="none"
+        // 【步进器与打字都必须守住范围】之前为了让越界值"原样保留"关掉了钳制，结果上下
+        // 箭头能一路点到 12、13，提交时才报错。实时钳制（strict）让输入框永远停在
+        // 1~5 之间：改不了非法值，也就不会有后面的 400。
+        clampBehavior="strict"
         value={typeof current === 'number' ? current : current === '' || current === undefined ? '' : Number(current)}
         // 输入过程中 Mantine 可能给出字符串（"1." 这种中间态）：立刻归一成数字，
         // 否则提交时服务端会按类型不符回 400。
