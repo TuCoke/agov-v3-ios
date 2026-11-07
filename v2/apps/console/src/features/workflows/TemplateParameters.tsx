@@ -2,7 +2,7 @@ import { NumberInput, Select, Stack, Switch, Text, Textarea, TextInput } from '@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 export type ParameterSchema = {
-  type?: string; title?: string; description?: string; default?: unknown; enum?: unknown[]
+  type?: string; title?: string; description?: string; default?: unknown; enum?: unknown[]; enumNames?: string[]
   minLength?: number; maxLength?: number; minimum?: number; maximum?: number
   properties?: Record<string, ParameterSchema>; required?: string[]; items?: ParameterSchema
 }
@@ -64,7 +64,8 @@ export function TemplateParameters({ schema, value, onChange }: {
       const set = (next: unknown) => commit({ ...draft, [key]: next })
       const common = { label, description: field.description, required }
       if (field.enum) return <Select key={key} {...common} clearable={!required}
-        data={field.enum.map((item, index) => ({ value: String(index), label: String(item) }))}
+        // 有 enumNames 就显示人话（"回到桌面（推荐）"），否则只能显示机器值（"home"）。
+        data={field.enum.map((item, index) => ({ value: String(index), label: String(field.enumNames?.[index] ?? item) }))}
         value={current === undefined ? null : String(field.enum.findIndex(item => item === current))}
         onChange={index => set(index === null ? undefined : field.enum?.[Number(index)])} />
       if (field.type === 'boolean') return <Switch key={key} {...common} checked={current === true} onChange={e => set(e.currentTarget.checked)} />
