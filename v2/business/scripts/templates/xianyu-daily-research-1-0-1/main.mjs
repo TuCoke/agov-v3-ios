@@ -244,10 +244,18 @@ export function readCards(nodes) {
 }
 
 function cardFrom(titleNode, price) {
-  const fullTitle = normalize(titleNode.text).replace(/^pic/, '');
-  // 价格缺失或无法切分时用原文参与去重键，避免同一商品因价格未知被当成两条。
-  const priceText = price.ambiguous ? price.raw : price.text;
-  const key = createHash('sha256').update(fullTitle + '\n' + priceText).digest('hex').slice(0, 24);
+  // 【去掉开头的 "pic" 与零宽字符】闲鱼卡片标题在控件树里常带一个 "pic" 前缀
+  // （还有时被零宽字符隔开），以前只 replace(/^pic/)，遇到零宽就漏。
+  // 它不影响能不能点，但会让"卡片标题"和"详情页标题"对不上，进而拖长等待。
+  const fullTitle = normalize(titleNode.text).replace(/^[\u200b-\u200f\ufeff\s]*pic/i, '').trim();
+
+  // 【去重键只用标题，不再拼价格】
+  //
+  // 线上现象：同一件商品被浏览了两次（第 5、6 条标题完全一样，第 3、9 条也是）。
+  // 原因是卡片价格有时能读、有时读不到（滚动过程中价格节点被回收），
+  // 键里带价格就会变成两条；而标题是长文本，本身已经足够区分。
+  // 两件不同的商品撞同一段长标题的概率极低，真撞了也只是少看一条。
+  const key = createHash('sha256').update(fullTitle).digest('hex').slice(0, 24);
   return {
     key, fullTitle, title: clip(fullTitle, 150), node: titleNode,
     askingPriceText: price.ambiguous ? clip(price.raw, 24) : `¥${price.text}`,

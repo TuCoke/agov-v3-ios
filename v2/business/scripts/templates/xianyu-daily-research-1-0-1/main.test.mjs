@@ -412,3 +412,20 @@ test('返回时误落搜索输入页，不能当成结果页', async () => {
   const result = await run(f);
   assert.equal(result.data.recordedCount, 3, '多退一次以后仍要能把 3 条看完');
 });
+// 【线上两处小毛病】标题带 "pic" 前缀；同标题不同价被当成两件商品重复浏览。
+test('pic 前缀被剥掉，同标题不同价只算一件', () => {
+  const cards1 = readCards(visibleNodes([
+    n('', '¥100', '', 0.75, 0.45),
+    n('', 'pic机械键盘型号1，成色及配置见卖家描述', '', 0.75, 0.41),
+  ]));
+  assert.equal(cards1.length, 1);
+  assert.ok(!/^pic/i.test(cards1[0].title), '标题应去掉 pic 前缀，实际: ' + cards1[0].title);
+  assert.ok(cards1[0].title.startsWith('机械键盘型号1'), '剥掉前缀后应保留正文');
+
+  // 同一段长标题、两个不同价格（滚动中价格时有时无）→ 只能算一件
+  const cards2 = readCards(visibleNodes([
+    n('', '¥100', '', 0.75, 0.45), n('', '机械键盘型号9，成色及配置见卖家描述', '', 0.75, 0.41),
+    n('', '¥120', '', 0.25, 0.65), n('', '机械键盘型号9，成色及配置见卖家描述', '', 0.25, 0.61),
+  ]));
+  assert.equal(cards2.length, 1, '同标题不同价应视为同一件');
+});
