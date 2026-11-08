@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- 旧浅色主题（MainActivity / Overlay 还在用，不要动） -->
     <color name="bg">#FFF2F4F7</color>
     <color name="card">#FFFFFFFF</color>
     <color name="accent">#FF3B82F6</color>
@@ -10,4 +11,18 @@
     <color name="muted">#FF6B7280</color>
     <color name="btnNeutral">#FFE5E7EB</color>
     <color name="pill">#33FFFFFF</color>
+
+    <!-- 新界面（暗色，对应 docs/mockups/autoagent-app-mockup.html 的配色） -->
+    <color name="dkBg">#FF0B0D10</color>
+    <color name="dkCard">#FF151A20</color>
+    <color name="dkCard2">#FF1B222B</color>
+    <color name="dkLine">#FF242C36</color>
+    <color name="dkText">#FFE8EDF3</color>
+    <color name="dkDim">#FF8D99A8</color>
+    <color name="dkDim2">#FF5F6B7A</color>
+    <color name="dkGreen">#FF22C55E</color>
+    <color name="dkGreenBg">#FF16331F</color>
+    <color name="dkAmber">#FFF59E0B</color>
+    <color name="dkRed">#FFEF4444</color>
+    <color name="dkBlue">#FF3B82F6</color>
 </resources>

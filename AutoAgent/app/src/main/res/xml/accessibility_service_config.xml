@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  配对码读取用的无障碍服务配置。
+
+  【packageNames 为什么限死 com.android.settings】
+  我们只需要「无线调试 → 使用配对码配对设备」那个页面上的 6 位码。
+  把包名限死有三点好处：
+    · 不会去读微信、银行这些页面上的文字（隐私）
+    · 系统只在设置页产生事件，省电
+    · 少一层误判：别的 App 里出现 6 位数字不会被当成配对码
+
+  【canRetrieveWindowContent 必须为 true】否则拿不到节点树，只能拿到事件类型。
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/a11y_desc"
+    android:notificationTimeout="100"
+    android:packageNames="com.android.settings"
+    android:settingsActivity="com.autoagent.ui.OnboardActivity" />

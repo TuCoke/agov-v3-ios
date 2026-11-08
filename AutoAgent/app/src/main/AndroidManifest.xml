@@ -28,12 +28,56 @@
             android:name=".MainActivity"
             android:exported="true"
             android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- 登录（新的启动页）：一张卡密进来 -->
+        <activity
+            android:name=".ui.LoginActivity"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.AutoAgent.Dark"
             android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 首页：本机状态 / 设备 / 任务 / 我的 -->
+        <activity
+            android:name=".ui.HomeActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.AutoAgent.Dark"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- 接入引导：三步（开发者选项 / USB 调试 / 配对） -->
+        <activity
+            android:name=".ui.OnboardActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.AutoAgent.Dark"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- 配对码读取：无障碍服务。
+             只监听 com.android.settings（见 res/xml/accessibility_service_config.xml），
+             用来在不打断系统配对框的前提下读出 6 位码。
+
+             【为什么必须有它】真机实测：切到别的 App，Settings 会 onStop，配对会话当场作废；
+             悬浮小键盘在那个页面被 mForceHideNonSystemOverlayWindow 强制隐藏。
+             只有"后台读、不切走"这条路能走通。 -->
+        <service
+            android:name=".a11y.PairCodeService"
+            android:exported="true"
+            android:label="@string/a11y_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
 
         <!-- 无线调试免电脑配对:收通知 RemoteInput 内联填的配对码(对标 AutoGo/Shizuku)。
              独立 Activity 会被系统「与设备配对」框遮挡、填不了码,故改用通知栏内联输入。 -->

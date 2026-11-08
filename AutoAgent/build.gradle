@@ -1,4 +1,7 @@
 // Top-level build file.
 plugins {
     id 'com.android.application' version '8.8.1' apply false
+    // 内置的 adb 协议栈（core/adb，源自 Mika，Apache-2.0）是 Kotlin 写的，
+    // 所以这里必须引入 Kotlin 插件；App 其余部分仍是 Java。
+    id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
 }

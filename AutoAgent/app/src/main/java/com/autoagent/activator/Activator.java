@@ -32,17 +32,41 @@ public final class Activator {
         if (l != null) l.log(s);
     }
 
-    /** 非交互激活:先 root,再 adb-tcp。成功返回路径名,失败返回 null(需走无线调试)。 */
+    /**
+     * 非交互激活：无线调试(TLS) → root → adb-tcp。成功返回走了哪条路，全失败返回 null。
+     *
+     * 【顺序为什么是 TLS 第一】无 root 的机器上，配对过一次之后正路就是无线调试的 TLS 连接：
+     * 不需要弹窗、不需要 5555。而 5555 是明文 adb 端口，adbd 要老式 RSA 认证，
+     * 在我们这种"钥匙没被授权"的场景下必然被拒（真机日志：device asks for legacy RSA auth）。
+     * 所以先把 TLS 试掉，不行再看 root，最后才退到 5555。
+     */
     public static String tryAuto(Context c, Log log) {
         String script;
-        say(log, "激活开始:root → adb-tcp(端口 " + adbTcpPort() + ")");
+        say(log, "激活开始:无线调试(TLS) → root → adb-tcp(端口 " + adbTcpPort() + ")");
         try {
             script = Assets.prepare(c);
         } catch (Exception e) {
             say(log, "铺资源失败: " + e.getMessage());
             return null;
         }
-        // ① root
+        // ① 无线调试 TLS（配对过就能用，无需再扫码）
+        try {
+            AdbConnectionManager m = AdbConnectionManager.get(c);
+            // 先轻量探一下（echo ok），避免为"没配对"的设备白扫一轮端口还去跑脚本
+            String probe = m.execTls("echo ok");
+            if (probe != null && probe.contains("ok")) {
+                String out = m.execTls("sh " + script);
+                if (out.contains("agent-started")) {
+                    say(log, "已用无线调试(TLS)激活");
+                    grantSecureSettingsQuiet(c, m, log);
+                    return "tls";
+                }
+                say(log, "TLS 连上了但脚本无回应: " + out.trim());
+            }
+        } catch (Exception e) {
+            say(log, "无线调试(TLS)未就绪: " + e.getMessage());
+        }
+        // ② root
         try {
             if (Shell.getShell().isRoot()) {
                 Shell.cmd("sh " + script).exec();
@@ -51,7 +75,7 @@ public final class Activator {
             }
         } catch (Throwable ignored) {
         }
-        // ② adb-tcp(端口已开)
+        // ③ adb-tcp(端口已开，且钥匙已被授权)
         int port = adbTcpPort();
         if (port > 0) {
             try {
@@ -174,7 +198,21 @@ public final class Activator {
 
     /** 通知 RemoteInput 收到配对码后调用:自己 mDNS 找配对服务(此刻系统配对框开着、服务在广播),再配对+激活。 */
     public static boolean wirelessPairAndActivate(Context c, String code, Log log) {
-        String hp = discoverPairing(c, 8000);
+        return wirelessPairAndActivate(c, code, null, log);
+    }
+
+    /**
+     * 带端口版本：hostPort 是我们从配对框上读到的 "IP:端口"。
+     *
+     * 【为什么优先用它】mDNS 发现要等 8 秒，而且不少网络/ROM 上组播被拦；
+     * 配对框本身就把 IP:端口 明明白白写在屏上，直接用最稳、也最快。
+     * hostPort 为空时才退回 mDNS。
+     */
+    public static boolean wirelessPairAndActivate(Context c, String code, String hostPort, Log log) {
+        String hp = hostPort;
+        if (hp == null || hp.isEmpty()) {
+            hp = discoverPairing(c, 8000);
+        }
         if (hp == null) {
             say(log, "没找到配对服务——请先在无线调试里点『使用配对码配对设备』");
             return false;
@@ -188,39 +226,102 @@ public final class Activator {
         }
     }
 
-    /** 配对 + 开 tcpip:5555 + 连 5555 跑脚本起 agent。host/port = 配对服务;code = 配对码。 */
+    /**
+     * 配对 + 起 agent。
+     *
+     * 【流程改过一次，原因写在下面】原来是"配对 → mDNS 找连接端口 → tcpip:5555 → 连 5555 跑脚本"。
+     * 真机上这条链断在第二步：这台机器 mDNS 8 秒都等不到 `_adb-tls-connect`，于是回退去连 5555，
+     * 而 5555 是【明文 adb 端口】，adbd 在那条路上要老式 RSA 认证，直接回
+     *   "device asks for legacy RSA auth (not a wireless-debugging port?)"。
+     *
+     * 现在的顺序：配对成功 → 直接扫本机端口找"会说 ADB TLS"的那个 → 用 TLS 连接跑脚本。
+     * 5555 只作为兜底（有些机器 root 过、或用户自己开过 tcpip）。
+     */
     public static boolean wirelessActivate(Context c, String pairHost, int pairPort, String code, Log log) {
         try {
             String script = Assets.prepare(c);
             AdbConnectionManager m = AdbConnectionManager.get(c);
-            say(log, "配对中…");
-            if (!m.pairCode(pairHost, pairPort, code)) {
-                say(log, "配对失败(码错/超时?)");
+            say(log, "配对中…(" + pairHost + ":" + pairPort + ")");
+            String pairErr = m.pairError(pairHost, pairPort, code);
+            if (pairErr != null) {
+                say(log, "配对失败: " + pairErr);
                 return false;
             }
-            say(log, "配对成功,找连接端口…");
-            String conn = discoverConnect(c, 10000);
-            if (conn == null) {
-                say(log, "没找到连接端口");
-                return false;
+            say(log, "配对成功，找无线调试的连接端口…");
+
+            // ① 正路：TLS 连接（端口靠扫描找，不靠 mDNS）
+            String out = null;
+            try {
+                out = m.execTls("sh " + script);
+            } catch (Exception e) {
+                say(log, "TLS 连接失败: " + e.getMessage());
             }
-            String[] hp = conn.split(":");
-            m.tcpip(hp[0], Integer.parseInt(hp[1]), 5555); // 开稳定 tcp:5555
-            // 等 5555 就绪
-            for (int i = 0; i < 20; i++) {
-                try {
-                    if (AdbConnectionManager.get(c).exec("127.0.0.1", 5555, "echo ok").contains("ok")) break;
-                } catch (Exception ignored) {}
-                Thread.sleep(500);
+            boolean ok = out != null && out.contains("agent-started");
+
+            if (!ok) {
+                // ② 兜底：5555（只在 mDNS 能发现连接端口时才有意义）
+                say(log, "TLS 没成，退回 5555 试试…");
+                String conn = discoverConnect(c, 6000);
+                if (conn != null) {
+                    String[] hp = conn.split(":");
+                    m.tcpip(hp[0], Integer.parseInt(hp[1]), 5555);
+                    for (int i = 0; i < 12; i++) {
+                        try {
+                            if (m.exec("127.0.0.1", 5555, "echo ok").contains("ok")) break;
+                        } catch (Exception ignored) {}
+                        Thread.sleep(500);
+                    }
+                    try {
+                        out = m.exec("127.0.0.1", 5555, "sh " + script);
+                        ok = out.contains("agent-started");
+                    } catch (Exception e) {
+                        say(log, "5555 也失败: " + e.getMessage());
+                    }
+                } else {
+                    say(log, "没找到连接端口");
+                }
             }
-            String out = m.exec("127.0.0.1", 5555, "sh " + script);
-            boolean ok = out.contains("agent-started");
-            say(log, ok ? "已用无线调试激活(tcp:5555)" : ("脚本无回应: " + out.trim()));
+
+            say(log, ok ? "已用无线调试激活（TLS）" : ("脚本无回应: " + (out == null ? "无输出" : out.trim())));
+
+            if (ok) {
+                // 配对成功这一刻顺手做掉的两件事（见 grantSecureSettings 的注释）
+                grantSecureSettings(c, m, log);
+            }
             return ok;
         } catch (Exception e) {
             say(log, "无线激活失败: " + e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * 用 shell 身份授予自己 WRITE_SECURE_SETTINGS。
+     *
+     * 不这么做的后果（真机验证过）：配对成功、agent 正常跑，但手机一重启，系统把无线调试
+     * 关掉，App 没有权限再打开它 → 连不上 → 用户以为"又坏了"。
+     */
+    private static void grantSecureSettings(Context c, AdbConnectionManager m, Log log) {
+        String pkg = c.getPackageName();
+        // 走 TLS（走 5555 的话在没被授权的机器上必被拒，见 wirelessActivate 的注释）
+        try {
+            String out = m.execTls(
+                    "pm grant " + pkg + " android.permission.WRITE_SECURE_SETTINGS");
+            if (out == null || out.trim().isEmpty()) {
+                say(log, "已授予写系统设置权限（重启后可自动开无线调试）");
+            } else {
+                say(log, "授予写系统设置权限: " + out.trim());
+            }
+        } catch (Exception e) {
+            say(log, "授予写系统设置权限失败（不影响本次激活）: " + e.getMessage());
+        }
+        // 顺便把"停止内核"的闸抬起来：能激活说明用户就是要它跑
+        try { Config.setPaused(c, false); } catch (Throwable ignored) {}
+    }
+
+    /** 激活成功后顺手补授权：失败只记日志，不影响 agent 已经跑起来这个事实。 */
+    private static void grantSecureSettingsQuiet(Context c, AdbConnectionManager m, Log log) {
+        grantSecureSettings(c, m, log);
     }
 
     private Activator() {}

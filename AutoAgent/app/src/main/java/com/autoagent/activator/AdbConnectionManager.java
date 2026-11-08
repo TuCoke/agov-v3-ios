@@ -1,47 +1,39 @@
 package com.autoagent.activator;
 
 import android.content.Context;
-import android.os.Build;
 
-import org.bouncycastle.asn1.x500.X500Name;
-import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
-import org.bouncycastle.cert.X509v3CertificateBuilder;
-import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
-import org.bouncycastle.jce.provider.BouncyCastleProvider;
-import org.bouncycastle.operator.ContentSigner;
-import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+import com.autoagent.adb.AdbKit;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.InputStream;
-import java.math.BigInteger;
-import java.security.KeyFactory;
 import java.security.KeyPair;
-import java.security.KeyPairGenerator;
-import java.security.PrivateKey;
-import java.security.PublicKey;
-import java.security.Security;
-import java.security.cert.Certificate;
-import java.security.cert.CertificateFactory;
-import java.security.spec.PKCS8EncodedKeySpec;
-import java.security.spec.RSAKeyGenParameterSpec;
-import java.util.Date;
-import java.util.Locale;
-
-import io.github.muntashirakon.adb.AbsAdbConnectionManager;
-import io.github.muntashirakon.adb.AdbStream;
 
 /**
- * App 内置 adb 客户端(对标 AutoGo privshell,用开源 libadb-android + BouncyCastle 自写,不引其闭源件)。
- * 生成/持久化 RSA-2048 + 自签 X.509(adb 认证要),支持:
- *   pairCode(无线调试配对)/ exec(shell: 跑命令)/ tcpip(开稳定 adb-tcp 端口)。
+ * App 内置 adb 客户端：配对 / 跑 shell 命令 / 开 tcpip 端口。
+ *
+ * 【为什么从 libadb-android 换成自带的协议栈】
+ * libadb 3.1.1（上游最新）在小米 12S Pro 上配对必失败，38 毫秒就抛：
+ *
+ *   SSLException: java.lang.NoSuchMethodException:
+ *     com.android.org.conscrypt.Conscrypt.exportKeyingMaterial(
+ *         class javax.net.ssl.SSLSocket, class java.lang.String, class [B, int)
+ *
+ * 它用反射调 Conscrypt 的内部方法导出 TLS 密钥材料，而这台 ROM 里那个重载不是 public，
+ * 反射找不到；换 ROM 就可能换签名，属于"押在别人的私有实现上"。
+ *
+ * 现在用的是 com.autoagent.adb（源自 Mika 的 core/adb，Apache-2.0），导出密钥材料走
+ * 系统公开入口 android.net.ssl.SSLSockets.exportKeyingMaterial —— 这是 android.jar 里
+ * 就有的 API，不再依赖某个 ROM 的 Conscrypt 实现。
+ *
+ * 身份仍是 RSA-2048 + 自签名证书，私钥存 App 私有目录（adb_key），配对一次后设备认得它。
  */
-public final class AdbConnectionManager extends AbsAdbConnectionManager {
+public final class AdbConnectionManager {
+    private static final String DEVICE_NAME = "AutoAgent";
     private static AdbConnectionManager instance;
+
     private final Context ctx;
-    private PrivateKey privateKey;
-    private Certificate certificate;
+    private KeyPair keyPair;
 
     public static synchronized AdbConnectionManager get(Context c) throws Exception {
         if (instance == null) instance = new AdbConnectionManager(c.getApplicationContext());
@@ -50,99 +42,75 @@ public final class AdbConnectionManager extends AbsAdbConnectionManager {
 
     private AdbConnectionManager(Context c) throws Exception {
         this.ctx = c;
-        setApi(Build.VERSION.SDK_INT);
-        Security.addProvider(new BouncyCastleProvider());
         if (!load()) {
             gen();
             save();
         }
+        if (keyPair == null) throw new IllegalStateException("adb 身份初始化失败");
     }
 
-    @Override
-    protected PrivateKey getPrivateKey() { return privateKey; }
-
-    @Override
-    protected Certificate getCertificate() { return certificate; }
-
-    @Override
-    protected String getDeviceName() { return "AutoAgent"; }
-
-    /** 无线调试配对(host/port 来自 mDNS _adb-tls-pairing,code 用户输入)。 */
-    public synchronized boolean pairCode(String host, int port, String code) {
+    /**
+     * 无线调试配对（host/port 来自配对框或 mDNS，code 是用户输入或无障碍读到的）。
+     *
+     * @return null 表示成功；否则是失败原因（含异常类型，便于排查）
+     */
+    public synchronized String pairError(String host, int port, String code) {
         try {
-            return pair(host, port, code);
+            return AdbKit.pair(keyPair, DEVICE_NAME, host, port, code, 15000);
         } catch (Throwable e) {
-            return false;
+            String m = e.getMessage();
+            return e.getClass().getSimpleName() + (m == null ? "" : (": " + m));
         }
     }
 
-    /** 连 host:port 跑一条 shell 命令,返回输出。 */
-    public synchronized String exec(String host, int port, String cmd) throws Exception {
-        return dest(host, port, "shell:" + cmd);
+    /** 兼容老调用方的布尔版本。 */
+    public synchronized boolean pairCode(String host, int port, String code) {
+        return pairError(host, port, code) == null;
     }
 
-    /** 连 host:port 发 tcpip:target,开一个稳定的明文 adb-tcp 端口(配对后用,便于后续直连)。 */
+    /** 连 host:port 跑一条 shell 命令，返回输出。 */
+    public synchronized String exec(String host, int port, String cmd) throws Exception {
+        return AdbKit.shell(keyPair, DEVICE_NAME, host, port, cmd, 15000);
+    }
+
+    /**
+     * 走无线调试的 TLS 连接跑一条 shell 命令（连接端点自己扫出来）。
+     *
+     * 这条是配对成功后的正路：不依赖 mDNS、不碰 5555 明文端口。
+     */
+    public synchronized String execTls(String cmd) throws Exception {
+        return AdbKit.shellViaScannedPort(keyPair, DEVICE_NAME, cmd, 15000);
+    }
+
+    /** 连 host:port 发 tcpip:target，开一个稳定的明文 adb-tcp 端口。 */
     public synchronized void tcpip(String host, int port, int target) {
         try {
-            dest(host, port, "tcpip:" + target);
-        } catch (Exception ignored) {
+            AdbKit.exec(keyPair, DEVICE_NAME, host, port, "tcpip:" + target, 15000);
+        } catch (Throwable ignored) {
         }
-    }
-
-    private String dest(String host, int port, String destination) throws Exception {
-        disconnect();
-        if (!connect(host, port)) {
-            throw new IllegalStateException("adb connect 失败: " + host + ":" + port);
-        }
-        StringBuilder out = new StringBuilder();
-        AdbStream stream = null;
-        try {
-            stream = openStream(destination);
-            try (InputStream in = stream.openInputStream()) {
-                byte[] buf = new byte[1024];
-                int n;
-                while ((n = in.read(buf)) != -1) out.append(new String(buf, 0, n));
-            }
-        } finally {
-            if (stream != null) try { stream.close(); } catch (Exception ignored) {}
-            disconnect();
-        }
-        return out.toString();
     }
 
     public synchronized void closeQuietly() {
-        try { disconnect(); } catch (Exception ignored) {}
+        // 每条命令都是独立连接，这里没有长连接要关；保留方法是为了不破坏调用方。
     }
 
-    // ---- RSA 密钥 + 自签证书(BouncyCastle)----
+    // ---- 身份存取 ----
+
     private void gen() throws Exception {
-        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
-        g.initialize(new RSAKeyGenParameterSpec(2048, RSAKeyGenParameterSpec.F4));
-        KeyPair kp = g.generateKeyPair();
-        privateKey = kp.getPrivate();
-        PublicKey pub = kp.getPublic();
-        ContentSigner signer = new JcaContentSignerBuilder("SHA256withRSA").build(privateKey);
-        Date from = new Date(0L), to = new Date(2461449600000L); // ~2048
-        X509v3CertificateBuilder cb = new X509v3CertificateBuilder(
-                new X500Name("CN=AutoAgent"), BigInteger.ONE, from, to, Locale.ROOT,
-                new X500Name("CN=AutoAgent"), SubjectPublicKeyInfo.getInstance(pub.getEncoded()));
-        certificate = new JcaX509CertificateConverter().getCertificate(cb.build(signer));
+        // 生成交给协议栈（它同时产出自签名证书），我们只持久化 PKCS#8 私钥。
+        keyPair = AdbKit.generateIdentity(DEVICE_NAME).keyPair;
     }
 
     private boolean load() {
         try {
             File k = new File(ctx.getFilesDir(), "adb_key");
-            File c = new File(ctx.getFilesDir(), "adb.crt");
-            if (!k.exists() || !c.exists()) return false;
+            if (!k.exists()) return false;
             byte[] kb = new byte[(int) k.length()];
             try (FileInputStream in = new FileInputStream(k)) {
                 if (in.read(kb) != kb.length) return false;
             }
-            privateKey = KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(kb));
-            try (FileInputStream in = new FileInputStream(c)) {
-                certificate = CertificateFactory.getInstance("X.509").generateCertificate(in);
-            }
-            return true;
+            keyPair = AdbKit.loadIdentity(kb, DEVICE_NAME);
+            return keyPair != null;
         } catch (Exception e) {
             new File(ctx.getFilesDir(), "adb_key").delete();
             new File(ctx.getFilesDir(), "adb.crt").delete();
@@ -152,11 +120,9 @@ public final class AdbConnectionManager extends AbsAdbConnectionManager {
 
     private void save() {
         try {
+            byte[] pkcs8 = keyPair.getPrivate().getEncoded();
             try (FileOutputStream o = new FileOutputStream(new File(ctx.getFilesDir(), "adb_key"))) {
-                o.write(privateKey.getEncoded());
-            }
-            try (FileOutputStream o = new FileOutputStream(new File(ctx.getFilesDir(), "adb.crt"))) {
-                o.write(certificate.getEncoded());
+                o.write(pkcs8);
             }
         } catch (Exception ignored) {
         }

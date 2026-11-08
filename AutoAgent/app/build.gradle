@@ -1,5 +1,6 @@
 plugins {
     id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
 }
 
 android {
@@ -44,6 +45,15 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+    // Kotlin 源码和 Java 放在同一个源目录里（src/main/java），省得为了一个包拆出 src/main/kotlin。
+    sourceSets {
+        main {
+            java.srcDirs = ['src/main/java']
+        }
+    }
     // 【assets 交给 APK 压缩】—— 这里原来是 noCompress 'bin','so','param',把 agent.bin/so/模型
     // 原样存进 APK。那句注释的理由"免得取出来还要解压"是【误解】:getAssets().open() 读时
     // 安卓会自动解压,Assets.copy 照读不误(全项目无 openFd 直读的地方)。关掉压缩白白让 APK
@@ -56,8 +66,9 @@ android {
 
 dependencies {
     // 只用系统原生控件/主题,不引 appcompat,少依赖、少下载。
-    // 免电脑激活(activator):内置 adb 客户端 + root + 证书(= AutoGo privshell 同款开源库)
-    implementation 'com.github.MuntashirAkon:libadb-android:3.1.1' // App 内 adb:adb-tcp/无线调试配对/shell
+    // 免电脑激活(activator):adb 协议栈是自带的（src/main/java/com/autoagent/adb，源自 Mika，
+    // Apache-2.0）。原来用 libadb-android:3.1.1，它在小米 12S Pro 上配对必失败
+    // （Conscrypt 私有方法签名对不上），上游也没有修复版本。
     implementation 'com.github.topjohnwu.libsu:core:5.2.2'          // root shell
-    implementation 'org.bouncycastle:bcpkix-jdk15to18:1.81'        // X.509 证书构建(与 libadb 传递的 bcprov-jdk15to18:1.81 同线,不冲突)
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1' // adb 栈里扫端口/等端口用了协程
 }

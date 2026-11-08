@@ -140,4 +140,30 @@ public class Config {
             .putBoolean("keepAlive", keepAlive)
             .apply();
     }
+
+    // ---- 新界面用的单字段写入 ----
+    //
+    // 【为什么不直接让 Activity 改 SharedPreferences】配置的读写规则(trim、默认值、
+    // 哪些项会影响 agent 启动参数)集中在这里一处,散到各个 Activity 里以后必然漂移。
+    public static void setServer(Context c, String v)   { p(c).edit().putString("server", v == null ? "" : v.trim()).apply(); }
+    public static void setToken(Context c, String v)    { p(c).edit().putString("token", v == null ? "" : v.trim()).apply(); }
+    public static void setDeviceId(Context c, String v) { p(c).edit().putString("deviceId", v == null ? "" : v.trim()).apply(); }
+    public static void setAutoStart(Context c, boolean v) { p(c).edit().putBoolean("autoStart", v).apply(); }
+    public static void setKeepAlive(Context c, boolean v) { p(c).edit().putBoolean("keepAlive", v).apply(); }
+
+    /** 登录后缓存的账号信息，只用于界面显示；权限判断永远在服务端。 */
+    public static String accountName(Context c) { return p(c).getString("accountName", ""); }
+    public static String accountRole(Context c) { return p(c).getString("accountRole", ""); }
+    public static void setAccount(Context c, String name, String role) {
+        p(c).edit()
+            .putString("accountName", name == null ? "" : name)
+            .putString("accountRole", role == null ? "" : role)
+            .apply();
+    }
+
+    /** 最近一次读到的内核版本（界面展示用，来源 /data/local/tmp/agent.bin.ver）。 */
+    public static String kernelVersion(Context c) { return p(c).getString("kernelVersion", ""); }
+    public static void setKernelVersion(Context c, String v) {
+        p(c).edit().putString("kernelVersion", v == null ? "" : v.trim()).apply();
+    }
 }

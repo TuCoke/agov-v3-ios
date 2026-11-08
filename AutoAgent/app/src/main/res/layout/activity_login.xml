@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/dkBg"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingLeft="18dp"
+        android:paddingRight="18dp"
+        android:paddingTop="36dp"
+        android:paddingBottom="24dp">
+
+        <!-- 品牌 -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:text="◎"
+            android:textColor="@color/dkGreen"
+            android:textSize="46sp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="8dp"
+            android:text="AutoAgent"
+            android:textColor="@color/dkText"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            style="@style/TextDim"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="8dp"
+            android:gravity="center"
+            android:text="把这台手机接入你的设备池\n也可以只当远程控制台用" />
+
+        <!-- 卡密输入 -->
+        <LinearLayout
+            style="@style/CardDark"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="28dp"
+            android:orientation="vertical">
+
+            <TextView
+                style="@style/TextDim"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="卡密" />
+
+            <EditText
+                android:id="@+id/loginCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="7dp"
+                android:background="@color/dkBg"
+                android:hint="粘贴 32 位卡密"
+                android:inputType="text"
+                android:minHeight="46dp"
+                android:paddingLeft="14dp"
+                android:paddingRight="14dp"
+                android:textColor="@color/dkText"
+                android:textColorHint="@color/dkDim2"
+                android:textSize="14.5sp" />
+
+            <Button
+                android:id="@+id/btnLogin"
+                style="@style/BtnPrimary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="开始使用" />
+
+            <Button
+                android:id="@+id/btnScan"
+                style="@style/BtnGhost"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="扫码自动填写" />
+        </LinearLayout>
+
+        <TextView
+            style="@style/TextDim"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:text="扫码内容里带账号时，登录后自动取回你的卡密" />
+
+        <TextView
+            android:id="@+id/btnHelp"
+            style="@style/TextDim"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="26dp"
+            android:gravity="center"
+            android:padding="8dp"
+            android:text="没有卡密？联系服务商" />
+    </LinearLayout>
+</ScrollView>
