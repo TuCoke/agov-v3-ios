@@ -203,7 +203,7 @@ test('详情停留期间随机下滑 0~2 次，且不影响记录', async () => 
     const dy = Math.abs(swipe.input.y2 - swipe.input.y);
     assert.ok(dy > 0.05 && dy < 0.5, `滑动幅度要合理，实际 ${dy.toFixed(3)}`);
     assert.ok(Math.abs(swipe.input.x2 - swipe.input.x) < 0.12, '横向漂移不能太大');
-    assert.ok(swipe.input.dur >= 220 && swipe.input.dur <= 700, '时长要在 220~700ms');
+    assert.ok(swipe.input.dur >= 500 && swipe.input.dur <= 1400, '时长要在 500~1400ms（对齐真人 800~1600ms）');
   }
   const signatures = new Set(detailScrolls.map(s => `${s.input.y.toFixed(2)}/${s.input.y2.toFixed(2)}/${s.input.dur}`));
   if (detailScrolls.length >= 3) assert.ok(signatures.size >= 2, '滑动轨迹不能每次都相同');

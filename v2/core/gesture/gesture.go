@@ -11,6 +11,9 @@ package gesture
 import (
 	"math"
 	"math/rand"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -96,4 +99,69 @@ func InnerOffset(size int) int {
 		return -limit
 	}
 	return off
+}
+
+// FrameMs 一次触摸轨迹里"每帧"的间隔(毫秒)。
+//
+// 【为什么必须可配】触摸上报率是面板属性,不是常量:实测这台 Xiaomi 13 是 8.2ms
+// (≈120Hz),而老机型可能只有 16ms(≈60Hz)。写死任何一个值都会在一部分设备上露馅 ——
+// 帧率只有面板一半,事件密度就不对。
+//
+// 默认 8ms(覆盖绝大多数现代触控面板),可用环境变量 AUTOGO_FRAME_MS 覆盖,
+// 夹在 6~20ms:低于 6 没有面板支持,高于 20 就接近"拖影"了。
+func FrameMs() int {
+	ms := 8
+	if raw := os.Getenv("AUTOGO_FRAME_MS"); raw != "" {
+		if v, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && v > 0 {
+			ms = v
+		}
+	}
+	if ms < 6 {
+		ms = 6
+	}
+	if ms > 20 {
+		ms = 20
+	}
+	return ms
+}
+
+// Wander 生成沿"垂线方向"的横向摆动(归一化屏幕单位),长度 = steps。
+//
+// 【为什么需要它】实测真人滑动:路径偏离两端连线 0.03~0.22 屏,横向漂移最大 0.37 屏;
+// 而原来只加了一条 8~12Hz、0.35dp 的微震颤(≈0.001 屏)+ 3~8% 的控制点偏移 ——
+// 抖动幅度只有真手的 1/10~1/20,轨迹看上去"太顺"。
+//
+// 这里补的是【低频摆动】(0.7~1.5Hz,一次滑动里摆多半到一整个来回),
+// 幅度按滑动距离取 9%(夹在 0.006~0.02 屏之间),两端渐隐:
+// 起手和抬手时最贴近直线,中段最松 —— 与真人数据一致,也保证终点不偏。
+func Wander(steps int, distNorm float64) []float64 {
+	if steps <= 0 {
+		return nil
+	}
+	amp := distNorm * 0.09
+	if amp < 0.006 {
+		amp = 0.006
+	}
+	if amp > 0.02 {
+		amp = 0.02
+	}
+	amp *= 0.8 + 0.4*Float() // 每次振幅不同
+	if amp > 0.02 {          // 抖动后仍要守住上界,否则峰值会冲到 0.024
+		amp = 0.02
+	}
+	cycles := 0.7 + 0.8*Float()
+	phase := Float() * 2 * math.Pi
+	out := make([]float64, steps)
+	for i := 0; i < steps; i++ {
+		p := float64(i+1) / float64(steps)
+		// 两端渐隐:前 15% 与后 15% 线性收敛到 0
+		taper := 1.0
+		if p < 0.15 {
+			taper = p / 0.15
+		} else if p > 0.85 {
+			taper = (1 - p) / 0.15
+		}
+		out[i] = amp * math.Sin(2*math.Pi*(cycles*p+phase)) * taper
+	}
+	return out
 }

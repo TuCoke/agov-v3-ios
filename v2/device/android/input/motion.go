@@ -121,7 +121,10 @@ func humanPath(x1, y1, x2, y2 float64, steps, durMs int) [][2]float64 {
 	var nvx, nvy float64 // 垂线单位向量:控制点偏移和手部震颤都沿它
 	if dist > 1e-6 {     // 同点滑动(长按)没有垂线可言,退化成直线
 		nvx, nvy = -dy/dist, dx/dist
-		off := dist * (0.03 + rnd()*0.05)
+		// 控制点偏移:原来 3~8%。实测真人路径偏离两端连线 0.03~0.22 屏、
+		// 横向漂移可达 0.37 屏 —— 3~8% 出来的轨迹"太顺"。放到 10~25%,
+		// 再配合下面按帧叠加的低频摆动,才落进真人那个区间。
+		off := dist * (0.10 + rnd()*0.15)
 		if rnd() < 0.5 {
 			off = -off
 		}
@@ -136,6 +139,9 @@ func humanPath(x1, y1, x2, y2 float64, steps, durMs int) [][2]float64 {
 	tremFreq := 8 + rnd()*4
 	tremPhase := rnd() * 2 * math.Pi
 	durSec := float64(durMs) / 1000
+	// 低频摆动(0.7~1.5Hz、两端渐隐):真手滑动的横向漂移主要来自这一层,
+	// 8~12Hz 微震颤只是叠在上面的细节。实现与约束见 core/gesture.Wander。
+	wander := gesture.Wander(steps, dist)
 
 	pts := make([][2]float64, 0, steps)
 	for i := 1; i <= steps; i++ {
@@ -147,7 +153,13 @@ func humanPath(x1, y1, x2, y2 float64, steps, durMs int) [][2]float64 {
 		x := u*u*x1 + 2*u*t*cx + t*t*x2
 		y := u*u*y1 + 2*u*t*cy + t*t*y2
 		trem := math.Sin(2*math.Pi*tremFreq*p*durSec+tremPhase) * tremAmp
-		pts = append(pts, [2]float64{x + nvx*trem, y + nvy*trem})
+		sway := 0.0
+		if i-1 < len(wander) {
+			sway = wander[i-1]
+		}
+		lateral := trem + sway
+		// 夹在屏幕内:垂直滑动时横向漂移再真,也不能漂出边缘(会触发返回手势)
+		pts = append(pts, [2]float64{clamp01(x + nvx*lateral), clamp01(y + nvy*lateral)})
 	}
 	return pts
 }
@@ -336,7 +348,11 @@ func Swipe(x1, y1, x2, y2 float64, durMs int) {
 	preTouchDelay() // 落指前的空白:30~120ms
 
 	if Humanize {
-		steps := durMs / 16
+		// 每帧间隔按面板上报率来(默认 8ms≈120Hz,可用 AUTOGO_FRAME_MS 覆盖)。
+		// 原来写死 16ms:1.2 秒的滑动只有 75 帧,而实测这块面板是 8.2ms/帧(146 帧),
+		// 事件密度只有真手的一半。
+		frame := gesture.FrameMs()
+		steps := durMs / frame
 		if steps < 6 { // 点太少画不出曲线,反而更像折线
 			steps = 6
 		}
@@ -370,6 +386,13 @@ func Swipe(x1, y1, x2, y2 float64, durMs int) {
 		if haveInj { // ② /dev/input
 			injMu.Lock()
 			C.inj_down(C.double(x1), C.double(y1))
+			// 落指后先"按住不动" 1~3 帧(约 8~24ms):真人按下到开始移动之间
+			// 有一段几乎没有位移的时间,我们原来是按下即走,事件流里少了这一段。
+			plant := 1 + int(rnd()*3)
+			for k := 0; k < plant; k++ {
+				time.Sleep(time.Duration(gesture.FrameMs()) * time.Millisecond)
+				C.inj_move(C.double(x1), C.double(y1))
+			}
 			for _, p := range pts {
 				C.inj_move(C.double(p[0]), C.double(p[1]))
 				time.Sleep(stepDelay(base))

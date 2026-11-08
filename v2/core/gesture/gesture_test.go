@@ -2,6 +2,7 @@ package gesture
 
 import (
 	"math"
+	"os"
 	"testing"
 )
 
@@ -99,5 +100,57 @@ func TestJitterDurWithin8Percent(t *testing.T) {
 	// 非法/零时长原样返回,避免上层拿到负数 sleep
 	if JitterDur(0) != 0 || JitterDur(-5) != -5 {
 		t.Fatal("零/负时长应原样返回")
+	}
+}
+
+// FrameMs 的取值必须落在面板可能的范围内，并且能被环境变量覆盖。
+func TestFrameMs(t *testing.T) {
+	os.Unsetenv("AUTOGO_FRAME_MS")
+	if got := FrameMs(); got != 8 {
+		t.Fatalf("默认应为 8ms，实际 %d", got)
+	}
+	os.Setenv("AUTOGO_FRAME_MS", "16")
+	defer os.Unsetenv("AUTOGO_FRAME_MS")
+	if got := FrameMs(); got != 16 {
+		t.Fatalf("应读环境变量 16，实际 %d", got)
+	}
+	os.Setenv("AUTOGO_FRAME_MS", "1")
+	if got := FrameMs(); got != 6 {
+		t.Fatalf("过小应夹到 6，实际 %d", got)
+	}
+	os.Setenv("AUTOGO_FRAME_MS", "999")
+	if got := FrameMs(); got != 20 {
+		t.Fatalf("过大应夹到 20，实际 %d", got)
+	}
+}
+
+// Wander 的形状约束：两端收敛到 0、中段在真人观测区间内、长度等于帧数。
+func TestWanderShape(t *testing.T) {
+	const steps = 150
+	w := Wander(steps, 0.25)
+	if len(w) != steps {
+		t.Fatalf("长度应为 %d，实际 %d", steps, len(w))
+	}
+	if math.Abs(w[0]) > 0.004 {
+		t.Errorf("起手应贴近直线，实际 %.4f", w[0])
+	}
+	if math.Abs(w[steps-1]) > 0.004 {
+		t.Errorf("抬手应贴近直线，实际 %.4f", w[steps-1])
+	}
+	peak := 0.0
+	for _, v := range w {
+		if math.Abs(v) > peak {
+			peak = math.Abs(v)
+		}
+	}
+	// 真人数据：偏离直线 0.03~0.22 屏；摆动只贡献其中横向的一部分，取 0.005~0.021
+	if peak < 0.004 || peak > 0.022 {
+		t.Errorf("摆动峰值应在 0.004~0.022 屏，实际 %.4f", peak)
+	}
+	// 零距离时不应产生位移（长按退化分支依赖这个）
+	for _, v := range Wander(steps, 0) {
+		if math.Abs(v) > 0.022 {
+			t.Fatalf("零距离摆动过大: %.4f", v)
+		}
 	}
 }

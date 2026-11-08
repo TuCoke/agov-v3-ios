@@ -37,13 +37,13 @@ export function swipeParams(direction, choose = randomInt, span = null) {
   const up = direction === 'up';                       // up = 手指上滑 = 内容往下走
   const pick = (min, max) => min + choose(0, max - min + 1);
   const startX = pick(42, 58) / 100 + (choose(0, 7) - 3) / 1000;   // 0.42~0.58，带千分位抖动
-  const driftX = (choose(0, 9) - 4) / 100;              // 横向漂移 ±0.04
+  const driftX = (choose(0, 13) - 6) / 100;              // 横向漂移 ±0.06：实测真人远大于 0.04
   const startY = up ? pick(64, 78) / 100 : pick(28, 40) / 100;
-  const distance = (span ? pick(span[0], span[1]) : pick(18, 38)) / 100;
+  const distance = (span ? pick(span[0], span[1]) : pick(12, 26)) / 100;   // 详情翻看 0.12~0.26 屏
   const endY = up ? startY - distance : startY + distance;
   const clamp = value => Math.min(0.96, Math.max(0.04, Number(value.toFixed(3))));
   return { x: clamp(startX), y: clamp(startY), x2: clamp(startX + driftX), y2: clamp(endY),
-    dur: pick(220, 700) };
+    dur: pick(500, 1400) };   // 真人实测 800~1600ms，原来 220~700 快了 2~5 倍
 }
 
 // 每条商品看详情时翻几次：偏"少翻"，偶尔不翻（有人只想看挂牌信息就走）。
@@ -680,11 +680,11 @@ export default async ({ params, tools, log, sleep }) => {
     if (!card) {
       if (scrolls >= plan.limits.maxScrolls) { stopReason = 'insufficient_distinct_visible_items'; break; }
       // 翻页用"长滑"，但起止点/距离/时长同样随机；偶尔分两次小滑（人找东西时会这样拨）。
-      await call('device.swipe', swipeParams('up', randomInt, [38, 56]));
+      await call('device.swipe', swipeParams('up', randomInt, [20, 32]));
       scrolls++;
       await sleep(randomInt(500, 1601));
       if (randomInt(0, 100) < 18 && scrolls < plan.limits.maxScrolls) {
-        await call('device.swipe', swipeParams('up', randomInt, [12, 24]));
+        await call('device.swipe', swipeParams('up', randomInt, [8, 16]));
         scrolls++;
         await sleep(randomInt(300, 801));
       }
