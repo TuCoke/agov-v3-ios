@@ -229,8 +229,12 @@ func uiClick(ctx *core.Ctx, c core.Cmd) {
 		// 二来和 ui_dump 挤同一条通道,一旦带 id 就会被控件树的等待者误消费。
 		opResult(ctx, c.ID, ok, msg, nil)
 	}
+	// 动作间隔:距上一次交互动作按配置等一段(默认 300~1200ms,见 actiongap 包)。
+	// 不判断这次点的是什么 —— 只保证"动作之间像人一样有停顿"。
+	actionGapLog("ui_click", actionGap(ctx, c.DeadlineAt))
 	// ① 优先 utils.dex 的 UiAutomation performAction(比"点中心"更准:处理可点父容器/ACTION_CLICK)。
 	if _, ok := motion.UtilsExec("ui.click " + c.By + " " + base64.StdEncoding.EncodeToString([]byte(c.Val))); ok {
+		actionGapDone()
 		send(true, fmt.Sprintf("performAction 点击 [%s=%q]", c.By, c.Val))
 		log.Printf("[uiacc] performAction click %s=%q", c.By, c.Val)
 		return
@@ -249,6 +253,7 @@ func uiClick(ctx *core.Ctx, c core.Cmd) {
 	// 落点在控件矩形内部随机取(不永远点几何中心):偏移限制在 1/5 尺寸、至多 12px,
 	// 窄于 24px 的方向不偏 —— 既不像机器,又不会点到控件外面。
 	tx, ty := motion.TapInside(n.X1, n.Y1, n.X2, n.Y2)
+	actionGapDone()
 	label := n.Text
 	if label == "" {
 		label = n.Desc

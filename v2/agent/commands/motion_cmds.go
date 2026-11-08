@@ -14,12 +14,35 @@ import (
 )
 
 func init() {
-	core.Register("tap", func(ctx *core.Ctx, c core.Cmd) { motion.Tap(c.X, c.Y); actionReturned(ctx, c) })
-	core.Register("swipe", func(ctx *core.Ctx, c core.Cmd) {
-		core.Go(ctx, func() { motion.Swipe(c.X, c.Y, c.X2, c.Y2, c.Dur); actionReturned(ctx, c) })
+	// 每个"会改变界面"的动作都先过一次动作间隔(actiongap),再执行、再记一笔。
+	// 只跟手的 touch(down/move/up)不算 —— 那是一个手势内部的连续事件,插间隔会改变手势本身。
+	core.Register("tap", func(ctx *core.Ctx, c core.Cmd) {
+		actionGapLog("tap", actionGap(ctx, c.DeadlineAt))
+		motion.Tap(c.X, c.Y)
+		actionGapDone()
+		actionReturned(ctx, c)
 	})
-	core.Register("key", func(ctx *core.Ctx, c core.Cmd) { motion.Key(c.Key); actionReturned(ctx, c) })
-	core.Register("text", func(ctx *core.Ctx, c core.Cmd) { core.Go(ctx, func() { inputText(ctx, c) }) })
+	core.Register("swipe", func(ctx *core.Ctx, c core.Cmd) {
+		core.Go(ctx, func() {
+			actionGapLog("swipe", actionGap(ctx, c.DeadlineAt))
+			motion.Swipe(c.X, c.Y, c.X2, c.Y2, c.Dur)
+			actionGapDone()
+			actionReturned(ctx, c)
+		})
+	})
+	core.Register("key", func(ctx *core.Ctx, c core.Cmd) {
+		actionGapLog("key", actionGap(ctx, c.DeadlineAt))
+		motion.Key(c.Key)
+		actionGapDone()
+		actionReturned(ctx, c)
+	})
+	core.Register("text", func(ctx *core.Ctx, c core.Cmd) {
+		core.Go(ctx, func() {
+			actionGapLog("text", actionGap(ctx, c.DeadlineAt))
+			inputText(ctx, c)
+			actionGapDone()
+		})
+	})
 	core.Register("touch", func(ctx *core.Ctx, c core.Cmd) {
 		switch c.Action {
 		case 0:
@@ -38,11 +61,21 @@ func init() {
 	})
 	// 长按:x/y 归一化,dur 毫秒(默认 600)
 	core.Register("long_press", func(ctx *core.Ctx, c core.Cmd) {
-		core.Go(ctx, func() { motion.LongPress(c.X, c.Y, c.Dur); actionReturned(ctx, c) })
+		core.Go(ctx, func() {
+			actionGapLog("long_press", actionGap(ctx, c.DeadlineAt))
+			motion.LongPress(c.X, c.Y, c.Dur)
+			actionGapDone()
+			actionReturned(ctx, c)
+		})
 	})
 	// 双指缩放:x/y=中心,x2=起始半径,y2=结束半径(均归一化,半径按屏宽),dur 毫秒。y2>x2 放大,y2<x2 缩小
 	core.Register("pinch", func(ctx *core.Ctx, c core.Cmd) {
-		core.Go(ctx, func() { motion.Pinch(c.X, c.Y, c.X2, c.Y2, c.Dur); actionReturned(ctx, c) })
+		core.Go(ctx, func() {
+			actionGapLog("pinch", actionGap(ctx, c.DeadlineAt))
+			motion.Pinch(c.X, c.Y, c.X2, c.Y2, c.Dur)
+			actionGapDone()
+			actionReturned(ctx, c)
+		})
 	})
 }
 
