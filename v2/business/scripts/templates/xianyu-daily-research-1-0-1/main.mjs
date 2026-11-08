@@ -28,13 +28,41 @@ export function tapPoint(node, textLine = false, choose = randomInt) {
   return { x, y };
 }
 
+// swipeParams 生成一次"像人"的滑动参数。
+//
+// 【为什么必须随机】原来三处滑动全是写死的：x=0.5、y 固定、dur 固定 350ms。
+// 这种"每一条都精确一样"的轨迹是平台识别自动化最省事的特征之一 —— 真人的手
+// 起手位置、滑动距离、快慢、横向漂移每次都不同，有时还会滑回去重看一眼。
+export function swipeParams(direction, choose = randomInt, span = null) {
+  const up = direction === 'up';                       // up = 手指上滑 = 内容往下走
+  const pick = (min, max) => min + choose(0, max - min + 1);
+  const startX = pick(42, 58) / 100 + (choose(0, 7) - 3) / 1000;   // 0.42~0.58，带千分位抖动
+  const driftX = (choose(0, 9) - 4) / 100;              // 横向漂移 ±0.04
+  const startY = up ? pick(64, 78) / 100 : pick(28, 40) / 100;
+  const distance = (span ? pick(span[0], span[1]) : pick(18, 38)) / 100;
+  const endY = up ? startY - distance : startY + distance;
+  const clamp = value => Math.min(0.96, Math.max(0.04, Number(value.toFixed(3))));
+  return { x: clamp(startX), y: clamp(startY), x2: clamp(startX + driftX), y2: clamp(endY),
+    dur: pick(220, 700) };
+}
+
+// 每条商品看详情时翻几次：偏"少翻"，偶尔不翻（有人只想看挂牌信息就走）。
+// 返回 0~3 的加权分布，不再是均匀随机。
+export function pickReadSlides(choose = randomInt) {
+  const roll = choose(0, 100);
+  if (roll < 28) return 0;
+  if (roll < 62) return 1;
+  if (roll < 88) return 2;
+  return 3;
+}
+
 export function makePlan(params, choose = randomInt) {
-  const keyword = normalize(params.keyword ?? '机械键盘');
   // 【数量区间上限从 5 提到 50】原来 1~5 太小：一次巡检只能看几个商品，
   // 想要一轮多看点就得反复建任务。上限放到 50，默认下限 10（原来是 2/4）。
   // 注意：调大以后有两处预算必须跟着放大，否则任务会被腰斩而不是"慢一点"：
   //   · maxScrolls  —— 一屏最多可见十几个卡片，取 50 条必然要翻页（见下面的换算）
   //   · manifest 的 maxCalls —— 每个商品约 4~6 次设备调用，50 条要 300 上下
+  const keyword = normalize(params.keyword ?? '机械键盘');
   const min = params.itemMinCount ?? 10, max = params.itemMaxCount ?? 15;
   const dwellMin = params.dwellMinSec ?? 5, dwellMax = params.dwellMaxSec ?? 12;
   const checkAccount = params.checkAccount ?? true, useAI = params.useAI ?? false;
@@ -54,9 +82,10 @@ export function makePlan(params, choose = randomInt) {
   // 翻页预算跟着数量走：一屏大约能看到 10 个卡片，取 count 条至少要翻 count/10 屏；
   // 留一倍余量应对"卡片被读重、列表回弹"，但至少给 3 次（少量条目时不必多翻）。
   const maxScrolls = Math.max(3, Math.ceil(count / 5));
-  // 读详情时往下滑几次（0~2）：人在看详情总会往下翻翻描述和图片。
-  // 一次都不滑，画面在详情页钉住 5~12 秒，机器味太重。
-  const readScrolls = Array.from({ length: count }, () => choose(0, 3));
+  // 读详情时往下滑几次（0~3，加权偏少）：人在看详情总会往下翻翻描述和图片，
+  // 但也不是每条都翻到底 —— 有人扫一眼挂牌就走了。均匀 0~2 反而更"标准"。
+  // 一次都不滑时，画面在详情页钉住 5~12 秒，机器味同样重，所以两者都要有。
+  const readScrolls = Array.from({ length: count }, () => pickReadSlides(choose));
   return { keyword, count, checkAccount, useAI, allowAIRecovery, endAction, readScrolls,
     limits: { itemMinCount: min, itemMaxCount: max,
       dwellMinSec: dwellMin, dwellMaxSec: dwellMax, maxScrolls },
@@ -483,8 +512,9 @@ export default async ({ params, tools, log, sleep }) => {
   let nodes = await read();
   if (!nodes.length || nodes.some(n => /com.android.systemui:id\/(keyguard_|current_time)/.test(n.id || ''))) {
     // 此Android14设备的普通锁屏可能返回空树；最多上滑一次，然后重新检查，不尝试密码。
-    await call('device.swipe', { x: 0.5, y: 0.85, x2: 0.5, y2: 0.2, dur: 350 });
-    await sleep(500);
+    // 距离/时长同样随机化：解锁手势写死成同一个轨迹，反而比业务动作更可疑。
+    await call('device.swipe', swipeParams('up', randomInt, [52, 68]));
+    await sleep(randomInt(400, 901));
     nodes = await read();
     if (!nodes.length) throw new Error('唤醒后仍没有可观察界面，需要人工检查屏幕');
   }
@@ -606,13 +636,22 @@ export default async ({ params, tools, log, sleep }) => {
     const card = candidates[0];
     if (!card) {
       if (scrolls >= plan.limits.maxScrolls) { stopReason = 'insufficient_distinct_visible_items'; break; }
-      await call('device.swipe', { x: 0.5, y: 0.75, x2: 0.5, y2: 0.35, dur: 350 });
+      // 翻页用"长滑"，但起止点/距离/时长同样随机；偶尔分两次小滑（人找东西时会这样拨）。
+      await call('device.swipe', swipeParams('up', randomInt, [38, 56]));
       scrolls++;
-      await sleep(700);
+      await sleep(randomInt(500, 1601));
+      if (randomInt(0, 100) < 18) {
+        await call('device.swipe', swipeParams('up', randomInt, [12, 24]));
+        await sleep(randomInt(300, 801));
+      }
       nodes = await wait('列表保持当前关键词', isResults);
       continue;
     }
     seen.add(card.key);
+    // 偶尔"走神"：点开下一条之前多停一会儿。人对列表的注意力不是均匀的，
+    // 而"每两条之间间隔都差不多"本身就是可测的节奏特征。
+    if (records.length && randomInt(0, 100) < 12) await sleep(randomInt(1500, 4001));
+    else await sleep(randomInt(200, 900));
     await tap(card.node, `查看第${records.length + 1}个不同商品，核对挂牌信息`);
     let detail;
     try {
@@ -633,30 +672,43 @@ export default async ({ params, tools, log, sleep }) => {
       if (unmatched >= 3) { stopReason = 'detail_unmatched'; break; }
       continue;
     }
-    const dwellMs = plan.dwellMs[records.length];
+    // 偶尔这条看得久一点（约 18%），模拟对某个商品真的感兴趣。
+    // 停留时长如果永远落在 [下限,上限] 的均匀分布里，分布形状本身就是个指纹。
+    const baseDwell = plan.dwellMs[records.length];
+    const dwellMs = randomInt(0, 100) < 18 ? Math.round(baseDwell * (1.3 + randomInt(0, 51) / 100)) : baseDwell;
     log(`浏览${records.length + 1}/${plan.count}：${card.title}；计划停留${dwellMs}毫秒`);
     const dwellStart = performance.now();
     // 资料在上面 try 里已经严格核对并取好（detail），这里直接进入"翻看"阶段。
     // 滑动期间只用 stillOnDetail 宽松核对：一往下滑，tv_price 会被 RecyclerView 回收，
     // readDetail 必然返回 null。
 
-    // 停留期间像人一样往下翻 0~2 次（次数来自计划，均匀分布在整个停留时长里）。
-    // 逐步 1 秒推进：不用 await sleep(整段)，否则滑动只能挤在最后一刻。
+    // 停留期间像人一样往下翻 0~3 次（次数来自计划，加权偏少），均匀分布在整个停留时长里。
+    // 时间片不再固定 1 秒：固定节拍本身就是一种可测的机械特征。
     const slides = Array.isArray(plan.readScrolls) ? (plan.readScrolls[records.length] || 0) : 0;
     const nextSlideAt = done => Math.round(dwellMs * (done + 1) / (slides + 1));
     let slid = 0;
     for (let elapsed = 0; elapsed < dwellMs;) {
-      const step = Math.min(1000, dwellMs - elapsed);
+      const step = Math.min(randomInt(350, 1401), dwellMs - elapsed);
       await sleep(step);
       elapsed += step;
       if (slid >= slides || elapsed < nextSlideAt(slid)) continue;
-      // 一次滑约三分之一屏：整屏滑动对"看描述"来说太粗暴，也更容易触发列表回弹
-      await call('device.swipe', { x: 0.5, y: 0.72, x2: 0.5, y2: 0.45, dur: 320 });
+      // 每次滑动距离/起止点/时长都不同（见 swipeParams）：一次约 1/4~1/3 屏，
+      // 对"看描述"来说够用，也不容易触发列表回弹。
+      await call('device.swipe', swipeParams('up'));
       slid++;
-      await sleep(600);
+      await sleep(randomInt(400, 1501));
       nodes = await read();
       if (!stillOnDetail(nodes)) throw new Error('停留期间商品或页面变化，停止计数');
       log(`详情停留中下滑第${slid}次（计划${slides}次）`);
+      // 有时会滑回去再看一眼价格/成色 —— 这是人最常见的动作，也顺带打散了"只往下"的轨迹。
+      if (randomInt(0, 100) < 22 && elapsed + 900 < dwellMs) {
+        await sleep(randomInt(300, 901));
+        await call('device.swipe', swipeParams('down', randomInt, [10, 22]));
+        await sleep(randomInt(250, 701));
+        nodes = await read();
+        if (!stillOnDetail(nodes)) throw new Error('停留期间商品或页面变化，停止计数');
+        elapsed += 1200;
+      }
     }
     // 一次都没滑的时候也要做一次终检：页面可能在停留期间被别人切走了，
     // 不查就会把"别人的页面"当成这条商品记下来。

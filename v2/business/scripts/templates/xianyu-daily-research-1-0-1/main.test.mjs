@@ -56,7 +56,7 @@ function phone({ empty = false, fewer = false, inputFails = false, changed = fal
       if (changed && detailSlept >= 3000) page = 'other';
       if (canceled && detailSlept >= 3000) throw new Error('任务已取消');
     }, tools: { call: async (name, input) => {
-      calls.push({ name, input });
+      calls.push({ name, input, page });
       if (name === 'device.wake') return { OK: true };
       if (name === 'device.open_app') return { OK: true };
       if (name === 'device.current_app') return { OK: true, Msg: pkg };
@@ -183,7 +183,8 @@ test('空结果及样本不足如实标记，滚动和重复浏览有上限', as
   const result = await run(fewer);
   assert.equal(result.data.recordedCount, 1); assert.equal(result.data.completion, 'partial');
   // 只数【列表翻页】——详情页停留时也会下滑（那是"人在看描述"），不能用总次数卡上限
-  const listScrolls = fewer.calls.filter(c => c.name === 'device.swipe' && c.input.y > 0.7 && c.input.y2 < 0.4);
+  // 按【发生页面】过滤，不靠坐标猜：滑动参数现在全是随机的，用阈值判断迟早会误伤。
+  const listScrolls = fewer.calls.filter(c => c.name === 'device.swipe' && c.page === 'results');
   assert.equal(listScrolls.length, 3);
 });
 
@@ -192,12 +193,18 @@ test('详情停留期间随机下滑 0~2 次，且不影响记录', async () => 
   const f = phone(); f.params.useAI = false;
   const result = await run(f);
   assert.equal(result.data.recordedCount, 3);
-  const detailScrolls = f.calls.filter(c => c.name === 'device.swipe' && c.input.y < 0.7);
-  assert.ok(detailScrolls.length >= 0 && detailScrolls.length <= 6, '每条最多 2 次，3 条上限 6 次');
-  // 下滑必须发生在这条商品已经记录之后（先在顶部取资料，再翻看）
+  const detailScrolls = f.calls.filter(c => c.name === 'device.swipe' && c.page === 'detail');
+  assert.ok(detailScrolls.length >= 0 && detailScrolls.length <= 12, '3 条、每条最多 3 次下滑 + 偶尔滑回，上限 12 次');
+  // 详情里的滑动：要么"往下看"（手指上滑），要么偶尔"滑回去再看一眼"（手指下滑）。
+  // 两者都必须竖向、幅度合理，且不能是每次都一样的写死轨迹。
   for (const swipe of detailScrolls) {
-    assert.ok(swipe.input.y2 < swipe.input.y, '下滑方向必须是从下往上滑');
+    const dy = Math.abs(swipe.input.y2 - swipe.input.y);
+    assert.ok(dy > 0.05 && dy < 0.5, `滑动幅度要合理，实际 ${dy.toFixed(3)}`);
+    assert.ok(Math.abs(swipe.input.x2 - swipe.input.x) < 0.12, '横向漂移不能太大');
+    assert.ok(swipe.input.dur >= 220 && swipe.input.dur <= 700, '时长要在 220~700ms');
   }
+  const signatures = new Set(detailScrolls.map(s => `${s.input.y.toFixed(2)}/${s.input.y2.toFixed(2)}/${s.input.dur}`));
+  if (detailScrolls.length >= 3) assert.ok(signatures.size >= 2, '滑动轨迹不能每次都相同');
 });
 
 test('未知写入不重发，页面变化停止，非法参数不执行设备工具', async () => {
