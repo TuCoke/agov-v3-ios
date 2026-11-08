@@ -32,7 +32,7 @@ const detail = (index, longText = false) => [
 
 function phone({ empty = false, fewer = false, inputFails = false, changed = false, aiFails = false, longText = false,
   targetChanged = false, canceled = false, fakeInputSuccess = false, hasHistory = false,
-  initialPage = 'home', navigationStuck = false, rotatingSearch = false, aiWrongResults = false, loginWall = false,
+  initialPage = 'home', navigationStuck = false, rotatingSearch = false, aiWrongResults = false, loginWall = false, flatResults = false,
   badDetail = false } = {}) {
   let page = initialPage, keyword = '', focused = false, selected = initialPage === 'detail' ? 1 : 0, imeActive = false;
   const calls = [];
@@ -42,7 +42,9 @@ function phone({ empty = false, fewer = false, inputFails = false, changed = fal
     n('', '', keyword, 0.49, 0.068), n('', '', '搜索', 0.892, 0.129),
     ...(hasHistory || fakeInputSuccess ? [n('', '', '历史搜索', 0.1, 0.18),
       n('', '', hasHistory ? '机械键盘' : '机械键盘其他词', 0.2, 0.23), n('', '', '猜你可能在找', 0.2, 0.28)] : []),
-  ] : page === 'results' ? empty ? [n('', '暂无相关商品', '', 0.5, 0.4)] : [
+  ] : page === 'results' ? empty ? [n('', '暂无相关商品', '', 0.5, 0.4)] : flatResults ? [
+    n('search_bar_back', '', '返回', 0.06, 0.068), n('keyword_text', keyword, '', 0.22, 0.068), ...cardNodes(fewer ? 1 : 5),
+  ] : [
     n('keyword_text', keyword, '', 0.22, 0.068), n('nested_recycler_view', '', '', 0.5, 0.5), ...cardNodes(fewer ? 1 : 5),
   ] : page === 'detail' ? (badDetail ? [n('', '该内容无法展示', '', 0.5, 0.4)] : detail(selected, longText)) : [n('', '其他应用', '', 0.5, 0.5)];
   // 【为什么按"累计停留时间"而不是按某一次 sleep 的毫秒数触发】
@@ -391,4 +393,15 @@ test('详情认不出来时跳过并继续，连续三条才停', async () => {
   // 跳过时要留下现场，不能只留一句"超时"
   const logged = f.calls.length > 0;
   assert.ok(logged);
+});
+
+// 【线上真实故障】返回后落在"没有 nested_recycler_view 的结果页变体"（同屏有搜索栏 + 关键词 + AI智搜），
+// 原判据要求必须有 nested_recycler_view，于是"返回当前关键词列表"轮询 12 次全不中、整轮失败。
+test('结果页缺少 nested_recycler_view 时仍能继续，不误判失败', async () => {
+  const f = phone({ flatResults: true }); f.params.useAI = false;
+  const result = await run(f);
+  assert.equal(result.data.recordedCount, 3, '宽松判据下仍要把 3 条看完');
+  // 不应该因为"认不出结果页"而乱按返回键
+  const backs = f.calls.filter(c => c.name === 'device.key' && c.input.key === 4).length;
+  assert.ok(backs <= 3, `返回键次数应受控，实际 ${backs}`);
 });

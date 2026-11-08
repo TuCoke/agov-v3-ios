@@ -414,7 +414,9 @@ export default async ({ params, tools, log, sleep }) => {
   let imeSessionOpen = false;
   // 调用预算 = 固定开销(导航/搜索/账号核对) + 每条商品 9 次
   // （点卡片 / 读详情 / 下滑 0~2 次 / 复读 / 返回），上限压在 manifest 的 maxCalls(600) 以内。
-  const callBudget = Math.min(560, 60 + plan.count * 9);
+  // 90 = 固定开销（唤醒/打开/搜索/账号核对）+ 跳过与重试的余量。
+  // 早先只留 60：线上连续两条详情认不出时，光"等待超时"的轮询就把预算吃光了。
+  const callBudget = Math.min(560, 90 + plan.count * 9);
   // 时间预算与 manifest 的 timeoutSec(1800) 对齐，留 100 秒给收尾（回桌面/锁屏）。
   const timeBudget = 1_700_000;
   const call = async (name, input = {}) => {
@@ -480,6 +482,25 @@ export default async ({ params, tools, log, sleep }) => {
   const isResults = nodes => nodes.some(n => n.id === id('keyword_text') && label(n) === plan.keyword) &&
     nodes.some(n => n.id === id('nested_recycler_view'));
   const emptyResults = nodes => nodes.some(n => /^(没有找到相关|暂无相关商品|换个关键词试试)/.test(label(n)));
+  // 【宽松的"还在搜索结果页"】
+  //
+  // 线上故障：第 5 个商品核对失败后按返回键，落在了一个【没有 nested_recycler_view】的结果页
+  // 变体（同屏有搜索栏 + 关键词 + "AI智搜" 入口）。原判据要求必须有 nested_recycler_view，
+  // 于是"返回当前关键词列表"轮询 12 次全不中，整轮任务以"返回超时"收场。
+  // 只要搜索栏和关键词还在，就说明我们没跑出搜索语境，允许继续。
+  const looksLikeResults = nodes => isResults(nodes) || emptyResults(nodes) ||
+    (nodes.some(n => n.id === id('search_bar_back')) && nodes.some(n => n.id === id('keyword_text') && label(n) === plan.keyword));
+
+  // 返回搜索结果页：最多退 3 次，每次退完重新看。退到搜索语境就算到达（见上一条注释）。
+  const backToResults = async () => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const fresh = await read();
+      if (looksLikeResults(fresh)) return fresh;
+      await call('device.key', { key: 4 });
+      await sleep(randomInt(500, 1201));
+    }
+    throw new Error('返回搜索结果页失败：连按返回键后仍不在搜索语境');
+  };
   const closeIME = async () => {
     if (!imeSessionOpen) return;
     await call('device.ime_off');
@@ -613,9 +634,11 @@ export default async ({ params, tools, log, sleep }) => {
   // 说明是 App 版本换了控件排版 —— 这时明确报"未识别到商品卡片"，而不是等到超时后
   // 只留一句"等待商品搜索结果超时"（线上就吃过这个亏：实际是价格被拆成两个节点）。
   let sawResultsPage = false;
+  // 判据用 looksLikeResults（而不是 isResults）：结果页存在"没有 nested_recycler_view"的
+  // 变体（同屏只有搜索栏 + 关键词 + AI智搜入口），要求必须有列表控件会在那种页面上空等到超时。
   nodes = await wait('商品搜索结果', items => {
-    if (isResults(items)) sawResultsPage = true;
-    return (isResults(items) && readCards(items).length > 0) || emptyResults(items);
+    if (looksLikeResults(items)) sawResultsPage = true;
+    return (looksLikeResults(items) && readCards(items).length > 0) || emptyResults(items);
   }).catch(error => {
     if (sawResultsPage) throw new Error('搜索结果页结构已变化，未识别到商品卡片，请更新模板匹配规则');
     throw error;
@@ -631,7 +654,13 @@ export default async ({ params, tools, log, sleep }) => {
   let unmatched = 0;
   while (records.length < plan.count) {
     if (emptyResults(nodes)) { stopReason = 'no_search_results'; break; }
-    if (!isResults(nodes)) throw new Error('搜索页关键词发生变化，停止操作');
+    // 关键词真的变了才算错；只是"这个结果页变体认不出来"就先退回搜索语境再继续。
+    if (!isResults(nodes)) {
+      const current = nodes.find(n => n.id === id('keyword_text'));
+      if (current && label(current) && label(current) !== plan.keyword) throw new Error('搜索页关键词发生变化，停止操作');
+      nodes = await backToResults();
+      if (emptyResults(nodes)) { stopReason = 'no_search_results'; break; }
+    }
     const candidates = readCards(nodes).filter(item => !seen.has(item.key));
     const card = candidates[0];
     if (!card) {
@@ -640,8 +669,9 @@ export default async ({ params, tools, log, sleep }) => {
       await call('device.swipe', swipeParams('up', randomInt, [38, 56]));
       scrolls++;
       await sleep(randomInt(500, 1601));
-      if (randomInt(0, 100) < 18) {
+      if (randomInt(0, 100) < 18 && scrolls < plan.limits.maxScrolls) {
         await call('device.swipe', swipeParams('up', randomInt, [12, 24]));
+        scrolls++;
         await sleep(randomInt(300, 801));
       }
       nodes = await wait('列表保持当前关键词', isResults);
@@ -666,9 +696,9 @@ export default async ({ params, tools, log, sleep }) => {
       unmatched++;
       const seenText = await diagnosticText(nodes, read, log);
       log(`第${records.length + 1}个商品详情未能核对（第${unmatched}次），已跳过。现场：${seenText}`);
-      await call('device.key', { key: 4 });
-      await sleep(600);
-      nodes = await wait('返回当前关键词列表', items => isResults(items) && (readCards(items).length > 0 || emptyResults(items)));
+      nodes = await backToResults();
+
+
       if (unmatched >= 3) { stopReason = 'detail_unmatched'; break; }
       continue;
     }
@@ -721,9 +751,9 @@ export default async ({ params, tools, log, sleep }) => {
       dwellRequestedMs: dwellMs, dwellElapsedMs: Math.round(performance.now() - dwellStart) });
     log(`已记录${records.length}条挂牌资料；挂牌价及想要人数不代表成交`);
     if (records.length < plan.count) {
-      await call('device.key', { key: 4 });
-      await sleep(500);
-      nodes = await wait('返回当前关键词列表', items => isResults(items) && (readCards(items).length > 0 || emptyResults(items)));
+      nodes = await backToResults();
+
+
     }
   }
 
