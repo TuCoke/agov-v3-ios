@@ -102,12 +102,23 @@ function phone({ empty = false, fewer = false, inputFails = false, changed = fal
 
 test('区间抽样、零宽字符和错误配置', () => {
   assert.equal(normalize('机\u200b械 键盘'), '机械 键盘');
-  assert.equal(makePlan({}, min => min).count, 2);
+  // 默认区间 10~15（原来是 2~4）：取样器返回下限时拿到的就是默认下限
+  assert.equal(makePlan({}, min => min).count, 10);
   assert.equal(makePlan({}).allowAIRecovery, true, '默认允许有边界的AI辅助导航');
   assert.equal(makePlan({}).useAI, false, '默认固定执行，AI整理由用户主动勾选');
-  assert.deepEqual(makePlan({}, (_min, max) => max - 1).dwellMs, [12000, 12000, 12000, 12000]);
+  assert.deepEqual(makePlan({}, (_min, max) => max - 1).dwellMs, Array(15).fill(12000), '默认上限 15 时最深取到第 15 条');
+  // 上限提到 50：50 合法、51 拒绝（模板 schema 与脚本校验必须一致，否则前端能填、后端拒）
+  assert.equal(makePlan({ itemMinCount: 50, itemMaxCount: 50 }).count, 50);
+  assert.throws(() => makePlan({ itemMinCount: 10, itemMaxCount: 51 }), /区间/);
   assert.throws(() => makePlan({ itemMinCount: 5, itemMaxCount: 2 }), /区间/);
   assert.throws(() => makePlan({ dwellMinSec: 15, dwellMaxSec: 4 }), /区间/);
+});
+
+// 翻页预算必须跟着数量走：一屏最多十几个卡片，取 50 条不翻页根本取不满；
+// 翻页次数写死 3 的话，表现是"任务提前结束、只记录了几条"，看起来像页面没货。
+test('翻页预算随数量放大', () => {
+  assert.equal(makePlan({ itemMinCount: 3, itemMaxCount: 3 }).limits.maxScrolls, 3, '少量条目保持原来的 3 次');
+  assert.ok(makePlan({ itemMinCount: 50, itemMaxCount: 50 }).limits.maxScrolls >= 10, '取 50 条时至少要给 10 次翻页');
 });
 
 test('排除离屏和广告；详情核对来源、区分起价与交易数据', () => {

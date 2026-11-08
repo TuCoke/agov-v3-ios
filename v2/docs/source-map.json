@@ -1780,18 +1780,6 @@
     "target": "core/workflow/engine/slot_test.go"
   },
   {
-    "source": "server/flows/templates/小红书发布-完整.json",
-    "target": "business/workflows/templates/小红书发布-完整.json"
-  },
-  {
-    "source": "server/flows/templates/小红书种草.json",
-    "target": "business/workflows/templates/小红书种草.json"
-  },
-  {
-    "source": "server/flows/templates/闲鱼发闲置.json",
-    "target": "business/workflows/templates/闲鱼发闲置.json"
-  },
-  {
     "source": "server/flows/tools.go",
     "target": "core/workflow/engine/tools.go"
   },

@@ -30,7 +30,12 @@ export function tapPoint(node, textLine = false, choose = randomInt) {
 
 export function makePlan(params, choose = randomInt) {
   const keyword = normalize(params.keyword ?? '机械键盘');
-  const min = params.itemMinCount ?? 2, max = params.itemMaxCount ?? 4;
+  // 【数量区间上限从 5 提到 50】原来 1~5 太小：一次巡检只能看几个商品，
+  // 想要一轮多看点就得反复建任务。上限放到 50，默认下限 10（原来是 2/4）。
+  // 注意：调大以后有两处预算必须跟着放大，否则任务会被腰斩而不是"慢一点"：
+  //   · maxScrolls  —— 一屏最多可见十几个卡片，取 50 条必然要翻页（见下面的换算）
+  //   · manifest 的 maxCalls —— 每个商品约 4~6 次设备调用，50 条要 300 上下
+  const min = params.itemMinCount ?? 10, max = params.itemMaxCount ?? 15;
   const dwellMin = params.dwellMinSec ?? 5, dwellMax = params.dwellMaxSec ?? 12;
   const checkAccount = params.checkAccount ?? true, useAI = params.useAI ?? false;
   const allowAIRecovery = params.allowAIRecovery ?? true;
@@ -41,13 +46,16 @@ export function makePlan(params, choose = randomInt) {
   const endAction = params.endAction ?? 'home';
   if (!keyword || Array.from(keyword).length > 40 || typeof checkAccount !== 'boolean' || typeof useAI !== 'boolean' || typeof allowAIRecovery !== 'boolean' ||
       !['home', 'lock', 'none'].includes(endAction) ||
-      !Number.isInteger(min) || !Number.isInteger(max) || min < 1 || max > 5 || min > max ||
+      !Number.isInteger(min) || !Number.isInteger(max) || min < 1 || max > 50 || min > max ||
       !Number.isInteger(dwellMin) || !Number.isInteger(dwellMax) || dwellMin < 3 || dwellMax > 30 || dwellMin > dwellMax) {
-    throw new Error('关键词、数量区间、停留区间、收尾方式或开关无效；下限不能大于上限');
+    throw new Error('关键词、数量区间（1~50）、停留区间、收尾方式或开关无效；下限不能大于上限');
   }
   const count = choose(min, max + 1);
+  // 翻页预算跟着数量走：一屏大约能看到 10 个卡片，取 count 条至少要翻 count/10 屏；
+  // 留一倍余量应对"卡片被读重、列表回弹"，但至少给 3 次（少量条目时不必多翻）。
+  const maxScrolls = Math.max(3, Math.ceil(count / 5));
   return { keyword, count, checkAccount, useAI, allowAIRecovery, endAction, limits: { itemMinCount: min, itemMaxCount: max,
-    dwellMinSec: dwellMin, dwellMaxSec: dwellMax, maxScrolls: 3 },
+    dwellMinSec: dwellMin, dwellMaxSec: dwellMax, maxScrolls },
     dwellMs: Array.from({ length: count }, () => choose(dwellMin * 1000, dwellMax * 1000 + 1)) };
 }
 

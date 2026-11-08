@@ -63,7 +63,14 @@ func Load(source fs.FS) (*Catalog, error) {
 		if err := decoder.Decode(&m); err != nil {
 			return nil, fmt.Errorf("模板清单无效: %w", err)
 		}
-		if m.Digest != "" || !identifier.MatchString(m.ID) || !version.MatchString(m.Version) || m.Name == "" || len(m.Name) > 128 || len(m.Description) > 2048 || m.TimeoutSec < 1 || m.TimeoutSec > 1800 || m.MaxCalls < 1 || m.MaxCalls > 100 || len(m.Tools) > 32 {
+		// 调用预算上限从 100 提到 1000。
+		//
+		// 【为什么必须改】模板的参数上限放到 50 条以后，一次任务要几百次设备调用
+		// （每个商品约 4~6 次：点卡片、读详情、停留期间复读、返回、等列表）。
+		// 卡在 100 的话，模板写了 50 条也会跑到 1/4 就被预算掐断 —— 而且掐断的表现是
+		// "任务结束、记录数不满"，看起来像页面问题，很难联想到是预算。
+		// 真正防跑飞的是每个模板自己的 timeoutSec（≤1800 秒）+ 运行期计时，不靠这个数。
+		if m.Digest != "" || !identifier.MatchString(m.ID) || !version.MatchString(m.Version) || m.Name == "" || len(m.Name) > 128 || len(m.Description) > 2048 || m.TimeoutSec < 1 || m.TimeoutSec > 1800 || m.MaxCalls < 1 || m.MaxCalls > 1000 || len(m.Tools) > 32 {
 			return nil, fmt.Errorf("模板标识、时限或调用预算无效")
 		}
 		seen := map[string]bool{}
