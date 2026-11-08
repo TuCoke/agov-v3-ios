@@ -84,6 +84,30 @@ export function tapNode(node, choose = pickInt) {
   };
 }
 
+
+// detailSwipeParams 详情页用的"轻拨"：距离短、起点靠中间、时长偏短。
+// 小红书详情是可拖动面板，长距离拖动会把评论区整张拉起来（线上踩过）。
+export function detailSwipeParams(choose = pickInt) {
+  const startX = choose(44, 56) / 100 + (pickInt(0, 6) - 3) / 1000;
+  const driftX = (pickInt(0, 10) - 5) / 100;
+  const startY = choose(52, 64) / 100;
+  const distance = choose(8, 16) / 100;
+  const clamp = v => Math.min(0.96, Math.max(0.04, Number(v.toFixed(3))));
+  return { x: clamp(startX), y: clamp(startY), x2: clamp(startX + driftX), y2: clamp(startY - distance),
+    dur: choose(420, 950) };
+}
+
+// stillInNote 比 inNoteDetail 宽松：只要还在这条笔记的页面里就算"没走"。
+// inNoteDetail 依赖底部操作栏（点赞/收藏/评论），而评论区被拉起来时那一条会被盖住 ——
+// 用它判断"有没有离开详情"会误判成离开，把整轮任务判死。
+export function stillInNote(nodes) {
+  if (inNoteDetail(nodes)) return true;
+  const texts = (nodes || []).map(label).filter(Boolean);
+  return texts.some(t => /^共\s*\d+\s*条评论$/.test(t)) ||
+    texts.some(t => /^关注$/.test(t)) ||
+    texts.some(t => /说点什么|写下你的评论/.test(t)) ||
+    texts.some(t => /^[^|]{1,20}$/.test(t) && /回复$/.test(t));
+}
 // 详情页：底部操作栏的三条文案，任一条就足以说明"在笔记里"
 export function inNoteDetail(nodes) {
   const texts = (nodes || []).map(label).filter(Boolean);
@@ -290,12 +314,13 @@ export default async ({ params, tools, log, sleep }) => {
       }
 
       const meta = noteMeta(detail);
-      log(`浏览${records.length + 1}/${plan.browseCount}：${card.title}（赞${meta.likeText || '未知'}）`);
+      log(`浏览${records.length + 1}/${plan.browseCount}：${card.title}（赞${meta.likeText || card.likes || '未知'}）`);
       const dwellStart = performance.now();
 
       // 像人一样往下翻正文/评论：0~2 次，均匀分布在停留时间里
       const slides = pickInt(0, 2);
       let slid = 0;
+      let leftDetail = false;
       for (let elapsed = 0; elapsed < dwellMs;) {
         const step = Math.min(pickInt(350, 1400), dwellMs - elapsed);
         await sleep(step);
@@ -303,11 +328,32 @@ export default async ({ params, tools, log, sleep }) => {
         if (slid >= slides) continue;
         const at = Math.round(dwellMs * (slid + 1) / (slides + 1));
         if (elapsed < at) continue;
-        await call('device.swipe', swipeParams());
+        // 【详情页下拉要用"轻轻一拨"，不能套列表那套参数】
+        // 小红书笔记详情是一张可拖动的面板：起点 0.64~0.78、一次拖 0.2~0.34 屏，
+        // 很容易把评论区整张拉起来，底部"点赞/收藏/评论"跟着消失 —— 判据于是以为
+        // "离开了详情"，整轮任务在最后一条上失败（线上任务 bZCC4NW23HL6QOE5NYUGJBHTP2H-1）。
+        await call('device.swipe', detailSwipeParams());
         slid++;
         await sleep(pickInt(400, 1200));
         nodes = await read();
-        if (!inNoteDetail(nodes)) throw new Error('详情页已离开，停止计数');
+        if (stillInNote(nodes)) continue;
+        // 面板可能被拉起来了：按一次返回收回去，再判一次；还不行就当作离开了这条
+        await call('device.key', { key: 4 });
+        await sleep(pickInt(500, 1000));
+        nodes = await read();
+        if (!stillInNote(nodes)) { leftDetail = true; break; }
+      }
+
+      // 【停留期间离开了这条笔记：记一笔跳过，不要让整轮失败】
+      // 线上这条任务就是在最后一条上因"详情页已离开"整轮判死（前面 10 条都成功了）。
+      if (leftDetail) {
+        log(`第${records.length + 1}条停留期间离开了详情，按跳过处理`);
+        await call('device.key', { key: 4 });
+        await sleep(pickInt(600, 1200));
+        nodes = await waitFor('回到推荐流', items => parseCards(items).length > 0, 8);
+        if (!nodes) { stopReason = 'feed_lost'; break; }
+        records.push({ ...card, opened: false, leftDetail: true, dwellRequestedMs: dwellMs, dwellElapsedMs: 0, liked: false, collected: false });
+        continue;
       }
 
       let liked = false, collected = false;

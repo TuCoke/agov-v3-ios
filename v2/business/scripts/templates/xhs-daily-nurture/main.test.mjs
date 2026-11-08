@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCards, inNoteDetail, noteMeta, makePlan, swipeParams, tapPointInCard, tapNode } from './main.mjs';
+import { parseCards, inNoteDetail, noteMeta, makePlan, swipeParams, tapPointInCard, tapNode, stillInNote, detailSwipeParams } from './main.mjs';
 
 // 真机采集的两条 desc（小红书当前版本），格式是唯一的稳定特征
 const CARD_A = '笔记  和年下弟弟date，感觉自己妈味好浓 来自忧郁的红薯momo 317赞';
@@ -83,5 +83,32 @@ test('点击落点：在封面内、带随机、不越界', () => {
     const p = tapNode(like, choose);
     assert.ok(Math.abs(p.x - like.cx) <= like.w * 0.1 + 1e-9, '横向抖出控件');
     assert.ok(Math.abs(p.y - like.cy) <= like.h * 0.1 + 1e-9, '纵向抖出控件');
+  }
+});
+
+// 【线上失败复现】详情页往下拨时把评论面板拉起来了，底部操作栏被盖住 ——
+// 不能因此判"离开详情"，更不能让整轮任务失败。
+test('评论区被拉起时仍算在笔记里', () => {
+  const expanded = [
+    // 底部操作栏被评论区盖住了（没有 点赞/收藏/评论 三条），但页面顶部还是作者
+    { text: '说点什么...', desc: '', cx: 0.5, cy: 0.97, w: 0.5, h: 0.05, enabled: true },
+    { text: '说点什么...', desc: '', cx: 0.5, cy: 0.97, w: 0.5, h: 0.05, enabled: true },
+  ];
+  assert.equal(inNoteDetail(expanded), false, '底部操作栏确实被盖住了');
+  assert.equal(stillInNote(expanded), true, '但仍然是这条笔记的页面');
+
+  // 真的回到列表就不算在笔记里了
+  const feed = [{ desc: '笔记  某个标题 来自某人 12赞', text: '', cx: 0.25, cy: 0.3, w: 0.48, h: 0.38, enabled: true }];
+  assert.equal(stillInNote(feed), false);
+});
+
+// 详情页的拨动必须比列表翻页轻：起点在中间、距离短，避免把面板整张拉起来
+test('详情页拨动参数比列表翻页轻', () => {
+  for (const choose of [lo => lo, (_lo, hi) => hi]) {
+    const d = detailSwipeParams(choose);
+    const dy = d.y - d.y2;
+    assert.ok(dy >= 0.08 && dy <= 0.17, '详情拨动距离应 0.08~0.17 屏，实际 ' + dy.toFixed(3));
+    assert.ok(d.y >= 0.52 && d.y <= 0.64, `起点应在 0.52~0.64，实际 ${d.y}`);
+    assert.ok(d.dur >= 420 && d.dur <= 950, `时长应 420~950ms，实际 ${d.dur}`);
   }
 });
