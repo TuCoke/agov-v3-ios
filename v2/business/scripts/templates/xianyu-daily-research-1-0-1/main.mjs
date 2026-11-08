@@ -482,20 +482,34 @@ export default async ({ params, tools, log, sleep }) => {
   const isResults = nodes => nodes.some(n => n.id === id('keyword_text') && label(n) === plan.keyword) &&
     nodes.some(n => n.id === id('nested_recycler_view'));
   const emptyResults = nodes => nodes.some(n => /^(没有找到相关|暂无相关商品|换个关键词试试)/.test(label(n)));
-  // 【宽松的"还在搜索结果页"】
+  // 【宽松的"还在搜索结果页"，但必须带"有列表"的证据】
   //
-  // 线上故障：第 5 个商品核对失败后按返回键，落在了一个【没有 nested_recycler_view】的结果页
-  // 变体（同屏有搜索栏 + 关键词 + "AI智搜" 入口）。原判据要求必须有 nested_recycler_view，
-  // 于是"返回当前关键词列表"轮询 12 次全不中，整轮任务以"返回超时"收场。
-  // 只要搜索栏和关键词还在，就说明我们没跑出搜索语境，允许继续。
+  // 线上故障：核对失败后按返回键，落在了一个没有 nested_recycler_view 的结果页，
+  // 原判据要求必须有列表控件，于是"返回当前关键词列表"轮询 12 次全不中、整轮失败。
+  //
+  // 但只放宽到"有搜索栏 + 关键词"又太宽：手动浏览采样里抓到一个 5 个节点的瞬间状态
+  // （search_bar_back + keyword_container + keyword_text + keyword_delete + photo_search），
+  // 那是【搜索输入页】—— 同样有搜索栏和关键词。只看这两个会被当成结果页，
+  // 接着在输入页上翻页、再等"列表"等到超时。
+  //
+  // 所以判据是：认识的结果页 / 空结果 /（搜索栏 + 关键词 + 有列表信号：列表容器或能读出卡片）。
+  const hasListSignal = nodes => nodes.some(n => n.id === id('nested_recycler_view')) || readCards(nodes).length > 0;
   const looksLikeResults = nodes => isResults(nodes) || emptyResults(nodes) ||
-    (nodes.some(n => n.id === id('search_bar_back')) && nodes.some(n => n.id === id('keyword_text') && label(n) === plan.keyword));
+    (nodes.some(n => n.id === id('search_bar_back')) &&
+     nodes.some(n => n.id === id('keyword_text') && label(n) === plan.keyword) &&
+     hasListSignal(nodes));
 
-  // 返回搜索结果页：最多退 3 次，每次退完重新看。退到搜索语境就算到达（见上一条注释）。
+  // 返回搜索结果页：最多退 4 次，每次退完先给结果页两三秒把列表渲染出来。
+  // 闲鱼的结果页经常"先出搜索栏、后出列表"，不等就会把"还没加载完"误判成"不是结果页"。
   const backToResults = async () => {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const fresh = await read();
+    for (let attempt = 0; attempt < 4; attempt++) {
+      let fresh = await read();
       if (looksLikeResults(fresh)) return fresh;
+      for (let retry = 0; retry < 3; retry++) {
+        await sleep(randomInt(600, 1201));
+        fresh = await read();
+        if (looksLikeResults(fresh)) return fresh;
+      }
       await call('device.key', { key: 4 });
       await sleep(randomInt(500, 1201));
     }

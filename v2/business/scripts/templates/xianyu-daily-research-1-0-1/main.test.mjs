@@ -32,7 +32,7 @@ const detail = (index, longText = false) => [
 
 function phone({ empty = false, fewer = false, inputFails = false, changed = false, aiFails = false, longText = false,
   targetChanged = false, canceled = false, fakeInputSuccess = false, hasHistory = false,
-  initialPage = 'home', navigationStuck = false, rotatingSearch = false, aiWrongResults = false, loginWall = false, flatResults = false,
+  initialPage = 'home', navigationStuck = false, rotatingSearch = false, aiWrongResults = false, loginWall = false, flatResults = false, backToInput = false,
   badDetail = false } = {}) {
   let page = initialPage, keyword = '', focused = false, selected = initialPage === 'detail' ? 1 : 0, imeActive = false;
   const calls = [];
@@ -78,7 +78,7 @@ function phone({ empty = false, fewer = false, inputFails = false, changed = fal
         if (inputFails) throw new Error('命令结果未知');
         if (!fakeInputSuccess) keyword = input.text; return { OK: true };
       }
-      if (name === 'device.key') { page = page === 'detail' ? 'results' : 'home'; return { OK: true }; }
+      if (name === 'device.key') { if (page === 'detail') page = backToInput ? 'input' : 'results'; else if (page === 'input' && backToInput) page = 'results'; else page = 'home'; return { OK: true }; }
       if (name === 'device.swipe') return { OK: true };
       if (name === 'device.tap') {
         const within = node => Math.abs(input.x - node.cx) < node.w / 2 && Math.abs(input.y - node.cy) < node.h / 2;
@@ -404,4 +404,11 @@ test('结果页缺少 nested_recycler_view 时仍能继续，不误判失败', a
   // 不应该因为"认不出结果页"而乱按返回键
   const backs = f.calls.filter(c => c.name === 'device.key' && c.input.key === 4).length;
   assert.ok(backs <= 3, `返回键次数应受控，实际 ${backs}`);
+});
+// 【手动浏览采样里抓到的坑】返回时先落在"搜索输入页"（只有搜索栏+关键词，没有列表）。
+// 只按"搜索栏 + 关键词"判断会把它当成结果页，接着在输入页上翻页、再等列表超时。
+test('返回时误落搜索输入页，不能当成结果页', async () => {
+  const f = phone({ backToInput: true }); f.params.useAI = false;
+  const result = await run(f);
+  assert.equal(result.data.recordedCount, 3, '多退一次以后仍要能把 3 条看完');
 });
