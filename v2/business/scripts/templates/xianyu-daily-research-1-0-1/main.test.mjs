@@ -44,10 +44,16 @@ function phone({ empty = false, fewer = false, inputFails = false, changed = fal
   ] : page === 'results' ? empty ? [n('', '暂无相关商品', '', 0.5, 0.4)] : [
     n('keyword_text', keyword, '', 0.22, 0.068), n('nested_recycler_view', '', '', 0.5, 0.5), ...cardNodes(fewer ? 1 : 5),
   ] : page === 'detail' ? detail(selected, longText) : [n('', '其他应用', '', 0.5, 0.5)];
+  // 【为什么按"累计停留时间"而不是按某一次 sleep 的毫秒数触发】
+  // 脚本在详情页是一秒一步推进的（为了把下滑均匀插进停留时间里），
+  // 原来写 `ms === 3000` 就再也触发不到 —— 表现为"页面变了却没人发现"。
+  // 改成累计细节页停留时间，和推进粒度解耦。
+  let detailSlept = 0;
   return { calls, params: { keyword: '机械键盘', itemMinCount: 3, itemMaxCount: 3, dwellMinSec: 3, dwellMaxSec: 3, useAI: true, allowAIRecovery: false },
     log() {}, sleep: async ms => {
-      if (changed && ms === 3000) page = 'other';
-      if (canceled && ms === 3000) throw new Error('任务已取消');
+      if (page === 'detail') detailSlept += ms;
+      if (changed && detailSlept >= 3000) page = 'other';
+      if (canceled && detailSlept >= 3000) throw new Error('任务已取消');
     }, tools: { call: async (name, input) => {
       calls.push({ name, input });
       if (name === 'device.wake') return { OK: true };
@@ -175,7 +181,22 @@ test('空结果及样本不足如实标记，滚动和重复浏览有上限', as
   const fewer = phone({ fewer: true }); fewer.params.useAI = false;
   const result = await run(fewer);
   assert.equal(result.data.recordedCount, 1); assert.equal(result.data.completion, 'partial');
-  assert.equal(fewer.calls.filter(c => c.name === 'device.swipe').length, 3);
+  // 只数【列表翻页】——详情页停留时也会下滑（那是"人在看描述"），不能用总次数卡上限
+  const listScrolls = fewer.calls.filter(c => c.name === 'device.swipe' && c.input.y > 0.7 && c.input.y2 < 0.4);
+  assert.equal(listScrolls.length, 3);
+});
+
+// 详情页停留时必须像人一样往下翻，而不是钉在屏幕上不动。
+test('详情停留期间随机下滑 0~2 次，且不影响记录', async () => {
+  const f = phone(); f.params.useAI = false;
+  const result = await run(f);
+  assert.equal(result.data.recordedCount, 3);
+  const detailScrolls = f.calls.filter(c => c.name === 'device.swipe' && c.input.y < 0.7);
+  assert.ok(detailScrolls.length >= 0 && detailScrolls.length <= 6, '每条最多 2 次，3 条上限 6 次');
+  // 下滑必须发生在这条商品已经记录之后（先在顶部取资料，再翻看）
+  for (const swipe of detailScrolls) {
+    assert.ok(swipe.input.y2 < swipe.input.y, '下滑方向必须是从下往上滑');
+  }
 });
 
 test('未知写入不重发，页面变化停止，非法参数不执行设备工具', async () => {

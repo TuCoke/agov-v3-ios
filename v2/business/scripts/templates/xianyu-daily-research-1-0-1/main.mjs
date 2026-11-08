@@ -54,8 +54,12 @@ export function makePlan(params, choose = randomInt) {
   // 翻页预算跟着数量走：一屏大约能看到 10 个卡片，取 count 条至少要翻 count/10 屏；
   // 留一倍余量应对"卡片被读重、列表回弹"，但至少给 3 次（少量条目时不必多翻）。
   const maxScrolls = Math.max(3, Math.ceil(count / 5));
-  return { keyword, count, checkAccount, useAI, allowAIRecovery, endAction, limits: { itemMinCount: min, itemMaxCount: max,
-    dwellMinSec: dwellMin, dwellMaxSec: dwellMax, maxScrolls },
+  // 读详情时往下滑几次（0~2）：人在看详情总会往下翻翻描述和图片。
+  // 一次都不滑，画面在详情页钉住 5~12 秒，机器味太重。
+  const readScrolls = Array.from({ length: count }, () => choose(0, 3));
+  return { keyword, count, checkAccount, useAI, allowAIRecovery, endAction, readScrolls,
+    limits: { itemMinCount: min, itemMaxCount: max,
+      dwellMinSec: dwellMin, dwellMaxSec: dwellMax, maxScrolls },
     dwellMs: Array.from({ length: count }, () => choose(dwellMin * 1000, dwellMax * 1000 + 1)) };
 }
 
@@ -283,6 +287,25 @@ function readCardsByBox(nodes) {
   return [...cards.values()];
 }
 
+// stillOnDetail 是"滑动之后"用的宽松判据。
+//
+// 【为什么需要两套判据】readDetail 要求能在屏上看到 tv_price 和商品描述 —— 那是
+// 【页面顶部第一屏】才成立的。人在详情页往下翻时，价格被 RecyclerView 回收、
+// 标题滑出屏幕，readDetail 必然返回 null。如果滑动期间还用它核对，脚本会误判成
+// "商品或页面变化"当场中断 —— 这也是之前干脆不让滑的真正原因。
+//
+// 宽松判据只回答一个问题：还在这条商品的详情页里，没有跑到别处去。
+// 判断依据 = 有返回栏(详情页特征) 且 (详情容器 或 价格区 或 还有描述文字)。
+export function stillOnDetail(nodes) {
+  if (!Array.isArray(nodes) || !nodes.length) return false;
+  const hasBack = nodes.some(n => n.id === id('back_appbar'));
+  if (!hasBack) return false;
+  const hasBody = nodes.some(n => n.id === id('detail_parent_recycler_view')) ||
+    nodes.some(n => n.id === id('tv_price') || n.id === id('detail_price_layout')) ||
+    detailDescriptions(nodes).length > 0;
+  return hasBody;
+}
+
 export function readDetail(nodes, card) {
   if (!nodes.some(n => n.id === id('detail_parent_recycler_view')) || !nodes.some(n => n.id === id('back_appbar'))) return null;
   const price = nodes.find(n => n.id === id('tv_price'));
@@ -328,8 +351,20 @@ export default async ({ params, tools, log, sleep }) => {
   const decisions = [];
   const aiAssists = [];
   let imeSessionOpen = false;
+  // 调用预算 = 固定开销(导航/搜索/账号核对) + 每条商品 9 次
+  // （点卡片 / 读详情 / 下滑 0~2 次 / 复读 / 返回），上限压在 manifest 的 maxCalls(600) 以内。
+  const callBudget = Math.min(560, 60 + plan.count * 9);
+  // 时间预算与 manifest 的 timeoutSec(1800) 对齐，留 100 秒给收尾（回桌面/锁屏）。
+  const timeBudget = 1_700_000;
   const call = async (name, input = {}) => {
-    if (requests >= 96 || performance.now() - started > 840000) throw new Error('已到任务时间或调用预算上限');
+    // 【脚本自己的预算必须跟着数量走】
+    //
+    // 这里原来写死 96 次 / 840 秒。manifest 的 maxCalls 提到 600 之后，这套内部预算
+    // 反而成了真正的瓶颈：50 条商品每条约 5~7 次调用，跑到 96 次就自己抛"已到预算上限"，
+    // 而外层只会看到"任务结束、记录不满" —— 看起来像页面没货，极难联想到是脚本内预算。
+    //
+    // 528 = 60（导航/搜索/账号核对）+ 50 条 × 9 次；再大也压在 manifest 的 600 以内。
+    if (requests >= callBudget || performance.now() - started > timeBudget) throw new Error('已到任务时间或调用预算上限');
     requests++;
     const result = await tools.call(name, input);
     if (result?.OK === false) throw new Error(result.Msg || '设备工具未完成');
@@ -549,14 +584,38 @@ export default async ({ params, tools, log, sleep }) => {
     const dwellMs = plan.dwellMs[records.length];
     log(`浏览${records.length + 1}/${plan.count}：${card.title}；计划停留${dwellMs}毫秒`);
     const dwellStart = performance.now();
-    for (let remaining = dwellMs; remaining > 0;) {
-      const chunk = Math.min(10000, remaining);
-      await sleep(chunk);
-      remaining -= chunk;
+    // 【先把资料记下来，再"翻看"】
+    // 严格核对（价格/标题/描述）只在页面顶部第一屏成立；一旦往下滑，tv_price 会被
+    // RecyclerView 回收，readDetail 就必然返回 null。所以资料在这一刻取，
+    // 后面的滑动只用 stillOnDetail 做宽松核对。
+    const detail = readDetail(nodes, card);
+
+    // 停留期间像人一样往下翻 0~2 次（次数来自计划，均匀分布在整个停留时长里）。
+    // 逐步 1 秒推进：不用 await sleep(整段)，否则滑动只能挤在最后一刻。
+    const slides = Array.isArray(plan.readScrolls) ? (plan.readScrolls[records.length] || 0) : 0;
+    const nextSlideAt = done => Math.round(dwellMs * (done + 1) / (slides + 1));
+    let slid = 0;
+    for (let elapsed = 0; elapsed < dwellMs;) {
+      const step = Math.min(1000, dwellMs - elapsed);
+      await sleep(step);
+      elapsed += step;
+      if (slid >= slides || elapsed < nextSlideAt(slid)) continue;
+      // 一次滑约三分之一屏：整屏滑动对"看描述"来说太粗暴，也更容易触发列表回弹
+      await call('device.swipe', { x: 0.5, y: 0.72, x2: 0.5, y2: 0.45, dur: 320 });
+      slid++;
+      await sleep(600);
       nodes = await read();
-      if (!readDetail(nodes, card)) throw new Error('停留期间商品或页面变化，停止计数');
+      if (!stillOnDetail(nodes)) throw new Error('停留期间商品或页面变化，停止计数');
+      log(`详情停留中下滑第${slid}次（计划${slides}次）`);
     }
-    records.push({ ...readDetail(nodes, card), observedAt: new Date().toISOString(),
+    // 一次都没滑的时候也要做一次终检：页面可能在停留期间被别人切走了，
+    // 不查就会把"别人的页面"当成这条商品记下来。
+    if (!slides) {
+      nodes = await read();
+      if (!stillOnDetail(nodes)) throw new Error('停留期间商品或页面变化，停止计数');
+    }
+
+    records.push({ ...detail, observedAt: new Date().toISOString(),
       dwellRequestedMs: dwellMs, dwellElapsedMs: Math.round(performance.now() - dwellStart) });
     log(`已记录${records.length}条挂牌资料；挂牌价及想要人数不代表成交`);
     if (records.length < plan.count) {
