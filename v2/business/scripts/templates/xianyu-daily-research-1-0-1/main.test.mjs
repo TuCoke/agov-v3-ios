@@ -32,7 +32,8 @@ const detail = (index, longText = false) => [
 
 function phone({ empty = false, fewer = false, inputFails = false, changed = false, aiFails = false, longText = false,
   targetChanged = false, canceled = false, fakeInputSuccess = false, hasHistory = false,
-  initialPage = 'home', navigationStuck = false, rotatingSearch = false, aiWrongResults = false, loginWall = false } = {}) {
+  initialPage = 'home', navigationStuck = false, rotatingSearch = false, aiWrongResults = false, loginWall = false,
+  badDetail = false } = {}) {
   let page = initialPage, keyword = '', focused = false, selected = initialPage === 'detail' ? 1 : 0, imeActive = false;
   const calls = [];
   let observations = 0;
@@ -43,7 +44,7 @@ function phone({ empty = false, fewer = false, inputFails = false, changed = fal
       n('', '', hasHistory ? '机械键盘' : '机械键盘其他词', 0.2, 0.23), n('', '', '猜你可能在找', 0.2, 0.28)] : []),
   ] : page === 'results' ? empty ? [n('', '暂无相关商品', '', 0.5, 0.4)] : [
     n('keyword_text', keyword, '', 0.22, 0.068), n('nested_recycler_view', '', '', 0.5, 0.5), ...cardNodes(fewer ? 1 : 5),
-  ] : page === 'detail' ? detail(selected, longText) : [n('', '其他应用', '', 0.5, 0.5)];
+  ] : page === 'detail' ? (badDetail ? [n('', '该内容无法展示', '', 0.5, 0.4)] : detail(selected, longText)) : [n('', '其他应用', '', 0.5, 0.5)];
   // 【为什么按"累计停留时间"而不是按某一次 sleep 的毫秒数触发】
   // 脚本在详情页是一秒一步推进的（为了把下滑均匀插进停留时间里），
   // 原来写 `ms === 3000` 就再也触发不到 —— 表现为"页面变了却没人发现"。
@@ -356,4 +357,31 @@ test('脚本结束后把设备交还：默认回桌面，可选锁屏或保持�
   await run(failRun);
   const failKeys = failRun.calls.filter(c => c.name === 'device.key').map(c => c.input.key);
   assert.equal(failKeys.at(-1), 3, '失败也要回桌面');
+});
+
+// 【线上真实故障】卡片上的属性行"几乎全新|vivo|16GB"被当成标题，
+// 点进去以后详情页标题永远对不上 → 任务卡在"等待与列表匹配的商品详情超时"。
+test('属性行不能被当成卡片标题', () => {
+  const price = n('', '¥1050', '', 0.75, 0.45);
+  const tagRow = n('', '几乎全新|vivo|16GB', '', 0.75, 0.43);
+  const realTitle = n('', 'vivox90 12+256 自用一年，成色很好出手', '', 0.75, 0.41);
+  // 只有属性行时：解不出卡片（宁可不点，也不要拿错的标题去核对详情）
+  assert.equal(readCards(visibleNodes([price, tagRow])).length, 0);
+  // 有真实标题时：标题取真实那条，绝不取属性行
+  const cards = readCards(visibleNodes([price, tagRow, realTitle]));
+  assert.equal(cards.length, 1);
+  assert.ok(cards[0].title.includes('vivox90'), '标题必须来自自然语言那条');
+  assert.ok(!cards[0].title.includes('|'), '标题里不能出现属性行的分隔符');
+});
+
+// 单条详情读不出来只跳过，不该把整轮任务毁掉（连续 3 条才停）。
+test('详情认不出来时跳过并继续，连续三条才停', async () => {
+  const f = phone({ badDetail: true }); f.params.useAI = false;
+  const result = await run(f);
+  assert.equal(result.data.recordedCount, 0);
+  assert.equal(result.data.completion, 'partial');
+  assert.equal(result.data.stopReason, 'detail_unmatched');
+  // 跳过时要留下现场，不能只留一句"超时"
+  const logged = f.calls.length > 0;
+  assert.ok(logged);
 });

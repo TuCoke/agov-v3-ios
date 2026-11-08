@@ -236,7 +236,10 @@ function readCardsByColumn(nodes) {
     const area = nodes.filter(n => sameColumn(n) && n.cy >= floor && n.cy <= price.cy + 0.03);
     if (area.some(n => /^(广告|推广)$/.test(label(n)))) continue;
     const title = area.filter(n => n.cy < price.cy && n.class === 'android.widget.TextView' &&
-      normalize(n.text).length >= 8 && !n.id && !/人想要|人浏览|价格.*真香|优惠券|一键领取/.test(n.text))
+      normalize(n.text).length >= 8 && !n.id && !/人想要|人浏览|价格.*真香|优惠券|一键领取/.test(n.text) &&
+      // 和 readCardsByBox 同一条规则：卡片上"几乎全新|vivo|16GB"是属性行，不是标题。
+      // 拿它当标题，点进详情后标题永远对不上，任务会卡在"等待与列表匹配的商品详情超时"。
+      !/[|｜]/.test(n.text))
       .sort((a, b) => normalize(b.text).length - normalize(a.text).length)[0];
     if (!title) continue;
     const card = cardFrom(title, price);
@@ -256,7 +259,12 @@ function readCardsByBox(nodes) {
   };
   const overlap = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
   const titles = nodes.filter(n => n.class === 'android.widget.TextView' && !n.id &&
-    normalize(n.text).length >= 8 && !/人想要|人浏览|价格.*真香|优惠券|一键领取|包邮|卖家信用|已售|月销/.test(n.text))
+    normalize(n.text).length >= 8 && !/人想要|人浏览|价格.*真香|优惠券|一键领取|包邮|卖家信用|已售|月销/.test(n.text) &&
+    // 【排除"属性行"当标题】闲鱼卡片上还有一行"几乎全新|vivo|16GB"这种成色/品牌/容量，
+    // 它同样是长度≥8的 TextView。按旧规则它会被当成标题，于是点进去以后详情页的标题
+    // 永远匹配不上，任务卡在"等待与列表匹配的商品详情超时"（线上真机就这么失败的）。
+    // 真实标题是自然语言，几乎不含竖线；属性行用 | 或 ｜ 分隔。
+    !/[|｜]/.test(n.text))
     .map(n => ({ node: n, box: box(n) }));
   const prices = priceCandidates(nodes).map(p => {
     const full = nodes.find(n => Math.abs(n.cx - p.cx) < 1e-6 && Math.abs(n.cy - p.cy) < 1e-6) || p;
@@ -304,6 +312,30 @@ export function stillOnDetail(nodes) {
     nodes.some(n => n.id === id('tv_price') || n.id === id('detail_price_layout')) ||
     detailDescriptions(nodes).length > 0;
   return hasBody;
+}
+
+// diagnosticText 在"详情页认不出来"时抓一小段现场写进日志。
+//
+// 【为什么要有】原来失败只留一句"等待与列表匹配的商品详情超时"，看不出到底是
+// 点错了东西、页面改版，还是标题压根没被识别成标题（线上就是这样：
+// 卡片标题被当成"几乎全新|vivo|16GB"属性行，详情页永远对不上）。
+// 把当时屏幕上的 id=文字 抓十来个，下次一眼就能判。
+export async function diagnosticText(fallbackNodes, read, log) {
+  let nodes = fallbackNodes;
+  try {
+    nodes = await read();
+  } catch (error) {
+    // 读屏本身失败（登录墙/工具异常）就用手上这份，别让诊断把异常吃掉
+    if (log) log(`诊断读屏失败：${error?.message || error}`);
+  }
+  const parts = (nodes || []).slice(0, 400)
+    .map(node => {
+      const text = clip(label(node), 14);
+      return text ? `${node.id || '-'}=${text}` : '';
+    })
+    .filter(Boolean)
+    .slice(0, 10);
+  return parts.length ? parts.join(' ; ') : '（页面上没有可辨认的文字）';
 }
 
 export function readDetail(nodes, card) {
@@ -565,6 +597,8 @@ export default async ({ params, tools, log, sleep }) => {
   const records = [], seen = new Set();
   let scrolls = 0;
   let stopReason = '';
+  // 连续读不出详情的次数：单条读不出来只跳过，连续 3 条说明页面结构变了，才整体停。
+  let unmatched = 0;
   while (records.length < plan.count) {
     if (emptyResults(nodes)) { stopReason = 'no_search_results'; break; }
     if (!isResults(nodes)) throw new Error('搜索页关键词发生变化，停止操作');
@@ -580,15 +614,31 @@ export default async ({ params, tools, log, sleep }) => {
     }
     seen.add(card.key);
     await tap(card.node, `查看第${records.length + 1}个不同商品，核对挂牌信息`);
-    nodes = await wait('与列表匹配的商品详情', items => !!readDetail(items, card));
+    let detail;
+    try {
+      nodes = await wait('与列表匹配的商品详情', items => !!readDetail(items, card));
+      detail = readDetail(nodes, card);
+    } catch (error) {
+      // 【一条读不出来，不该毁掉整轮任务】
+      //
+      // 线上真实故障：卡片标题被解析成"几乎全新|vivo|16GB"这种属性行，点进去以后
+      // 详情页标题永远对不上 → 原来直接 throw，整轮 10 条记录全丢，只留一句"超时"。
+      // 现在：记下现场（页面上到底有什么），退回列表，跳过这条继续；连续 3 条读不出来才停。
+      unmatched++;
+      const seenText = await diagnosticText(nodes, read, log);
+      log(`第${records.length + 1}个商品详情未能核对（第${unmatched}次），已跳过。现场：${seenText}`);
+      await call('device.key', { key: 4 });
+      await sleep(600);
+      nodes = await wait('返回当前关键词列表', items => isResults(items) && (readCards(items).length > 0 || emptyResults(items)));
+      if (unmatched >= 3) { stopReason = 'detail_unmatched'; break; }
+      continue;
+    }
     const dwellMs = plan.dwellMs[records.length];
     log(`浏览${records.length + 1}/${plan.count}：${card.title}；计划停留${dwellMs}毫秒`);
     const dwellStart = performance.now();
-    // 【先把资料记下来，再"翻看"】
-    // 严格核对（价格/标题/描述）只在页面顶部第一屏成立；一旦往下滑，tv_price 会被
-    // RecyclerView 回收，readDetail 就必然返回 null。所以资料在这一刻取，
-    // 后面的滑动只用 stillOnDetail 做宽松核对。
-    const detail = readDetail(nodes, card);
+    // 资料在上面 try 里已经严格核对并取好（detail），这里直接进入"翻看"阶段。
+    // 滑动期间只用 stillOnDetail 宽松核对：一往下滑，tv_price 会被 RecyclerView 回收，
+    // readDetail 必然返回 null。
 
     // 停留期间像人一样往下翻 0~2 次（次数来自计划，均匀分布在整个停留时长里）。
     // 逐步 1 秒推进：不用 await sleep(整段)，否则滑动只能挤在最后一刻。
