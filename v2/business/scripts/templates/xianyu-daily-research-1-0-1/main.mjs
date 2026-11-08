@@ -791,28 +791,47 @@ export default async ({ params, tools, log, sleep }) => {
   }
   const line = value => clip(value ?? '未读取到', 180).replace(/\s+/g, ' ').replace(/[\\`*_[\]<>|]/g, '\\$&');
   let details = true;
+  // 【markdown 里不再重复描述】原来每条都把 360 字的卖家描述抄进 markdown，
+  // 结构化数据里又有同一份 —— 10 条就能把 16KiB 撑爆（线上整轮任务因此失败过一次）。
   const render = () => [
     '# 闲鱼日常巡检与选品记录',
-    `关键词：${line(plan.keyword)}；本次计划${plan.count}条，实际记录${records.length}条。${stopReason ? `停止原因：${stopReason}` : '计划采集已完成。'}`,
+    `关键词：${line(plan.keyword)}；本次计划${plan.count}条，实际记录${records.length}条。${stopReason ? `停止原因：${stopReason}` : '计划采集已完成。'}${recordDropped ? `（其中 ${recordDropped} 条因结果体积上限未写入，见结构化数据说明）` : ''}`,
     '## 当前账号概览',
     `登录核对：${account.loginState}；我发布的：${line(account.publishedCountText)}；我卖出的：${line(account.soldCountText)}；我买到的：${line(account.boughtCountText)}。这些是页面累计计数，不是今日新增。`,
     '## 可见挂牌样本',
-    ...(details ? records.map((r, index) => `### ${index + 1}. ${line(r.title)}\n卖家：${line(r.sellerDisplayName)}；挂牌：${line(r.askingPriceText)}；想要：${line(r.wantsCountText)}；浏览：${line(r.browseCountText)}。\n\n卖家描述（未核验）：${line(r.sellerDescription)}\n\n抽样停留：${r.dwellRequestedMs}毫秒；来源标识：${r.sourceKey}`) : ['正文已精简，完整挂牌样本与抽样计划见结构化数据。']),
+    ...(details ? records.map((r, index) => `### ${index + 1}. ${line(r.title)}\n卖家：${line(r.sellerDisplayName)}；挂牌：${line(r.askingPriceText)}；想要：${line(r.wantsCountText)}；浏览：${line(r.browseCountText)}；停留：${r.dwellRequestedMs}毫秒`) : ['正文已精简，完整挂牌样本与抽样计划见结构化数据。']),
     '## 执行方式',
     `固定节点与输入法执行；AI辅助导航${aiAssists.length}次。`,
     ...aiAssists.map(a => `- ${line(a.stage)}：${line(a.reason)}；节点核对${a.verified ? '通过' : '未通过'}。`),
     ...(plan.useAI ? ['## AI整理（分析建议）', analysis || `本次AI状态：${analysisState}`] : ['本次未调用AI。']),
     '本记录不证明账号权重提升；挂牌价、起价及卖家声明均未经交易验证，样本不能代表市场成交行情。',
   ].join('\n\n');
+  let recordDropped = 0;
   const output = { markdown: render(), data: { schemaVersion: 1, templateVersion: '1.0.1', platform: 'xianyu', plan,
     account, decisions, aiAssists, searchMethod, requestedCount: plan.count, recordedCount: records.length, completion: records.length === plan.count ? 'complete' : 'partial',
     stopReason: stopReason || null, records, analysisState, source: 'visible_ui', independentlyVerified: false } };
-  while (Buffer.byteLength(JSON.stringify(output)) > 16384 && analysis.length > 100) {
+  const size = () => Buffer.byteLength(JSON.stringify(output));
+  // 【四级压缩，一级都不许直接失败】平台对单次输出有 16KiB 硬上限（jsrunner），
+  // 超了整轮结果全丢 —— 之前就是跑到第 10 条才因为体积炸掉。
+  //   ① 截 AI 摘要  ② markdown 去掉逐条明细  ③ 收缩描述  ④ 从尾部丢记录（记 droppedRecords）
+  while (size() > 16384 && analysis.length > 100) {
     analysis = clip(analysis, Math.floor(Array.from(analysis).length / 2)) + '\n（AI摘要已截断，结构化资料保留。）';
     output.markdown = render();
   }
-  if (Buffer.byteLength(JSON.stringify(output)) > 16384) { details = false; output.markdown = render(); output.data.presentationCompacted = true; }
-  if (Buffer.byteLength(JSON.stringify(output)) > 16384) throw new Error('结果超过16KiB，请减少样本数量');
+  if (size() > 16384) { details = false; output.data.presentationCompacted = true; output.markdown = render(); }
+  if (size() > 16384) {
+    for (const r of records) r.sellerDescription = clip(r.sellerDescription, 80);
+    output.data.descriptionCompacted = true;
+    output.markdown = render();
+  }
+  while (size() > 16384 && output.data.records.length > 1) {
+    output.data.records.pop();
+    recordDropped++;
+    output.data.recordDropped = recordDropped;
+    output.data.recordsTruncated = true;
+    output.markdown = render();
+  }
+  if (size() > 16384) throw new Error('单条结果已超过 16KiB 上限，请缩短关键词或减少停留时间');
   log(`结束：计划${plan.count}条、记录${records.length}条，AI状态${analysisState}`);
   return output;
   } finally {
