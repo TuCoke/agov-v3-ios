@@ -696,7 +696,7 @@ export default async ({ params, tools, log, sleep }) => {
         scrolls++;
         await sleep(randomInt(300, 801));
       }
-      nodes = await wait('列表保持当前关键词', isResults);
+      nodes = await wait('列表保持当前关键词', looksLikeResults);   // 宽松判据：结果页存在没有列表控件的变体
       continue;
     }
     seen.add(card.key);

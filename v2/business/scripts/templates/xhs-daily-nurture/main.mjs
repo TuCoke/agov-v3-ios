@@ -50,10 +50,38 @@ export function parseCards(nodes) {
     out.push({
       kind, title: clip(title, 120), author: clip(author, 40), likes,
       key: `${title}\u0000${author}`,
-      desc, cx: node.cx, cy: node.cy,
+      desc, cx: node.cx, cy: node.cy, w: node.w, h: node.h,
     });
   }
   return out;
+}
+
+// tapPointInCard 在卡片【封面区域】取一个带抖动的落点（归一化坐标）。
+//
+// 【为什么挑封面而不是卡片中心】小红书卡片是一个 FrameLayout，中心常落在标题与
+// 作者之间的空隙上，按中心点会"点了但没反应"（真机验证过）；封面在卡片上半部，
+// 偏上 5%~30% 的位置稳定能打开。
+//
+// 【为什么在这里抖动】要随机的是"人点哪里"：不同卡片、不同次点击落点都不同。
+// 内核只负责"怎么按下去"（落指停顿、按压时长、抖动），落点由调用方给。
+export function tapPointInCard(card, choose = pickInt) {
+  const w = Number.isFinite(card?.w) && card.w > 0 ? card.w : 0.48;
+  const h = Number.isFinite(card?.h) && card.h > 0 ? card.h : 0.38;
+  const jitterX = (choose(0, 1000) / 1000 - 0.5) * w * 0.45;  // 横向 ±22% 卡宽
+  const updepth = 0.05 + (choose(0, 1000) / 1000) * 0.25;     // 纵向 5%~30% 卡高
+  const clamp = v => Math.min(0.96, Math.max(0.04, Number(v.toFixed(4))));
+  return { x: clamp(card.cx + jitterX), y: clamp(card.cy - h * (0.5 - updepth)) };
+}
+
+// tapNode 小控件（点赞/收藏）中心取点，带 ±10% 抖动
+export function tapNode(node, choose = pickInt) {
+  const w = Number.isFinite(node?.w) && node.w > 0 ? node.w : 0.08;
+  const h = Number.isFinite(node?.h) && node.h > 0 ? node.h : 0.05;
+  const clamp = v => Math.min(0.96, Math.max(0.04, Number(v.toFixed(4))));
+  return {
+    x: clamp(node.cx + (choose(0, 1000) / 1000 - 0.5) * w * 0.2),
+    y: clamp(node.cy + (choose(0, 1000) / 1000 - 0.5) * h * 0.2),
+  };
 }
 
 // 详情页：底部操作栏的三条文案，任一条就足以说明"在笔记里"
@@ -169,8 +197,16 @@ export default async ({ params, tools, log, sleep }) => {
     await call('device.wake');
     await sleep(300);
     await call('device.open_app', { pkg: PKG });
-    let nodes = await waitFor('首页推荐流', items => parseCards(items).length >= 2, 12);
-    if (!nodes) throw new Error('打开小红书后没有识别到推荐流卡片，可能停在别的页面');
+    // 【打开 App 不一定落在推荐流】小红书会回到上次停留的页面（笔记详情、评论页、搜索页）。
+    // 先等一会儿推荐流卡片；等不到就按返回退，最多退两次 —— 退不出来才判失败。
+    let nodes = await waitFor('首页推荐流', items => parseCards(items).length >= 2, 8);
+    for (let back = 1; !nodes && back <= 2; back++) {
+      log(`打开后没看到推荐流，按返回第${back}次`);
+      await call('device.key', { key: 4 });
+      await sleep(pickInt(700, 1400));
+      nodes = await waitFor('首页推荐流', items => parseCards(items).length >= 2, 8);
+    }
+    if (!nodes) throw new Error('打开小红书后没有识别到推荐流卡片，可能停在了登录页或活动页');
 
     const seen = new Set();
     const records = [];
@@ -191,11 +227,11 @@ export default async ({ params, tools, log, sleep }) => {
         continue;
       }
       const card = cards[0];
-      seen.add(card.key);
       const dwellMs = plan.dwellMs[records.length];
       const openDetail = pickInt(0, 100) < plan.openDetailRate;
 
       if (!openDetail) {
+        seen.add(card.key);   // 只看封面也要记住，否则下轮又挑中同一张
         // 只看封面：像人一样扫一眼就走
         log(`浏览${records.length + 1}/${plan.browseCount}（只看封面）：${card.title}`);
         await sleep(Math.max(1200, Math.round(dwellMs * 0.45)));
@@ -203,7 +239,44 @@ export default async ({ params, tools, log, sleep }) => {
         continue;
       }
 
-      await call('device.ui_click', { by: 'desc', val: card.desc });
+      // 【点击用坐标，不用无障碍点击】
+      //
+      // 两件事：
+      //  1) 无障碍点击（device.ui_click by=desc）在真机上匹配不上 —— 我们手上的 desc 是
+      //     去过零宽字符的，而 a11y 查找按原始文本精确匹配，于是永远"未找到控件"
+      //     （线上冒烟就是这个现象：167 个控件里找不到那条 desc）。
+      //  2) 就算能匹配，无障碍点击根本不产生触摸事件，和"人点了一下"不是一回事。
+      //
+      // 所以改成：每次点击前重新读一遍（列表会重排），在卡片封面区域取一个带抖动的落点，
+      // 用 device.tap 点下去 —— 内核那边负责落指停顿、按压时长与抖动。
+      let clicked = false;
+      for (let attempt = 0; attempt < 3 && !clicked; attempt++) {
+        const freshCards = parseCards(await read()).filter(c => !seen.has(c.key));
+        if (!freshCards.length) {
+          await call('device.swipe', swipeParams());
+          feedScrolls++;
+          await sleep(pickInt(600, 1400));
+          continue;
+        }
+        const fresh = freshCards[0];
+        seen.add(fresh.key);
+        try {
+          const point = tapPointInCard(fresh);
+          await sleep(pickInt(150, 600));   // 点开前有个自然的停顿
+          await call('device.tap', point);
+          clicked = true;
+          Object.assign(card, fresh);
+        } catch (error) {
+          log(`点击第${records.length + 1}条失败（第${attempt + 1}次），换一条：${error?.message || error}`);
+          await sleep(pickInt(400, 900));
+        }
+      }
+      if (!clicked) {
+        log(`第${records.length + 1}条连续 3 次点不开，跳过`);
+        await sleep(pickInt(800, 1600));
+        nodes = await read();
+        continue;
+      }
       const detail = await waitFor('笔记详情', items => inNoteDetail(items), 10);
       if (!detail) {
         // 点开了却没进详情：记一笔就跳过，不硬等（单条失败不该毁整轮）
@@ -241,7 +314,8 @@ export default async ({ params, tools, log, sleep }) => {
       if (plan.likeRate > 0 && pickInt(0, 100) < plan.likeRate) {
         const like = nodes.find(n => /^点赞/.test(label(n)));
         if (like) {
-          await call('device.tap', { x: like.cx, y: like.cy });
+          await sleep(pickInt(200, 700));   // 点赞前也停一下，别读完立刻点
+          await call('device.tap', tapNode(like));
           liked = true;
           await sleep(pickInt(500, 1200));
         }
@@ -249,7 +323,8 @@ export default async ({ params, tools, log, sleep }) => {
       if (plan.collectRate > 0 && pickInt(0, 100) < plan.collectRate) {
         const star = nodes.find(n => /^收藏/.test(label(n)));
         if (star) {
-          await call('device.tap', { x: star.cx, y: star.cy });
+          await sleep(pickInt(200, 700));
+          await call('device.tap', tapNode(star));
           collected = true;
           await sleep(pickInt(400, 1000));
         }
@@ -259,6 +334,8 @@ export default async ({ params, tools, log, sleep }) => {
         ...card, opened: true, dwellRequestedMs: dwellMs,
         dwellElapsedMs: Math.round(performance.now() - dwellStart),
         liked, collected, ...meta,
+        // 详情页拿不到点赞数时，回退用卡片上的那个数（卡片 desc 里一定有）
+        likeText: meta.likeText || card.likes,
       });
 
       await call('device.key', { key: 4 });

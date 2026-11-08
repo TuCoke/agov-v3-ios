@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCards, inNoteDetail, noteMeta, makePlan, swipeParams } from './main.mjs';
+import { parseCards, inNoteDetail, noteMeta, makePlan, swipeParams, tapPointInCard, tapNode } from './main.mjs';
 
 // 真机采集的两条 desc（小红书当前版本），格式是唯一的稳定特征
 const CARD_A = '笔记  和年下弟弟date，感觉自己妈味好浓 来自忧郁的红薯momo 317赞';
@@ -62,5 +62,26 @@ test('滑动手势参数在合理区间（和真人实测一致）', () => {
     assert.ok(s.y - s.y2 >= 0.20 && s.y - s.y2 <= 0.34, `纵向距离应 0.20~0.34 屏，实际 ${(s.y - s.y2).toFixed(3)}`);
     assert.ok(Math.abs(s.x2 - s.x) <= 0.07, '横向漂移不能太大');
     assert.ok(s.y2 > 0 && s.y < 1);
+  }
+});
+
+// 【拟人化落点】点击必须像人：落在封面区域内、每次位置不同，且不能点到卡片外面。
+test('点击落点：在封面内、带随机、不越界', () => {
+  const card = { cx: 0.253, cy: 0.287, w: 0.482, h: 0.387 };
+  const points = [];
+  for (const choose of [lo => lo, (_lo, hi) => hi]) {
+    const p = tapPointInCard(card, choose);
+    points.push(p);
+    assert.ok(p.x > card.cx - card.w / 2 && p.x < card.cx + card.w / 2, `横向越界: ${p.x}`);
+    assert.ok(p.y < card.cy && p.y > card.cy - card.h / 2, `必须落在封面上半部: ${p.y}`);
+  }
+  assert.notDeepEqual(points[0], points[1], '两侧取值不应相同（落点要随机）');
+
+  // 小控件（点赞）也要带抖动，但不能抖到控件外
+  const like = { cx: 0.3, cy: 0.95, w: 0.2, h: 0.05 };
+  for (const choose of [lo => lo, (_lo, hi) => hi]) {
+    const p = tapNode(like, choose);
+    assert.ok(Math.abs(p.x - like.cx) <= like.w * 0.1 + 1e-9, '横向抖出控件');
+    assert.ok(Math.abs(p.y - like.cy) <= like.h * 0.1 + 1e-9, '纵向抖出控件');
   }
 });
