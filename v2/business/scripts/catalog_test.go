@@ -23,7 +23,8 @@ func TestEmbeddedTemplatesOnlyKeepLatestVersion(t *testing.T) {
 		{"device-check", "1.0.0"},
 		{"weather-search", "1.0.0"},
 		{"douyin-daily-browse", "1.1.0"},
-		{"xianyu-daily-research", "1.0.1"},
+				{"xianyu-daily-research", "1.0.1"},
+		{"xhs-daily-nurture", "1.0.0"},
 	} {
 		if _, ok := catalog.Lookup(want.id, want.version); !ok {
 			t.Fatalf("缺少内置模板 %s@%s", want.id, want.version)

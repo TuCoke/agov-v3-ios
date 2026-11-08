@@ -1,0 +1,66 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseCards, inNoteDetail, noteMeta, makePlan, swipeParams } from './main.mjs';
+
+// 真机采集的两条 desc（小红书当前版本），格式是唯一的稳定特征
+const CARD_A = '笔记  和年下弟弟date，感觉自己妈味好浓 来自忧郁的红薯momo 317赞';
+const CARD_B = '视频  再见啦，小大人～#徐良演唱会 来自馨瑶 1765赞';
+const n = (desc, cx, cy) => ({ id: '', text: '', desc, cx, cy, w: 0.48, h: 0.38, class: 'android.widget.FrameLayout', enabled: true });
+
+test('卡片解析：只认 desc 的三段式', () => {
+  const cards = parseCards([n(CARD_A, 0.25, 0.29), n(CARD_B, 0.75, 0.29), n('推荐', 0.1, 0.09), n('', 0.5, 0.5)]);
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0].kind, '笔记');
+  assert.equal(cards[0].title, '和年下弟弟date，感觉自己妈味好浓');
+  assert.equal(cards[0].author, '忧郁的红薯momo');
+  assert.equal(cards[0].likes, '317');
+  assert.equal(cards[1].kind, '视频');
+  // 点赞数带"万"也要认
+  const wan = parseCards([n('笔记  某某笔记 来自某人 1.8万赞', 0.25, 0.29)]);
+  assert.equal(wan[0].likes, '1.8万');
+  // 换成别的文案不能误认
+  assert.equal(parseCards([n('共 626 条评论', 0.5, 0.5)]).length, 0);
+});
+
+test('详情页判据：底部操作栏三条文案', () => {
+  const detail = [
+    { text: '忧郁的红薯momo', desc: '', cx: 0.2, cy: 0.07, w: 0.2, h: 0.05, enabled: true },
+    { text: '点赞 317', desc: '', cx: 0.3, cy: 0.95, w: 0.1, h: 0.05, enabled: true },
+    { text: '收藏 65', desc: '', cx: 0.5, cy: 0.95, w: 0.1, h: 0.05, enabled: true },
+    { text: '评论 626', desc: '', cx: 0.7, cy: 0.95, w: 0.1, h: 0.05, enabled: true },
+  ];
+  assert.equal(inNoteDetail(detail), true);
+  assert.equal(inNoteDetail([n(CARD_A, 0.25, 0.29)]), false, '首页推荐流不能被当成详情页');
+  const meta = noteMeta(detail);
+  assert.equal(meta.likeText, '317');
+  assert.equal(meta.collectText, '65');
+  assert.equal(meta.commentText, '626');
+});
+
+test('计划：区间校验与停留分布', () => {
+  const plan = makePlan({ browseCount: 3, dwellMinSec: 3, dwellMaxSec: 3 }, lo => lo);
+  assert.equal(plan.browseCount, 3);
+  assert.equal(plan.dwellMs.length, 3);
+  assert.equal(plan.dwellMs[0], 3000);
+  // 第 4 条（索引 3）会看更久——用 5 条验证
+  const longer = makePlan({ browseCount: 5, dwellMinSec: 3, dwellMaxSec: 3 }, lo => lo);
+  assert.ok(longer.dwellMs[3] > 3000, '每 5 条里有一条看得更久');
+  assert.throws(() => makePlan({ browseCount: 0 }), /无效/);
+  assert.throws(() => makePlan({ browseCount: 41 }), /无效/);
+  assert.throws(() => makePlan({ dwellMinSec: 20, dwellMaxSec: 5 }), /无效/);
+  assert.throws(() => makePlan({ likeRate: 101 }), /无效/);
+  // 点赞/收藏默认关闭：养号默认不该产生写操作
+  const d = makePlan({});
+  assert.equal(d.likeRate, 0);
+  assert.equal(d.collectRate, 0);
+});
+
+test('滑动手势参数在合理区间（和真人实测一致）', () => {
+  for (const choose of [lo => lo, (_lo, hi) => hi]) {
+    const s = swipeParams(choose);
+    assert.ok(s.dur >= 500 && s.dur <= 1400, `时长应 500~1400ms，实际 ${s.dur}`);
+    assert.ok(s.y - s.y2 >= 0.20 && s.y - s.y2 <= 0.34, `纵向距离应 0.20~0.34 屏，实际 ${(s.y - s.y2).toFixed(3)}`);
+    assert.ok(Math.abs(s.x2 - s.x) <= 0.07, '横向漂移不能太大');
+    assert.ok(s.y2 > 0 && s.y < 1);
+  }
+});
