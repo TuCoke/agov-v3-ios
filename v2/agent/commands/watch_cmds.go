@@ -185,7 +185,9 @@ func watch(ctx *core.Ctx, c core.Cmd) {
 			hits++
 			x, y, score := roundBest.NX, roundBest.NY, roundBest.Score
 			if spec.Tap {
-				motion.Tap(x, y)
+				if inputFailure(ctx, c, motion.TapChecked(x, y)) {
+					return
+				}
 			}
 			log.Printf("[watch] 命中 tpl=%s 置信=%.3f (%.3f,%.3f) 用时=%s tries=%d → 点击=%v",
 				bestTpl, score, x, y, time.Since(start).Round(time.Millisecond), tries, spec.Tap)

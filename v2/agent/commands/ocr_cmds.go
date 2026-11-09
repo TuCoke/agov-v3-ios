@@ -145,7 +145,9 @@ func findText(ctx *core.Ctx, c core.Cmd) {
 		return
 	}
 	if c.Tap {
-		motion.Tap(best.CX, best.CY)
+		if inputFailure(ctx, c, motion.TapChecked(best.CX, best.CY)) {
+			return
+		}
 	}
 	opResult(ctx, c.ID, true, fmt.Sprintf("找到 %q @(%.3f,%.3f)", best.Text, best.CX, best.CY),
 		map[string]any{"found": true, "cx": best.CX, "cy": best.CY, "text": best.Text})

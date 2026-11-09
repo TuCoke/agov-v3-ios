@@ -79,7 +79,9 @@ func findtap(ctx *core.Ctx, c core.Cmd) {
 		return
 	}
 	if c.Tap {
-		motion.Tap(m.NX, m.NY)
+		if inputFailure(ctx, c, motion.TapChecked(m.NX, m.NY)) {
+			return
+		}
 	}
 	res(true, fmt.Sprintf("命中 @(%.3f,%.3f) 置信 %.3f", m.NX, m.NY, m.Score), m)
 	log.Printf("[findtap] 命中(%.3f,%.3f) 置信=%.3f tap=%v", m.NX, m.NY, m.Score, c.Tap)

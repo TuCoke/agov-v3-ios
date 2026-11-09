@@ -115,6 +115,7 @@ func Run() {
 	ocrDraw := flag.Int("ocrdraw", 0, "本地模式:循环 N 次整屏 OCR,画标注框存 PNG(实时可视化验证)")
 	heartbeat := flag.String("heartbeat", "", "定时写心跳文件(供无root APK壳判活/看护;agent活着才更新其mtime)")
 	humanize := flag.Bool("humanize", true, "拟人化点击/滑动(曲线轨迹+速度缓动+时长与落点抖动);关掉走确定性直线,点小控件更准、可复现")
+	inputBackend := flag.String("input-backend", motion.InputBackend, "触摸通道优先级: java-first 或 c-first")
 	bitrate := flag.Int("bitrate", capture.VideoBitRate, "投屏码率 bps;带宽紧张(公网/4G/多人同看)调低,局域网可调高")
 	// -vwidth 保留但默认 0(自动按屏幕长边算)。控制台【不再暴露这一项】——
 	// 一个固定宽度不可能同时适配竖屏/超长屏/横屏,让用户选只会选出更差的值。
@@ -123,6 +124,10 @@ func Run() {
 	// 帧率建流时定死(MediaCodec 的 KEY_FRAME_RATE),所以只能在这里或建流命令里给。
 	vfps := flag.Int("vfps", capture.VideoFPS, "投屏帧率;手机 UI 20 够用,高了只是把码率摊薄")
 	flag.Parse()
+	if *inputBackend != "java-first" && *inputBackend != "c-first" {
+		log.Fatal("input-backend只允许java-first或c-first")
+	}
+	motion.InputBackend = *inputBackend
 
 	transport.SetToken(*token) // 拨号时给每个端点带上 ?token=(公网服务端要求)
 
@@ -132,6 +137,7 @@ func Run() {
 	w, h := device.CurrentSize()
 	motion.Init(w, h, device.Density()) // 传 dpi:抖动幅度按 dp 算,跨分辨率才一致
 	motion.Humanize = *humanize
+	log.Printf("[input] policy=%s c_available=%t humanize=%t", motion.InputBackend, motion.HasInjector(), motion.Humanize)
 	capture.VideoBitRate, capture.VideoWidth, capture.VideoFPS = *bitrate, *vwidth, *vfps
 
 	// 本地模式:直接验证 找图→点击 闭环(一次性,不联网,不占单例锁)
@@ -454,7 +460,10 @@ func localFind(w, h int, tplPath string, tap bool, thresh float64) {
 		gw, gh, capT.Round(time.Millisecond), time.Since(t1).Round(time.Millisecond),
 		m.X, m.Y, m.NX, m.NY, m.Score, m.Found)
 	if tap && m.Found {
-		motion.Tap(m.NX, m.NY)
+		if err := motion.TapChecked(m.NX, m.NY); err != nil {
+			log.Printf("本地点击失败: %v", err)
+			return
+		}
 		fmt.Printf("已点击 归一化(%.4f,%.4f)\n", m.NX, m.NY)
 	} else if tap {
 		fmt.Println("未达阈值,不点击")

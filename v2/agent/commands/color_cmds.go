@@ -118,7 +118,9 @@ func findColor(ctx *core.Ctx, c core.Cmd, multi bool) {
 	}
 	nx, ny := float64(fx)/float64(w), float64(fy)/float64(h)
 	if c.Tap {
-		motion.Tap(nx, ny)
+		if inputFailure(ctx, c, motion.TapChecked(nx, ny)) {
+			return
+		}
 	}
 	note := ""
 	if c.Tap {

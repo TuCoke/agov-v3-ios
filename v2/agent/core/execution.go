@@ -48,6 +48,15 @@ func (ctx *Ctx) Reply(id string, ok bool, msg string, data any) {
 	writeReceipt(ctx, protocol.CommandReceipt{ID: id, State: "returned", OK: ok, Msg: msg, Data: data})
 }
 
+// ReplyUnknown 用于动作已开始但无法确认是否完成的场景，不能伪称确定失败并自动重试。
+func (ctx *Ctx) ReplyUnknown(id, msg string, data any) {
+	if ctx.complete != nil {
+		ctx.complete("unknown", false, msg, data)
+		return
+	}
+	writeReceipt(ctx, protocol.CommandReceipt{ID: id, State: "unknown", OK: false, Msg: msg, Data: data})
+}
+
 // Go 统一捕获异步命令异常，避免一个处理器使整个 Agent 退出。
 func Go(ctx *Ctx, f func()) {
 	if ctx.workers != nil {

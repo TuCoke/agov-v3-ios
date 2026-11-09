@@ -3,6 +3,7 @@
 package commands
 
 import (
+	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -18,15 +19,27 @@ func init() {
 	// 只跟手的 touch(down/move/up)不算 —— 那是一个手势内部的连续事件,插间隔会改变手势本身。
 	core.Register("tap", func(ctx *core.Ctx, c core.Cmd) {
 		actionGapLog("tap", actionGap(ctx, c.DeadlineAt))
-		motion.Tap(c.X, c.Y)
+		if !inputMayStart(ctx, c) {
+			return
+		}
+		err := motion.TapChecked(c.X, c.Y)
 		actionGapDone()
+		if inputFailure(ctx, c, err) {
+			return
+		}
 		actionReturned(ctx, c)
 	})
 	core.Register("swipe", func(ctx *core.Ctx, c core.Cmd) {
 		core.Go(ctx, func() {
 			actionGapLog("swipe", actionGap(ctx, c.DeadlineAt))
-			motion.Swipe(c.X, c.Y, c.X2, c.Y2, c.Dur)
+			if !inputMayStart(ctx, c) {
+				return
+			}
+			err := motion.SwipeChecked(c.X, c.Y, c.X2, c.Y2, c.Dur)
 			actionGapDone()
+			if inputFailure(ctx, c, err) {
+				return
+			}
 			actionReturned(ctx, c)
 		})
 	})
@@ -44,17 +57,21 @@ func init() {
 		})
 	})
 	core.Register("touch", func(ctx *core.Ctx, c core.Cmd) {
+		var err error
 		switch c.Action {
 		case 0:
-			motion.TouchDown(c.X, c.Y)
+			err = motion.TouchDownChecked(c.X, c.Y)
 		case 2:
-			motion.TouchMove(c.X, c.Y)
+			err = motion.TouchMoveChecked(c.X, c.Y)
 		case 1:
-			motion.TouchUp()
+			err = motion.TouchUpChecked()
 		default:
 			if c.ID != "" {
 				opResult(ctx, c.ID, false, "触摸阶段无效", nil)
 			}
+			return
+		}
+		if inputFailure(ctx, c, err) {
 			return
 		}
 		actionReturned(ctx, c)
@@ -63,8 +80,14 @@ func init() {
 	core.Register("long_press", func(ctx *core.Ctx, c core.Cmd) {
 		core.Go(ctx, func() {
 			actionGapLog("long_press", actionGap(ctx, c.DeadlineAt))
-			motion.LongPress(c.X, c.Y, c.Dur)
+			if !inputMayStart(ctx, c) {
+				return
+			}
+			err := motion.LongPressChecked(c.X, c.Y, c.Dur)
 			actionGapDone()
+			if inputFailure(ctx, c, err) {
+				return
+			}
 			actionReturned(ctx, c)
 		})
 	})
@@ -72,11 +95,49 @@ func init() {
 	core.Register("pinch", func(ctx *core.Ctx, c core.Cmd) {
 		core.Go(ctx, func() {
 			actionGapLog("pinch", actionGap(ctx, c.DeadlineAt))
-			motion.Pinch(c.X, c.Y, c.X2, c.Y2, c.Dur)
+			if !inputMayStart(ctx, c) {
+				return
+			}
+			err := motion.PinchChecked(c.X, c.Y, c.X2, c.Y2, c.Dur)
 			actionGapDone()
+			if inputFailure(ctx, c, err) {
+				return
+			}
 			actionReturned(ctx, c)
 		})
 	})
+}
+
+// inputMayStart 在动作间隔等待结束后再次检查取消和截止时间。
+func inputMayStart(ctx *core.Ctx, c core.Cmd) bool {
+	if err := actionContext(ctx).Err(); err != nil {
+		opResult(ctx, c.ID, false, "会话已结束，动作未开始", nil)
+		return false
+	}
+	if c.DeadlineAt > 0 && time.Now().UnixMilli() >= c.DeadlineAt {
+		opResult(ctx, c.ID, false, "命令已过期，动作未开始", nil)
+		return false
+	}
+	return true
+}
+
+// inputFailure 将注入错误与命令关联；已经落指的失败上报未知，防止服务器重复动作。
+func inputFailure(ctx *core.Ctx, c core.Cmd, err error) bool {
+	if err == nil {
+		return false
+	}
+	log.Printf("[input] command_id=%s command=%s error=%v", c.ID, c.Cmd, err)
+	if c.ID != "" {
+		if motion.InputUncertain(err) {
+			ctx.ReplyUnknown(c.ID, err.Error(), nil)
+		} else {
+			opResult(ctx, c.ID, false, err.Error(), nil)
+		}
+	} else if motion.InputUncertain(err) && ctx.Conn != nil {
+		// 实时跟手没有命令回执，出错后断开本次输入连接，让控制端停止继续发送旧手势。
+		ctx.Conn.Close()
+	}
+	return true
 }
 
 // actionReturned 只确认动作函数已返回，不伪称页面效果或业务结果已验证。
@@ -102,14 +163,19 @@ func inputText(ctx *core.Ctx, c core.Cmd) {
 	// 点偏了、或点了假成功(ui_click 爬祖先报 ok 却没真聚焦)。这一层自动补一次点击:
 	// 找到最可能的输入框、点中让它聚焦,再把四路重试一遍。
 	// 【点错也不会假成功】:重试后仍由 verifyInput 校验聚焦框内容,不含目标文本照样报失败。
-	if !hasFocusedEditable() && focusLikelyInput(ctx) {
-		time.Sleep(300 * time.Millisecond) // 等焦点稳定
-		if via, ok := tryInputOnce(c.Text); ok {
-			opResult(ctx, c.ID, true, "已输入(自动聚焦+"+via+")", nil)
+	if !hasFocusedEditable() {
+		focused, err := focusLikelyInput(ctx)
+		if inputFailure(ctx, c, err) {
 			return
 		}
+		if focused {
+			time.Sleep(300 * time.Millisecond) // 等焦点稳定
+			if via, ok := tryInputOnce(c.Text); ok {
+				opResult(ctx, c.ID, true, "已输入(自动聚焦+"+via+")", nil)
+				return
+			}
+		}
 	}
-
 	_, detail := verifyInput(c.Text)
 	opResult(ctx, c.ID, false, "输入未生效(会话/粘贴/桥都没成):"+detail, nil)
 }
@@ -179,10 +245,10 @@ func hasFocusedEditable() bool {
 // 选框:唯一的 Editable 直接点(发布/搜索页几乎都是这种);多个时选【面积最大】的 ——
 // 主输入框通常比账号/验证码那种小框大。找不到可编辑框(WebView 摊平成一片)返回 false,
 // 由上层保留原报错(那种得靠上游给坐标)。归一化坐标同"点控件":像素 / ctx.W(H)。
-func focusLikelyInput(ctx *core.Ctx) bool {
+func focusLikelyInput(ctx *core.Ctx) (bool, error) {
 	nodes, err := uiacc.Dump()
 	if err != nil {
-		return false
+		return false, nil
 	}
 	var best *uiacc.Node
 	bestArea := 0
@@ -200,10 +266,10 @@ func focusLikelyInput(ctx *core.Ctx) bool {
 		}
 	}
 	if best == nil {
-		return false
+		return false, nil
 	}
-	motion.TapInside(best.X1, best.Y1, best.X2, best.Y2)
-	return true
+	_, _, err = motion.TapInsideChecked(best.X1, best.Y1, best.X2, best.Y2)
+	return err == nil, err
 }
 
 // pasteInput 走"清空焦点框 → 写系统剪贴板 → ACTION_PASTE"这条老路(全程 utils 桥)。

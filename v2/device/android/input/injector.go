@@ -19,10 +19,10 @@ func findTouchDevice() (path string, mx, my, pmax, mmax int) {
 	}
 	var curPath string
 	var cmx, cmy, cpmax, cmmax int // 当前设备块累积的轴
-	hasX := false
-	// finalize:当前块若是触摸屏(有 ABS_MT_POSITION_X)就把它的轴落到返回值。
+	hasX, hasSlot := false, false
+	// C注入实现使用Type-B的slot；只接受坐标轴完整且声明slot的设备，其他设备交给Java回退。
 	finalize := func() bool {
-		if hasX && curPath != "" {
+		if hasX && hasSlot && cmx > 0 && cmy > 0 && curPath != "" {
 			path, mx, my, pmax, mmax = curPath, cmx, cmy, cpmax, cmmax
 			return true
 		}
@@ -34,11 +34,13 @@ func findTouchDevice() (path string, mx, my, pmax, mmax int) {
 				return
 			}
 			curPath = strings.TrimSpace(line[i:])
-			hasX = false
+			hasX, hasSlot = false, false
 			cmx, cmy, cpmax, cmmax = 0, 0, 0, 0
 			continue
 		}
 		switch {
+		case strings.Contains(line, "ABS_MT_SLOT"):
+			hasSlot = true
 		case strings.Contains(line, "ABS_MT_POSITION_X"):
 			hasX = true
 			cmx = parseMax(line)

@@ -118,7 +118,21 @@ func uiWait(ctx *core.Ctx, c core.Cmd) {
 		})
 }
 
-// uiLongClick 长按控件(UiAutomation ACTION_LONG_CLICK);桥不可用则读控件树 + 坐标长按兜底。
+// tryTouchUIAction 让控件点击/长按/滚动遵循同一触摸策略；读树与输入法仍可用Java。
+func tryTouchUIAction(line string) (bool, error) {
+	if motion.CFirst() && motion.HasInjector() {
+		return false, nil
+	}
+	ack, ok := motion.UtilsExec(line)
+	command, _, _ := strings.Cut(line, " ")
+	log.Printf("[input] command=%s backend=java_ui ok=%t", command, ok)
+	if ack == "err bridge_lost" {
+		return false, &motion.InputError{Backend: "java_ui", Stage: "ack"}
+	}
+	return ok, nil
+}
+
+// uiLongClick 长按控件；C优先时读控件树后走坐标长按，否则优先Java控件动作。
 func uiLongClick(ctx *core.Ctx, c core.Cmd) {
 	send := func(ok bool, msg string) {
 		// 动作回执走标准 op_result 并回填 id:原来发的是无 id 的 ui_result,
@@ -126,7 +140,9 @@ func uiLongClick(ctx *core.Ctx, c core.Cmd) {
 		// 二来和 ui_dump 挤同一条通道,一旦带 id 就会被控件树的等待者误消费。
 		opResult(ctx, c.ID, ok, msg, nil)
 	}
-	if _, ok := motion.UtilsExec("ui.longclick " + c.By + " " + base64.StdEncoding.EncodeToString([]byte(c.Val))); ok {
+	if ok, err := tryTouchUIAction("ui.longclick " + c.By + " " + base64.StdEncoding.EncodeToString([]byte(c.Val))); inputFailure(ctx, c, err) {
+		return
+	} else if ok {
 		send(true, fmt.Sprintf("长按控件 [%s=%q]", c.By, c.Val))
 		log.Printf("[uiacc] longclick %s=%q", c.By, c.Val)
 		return
@@ -141,7 +157,9 @@ func uiLongClick(ctx *core.Ctx, c core.Cmd) {
 		send(false, fmt.Sprintf("未找到控件 [%s=%q]", c.By, c.Val))
 		return
 	}
-	motion.LongPress(float64(n.CenterX())/float64(ctx.W), float64(n.CenterY())/float64(ctx.H), 600)
+	if inputFailure(ctx, c, motion.LongPressChecked(float64(n.CenterX())/float64(ctx.W), float64(n.CenterY())/float64(ctx.H), 600)) {
+		return
+	}
 	send(true, fmt.Sprintf("坐标长按 @(%d,%d)", n.CenterX(), n.CenterY()))
 }
 
@@ -232,8 +250,13 @@ func uiClick(ctx *core.Ctx, c core.Cmd) {
 	// 动作间隔:距上一次交互动作按配置等一段(默认 300~1200ms,见 actiongap 包)。
 	// 不判断这次点的是什么 —— 只保证"动作之间像人一样有停顿"。
 	actionGapLog("ui_click", actionGap(ctx, c.DeadlineAt))
-	// ① 优先 utils.dex 的 UiAutomation performAction(比"点中心"更准:处理可点父容器/ACTION_CLICK)。
-	if _, ok := motion.UtilsExec("ui.click " + c.By + " " + base64.StdEncoding.EncodeToString([]byte(c.Val))); ok {
+	if !inputMayStart(ctx, c) {
+		return
+	}
+	// C可用且优先C时跳过performAction，改为读树定位后走统一触摸通道。
+	if ok, err := tryTouchUIAction("ui.click " + c.By + " " + base64.StdEncoding.EncodeToString([]byte(c.Val))); inputFailure(ctx, c, err) {
+		return
+	} else if ok {
 		actionGapDone()
 		send(true, fmt.Sprintf("performAction 点击 [%s=%q]", c.By, c.Val))
 		log.Printf("[uiacc] performAction click %s=%q", c.By, c.Val)
@@ -252,8 +275,11 @@ func uiClick(ctx *core.Ctx, c core.Cmd) {
 	}
 	// 落点在控件矩形内部随机取(不永远点几何中心):偏移限制在 1/5 尺寸、至多 12px,
 	// 窄于 24px 的方向不偏 —— 既不像机器,又不会点到控件外面。
-	tx, ty := motion.TapInside(n.X1, n.Y1, n.X2, n.Y2)
+	tx, ty, err := motion.TapInsideChecked(n.X1, n.Y1, n.X2, n.Y2)
 	actionGapDone()
+	if inputFailure(ctx, c, err) {
+		return
+	}
 	label := n.Text
 	if label == "" {
 		label = n.Desc
@@ -297,7 +323,7 @@ func uiDump(ctx *core.Ctx, c core.Cmd) {
 	log.Printf("[uiacc] dump %d nodes (%d 有效)", len(all), len(out))
 }
 
-// uiScroll 滚动:优先 utils.dex 的 UiAutomation ACTION_SCROLL(在可滚动容器上,比盲滑更稳);
+// uiScroll 滚动：C优先时在容器内部滑动，否则优先Java控件滚动；
 // 不可用则回退整屏滑动。By/Val 可空(空=首个可滚动容器);Action:0=向前/下翻,1=向后/上翻。
 func uiScroll(ctx *core.Ctx, c core.Cmd) {
 	send := func(ok bool, msg string) {
@@ -311,19 +337,48 @@ func uiScroll(ctx *core.Ctx, c core.Cmd) {
 		by = "-" // 占位:无选择器,滚首个可滚动容器
 	}
 	line := fmt.Sprintf("ui.scroll %s %s %d", by, base64.StdEncoding.EncodeToString([]byte(c.Val)), c.Action)
-	if _, ok := motion.UtilsExec(line); ok {
+	if ok, err := tryTouchUIAction(line); inputFailure(ctx, c, err) {
+		return
+	} else if ok {
 		send(true, fmt.Sprintf("已滚动(action=%d)", c.Action))
 		log.Printf("[uiacc] scroll by=%q val=%q dir=%d (UiAutomation)", c.By, c.Val, c.Action)
 		return
 	}
-	// 回退:整屏滑动。向前/下翻=手指上滑(内容上移);向后/上翻=手指下滑。
-	if c.Action == 1 {
-		motion.Swipe(0.5, 0.35, 0.5, 0.7, 300)
-	} else {
-		motion.Swipe(0.5, 0.7, 0.5, 0.35, 300)
+	// C优先时在指定容器内部滑动，不能把指定控件滚动悄悄变成整屏操作。
+	x, y1, y2 := 0.5, 0.7, 0.35
+	if motion.CFirst() && motion.HasInjector() {
+		nodes, err := uiacc.Dump()
+		if err != nil {
+			send(false, "读滚动容器失败: "+err.Error())
+			return
+		}
+		selector := uiacc.New().Scrollable(true)
+		if c.By != "" {
+			selector = buildSelector(c.By, c.Val)
+		}
+		n, found := selector.FindOne(nodes)
+		if !found {
+			send(false, "未找到滚动容器，动作未执行")
+			return
+		}
+		left, top := max(0, n.X1), max(0, n.Y1)
+		right, bottom := min(ctx.W, n.X2), min(ctx.H, n.Y2)
+		if right <= left || bottom <= top {
+			send(false, "滚动容器不在屏幕内，动作未执行")
+			return
+		}
+		x = float64(left+right) / 2 / float64(ctx.W)
+		y1 = float64(top+(bottom-top)*3/4) / float64(ctx.H)
+		y2 = float64(top+(bottom-top)/4) / float64(ctx.H)
 	}
-	send(true, fmt.Sprintf("已滚动(整屏滑动 dir=%d)", c.Action))
-	log.Printf("[uiacc] scroll dir=%d (swipe fallback)", c.Action)
+	if c.Action == 1 {
+		y1, y2 = y2, y1
+	}
+	if inputFailure(ctx, c, motion.SwipeChecked(x, y1, x, y2, 300)) {
+		return
+	}
+	send(true, fmt.Sprintf("滚动手势已返回(dir=%d)，效果待验证", c.Action))
+	log.Printf("[uiacc] scroll dir=%d (touch policy=%s)", c.Action, motion.InputBackend)
 }
 
 // observe 产出【可操作元素清单】—— 给 LLM 看的精简视图,不是给人看的全树。
