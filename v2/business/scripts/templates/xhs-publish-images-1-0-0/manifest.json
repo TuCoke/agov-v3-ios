@@ -13,6 +13,8 @@
         "type": "array", "title": "图片（一行一条）",
         "items": { "type": "string", "maxLength": 2000 },
         "maxItems": 9,
+        "format": "materials",
+        "placeholder": "一行一条，例如：\n/materials/img/xxx.jpg?token=...\nhttps://example.com/1.jpg",
         "description": "素材库直链或任意 http(s) 图片地址；顺序就是发布后的图片顺序，最多 9 张"
       },
       "title": { "type": "string", "title": "标题", "maxLength": 20, "default": "",

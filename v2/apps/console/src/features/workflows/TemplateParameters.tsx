@@ -1,10 +1,13 @@
-import { NumberInput, Select, Stack, Switch, Text, Textarea, TextInput } from '@mantine/core'
+import { Button, Checkbox, Group, Image, Modal, NumberInput, ScrollArea, Select, SimpleGrid, Stack, Switch, Text, Textarea, TextInput } from '@mantine/core'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { assetURL } from '../../app/store'
 
 export type ParameterSchema = {
   type?: string; title?: string; description?: string; default?: unknown; enum?: unknown[]; enumNames?: string[]
   minLength?: number; maxLength?: number; minimum?: number; maximum?: number
   properties?: Record<string, ParameterSchema>; required?: string[]; items?: ParameterSchema
+  // format=materials 的数组字段会多一个「从素材库选择」的入口；placeholder 让字段自定义示例文字。
+  format?: string; placeholder?: string
   // 【条件显示】模板可以声明"只有另一个字段取某些值时我才出现"。
   // 例：taskMode=只在处理消息时才需要回复模板/上限/演练开关，
   // 选"只浏览选品"时这些框全都不该出现，否则表单会劝退用户。
@@ -175,13 +178,17 @@ export function TemplateParameters({ schema, value, onChange }: {
       // 【数组字段默认按"一行一条"编辑】回复模板这类字段写成 JSON 数组太反人类：
       // 用户要么忘了引号，要么把整段粘进一个元素里。这里改成每行一个值，
       // 显示时把数组按行展开；只有整段是合法 JSON 数组（历史写法）时才按 JSON 解析。
-      // 字段下方实时显示"共 N 条"，让"一行一条"这件事在界面上说得明白。
+      // format=materials 的字段（图片）额外给一个"从素材库选择"的入口，
+      // 选中的图会以带 token 的绝对地址追加进来 —— 设备侧直接 download 就能取。
       if (field.type === 'array') {
         const rows = Array.isArray(current) ? current : []
-        const countHint = Array.isArray(current) ? `共 ${rows.length} 条，每行一条，轮换使用` : '每行一条'
-        return <Textarea key={key} {...common} minRows={4} autosize maxRows={10}
+        const isMaterials = field.format === 'materials'
+        const countHint = isMaterials
+          ? (Array.isArray(current) ? `已选 ${rows.length} 张` : '每行一条图片地址')
+          : (Array.isArray(current) ? `共 ${rows.length} 条，每行一条，轮换使用` : '每行一条')
+        const editor = <Textarea {...common} minRows={isMaterials ? 3 : 4} autosize maxRows={10}
           description={[field.description, countHint].filter(Boolean).join(' · ') || undefined}
-          placeholder={'一行一条，例如：\n在的，商品还在，可以直接拍下。\n价格已经是实价了。'}
+          placeholder={field.placeholder || '一行一条，每行一个值'}
           value={Array.isArray(current) ? current.map(String).join('\n')
             : typeof current === 'string' ? current : current === undefined ? '' : JSON.stringify(current)}
           onChange={e => {
@@ -195,10 +202,85 @@ export function TemplateParameters({ schema, value, onChange }: {
             }
             set(raw.split(/\r?\n/).map(item => item.trim()).filter(Boolean))
           }} />
+        if (!isMaterials) return <div key={key}>{editor}</div>
+        return <Stack key={key} gap={6}>
+          <MaterialPickerButton onPick={picked => {
+            const next = [...rows.map(String)]
+            for (const url of picked) if (!next.includes(url)) next.push(url)
+            set(next)
+          }} />
+          {editor}
+        </Stack>
       }
       return <TextInput key={key} {...common} minLength={field.minLength} maxLength={field.maxLength}
         value={typeof current === 'string' ? current : ''} onChange={e => set(e.currentTarget.value)} />
     })}
     {!Object.keys(schema.properties || {}).length && <Text size="sm" c="dimmed">此模板无需填写参数。</Text>}
   </Stack>
+}
+
+// MaterialPickerButton 给「图片」这类数组参数用：从素材库挑图，追加带 token 的绝对地址。
+//
+// 【为什么必须带 token】设备侧用 device.download 直接拉这个 URL，而 /materials/img/
+// 是走鉴权的（--strict 下裸拉 401）。assetURL() 会补基址并拼 ?token=，
+// 设备拿到的是「能直接下载的完整地址」，模板里不用再操心鉴权。
+type PickerMaterial = { id: string; title: string; images?: string[] }
+
+function MaterialPickerButton({ onPick }: { onPick: (urls: string[]) => void }) {
+  const [open, setOpen] = useState(false)
+  const [items, setItems] = useState<PickerMaterial[]>([])
+  const [sel, setSel] = useState<Set<string>>(new Set())
+  const [err, setErr] = useState('')
+  const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    if (!open) return
+    setLoading(true)
+    setErr('')
+    fetch('/api/materials')
+      .then(r => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))))
+      .then(d => setItems(d.items || []))
+      .catch(e => setErr(String(e?.message || e)))
+      .finally(() => setLoading(false))
+  }, [open])
+
+  const images = items.flatMap(m => (m.images || []).map(src => ({ src, title: m.title || '' })))
+  const toggle = (src: string) => setSel(prev => {
+    const next = new Set(prev)
+    if (next.has(src)) next.delete(src); else next.add(src)
+    return next
+  })
+  const confirm = () => {
+    onPick(Array.from(sel).map(src => assetURL(src)))
+    setSel(new Set())
+    setOpen(false)
+  }
+
+  return <>
+    <Group gap={8}>
+      <Button size="xs" variant="light" onClick={() => setOpen(true)}>从素材库选择图片</Button>
+      {sel.size > 0 && <Text size="xs" c="dimmed">已选 {sel.size} 张</Text>}
+    </Group>
+    <Modal opened={open} onClose={() => setOpen(false)} title="从素材库选择图片" size="lg">
+      {loading && <Text size="sm">加载素材…</Text>}
+      {!loading && err && <Text size="sm" c="red">素材库读取失败：{err}</Text>}
+      {!loading && !err && images.length === 0 && <Text size="sm" c="dimmed">素材库还没有图片，先去「素材库」上传。</Text>}
+      <ScrollArea.Autosize mah={420}>
+        <SimpleGrid cols={3} spacing="sm">
+          {images.map(img => (
+            <Stack key={img.src} gap={4}>
+              <Image src={assetURL(img.src)} alt={img.title} radius="sm" h={110} fit="cover"
+                style={{ cursor: 'pointer', outline: sel.has(img.src) ? '2px solid var(--mantine-color-blue-5)' : undefined }}
+                onClick={() => toggle(img.src)} />
+              <Checkbox size="xs" label={img.title || '未命名'} checked={sel.has(img.src)} onChange={() => toggle(img.src)} />
+            </Stack>
+          ))}
+        </SimpleGrid>
+      </ScrollArea.Autosize>
+      <Group justify="flex-end" mt="md">
+        <Button variant="default" onClick={() => setOpen(false)}>取消</Button>
+        <Button onClick={confirm} disabled={!sel.size}>加入（{sel.size}）</Button>
+      </Group>
+    </Modal>
+  </>
 }
