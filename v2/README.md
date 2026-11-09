@@ -180,6 +180,7 @@ go test ./core/... ./adapters/... ./server/...
 | 目标目录与迁移映射 | [docs/directory-structure.md](docs/directory-structure.md) |
 | 实施状态与缺项 | [docs/implementation-status.md](docs/implementation-status.md) |
 | 架构边界 | [docs/architecture/overview.md](docs/architecture/overview.md) |
+| iOS SDK 建设方案（参考 AutoGo，待实施） | [docs/proposals/ios-sdk-autogo.md](docs/proposals/ios-sdk-autogo.md) |
 | 工具/Operation 执行语义 | [docs/tool-execution.md](docs/tool-execution.md) |
 | 控制权、fence、隔离 | [docs/device-execution-safety.md](docs/device-execution-safety.md) |
 | Run 日志与恢复 | [docs/run-journal.md](docs/run-journal.md) |
