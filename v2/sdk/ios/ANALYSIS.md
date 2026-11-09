@@ -65,4 +65,21 @@
 
 运行环境为 Windows、Go 1.25.1，本机未发现 Clang、xcrun 或 Xcode。以上构建命令在 `v2/` 下运行，并在命令进程中设置 `GOWORK=off`，未修改仓库根目录的工作区文件。
 
+### 2026-11-09 真 Apple SDK 编译（借用一台 Mac）
+
+在 macOS 15.7.7 / arm64 / Xcode 26.3 / iPhoneOS SDK 26.2 上，用 `xcrun --sdk iphoneos clang -c -arch arm64 -mios-version-min=14.0 -isysroot <SDK> -fno-objc-arc` 逐个编译六个 `.m`：
+
+| 验证 | 结果 |
+| --- | --- |
+| `app_ios.m` `device_ios.m` `runtime_ios.m` `touch_ios.m` `video_ios.m` | 通过 |
+| `capture_ios.m`（首轮） | **失败**：`'IOSurface/IOSurface.h' file not found` |
+| `capture_ios.m`（修正后） | 通过 |
+| `GOOS=ios CGO_ENABLED=1 go build ./...` | 未执行（该 Mac 未安装 Go） |
+
+首轮失败的原因值得记录：**IOSurface 在 iOS 上属于私有框架，iPhoneOS SDK 里没有公开头文件**（`IOSurface.h` 只随 macOS SDK 发布）。在 Windows 上用桩头文件做语法检查时桩里有这个头，所以查不出这个问题。
+
+修正方式与 IOHIDEvent 一致：不 import 私有头，本地声明类型，函数用 `dlsym` 解析（`AGSymbol`），字典键改用同名 `CFSTR` 字面量（`CFDictionary` 按 CFString 值比较，与私有常量等价）。这样既不依赖头文件也不依赖链接期私有框架。
+
+**结论边界**：这证明六个 `.m` 能被真实的 iPhoneOS 26.2 SDK 编译，不证明链接、签名、安装或运行行为；`GOOS=ios` 的 cgo 构建仍未验证（缺 Go 工具链）。
+
 没有执行安装、签名、部署或真机操作。私有 API ABI、权限、横竖屏、多指、文字输入和视频效果仍待 Apple 工具链与真机验收。Go 测试通过不能替代这些验收。
