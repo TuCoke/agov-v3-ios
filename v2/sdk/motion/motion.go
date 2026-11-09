@@ -5,6 +5,7 @@ package motion
 
 /*
 #include <stdlib.h>
+#include <errno.h>   // 失败按 -errno 回传:区分『前置检查失败可换通道』与『发了一半结果未知』
 int  inj_open(const char* dev, int mx, int my, int pmax, int mmax);
 int  inj_probe(void);
 int  inj_slots(void);
