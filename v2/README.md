@@ -84,7 +84,7 @@ v2/
 │
 ├── adapters/          121 文件 17,186 行   测试 26
 │   ├── agentws/         设备 WS 驱动、回执配对、输入通道、媒体转发
-│   ├── mcp/             对外 MCP Server（82 工具）
+│   ├── mcp/             对外 MCP Server（86 工具）
 │   ├── mcpclient/       调用外部 MCP
 │   ├── persistence/sqlstore/   MySQL / SQLite 实现与迁移
 │   └── models/ media/ artifactstore/ credentials/ eventstream/

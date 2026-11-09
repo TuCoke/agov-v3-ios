@@ -1,0 +1,3746 @@
+{
+  "asOf": "2026-11-09",
+  "baseline": "14c3bed",
+  "source": "原有 tools/list 工具快照与 v2 注册代码核对；示例未实机执行",
+  "tools": [
+    {
+      "name": "list_devices",
+      "description": "列出当前在线设备(id/机型/分辨率/电量)。其它工具的 device_id 用这里返回的 id。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "manual": {
+        "title": "查看在线手机",
+        "arguments": {},
+        "purpose": "开始操作前查看自己能访问的在线手机，找到对应的设备 ID。",
+        "expected": "一项文本内容，文本内部是设备数组 JSON；空数组表示当前没有可访问的在线设备。",
+        "verify": "读取每个对象的 id、name、model，明确选定一台，后续沿用它的 id。",
+        "problems": "列表为空时先检查手机连接和当前账号授权，不要填手机型号代替设备 ID。",
+        "response": [
+          {
+            "id": "你的设备ID",
+            "name": "示例手机",
+            "model": "示例型号",
+            "w": 1080,
+            "h": 2400,
+            "online": true,
+            "battery": 80,
+            "fgApp": "com.android.settings"
+          }
+        ],
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "device_info",
+      "description": "查询设备综合状态:型号/系统版本/分辨率/电量/亮度/媒体音量/屏幕开关/IP/前台应用等。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "查看手机详细状态",
+        "arguments": {
+          "device_id": "你的设备ID"
+        },
+        "purpose": "查看当前亮度、电量、屏幕是否点亮以及前台应用，操作前后都可读取。",
+        "expected": "文本中的 JSON 对象，包含 width、height、battery、brightness、screenOn、unlocked、foreground 等，字段采集结果随机型变化。",
+        "verify": "例如设置亮度后再次读取 brightness，确认值已变化。",
+        "problems": "部分系统限制敏感信息读取，字段为空不能直接当作整次查询失败。",
+        "response": {
+          "model": "示例手机",
+          "width": 1080,
+          "height": 2400,
+          "battery": 80,
+          "brightness": 100,
+          "screenOn": true,
+          "unlocked": true,
+          "foreground": "com.android.settings"
+        },
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "current_app",
+      "description": "取当前前台应用包名。用于判断「现在在哪个 App」,也是「打开 X」这类目标的客观验收依据(实时查询,不是缓存)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "查看当前打开的应用",
+        "arguments": {
+          "device_id": "你的设备ID"
+        },
+        "purpose": "在打开应用后确认前台包名，或判断是否被系统弹窗带离目标页面。",
+        "expected": "普通包名文本，不是包含 package 字段的 JSON 对象。",
+        "verify": "使用 client.text(result).strip() 读取包名；需要页面级判断时继续截图。",
+        "problems": "安全中心或权限页成为前台时会返回它们的包名，不代表目标应用一定没有安装。",
+        "response": "com.android.settings",
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "app_info",
+      "description": "查询单个应用的版本号/安装时间等信息。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "package": {
+            "type": "string",
+            "description": "应用包名"
+          }
+        },
+        "required": [
+          "device_id",
+          "package"
+        ]
+      },
+      "manual": {
+        "title": "查看应用信息",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "package": "com.android.settings"
+        },
+        "purpose": "查询指定包名对应的安装和版本信息。",
+        "expected": "设备返回的应用信息，以设备实际字段为准；外层为 MCP text 内容块。",
+        "verify": "核对包名与设备上安装的应用一致。",
+        "problems": "参数名是 package，不是 launch_app 使用的 name。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "list_apps",
+      "description": "列出设备上【能打开的】应用(中文名 label + 包名 pkg),用户装的排在系统自带前面。filter 按中文名或包名模糊匹配,如 filter=\"微信\"。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "filter": {
+            "type": "string",
+            "description": "按中文名或包名模糊匹配,如 微信 / tencent"
+          },
+          "include_system": {
+            "type": "boolean",
+            "description": "true=列全部已安装包(不带 label);默认 false=只列能打开的应用"
+          },
+          "limit": {
+            "type": "number",
+            "description": "最多返回多少条,默认 40。超出会提示用 filter 缩小范围"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "查找手机安装的应用",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "filter": "设置",
+          "limit": 20
+        },
+        "purpose": "不知道应用包名时，先根据名称或包名查询。",
+        "expected": "文本内是应用列表 JSON，常见字段 pkg、label、version；达到 limit 时可能附加缩小搜索范围的说明。",
+        "verify": "从列表取 pkg，再用于 app_info、stop_app 等按包名操作的工具。",
+        "problems": "默认查询可启动应用，不是所有系统包；要查询全部包显式设 include_system=true。",
+        "response": [
+          {
+            "pkg": "com.android.settings",
+            "label": "设置"
+          }
+        ],
+        "notes": [],
+        "defaults": {
+          "include_system": false,
+          "limit": 40
+        },
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "notifications",
+      "description": "读取当前通知栏消息(包名/标题/内容),best-effort。适合读验证码、推送内容等。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "读取通知栏消息",
+        "arguments": {
+          "device_id": "你的设备ID"
+        },
+        "purpose": "读取手机当前可获取的通知，用于查看任务相关的通知内容。",
+        "expected": "设备回传的通知数据；内容与系统开放程度有关。",
+        "verify": "核对通知来源应用与时间，不把历史通知当本次任务结果。",
+        "problems": "部分 ROM 可能不返回通知；不应在日志中公开敏感通知。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "get_clipboard",
+      "description": "读取设备系统剪贴板文本。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "读取剪贴板",
+        "arguments": {
+          "device_id": "你的设备ID"
+        },
+        "purpose": "读取手机剪贴板内容，不是电脑剪贴板。",
+        "expected": "文本内 JSON 的 text 字段是剪贴板文本。",
+        "verify": "读取 text，与预期内容比较。",
+        "problems": "系统或桥限制可能拒绝读取，空文本也可能表示剪贴板本来为空。",
+        "response": {
+          "text": "示例文字"
+        },
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "get_ime_list",
+      "description": "列出已安装输入法 id。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "列出已安装输入法",
+        "arguments": {
+          "device_id": "你的设备ID"
+        },
+        "purpose": "查找 set_ime 需要的输入法完整 ID。",
+        "expected": "文本中的 JSON，imes 是设备返回的输入法 ID 列表。",
+        "verify": "从 imes 中取实际值，不手写猜测输入法服务名。",
+        "problems": "输入法名称不等于完整 ID。",
+        "response": {
+          "imes": [
+            "com.example.keyboard/.InputService"
+          ]
+        },
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "cpu_usage",
+      "description": "查进程 CPU 占用(%)与内存(KB)。对标 AutoGo system.GetCpuUsage。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "pid": {
+            "type": "number",
+            "description": "进程 PID"
+          }
+        },
+        "required": [
+          "device_id",
+          "pid"
+        ]
+      },
+      "manual": {
+        "title": "查看进程 CPU 和内存",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "pid": 1234
+        },
+        "purpose": "排查某个手机进程是否占用过高；先从 proc_info 取得 PID。",
+        "expected": "文本中的 JSON，字段 pid、cpu、memKB。",
+        "verify": "连续少量采样观察趋势，不能凭一次读数判断长期负载。",
+        "problems": "1234 只是示例 PID，必须替换为当前手机真实进程 PID。",
+        "response": {
+          "pid": 1234,
+          "cpu": 2.5,
+          "memKB": 65536
+        },
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "proc_info",
+      "description": "查询某进程/应用的 PID 与内存占用(按包名/进程名)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "name": {
+            "type": "string",
+            "description": "包名或进程名"
+          }
+        },
+        "required": [
+          "device_id",
+          "name"
+        ]
+      },
+      "manual": {
+        "title": "查询应用进程",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "name": "com.android.settings"
+        },
+        "purpose": "查看指定应用或进程当前是否运行、PID 和内存。",
+        "expected": "文本中的 JSON，常见字段 name、pid、memKB、running。",
+        "verify": "只有取得当前有效 PID 后，再调用 cpu_usage。",
+        "problems": "进程重启后 PID 会变，不要长期复用旧 PID。",
+        "response": {
+          "name": "com.android.settings",
+          "pid": 1234,
+          "memKB": 65536,
+          "running": true
+        },
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "screenshot",
+      "description": "截取设备当前屏幕,返回 JPEG 图像,供视觉模型据此决策。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "截取手机屏幕",
+        "arguments": {
+          "device_id": "你的设备ID"
+        },
+        "purpose": "获取当前手机画面，检查页面和操作结果。",
+        "expected": "content 中包含 type=image、mimeType=image/jpeg 和 Base64 data；同时可能有文字说明。",
+        "verify": "解码 image.data 保存为 JPEG，或交给支持图片的客户端展示。",
+        "problems": "不要把整个 result 或 text 当成 Base64。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "screenshot_region",
+      "description": "截取屏幕指定区域(归一化 0..1:x1/y1 左上,x2/y2 右下),返回 JPEG。用于聚焦局部识别/展示。对标 AutoGo images.Captur",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "x1": {
+            "type": "number",
+            "description": "左上 x,0..1"
+          },
+          "x2": {
+            "type": "number",
+            "description": "右下 x,0..1"
+          },
+          "y1": {
+            "type": "number",
+            "description": "左上 y,0..1"
+          },
+          "y2": {
+            "type": "number",
+            "description": "右下 y,0..1"
+          }
+        },
+        "required": [
+          "device_id",
+          "x1",
+          "x2",
+          "y1",
+          "y2"
+        ]
+      },
+      "manual": {
+        "title": "截取屏幕局部",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "x1": 0.1,
+          "y1": 0.1,
+          "x2": 0.9,
+          "y2": 0.5
+        },
+        "purpose": "只截取屏幕上方中间区域，例如聚焦表单或弹窗。",
+        "expected": "与 screenshot 一样返回 JPEG 图片内容块。",
+        "verify": "检查截图是否只包含指定区域。",
+        "problems": "左上角必须小于右下角，坐标都是 0～1，不是像素。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "ocr",
+      "description": "整屏 OCR(PP-OCRv5),返回所有文字块 [{text,score,cx,cy,x,y,w,h}](cx/cy 归一化中心,用于点击)。要找特定文字并点",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "读取屏幕文字",
+        "arguments": {
+          "device_id": "你的设备ID"
+        },
+        "purpose": "识别截图中的文字，不要求应用提供可访问的控件树。",
+        "expected": "文本内文字块数组，含 text、score、cx、cy、x、y、w、h。",
+        "verify": "根据文字和置信度筛选目标，cx/cy 可用于点击。",
+        "problems": "OCR 会受字号、遮挡和图片清晰度影响，读到文字不代表业务完成。",
+        "response": [
+          {
+            "text": "搜索",
+            "score": 0.98,
+            "cx": 0.5,
+            "cy": 0.12,
+            "x": 0.4,
+            "y": 0.1,
+            "w": 0.2,
+            "h": 0.04
+          }
+        ],
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "find_text",
+      "description": "OCR 找屏上文字并(可选)点击 —— 跨版本定位:认屏幕上【写着的字】,不依赖控件 id。val=目标文字(先精确后包含匹配);tap=命中是否点击(默认 t",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "val": {
+            "type": "string",
+            "description": "要找的文字"
+          },
+          "tap": {
+            "type": "boolean",
+            "description": "命中是否点击,默认 true"
+          }
+        },
+        "required": [
+          "device_id",
+          "val"
+        ]
+      },
+      "manual": {
+        "title": "查找屏幕上的文字",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "val": "搜索",
+          "tap": false
+        },
+        "purpose": "只定位屏幕上的“搜索”；确认目标后可显式改 tap=true 点击。",
+        "expected": "找到时文本内 JSON 含 found、cx、cy、text；未找到可能作为工具错误返回。",
+        "verify": "先看 isError，再看 found，不要假定所有未找到都以成功返回 false。",
+        "problems": "默认 tap=true，单纯查询务必显式传 false。",
+        "response": {
+          "found": true,
+          "cx": 0.5,
+          "cy": 0.12,
+          "text": "搜索"
+        },
+        "notes": [],
+        "defaults": {
+          "tap": true
+        },
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "find_image",
+      "description": "端上模板找图(OpenCV,跨分辨率多尺度)。template=模板图片 base64(PNG/JPEG/GIF);thresh 置信阈值默认 0.7;tap",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "template": {
+            "type": "string",
+            "description": "模板图片 base64(PNG/JPEG/GIF 都可)"
+          },
+          "tap": {
+            "type": "boolean",
+            "description": "命中是否点击,默认 false"
+          },
+          "thresh": {
+            "type": "number",
+            "description": "置信阈值 0..1,默认 0.7"
+          },
+          "x1": {
+            "type": "number",
+            "description": "区域左边界 0..1"
+          },
+          "x2": {
+            "type": "number",
+            "description": "区域右边界 0..1"
+          },
+          "y1": {
+            "type": "number",
+            "description": "区域上边界 0..1"
+          },
+          "y2": {
+            "type": "number",
+            "description": "区域下边界 0..1"
+          }
+        },
+        "required": [
+          "device_id",
+          "template"
+        ]
+      },
+      "manual": {
+        "title": "按模板图片找图",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "template": "替换为模板图片Base64",
+          "thresh": 0.8,
+          "tap": false,
+          "x1": 0.1,
+          "y1": 0.1,
+          "x2": 0.9,
+          "y2": 0.5
+        },
+        "purpose": "在指定屏幕区域定位图标，例如没有文字的按钮。",
+        "expected": "文本内 JSON 含 found、cx、cy、score。",
+        "verify": "检查 found 和 score，再决定是否点击。",
+        "problems": "Base64 是模板图片内容，不是文件路径；模板应裁到目标本体。",
+        "response": {
+          "found": true,
+          "cx": 0.5,
+          "cy": 0.2,
+          "score": 0.91
+        },
+        "notes": [],
+        "defaults": {
+          "tap": false,
+          "thresh": 0.7
+        },
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "find_color",
+      "description": "端上找色。color=颜色串(\"RRGGBB\" 或 \"RRGGBB-偏色\",'|' 分隔多候选);sim 相似度默认 0.9;dir 方向 0-3;区域 x1/",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "color": {
+            "type": "string",
+            "description": "颜色串,如 FF0000 或 FF0000-101010"
+          },
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "dir": {
+            "type": "number",
+            "description": "查找方向 0-3"
+          },
+          "sim": {
+            "type": "number",
+            "description": "相似度 0.1..1,默认 0.9"
+          },
+          "tap": {
+            "type": "boolean",
+            "description": "命中是否点击,默认 false"
+          },
+          "x1": {
+            "type": "number",
+            "description": "区域左上 x 归一化 0..1(默认 0=全屏)"
+          },
+          "x2": {
+            "type": "number",
+            "description": "区域右下 x 0..1(0=到边)"
+          },
+          "y1": {
+            "type": "number",
+            "description": "区域左上 y 0..1"
+          },
+          "y2": {
+            "type": "number",
+            "description": "区域右下 y 0..1(0=到边)"
+          }
+        },
+        "required": [
+          "color",
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "查找某种颜色",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "color": "FF0000",
+          "sim": 0.9,
+          "tap": false
+        },
+        "purpose": "在当前画面中寻找符合条件的颜色位置。",
+        "expected": "文本内 JSON 含 found、cx、cy。",
+        "verify": "结合截图核对找到的位置是否属于目标元素。",
+        "problems": "相同颜色可能出现很多处，使用 x1/y1/x2/y2 缩小范围。",
+        "response": {
+          "found": true,
+          "cx": 0.5,
+          "cy": 0.5
+        },
+        "notes": [],
+        "defaults": {
+          "sim": 0.9,
+          "dir": 0,
+          "tap": false
+        },
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "find_multi_colors",
+      "description": "端上相对多点找色。color=\"锚色,dx,dy,色,dx,dy,色…\";其余同 find_color。返回 {found,cx,cy}。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "color": {
+            "type": "string",
+            "description": "锚色,dx,dy,色,…"
+          },
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "dir": {
+            "type": "number",
+            "description": ""
+          },
+          "sim": {
+            "type": "number",
+            "description": ""
+          },
+          "tap": {
+            "type": "boolean",
+            "description": ""
+          },
+          "x1": {
+            "type": "number",
+            "description": "区域左上 x 归一化 0..1(默认 0=全屏)"
+          },
+          "x2": {
+            "type": "number",
+            "description": "区域右下 x 0..1(0=到边)"
+          },
+          "y1": {
+            "type": "number",
+            "description": "区域左上 y 0..1"
+          },
+          "y2": {
+            "type": "number",
+            "description": "区域右下 y 0..1(0=到边)"
+          }
+        },
+        "required": [
+          "color",
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "按相对多点颜色找图案",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "color": "FF0000,10,0,00FF00",
+          "sim": 0.9,
+          "tap": false
+        },
+        "purpose": "寻找一个红色锚点及其右侧相对位置的绿色点，用于简单颜色图案定位。",
+        "expected": "文本内 JSON 含 found、cx、cy。",
+        "verify": "检查锚点实际落在预期图案上。",
+        "problems": "字符串中的 dx/dy 是相对像素偏移，不是屏幕比例；页面缩放可能使图案条件失效。",
+        "response": {
+          "found": true,
+          "cx": 0.5,
+          "cy": 0.5
+        },
+        "notes": [],
+        "defaults": {
+          "sim": 0.9,
+          "dir": 0,
+          "tap": false
+        },
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "color_count",
+      "description": "统计区域内命中某颜色的像素数(判断进度条/状态等)。color 颜色串;sim 默认 0.9;区域 x1/y1/x2/y2 归一化。返回 {count}。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "color": {
+            "type": "string",
+            "description": "颜色串"
+          },
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "sim": {
+            "type": "number",
+            "description": "相似度,默认 0.9"
+          },
+          "x1": {
+            "type": "number",
+            "description": "区域左上 x 归一化 0..1(默认 0=全屏)"
+          },
+          "x2": {
+            "type": "number",
+            "description": "区域右下 x 0..1(0=到边)"
+          },
+          "y1": {
+            "type": "number",
+            "description": "区域左上 y 0..1"
+          },
+          "y2": {
+            "type": "number",
+            "description": "区域右下 y 0..1(0=到边)"
+          }
+        },
+        "required": [
+          "color",
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "统计区域颜色像素",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "color": "FF0000",
+          "sim": 0.9,
+          "x1": 0.1,
+          "y1": 0.1,
+          "x2": 0.9,
+          "y2": 0.5
+        },
+        "purpose": "统计区域内匹配颜色的像素，用于观察进度条等。",
+        "expected": "文本内 JSON 的 count 是命中像素数。",
+        "verify": "比较同一区域前后 count 的变化。",
+        "problems": "count 是像素数量，不是百分比或目标控件数量。",
+        "response": {
+          "count": 120
+        },
+        "notes": [],
+        "defaults": {
+          "sim": 0.9
+        },
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "cmp_color",
+      "description": "比对某点颜色是否匹配。x/y 归一化 0..1;color 颜色串;sim 默认 0.9。返回 {match}。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "color": {
+            "type": "string",
+            "description": "颜色串"
+          },
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "x": {
+            "type": "number",
+            "description": "横向 0..1"
+          },
+          "y": {
+            "type": "number",
+            "description": "纵向 0..1"
+          },
+          "sim": {
+            "type": "number",
+            "description": "相似度,默认 0.9"
+          }
+        },
+        "required": [
+          "color",
+          "device_id",
+          "x",
+          "y"
+        ]
+      },
+      "manual": {
+        "title": "判断指定点颜色",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "x": 0.5,
+          "y": 0.5,
+          "color": "FF0000",
+          "sim": 0.9
+        },
+        "purpose": "判断屏幕中央是否接近目标颜色。",
+        "expected": "文本内 JSON 的 match 为布尔值。",
+        "verify": "根据 match 分支处理，必要时再截图。",
+        "problems": "坐标必须明确传入；颜色相似不证明这是目标页面。",
+        "response": {
+          "match": true
+        },
+        "notes": [],
+        "defaults": {
+          "sim": 0.9
+        },
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "pixel",
+      "description": "取某点像素颜色。x/y 归一化 0..1。返回 {color:\"RRGGBB\", x, y}。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "x": {
+            "type": "number",
+            "description": "横向 0..1"
+          },
+          "y": {
+            "type": "number",
+            "description": "纵向 0..1"
+          }
+        },
+        "required": [
+          "device_id",
+          "x",
+          "y"
+        ]
+      },
+      "manual": {
+        "title": "读取指定点像素颜色",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "x": 0.5,
+          "y": 0.5
+        },
+        "purpose": "查询某个位置的实际颜色，用于辅助配置找色。",
+        "expected": "文本内 JSON 包含 color、x、y；返回 x/y 是实际截图像素坐标。",
+        "verify": "读取 color 字符串；不要把返回的像素 x/y 原样当 tap 的比例坐标。",
+        "problems": "传入 x/y 是比例，返回 x/y 是像素，单位不同。",
+        "response": {
+          "color": "FF0000",
+          "x": 540,
+          "y": 1200
+        },
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "yolo",
+      "description": "端上 YOLO 目标检测(COCO 80 类),返回 [{label,score,x,y,w,h,cx,cy}](归一化)。thresh 置信阈值默认 0.25",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "thresh": {
+            "type": "number",
+            "description": "置信阈值,默认 0.25"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "识别画面中的物体",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "thresh": 0.25
+        },
+        "purpose": "使用设备端目标检测模型查找可识别物体。",
+        "expected": "文本内检测框数组，含 label、score 和归一化位置。",
+        "verify": "筛选模型实际支持的类别并检查置信度。",
+        "problems": "默认模型不是任意应用控件检测模型，不能保证识别某个 App 图标。",
+        "response": null,
+        "notes": [],
+        "defaults": {
+          "thresh": 0.25
+        },
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "tap_by_vision",
+      "description": "视觉定位点击:当 ui_tap/文字控件点不到时用。给一句目标描述,让视觉模型在当前截图里找到该目标并点击(除了打开 App——那个用 launch_app)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "target": {
+            "type": "string",
+            "description": "要点击的目标描述,如:右上角的搜索图标 / 底部的“我的”标签"
+          },
+          "tap": {
+            "type": "boolean",
+            "description": "命中后是否点击,默认 true;false 则只返回坐标不点"
+          }
+        },
+        "required": [
+          "device_id",
+          "target"
+        ]
+      },
+      "manual": {
+        "title": "按描述视觉定位",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "target": "屏幕顶部的搜索按钮",
+          "tap": false
+        },
+        "purpose": "控件树和固定识别都不方便时，由已配置的视觉模型定位目标。",
+        "expected": "普通文字：可能已定位、已定位并点击，或未找到；不是固定坐标 JSON。",
+        "verify": "先以 tap=false 检查定位描述，确需点击时才设 true 并截图核对。",
+        "problems": "会调用当前身份配置的视觉模型，产生模型请求；描述要具体。",
+        "response": null,
+        "notes": [],
+        "defaults": {
+          "tap": true
+        },
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "watch",
+      "description": "设备端盯图循环：一次请求，设备自己按 every_ms 反复截图找图，命中即点（tap=true），命中 max_hits 次或超时后返回。templates",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "templates": {
+            "type": "string",
+            "description": "模板数组 JSON，如 [{\"sha1\":\"\",\"b64\":\"iVBOR...\"},{\"sha1\":\"a1b2...\"}]"
+          },
+          "cooldown_ms": {
+            "type": "number",
+            "description": "命中后冷却毫秒,默认 3000"
+          },
+          "every_ms": {
+            "type": "number",
+            "description": "每轮间隔毫秒,默认 200"
+          },
+          "max_hits": {
+            "type": "number",
+            "description": "命中几次后返回,默认 1"
+          },
+          "report_every_ms": {
+            "type": "number",
+            "description": "进度心跳间隔毫秒,0=不回,默认 0"
+          },
+          "tap": {
+            "type": "boolean",
+            "description": "命中是否点击,默认 true"
+          },
+          "thresh": {
+            "type": "number",
+            "description": "置信阈值 0..1,默认 0.68"
+          },
+          "timeout_ms": {
+            "type": "number",
+            "description": "最长盯多久毫秒,默认 300000(5 分钟),上限 600000"
+          },
+          "x1": {
+            "type": "number",
+            "description": "区域左边界 0..1"
+          },
+          "x2": {
+            "type": "number",
+            "description": "区域右边界 0..1"
+          },
+          "y1": {
+            "type": "number",
+            "description": "区域上边界 0..1"
+          },
+          "y2": {
+            "type": "number",
+            "description": "区域下边界 0..1"
+          }
+        },
+        "required": [
+          "device_id",
+          "templates"
+        ]
+      },
+      "manual": {
+        "title": "等待图标出现",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "templates": "[{\"sha1\": \"\", \"b64\": \"替换为模板图片Base64\"}]",
+          "tap": false,
+          "every_ms": 300,
+          "timeout_ms": 10000,
+          "max_hits": 1
+        },
+        "purpose": "让手机自己循环找图，避免客户端反复传截图。",
+        "expected": "文本内 JSON 含 hit、坐标、匹配得分和尝试次数；超时未命中通常是正常 hit=false。",
+        "verify": "先检查 hit；tap=false 只观察，tap=true 命中后会点击。",
+        "problems": "templates 必须是包含对象数组的 JSON 字符串；默认 tap=true；客户端超时要覆盖设备等待时长。",
+        "response": {
+          "hit": false,
+          "tries": 20,
+          "best": 0.4
+        },
+        "notes": [
+          "工具属于 URL 的 device 组；本手册把它放在“识别”分类仅为方便查找。",
+          "最长设备等待 600000ms；MCP 等待还包含缓冲，不要用默认短 HTTP 超时。"
+        ],
+        "defaults": {
+          "tap": true,
+          "thresh": 0.68,
+          "every_ms": 200,
+          "timeout_ms": 300000,
+          "cooldown_ms": 3000,
+          "max_hits": 1,
+          "report_every_ms": 0
+        },
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "tap",
+      "description": "在归一化坐标点击。x=距左边比例(0..1),y=距顶端比例(0..1)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "x": {
+            "type": "number",
+            "description": "横向 0..1"
+          },
+          "y": {
+            "type": "number",
+            "description": "纵向 0..1"
+          }
+        },
+        "required": [
+          "device_id",
+          "x",
+          "y"
+        ]
+      },
+      "manual": {
+        "title": "点击屏幕",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "x": 0.5,
+          "y": 0.5
+        },
+        "purpose": "点击屏幕中央；x 从左向右，y 从上向下，都是 0～1 的比例。",
+        "expected": "普通文字，动作收到设备回执后返回坐标。",
+        "verify": "随后 screenshot，检查按钮或页面是否发生预期变化。",
+        "problems": "页面变化后旧坐标可能点到其他位置；有文本控件时优先使用 ui_tap。",
+        "response": "已点击 (0.500, 0.500)",
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "long_press",
+      "description": "在归一化坐标长按。x/y 为 0..1;ms 为时长毫秒(默认 600)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "x": {
+            "type": "number",
+            "description": "横向 0..1"
+          },
+          "y": {
+            "type": "number",
+            "description": "纵向 0..1"
+          },
+          "ms": {
+            "type": "number",
+            "description": "时长毫秒,默认 600"
+          }
+        },
+        "required": [
+          "device_id",
+          "x",
+          "y"
+        ]
+      },
+      "manual": {
+        "title": "长按屏幕",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "x": 0.5,
+          "y": 0.5,
+          "ms": 600
+        },
+        "purpose": "在指定位置按住一段时间，例如打开菜单。",
+        "expected": "普通文字长按回执。",
+        "verify": "截图确认菜单或选择状态出现。",
+        "problems": "ms 是毫秒，不是秒；页面必须支持长按。",
+        "response": "已长按 (0.500,0.500)",
+        "notes": [],
+        "defaults": {
+          "ms": 600
+        },
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "swipe",
+      "description": "从 (x,y) 滑到 (x2,y2),坐标均归一化 0..1;dur 为时长毫秒(默认 300)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "x": {
+            "type": "number",
+            "description": "起点横向 0..1"
+          },
+          "x2": {
+            "type": "number",
+            "description": "终点横向 0..1"
+          },
+          "y": {
+            "type": "number",
+            "description": "起点纵向 0..1"
+          },
+          "y2": {
+            "type": "number",
+            "description": "终点纵向 0..1"
+          },
+          "dur": {
+            "type": "number",
+            "description": "时长毫秒,默认 300"
+          }
+        },
+        "required": [
+          "device_id",
+          "x",
+          "x2",
+          "y",
+          "y2"
+        ]
+      },
+      "manual": {
+        "title": "滑动翻页",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "x": 0.5,
+          "y": 0.8,
+          "x2": 0.5,
+          "y2": 0.3,
+          "dur": 500
+        },
+        "purpose": "从屏幕下方滑向上方，查看下方内容。",
+        "expected": "普通文字，包含滑动的起点和终点。",
+        "verify": "对比滑动前后的截图或页面元素，确认内容真的滚动。",
+        "problems": "起点和终点相同会被拒绝；不要让轨迹起于系统边缘手势区。",
+        "response": "已滑动 (0.50,0.80)→(0.50,0.30)",
+        "notes": [],
+        "defaults": {
+          "dur": 300
+        },
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "pinch",
+      "description": "双指缩放。x/y=中心(0..1);from/to=起止半径(0..1,按屏宽);to>from 放大,to<from 缩小。ms 默认 300。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "from": {
+            "type": "number",
+            "description": "起始半径 0..1"
+          },
+          "to": {
+            "type": "number",
+            "description": "结束半径 0..1"
+          },
+          "x": {
+            "type": "number",
+            "description": "中心横向 0..1"
+          },
+          "y": {
+            "type": "number",
+            "description": "中心纵向 0..1"
+          },
+          "ms": {
+            "type": "number",
+            "description": "时长毫秒,默认 300"
+          }
+        },
+        "required": [
+          "device_id",
+          "from",
+          "to",
+          "x",
+          "y"
+        ]
+      },
+      "manual": {
+        "title": "双指放大或缩小",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "x": 0.5,
+          "y": 0.5,
+          "from": 0.08,
+          "to": 0.18,
+          "ms": 400
+        },
+        "purpose": "在图片或地图中，双指从中心向外展开；to 小于 from 时缩小。",
+        "expected": "普通文字，包含中心点和起止半径。",
+        "verify": "查看图片或地图缩放比例变化。",
+        "problems": "半径按屏宽计算；横向边缘附近使用较大半径可能超出屏幕。",
+        "response": null,
+        "notes": [],
+        "defaults": {
+          "ms": 300
+        },
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "press_key",
+      "description": "发送 Android 按键。常用 keycode:3=HOME,4=返回,187=多任务,66=回车,26=电源,24/25=音量+/-。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "key": {
+            "type": "number",
+            "description": "Android keycode"
+          }
+        },
+        "required": [
+          "device_id",
+          "key"
+        ]
+      },
+      "manual": {
+        "title": "按下系统按键",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "key": 3
+        },
+        "purpose": "按 Android HOME 键返回桌面；4 返回，66 回车，187 最近任务。",
+        "expected": "普通文字按键回执。",
+        "verify": "截图确认返回桌面；回车是否提交由当前输入框决定。",
+        "problems": "26 是电源切换键，多次重复会反复开关屏幕；明确亮灭需求请用 set_screen。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "input_text",
+      "description": "向当前聚焦的输入框输入文本(支持中文)。设备端按 ADBKeyBoard 输入法 → utils 桥 → shell 依次兜底:装了 ADBKeyBoard 就",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "text": {
+            "type": "string",
+            "description": "要输入的文本"
+          }
+        },
+        "required": [
+          "device_id",
+          "text"
+        ]
+      },
+      "manual": {
+        "title": "输入文字",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "text": "杭州天气"
+        },
+        "purpose": "在已经聚焦的输入框中填入中文或其他文字。",
+        "expected": "普通文字，成功时可包含实际输入通道，如已输入(通道名称)。",
+        "verify": "用 ui_dump 或截图核对输入框中的文字。",
+        "problems": "先点输入框；input_text 不会替你查找输入框，也不自动按回车。",
+        "response": null,
+        "notes": [
+          "整框替换语义由设备端输入实现负责；不要假定每次调用都是追加文本。"
+        ],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "ime_on",
+      "description": "开启 IME 输入会话:切到 ADBKeyBoard 并记住原输入法。整段自动化【开头调一次】——之后 input_text 走 commitText,评论框/",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "开启自动化输入法会话",
+        "arguments": {
+          "device_id": "你的设备ID"
+        },
+        "purpose": "在一段输入操作开始前切到 ADBKeyBoard 并记住原输入法。",
+        "expected": "普通文字：IME 会话已开启(ADBKeyBoard)。",
+        "verify": "随后聚焦输入框并 input_text。",
+        "problems": "需要设备安装对应输入法；结束时调用 ime_off 恢复。",
+        "response": "IME 会话已开启(ADBKeyBoard)",
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "ime_off",
+      "description": "结束 IME 输入会话:切回会话开始前记住的原输入法。任务结束/中止/异常都要调。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "恢复原输入法",
+        "arguments": {
+          "device_id": "你的设备ID"
+        },
+        "purpose": "输入完成后切回 ime_on 之前记住的输入法。",
+        "expected": "普通文字：IME 会话已结束(切回原输入法)。",
+        "verify": "手机应恢复正常键盘使用。",
+        "problems": "异常或取消也应安排清理；会话已被占用时不能假定清理一定执行成功。",
+        "response": "IME 会话已结束(切回原输入法)",
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "set_ime",
+      "description": "切换当前输入法(id 用 get_ime_list 获取)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "ime_id": {
+            "type": "string",
+            "description": "输入法 id,如 com.x/.InputService"
+          }
+        },
+        "required": [
+          "device_id",
+          "ime_id"
+        ]
+      },
+      "manual": {
+        "title": "切换指定输入法",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "ime_id": "从get_ime_list取得的完整ID"
+        },
+        "purpose": "明确切换到某个已安装输入法。",
+        "expected": "普通文字输入法切换回执。",
+        "verify": "检查手机键盘和实际输入效果。",
+        "problems": "该示例的 ime_id 是占位符，必须替换为真实值。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceEdit"
+      }
+    },
+    {
+      "name": "set_clipboard",
+      "description": "设置设备系统剪贴板文本(支持中文)。配合 ui_paste 可实现远程粘贴任意文本。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "text": {
+            "type": "string",
+            "description": "要写入剪贴板的文本"
+          }
+        },
+        "required": [
+          "device_id",
+          "text"
+        ]
+      },
+      "manual": {
+        "title": "设置剪贴板",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "text": "杭州天气"
+        },
+        "purpose": "把文字写入手机剪贴板，供后续 ui_paste 使用。",
+        "expected": "普通文字：剪贴板已设置。",
+        "verify": "调用 get_clipboard 核对；输入框中不会因此自动出现文字。",
+        "problems": "写剪贴板和粘贴是两步。",
+        "response": "剪贴板已设置",
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "ui_paste",
+      "description": "把系统剪贴板内容粘贴到当前焦点输入框(ACTION_PASTE)。常配合 set_clipboard 使用。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "粘贴到输入框",
+        "arguments": {
+          "device_id": "你的设备ID"
+        },
+        "purpose": "把手机剪贴板粘贴到当前已经聚焦的输入框。",
+        "expected": "普通文字控件动作回执。",
+        "verify": "读取输入框或截图确认内容。",
+        "problems": "部分 WebView 不支持粘贴，可改用 input_text；先确认焦点和剪贴板。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "launch_app",
+      "description": "按名称或包名拉起 App。中文名(如「微信」)走内置别名表;含「.」视作包名直传。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "name": {
+            "type": "string",
+            "description": "App 显示名或包名,如 微信 / com.tencent.mm"
+          }
+        },
+        "required": [
+          "device_id",
+          "name"
+        ]
+      },
+      "manual": {
+        "title": "打开应用",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "name": "com.android.settings"
+        },
+        "purpose": "打开已安装应用，可传应用名或完整包名。",
+        "expected": "设备拉起回执；成功也应结合 current_app 和截图确认具体页面。",
+        "verify": "调用 current_app，应返回目标包名；再截图确认页面。",
+        "problems": "找不到应用时先用 list_apps，不要反复猜名称；前台停在安全中心可能是系统拦截。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "stop_app",
+      "description": "强制停止应用(am force-stop)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "package": {
+            "type": "string",
+            "description": "应用包名"
+          }
+        },
+        "required": [
+          "device_id",
+          "package"
+        ]
+      },
+      "manual": {
+        "title": "停止应用",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "package": "com.android.settings"
+        },
+        "purpose": "结束指定应用进程，例如准备重新打开。",
+        "expected": "普通文字，表示强制停止命令已完成回执。",
+        "verify": "用 proc_info 或再次查看前台，确认目标进程状态。",
+        "problems": "停止应用会中断该应用正在处理的操作。",
+        "response": "已下发强停 com.android.settings",
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "open_url",
+      "description": "用默认浏览器/应用打开一个 URL 或深链(走 am start VIEW)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "url": {
+            "type": "string",
+            "description": "要打开的 URL 或深链"
+          }
+        },
+        "required": [
+          "device_id",
+          "url"
+        ]
+      },
+      "manual": {
+        "title": "打开网页或应用链接",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "url": "https://example.com"
+        },
+        "purpose": "通过手机默认浏览器或已注册的应用打开链接。",
+        "expected": "普通文字说明已打开 URL。",
+        "verify": "截图查看打开后的实际页面，网络或登录可能影响加载。",
+        "problems": "地址在手机上打开；电脑能访问不表示手机网络也能访问。",
+        "response": "已打开 https://example.com",
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "set_screen",
+      "description": "点亮或熄灭屏幕。on=true 点亮,false 熄屏。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "on": {
+            "type": "boolean",
+            "description": "true=点亮,false=熄屏"
+          }
+        },
+        "required": [
+          "device_id",
+          "on"
+        ]
+      },
+      "manual": {
+        "title": "点亮或熄灭屏幕",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "on": true
+        },
+        "purpose": "操作前点亮手机，或结束后熄屏。",
+        "expected": "普通文字：已点亮屏幕或已熄屏。",
+        "verify": "读取 device_info.screenOn，或查看真实设备。",
+        "problems": "点亮屏幕不保证通过 PIN、图案或生物识别锁屏。",
+        "response": "已点亮屏幕",
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "set_brightness",
+      "description": "设置屏幕亮度(0~255,会先关自动亮度)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "value": {
+            "type": "number",
+            "description": "亮度 0~255"
+          }
+        },
+        "required": [
+          "device_id",
+          "value"
+        ]
+      },
+      "manual": {
+        "title": "设置屏幕亮度",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "value": 100
+        },
+        "purpose": "调整屏幕亮度，数值范围 0～255。",
+        "expected": "普通文字，表示设置亮度的回执。",
+        "verify": "读取 device_info.brightness，核对目标值。",
+        "problems": "会先关闭自动亮度；0 可能非常暗，初次示例使用 100。",
+        "response": "已设亮度 100",
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "set_volume",
+      "description": "设置音量。stream:3=媒体(默认)5=通知 4=闹钟 2=铃声;value=目标值(范围随机型,一般 0~15)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "value": {
+            "type": "number",
+            "description": "目标音量值"
+          },
+          "stream": {
+            "type": "number",
+            "description": "音量流:3=媒体 5=通知 4=闹钟 2=铃声,默认 3"
+          }
+        },
+        "required": [
+          "device_id",
+          "value"
+        ]
+      },
+      "manual": {
+        "title": "设置音量",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "value": 5,
+          "stream": 3
+        },
+        "purpose": "调整媒体、通知、闹钟或铃声音量。",
+        "expected": "普通文字音量设置回执。",
+        "verify": "媒体音量可用 device_info 中 volumeMedia、volumeMax 核对。",
+        "problems": "设备音量最大档位不同；参数校验允许 0～100 不代表手机有 100 档。",
+        "response": "已设音量 5",
+        "notes": [],
+        "defaults": {
+          "stream": 3
+        },
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "vibrate",
+      "description": "让设备震动一段时间(毫秒,默认 300)。安卓11+ 免 root,老系统需 root。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "ms": {
+            "type": "number",
+            "description": "震动时长毫秒,默认 300"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "让手机震动",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "ms": 300
+        },
+        "purpose": "让设备短暂震动，检查反馈能力。",
+        "expected": "普通文字震动回执。",
+        "verify": "以真实设备震动为准。",
+        "problems": "震动能力、静音设置和系统权限可能影响效果。",
+        "response": "已下发震动 300ms",
+        "notes": [],
+        "defaults": {
+          "ms": 300
+        },
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "cancel_vibration",
+      "description": "取消正在进行的震动。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "停止震动",
+        "arguments": {
+          "device_id": "你的设备ID"
+        },
+        "purpose": "结束正在进行的震动。",
+        "expected": "普通文字：已取消震动。",
+        "verify": "确认手机停止震动。",
+        "problems": "只取消震动，不会取消正在执行的任务。",
+        "response": "已取消震动",
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "reboot_device",
+      "description": "重启设备。需 root 或 REBOOT 权限,否则会失败。重启后连接会短暂中断。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "重启手机",
+        "arguments": {
+          "device_id": "你的设备ID"
+        },
+        "purpose": "在维护时重启整台手机。",
+        "expected": "重启命令回执；随后设备连接可能中断。",
+        "verify": "等待 list_devices 再次出现该设备。",
+        "problems": "会中断当前手机任务，需要设备具有重启权限。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceAdmin"
+      }
+    },
+    {
+      "name": "restart_agent",
+      "description": "重启设备端 agent(退出由看护重拉)。连接会短暂中断。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "重启手机内核进程",
+        "arguments": {
+          "device_id": "你的设备ID"
+        },
+        "purpose": "重启设备端 Agent，手机系统本身不重启。",
+        "expected": "普通文字重启回执，连接随后短暂中断。",
+        "verify": "等待同一设备重新连接，确认内核恢复。",
+        "problems": "需要有看护进程重新拉起 Agent；不要把此操作当作手机系统重启。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceAdmin"
+      }
+    },
+    {
+      "name": "observe",
+      "description": "【定位首选】列出当前屏幕上所有可操作元素,每个带编号 i、文字 t、类型 k(btn按钮/input输入框/list可滚/check勾选)。拿到清单后用 tap",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "查看可操作元素编号",
+        "arguments": {
+          "device_id": "你的设备ID"
+        },
+        "purpose": "把当前页面可操作元素列成编号，随后按编号点按。",
+        "expected": "文本中的元素数组，含 i、t、x、y、k；空列表时可能附带说明文字。",
+        "verify": "选择当前屏幕目标的 i，再用 tap_element。",
+        "problems": "页面变化后要重新 observe；带附加说明的文本不能直接 json.loads 整段。",
+        "response": [
+          {
+            "i": 1,
+            "t": "搜索",
+            "x": 0.5,
+            "y": 0.12,
+            "k": "btn"
+          }
+        ],
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "ui_dump",
+      "description": "读取无障碍控件树(结构化元素:文本/描述/id/坐标)。确定性感知,无需视觉,适合精准定位。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "读取完整页面控件",
+        "arguments": {
+          "device_id": "你的设备ID"
+        },
+        "purpose": "查看页面控件的文字、描述、ID、位置，选择稳定的定位条件。",
+        "expected": "文本中是设备回传的控件树 JSON；具体字段以当前设备实现为准。",
+        "verify": "找到目标文字或 desc，再用于 ui_tap、wait_for。",
+        "problems": "纯图片页面或某些应用读不到控件，可改用截图、OCR 或找图。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "tap_element",
+      "description": "按元素清单里的编号点击。坐标由系统查表得到,不用你算。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "i": {
+            "type": "number",
+            "description": "元素清单里的编号"
+          }
+        },
+        "required": [
+          "device_id",
+          "i"
+        ]
+      },
+      "manual": {
+        "title": "按编号点击元素",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "i": 1
+        },
+        "purpose": "点击刚刚 observe 返回的第 1 个元素。",
+        "expected": "普通文字，包含点击元素编号和文字。",
+        "verify": "截图确认目标页面打开。",
+        "problems": "编号不是固定控件 ID，不能把其他页面或上次运行的编号拿来用。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "long_press_element",
+      "description": "按元素清单里的编号长按。坐标由系统查表得到,不用你算。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "i": {
+            "type": "number",
+            "description": "元素清单里的编号"
+          },
+          "ms": {
+            "type": "number",
+            "description": "时长毫秒,默认 600"
+          }
+        },
+        "required": [
+          "device_id",
+          "i"
+        ]
+      },
+      "manual": {
+        "title": "按编号长按元素",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "i": 1,
+          "ms": 600
+        },
+        "purpose": "长按刚刚 observe 返回的目标元素。",
+        "expected": "普通文字长按回执。",
+        "verify": "检查菜单或选中状态。",
+        "problems": "先重新 observe，确保编号仍对应当前页面。",
+        "response": null,
+        "notes": [],
+        "defaults": {
+          "ms": 600
+        },
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "ui_tap",
+      "description": "按无障碍选择器点击控件。选择器类型(单条件):文本 text|textContains|textStartsWith|textEndsWith|textMatc",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "by": {
+            "type": "string",
+            "description": "选择器类型(单条件):文本 text|textContains|textStartsWith|textEndsWith|textMatches;描述 desc|descContains|descEndsWith|descMatches;i…"
+          },
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "val": {
+            "type": "string",
+            "description": "选择器的值"
+          }
+        },
+        "required": [
+          "by",
+          "device_id",
+          "val"
+        ]
+      },
+      "manual": {
+        "title": "按文字或控件条件点击",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "by": "text",
+          "val": "搜索"
+        },
+        "purpose": "点击文字恰好为“搜索”的控件，不用自己计算坐标。",
+        "expected": "普通文字控件点击回执。",
+        "verify": "检查目标页面变化。",
+        "problems": "text 是精确匹配；需要包含匹配时用 textContains；重复文字需换更明确条件。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "ui_long_click",
+      "description": "按无障碍选择器长按控件(ACTION_LONG_CLICK)。选择器类型(单条件):文本 text|textContains|textStartsWith|te",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "by": {
+            "type": "string",
+            "description": "选择器类型(单条件):文本 text|textContains|textStartsWith|textEndsWith|textMatches;描述 desc|descContains|descEndsWith|descMatches;i…"
+          },
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "val": {
+            "type": "string",
+            "description": "选择器的值"
+          }
+        },
+        "required": [
+          "by",
+          "device_id",
+          "val"
+        ]
+      },
+      "manual": {
+        "title": "按控件条件长按",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "by": "text",
+          "val": "示例项目"
+        },
+        "purpose": "找到指定文字控件并长按。",
+        "expected": "普通文字控件动作回执。",
+        "verify": "检查是否出现菜单或选择状态。",
+        "problems": "控件存在不代表支持长按，先确认页面。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "ui_scroll",
+      "description": "滚动列表/页面。direction=down 下翻(看下面内容)/up 上翻。可选 by+val 指定要滚动的容器(留空则滚动屏幕上首个可滚动区域)。走 UiA",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "by": {
+            "type": "string",
+            "description": "可选:限定滚动容器的选择器类型,同 ui_tap"
+          },
+          "direction": {
+            "type": "string",
+            "description": "down=下翻(默认)/up=上翻"
+          },
+          "val": {
+            "type": "string",
+            "description": "可选:选择器的值"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "滚动可滚动控件",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "direction": "down"
+        },
+        "purpose": "让页面列表向下翻，查看下方内容。",
+        "expected": "普通文字滚动动作回执。",
+        "verify": "比较页面内容是否改变。",
+        "problems": "可选 by、val 用来指定容器；未指定时选择页面首个可滚动区域，嵌套列表可能选错。",
+        "response": null,
+        "notes": [],
+        "defaults": {
+          "direction": "down"
+        },
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "ui_expand",
+      "description": "展开可展开控件(ACTION_EXPAND)。选择器类型(单条件):文本 text|textContains|textStartsWith|textEndsWi",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "by": {
+            "type": "string",
+            "description": "选择器类型(单条件):文本 text|textContains|textStartsWith|textEndsWith|textMatches;描述 desc|descContains|descEndsWith|descMatches;i…"
+          },
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "val": {
+            "type": "string",
+            "description": "选择器的值"
+          }
+        },
+        "required": [
+          "by",
+          "device_id",
+          "val"
+        ]
+      },
+      "manual": {
+        "title": "展开折叠控件",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "by": "text",
+          "val": "更多"
+        },
+        "purpose": "对支持展开动作的控件执行展开。",
+        "expected": "普通文字控件动作回执。",
+        "verify": "检查子项或隐藏内容是否出现。",
+        "problems": "只适用于支持 ACTION_EXPAND 的控件；普通“更多”按钮可能需要 ui_tap。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "ui_collapse",
+      "description": "折叠可折叠控件(ACTION_COLLAPSE)。选择器类型(单条件):文本 text|textContains|textStartsWith|textEnds",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "by": {
+            "type": "string",
+            "description": "选择器类型(单条件):文本 text|textContains|textStartsWith|textEndsWith|textMatches;描述 desc|descContains|descEndsWith|descMatches;i…"
+          },
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "val": {
+            "type": "string",
+            "description": "选择器的值"
+          }
+        },
+        "required": [
+          "by",
+          "device_id",
+          "val"
+        ]
+      },
+      "manual": {
+        "title": "折叠控件",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "by": "text",
+          "val": "更多"
+        },
+        "purpose": "对支持折叠动作的控件收起内容。",
+        "expected": "普通文字控件动作回执。",
+        "verify": "检查展开的子项是否收起。",
+        "problems": "控件不支持 ACTION_COLLAPSE 时会失败，不能当作任意关闭弹窗工具。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "ui_copy",
+      "description": "复制当前焦点输入框中已选中的文本到剪贴板(ACTION_COPY)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "复制输入框选区",
+        "arguments": {
+          "device_id": "你的设备ID"
+        },
+        "purpose": "把当前输入框已选中的文本复制到手机剪贴板。",
+        "expected": "普通文字复制动作回执。",
+        "verify": "调用 get_clipboard 读取结果。",
+        "problems": "先用 ui_set_selection 选中内容；没有选区时可能没有可复制文字。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "ui_cut",
+      "description": "剪切当前焦点输入框中已选中的文本到剪贴板(ACTION_CUT)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      },
+      "manual": {
+        "title": "剪切输入框选区",
+        "arguments": {
+          "device_id": "你的设备ID"
+        },
+        "purpose": "剪切当前输入框选中的文字并放入剪贴板。",
+        "expected": "普通文字剪切动作回执。",
+        "verify": "核对输入框文字被移除、剪贴板包含选中文字。",
+        "problems": "会修改输入框内容；先确认选区正确。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "ui_set_selection",
+      "description": "设置输入框选区(ACTION_SET_SELECTION)。by/val 留空则作用于当前焦点输入框;start/end 为字符下标。可配合 ui_copy/u",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "end": {
+            "type": "number",
+            "description": "选区结束字符下标"
+          },
+          "start": {
+            "type": "number",
+            "description": "选区起始字符下标"
+          },
+          "by": {
+            "type": "string",
+            "description": "可选:选择器类型,同 ui_tap(留空=焦点框)"
+          },
+          "val": {
+            "type": "string",
+            "description": "可选:选择器的值"
+          }
+        },
+        "required": [
+          "device_id",
+          "end",
+          "start"
+        ]
+      },
+      "manual": {
+        "title": "设置文字选区",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "start": 0,
+          "end": 2
+        },
+        "purpose": "选中当前输入框前两个字符，便于复制、剪切等操作。",
+        "expected": "普通文字：已下发设选区。",
+        "verify": "继续 get_clipboard 或截图核对后续复制结果。",
+        "problems": "start/end 是字符下标；可选 by/val 指定输入框，留空作用于当前焦点。",
+        "response": "已下发设选区",
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "wait_for",
+      "description": "等待某控件出现(轮询,替代盲 sleep,自动化健壮性关键)。选择器类型(单条件):文本 text|textContains|textStartsWith|te",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "by": {
+            "type": "string",
+            "description": "选择器类型(单条件):文本 text|textContains|textStartsWith|textEndsWith|textMatches;描述 desc|descContains|descEndsWith|descMatches;i…"
+          },
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "val": {
+            "type": "string",
+            "description": "选择器的值"
+          },
+          "timeout_ms": {
+            "type": "number",
+            "description": "超时毫秒,默认 5000"
+          }
+        },
+        "required": [
+          "by",
+          "device_id",
+          "val"
+        ]
+      },
+      "manual": {
+        "title": "等待页面控件出现",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "by": "textContains",
+          "val": "搜索",
+          "timeout_ms": 8000
+        },
+        "purpose": "等待页面准备好再操作，替代固定等待几秒后盲点。",
+        "expected": "文本内 JSON，found 表示是否出现，找到时含 cx、cy、text、desc、id。",
+        "verify": "先检查 found，再决定下一步；found=false 不应继续按成功路径点按。",
+        "problems": "客户端超时应大于 timeout_ms 加额外查询开销。",
+        "response": {
+          "found": true,
+          "cx": 0.5,
+          "cy": 0.12,
+          "text": "搜索",
+          "desc": "",
+          "id": "示例控件ID"
+        },
+        "notes": [],
+        "defaults": {
+          "timeout_ms": 5000
+        },
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "read_file",
+      "description": "读取设备上文本文件内容。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "path": {
+            "type": "string",
+            "description": "设备上的绝对路径"
+          }
+        },
+        "required": [
+          "device_id",
+          "path"
+        ]
+      },
+      "manual": {
+        "title": "读取手机文本文件",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "path": "/sdcard/Download/mcp-demo.txt"
+        },
+        "purpose": "读取手机上的 UTF-8 等文本文件，不能用来读取图片二进制。",
+        "expected": "文本内 JSON 含 path、content、size；size 为内容字节数。",
+        "verify": "从 content 取文本。",
+        "problems": "路径在手机上且执行身份必须有权限，不是电脑文件路径。",
+        "response": {
+          "path": "/sdcard/Download/mcp-demo.txt",
+          "content": "示例文字",
+          "size": 12
+        },
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "write_file",
+      "description": "覆盖写文本到设备文件(自动建父目录)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string",
+            "description": "要写入的文本"
+          },
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "path": {
+            "type": "string",
+            "description": "设备上的绝对路径"
+          }
+        },
+        "required": [
+          "content",
+          "device_id",
+          "path"
+        ]
+      },
+      "manual": {
+        "title": "写入手机文本文件",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "path": "/sdcard/Download/mcp-demo.txt",
+          "content": "示例文字\n"
+        },
+        "purpose": "将文本保存到手机文件；已有文件内容会被覆盖。",
+        "expected": "普通文字写入回执。",
+        "verify": "用 read_file 读回并比较内容。",
+        "problems": "会覆盖原内容；先用专用测试文件，不要填系统或应用私有配置路径。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceEdit"
+      }
+    },
+    {
+      "name": "append_file",
+      "description": "追加文本到设备文件。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string",
+            "description": "要追加的文本"
+          },
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "path": {
+            "type": "string",
+            "description": "设备上的绝对路径"
+          }
+        },
+        "required": [
+          "content",
+          "device_id",
+          "path"
+        ]
+      },
+      "manual": {
+        "title": "追加手机文本文件",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "path": "/sdcard/Download/mcp-demo.txt",
+          "content": "追加一行\n"
+        },
+        "purpose": "把文字追加到已有文件末尾。",
+        "expected": "普通文字追加回执。",
+        "verify": "read_file 查看末尾新增内容。",
+        "problems": "换行要自行写入 content；重发可能追加两次。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceEdit"
+      }
+    },
+    {
+      "name": "delete_file",
+      "description": "删除文件或目录(目录递归删)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "path": {
+            "type": "string",
+            "description": "设备上的绝对路径"
+          }
+        },
+        "required": [
+          "device_id",
+          "path"
+        ]
+      },
+      "manual": {
+        "title": "删除手机文件",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "path": "/sdcard/Download/mcp-demo.txt"
+        },
+        "purpose": "删除明确指定的测试文件或目录。",
+        "expected": "普通文字删除回执。",
+        "verify": "file_info 检查 exists=false。",
+        "problems": "执行后不能靠再次调用撤销；确认完整路径，不拿目录根路径试用。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceEdit"
+      }
+    },
+    {
+      "name": "copy_file",
+      "description": "复制文件。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "from": {
+            "type": "string",
+            "description": "源路径"
+          },
+          "to": {
+            "type": "string",
+            "description": "目标路径"
+          }
+        },
+        "required": [
+          "device_id",
+          "from",
+          "to"
+        ]
+      },
+      "manual": {
+        "title": "复制手机文件",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "from": "/sdcard/Download/mcp-demo.txt",
+          "to": "/sdcard/Download/mcp-copy.txt"
+        },
+        "purpose": "把手机文件复制到手机上的另一路径。",
+        "expected": "普通文字复制回执。",
+        "verify": "检查源、目标 file_info 或 read_file 内容。",
+        "problems": "from/to 都是手机路径；目标已存在时可能被覆盖。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceEdit"
+      }
+    },
+    {
+      "name": "move_file",
+      "description": "移动/重命名文件。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "from": {
+            "type": "string",
+            "description": "源路径"
+          },
+          "to": {
+            "type": "string",
+            "description": "目标路径"
+          }
+        },
+        "required": [
+          "device_id",
+          "from",
+          "to"
+        ]
+      },
+      "manual": {
+        "title": "移动手机文件",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "from": "/sdcard/Download/mcp-demo.txt",
+          "to": "/sdcard/Download/mcp-moved.txt"
+        },
+        "purpose": "移动或重命名手机文件。",
+        "expected": "普通文字移动回执。",
+        "verify": "确认旧路径不存在、新路径存在。",
+        "problems": "移动成功后不能继续用旧路径读取，跨目录还可能有权限限制。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceEdit"
+      }
+    },
+    {
+      "name": "list_dir",
+      "description": "列目录(一级),返回每项 name/isDir/size。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "path": {
+            "type": "string",
+            "description": "设备上的绝对路径"
+          }
+        },
+        "required": [
+          "device_id",
+          "path"
+        ]
+      },
+      "manual": {
+        "title": "列出手机目录",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "path": "/sdcard/Download"
+        },
+        "purpose": "查看某个手机目录下有哪些文件和子目录。",
+        "expected": "文本内 JSON 含 path、entries。",
+        "verify": "根据 entries 中的实际名称拼接路径。",
+        "problems": "目录无权限或不存在会失败，不是空列表的同义词。",
+        "response": {
+          "path": "/sdcard/Download",
+          "entries": []
+        },
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "file_info",
+      "description": "文件信息:是否存在/名字/扩展名/目录?/md5。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "path": {
+            "type": "string",
+            "description": "设备上的绝对路径"
+          }
+        },
+        "required": [
+          "device_id",
+          "path"
+        ]
+      },
+      "manual": {
+        "title": "查看文件是否存在",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "path": "/sdcard/Download/mcp-demo.txt"
+        },
+        "purpose": "查询存在性、文件类型及可用的摘要。",
+        "expected": "文本内 JSON 含 exists；不存在仍可正常返回 exists=false，其他字段随存在性变化。",
+        "verify": "先检查 exists，再使用 name、isFile、isDir、md5。",
+        "problems": "不存在不是接口异常；md5 未取得时也可能为空。",
+        "response": {
+          "path": "/sdcard/Download/mcp-demo.txt",
+          "exists": false
+        },
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "download_file",
+      "description": "让设备自己把 URL 下载到本机文件(图片/视频等二进制必须用这个,不要用 http_get —— 那个按文本回传会毁掉二进制)。scan=true 下载后加入",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "path": {
+            "type": "string",
+            "description": "设备上的保存路径,如 /sdcard/Pictures/a.jpg"
+          },
+          "url": {
+            "type": "string",
+            "description": "要下载的 URL"
+          },
+          "scan": {
+            "type": "boolean",
+            "description": "下载后是否加入媒体库(图片/视频建议 true)"
+          },
+          "timeout_sec": {
+            "type": "number",
+            "description": "超时秒,默认 30"
+          }
+        },
+        "required": [
+          "device_id",
+          "path",
+          "url"
+        ]
+      },
+      "manual": {
+        "title": "下载图片或视频到手机",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "url": "https://example.com/demo.jpg",
+          "path": "/sdcard/Pictures/mcp-demo.jpg",
+          "scan": true,
+          "timeout_sec": 30
+        },
+        "purpose": "让手机直接下载媒体文件，并可加入相册。",
+        "expected": "文本内 JSON 含 code、size、path，媒体扫描成功时还可能有 scan。",
+        "verify": "检查 code、size，再用 file_info 确认文件；需要相册可见时还需确认扫描结果。",
+        "problems": "示例 URL 必须换成真实可下载地址；下载成功不保证媒体扫描成功。",
+        "response": {
+          "code": 200,
+          "size": 1024,
+          "path": "/sdcard/Pictures/mcp-demo.jpg"
+        },
+        "notes": [
+          "设备下载超时默认 30 秒，但本接口服务端等待目前为 60 秒；不要只提高 timeout_sec 就以为整体可无限等待。"
+        ],
+        "defaults": {
+          "scan": false,
+          "timeout_sec": 30
+        },
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "http_get",
+      "description": "设备侧发 HTTP GET,返回状态码+响应体。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "url": {
+            "type": "string",
+            "description": "URL"
+          },
+          "timeout_sec": {
+            "type": "number",
+            "description": "超时秒,默认 15"
+          }
+        },
+        "required": [
+          "device_id",
+          "url"
+        ]
+      },
+      "manual": {
+        "title": "由手机发起 GET 请求",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "url": "https://example.com",
+          "timeout_sec": 15
+        },
+        "purpose": "从手机网络访问一个文本接口，不是由服务器发请求。",
+        "expected": "文本内 JSON 含 code、body、len；HTTP 4xx/5xx 也可能作为正常网络返回。",
+        "verify": "先检查 code，再按第三方接口约定解析 body。",
+        "problems": "不要用它下载图片或视频；timeout_sec 仅是设备请求时限，服务端默认查询等待可能更短。",
+        "response": {
+          "code": 200,
+          "body": "ok",
+          "len": 2
+        },
+        "notes": [],
+        "defaults": {
+          "timeout_sec": 15
+        },
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "http_post",
+      "description": "设备侧发 HTTP POST(body 文本),返回状态码+响应体。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "url": {
+            "type": "string",
+            "description": "URL"
+          },
+          "body": {
+            "type": "string",
+            "description": "请求体(默认表单类型)"
+          },
+          "timeout_sec": {
+            "type": "number",
+            "description": "超时秒,默认 15"
+          }
+        },
+        "required": [
+          "device_id",
+          "url"
+        ]
+      },
+      "manual": {
+        "title": "由手机发起 POST 请求",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "url": "https://example.com/your-api",
+          "body": "message=hello",
+          "timeout_sec": 15
+        },
+        "purpose": "让手机给你有权限的接口发送文本请求。",
+        "expected": "文本内 JSON 含 code、body、len；不能仅凭 MCP 成功认定第三方业务成功。",
+        "verify": "同时检查 HTTP code 和第三方响应业务状态。",
+        "problems": "当前工具未提供自定义请求头参数，不能假定 body 是 JSON 就自动使用 JSON Content-Type。",
+        "response": {
+          "code": 200,
+          "body": "ok",
+          "len": 2
+        },
+        "notes": [],
+        "defaults": {
+          "timeout_sec": 15
+        },
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "scan_media",
+      "description": "把文件加入媒体库(相册立刻可见)。对标 AutoGo media.ScanFile。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "path": {
+            "type": "string",
+            "description": "媒体文件绝对路径"
+          }
+        },
+        "required": [
+          "device_id",
+          "path"
+        ]
+      },
+      "manual": {
+        "title": "把文件加入手机相册",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "path": "/sdcard/Pictures/mcp-demo.jpg"
+        },
+        "purpose": "文件已在手机上，但相册暂时看不到时，通知媒体库扫描。",
+        "expected": "文本内 JSON 的 out 是系统扫描输出。",
+        "verify": "在相册查看该文件；应用可能还需要刷新自己的相册缓存。",
+        "problems": "只建立媒体库可见性，不负责下载，也不保证所有应用立刻刷新。",
+        "response": {
+          "out": "系统扫描输出（示意）"
+        },
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "view_file",
+      "description": "用默认应用打开设备上的一个文件(am start VIEW file://path)。mime 可空(让系统推断)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "path": {
+            "type": "string",
+            "description": "设备上的文件绝对路径"
+          },
+          "mime": {
+            "type": "string",
+            "description": "可选 MIME 类型,如 image/png、application/pdf"
+          }
+        },
+        "required": [
+          "device_id",
+          "path"
+        ]
+      },
+      "manual": {
+        "title": "用手机应用打开文件",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "path": "/sdcard/Pictures/mcp-demo.jpg",
+          "mime": "image/jpeg"
+        },
+        "purpose": "用手机默认查看器打开某个已存在的文件。",
+        "expected": "普通文字文件打开回执。",
+        "verify": "截图确认查看器实际打开了目标文件。",
+        "problems": "路径必须存在且手机有能处理 MIME 类型的应用。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "kv_get",
+      "description": "读 KV 值(不存在返回空)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "key": {
+            "type": "string",
+            "description": "键"
+          },
+          "table": {
+            "type": "string",
+            "description": "表名(命名空间)"
+          }
+        },
+        "required": [
+          "device_id",
+          "key",
+          "table"
+        ]
+      },
+      "manual": {
+        "title": "读取手机上的键值",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "table": "mcp-demo",
+          "key": "progress"
+        },
+        "purpose": "读取同一台手机本地保存的小型进度或配置。",
+        "expected": "文本内 JSON 含 table、key、value；不存在通常为空值。",
+        "verify": "读取 value，按自己保存的格式解析。",
+        "problems": "存储在手机上，不是服务器数据库；不同手机不共享。",
+        "response": {
+          "table": "mcp-demo",
+          "key": "progress",
+          "value": "done"
+        },
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "kv_put",
+      "description": "写 KV 值(持久化到设备)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "key": {
+            "type": "string",
+            "description": "键"
+          },
+          "table": {
+            "type": "string",
+            "description": "表名(命名空间)"
+          },
+          "value": {
+            "type": "string",
+            "description": "值"
+          }
+        },
+        "required": [
+          "device_id",
+          "key",
+          "table",
+          "value"
+        ]
+      },
+      "manual": {
+        "title": "保存手机上的键值",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "table": "mcp-demo",
+          "key": "progress",
+          "value": "done"
+        },
+        "purpose": "在手机本地保存一个字符串值。",
+        "expected": "普通文字保存回执。",
+        "verify": "kv_get 读回并核对。",
+        "problems": "重复使用同一表和键会覆盖旧值；对象需自行 JSON 编码成字符串。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceEdit"
+      }
+    },
+    {
+      "name": "kv_delete",
+      "description": "删 KV 键。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "key": {
+            "type": "string",
+            "description": "键"
+          },
+          "table": {
+            "type": "string",
+            "description": "表名(命名空间)"
+          }
+        },
+        "required": [
+          "device_id",
+          "key",
+          "table"
+        ]
+      },
+      "manual": {
+        "title": "删除手机上的一个键",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "table": "mcp-demo",
+          "key": "progress"
+        },
+        "purpose": "移除指定本地存储键。",
+        "expected": "普通文字删除回执。",
+        "verify": "kv_get 或 kv_list 检查该键不再有值。",
+        "problems": "仅影响该手机指定表中的键，不删除服务器任务记录。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceEdit"
+      }
+    },
+    {
+      "name": "kv_list",
+      "description": "列出整表所有键值。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "table": {
+            "type": "string",
+            "description": "表名(命名空间)"
+          }
+        },
+        "required": [
+          "device_id",
+          "table"
+        ]
+      },
+      "manual": {
+        "title": "列出手机上的整张键值表",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "table": "mcp-demo"
+        },
+        "purpose": "查看某张手机本地表的全部键值。",
+        "expected": "文本内 JSON 含 table、all。",
+        "verify": "从 all 中查找对应键。",
+        "problems": "不要把私人令牌等敏感内容通过调试输出公开。",
+        "response": {
+          "table": "mcp-demo",
+          "all": {
+            "progress": "done"
+          }
+        },
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "kv_clear",
+      "description": "清空整表。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "table": {
+            "type": "string",
+            "description": "表名(命名空间)"
+          }
+        },
+        "required": [
+          "device_id",
+          "table"
+        ]
+      },
+      "manual": {
+        "title": "清空手机上的键值表",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "table": "mcp-demo"
+        },
+        "purpose": "删除指定表里的所有本地键值。",
+        "expected": "普通文字清空回执。",
+        "verify": "kv_list 检查 all 为空。",
+        "problems": "会删除整张表中的数据，不是只删一个键。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceEdit"
+      }
+    },
+    {
+      "name": "install_app",
+      "description": "安装 APK。path 为【设备上】的 APK 路径(如 /data/local/tmp/x.apk)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "path": {
+            "type": "string",
+            "description": "设备上的 APK 路径"
+          }
+        },
+        "required": [
+          "device_id",
+          "path"
+        ]
+      },
+      "manual": {
+        "title": "安装手机上的 APK",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "path": "/data/local/tmp/demo.apk"
+        },
+        "purpose": "安装已经放到手机上的 APK 文件。",
+        "expected": "普通文字安装回执。",
+        "verify": "用 list_apps 或 app_info 确认新应用。",
+        "problems": "path 是手机路径，不是电脑路径；没有文件时先下载或传输。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceEdit"
+      }
+    },
+    {
+      "name": "uninstall_app",
+      "description": "卸载应用(按包名)。不可逆,确认包名无误再调。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "package": {
+            "type": "string",
+            "description": "要卸载的应用包名"
+          }
+        },
+        "required": [
+          "device_id",
+          "package"
+        ]
+      },
+      "manual": {
+        "title": "卸载应用",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "package": "com.example.demo"
+        },
+        "purpose": "移除指定应用；示例包名需要换成你确认要卸载的测试应用。",
+        "expected": "普通文字卸载回执。",
+        "verify": "重新查询 app_info 或应用列表。",
+        "problems": "卸载可能删除应用数据；先确认包名，系统应用还可能受权限限制。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceEdit"
+      }
+    },
+    {
+      "name": "clear_app",
+      "description": "清除应用数据(相当于恢复到刚安装状态,登录态/缓存全清)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "package": {
+            "type": "string",
+            "description": "应用包名"
+          }
+        },
+        "required": [
+          "device_id",
+          "package"
+        ]
+      },
+      "manual": {
+        "title": "清空应用数据",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "package": "com.example.demo"
+        },
+        "purpose": "把应用数据恢复到初始状态，通常也会清除登录状态。",
+        "expected": "普通文字清数据回执。",
+        "verify": "重新打开应用确认初始化或登录页。",
+        "problems": "这是清数据，不是只清缓存；不要对需要保留账号状态的应用使用。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceEdit"
+      }
+    },
+    {
+      "name": "set_app_enabled",
+      "description": "启用/禁用应用。enabled=false 会对当前用户禁用该应用(图标消失、无法启动)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "true=启用,false=禁用"
+          },
+          "package": {
+            "type": "string",
+            "description": "应用包名"
+          }
+        },
+        "required": [
+          "device_id",
+          "enabled",
+          "package"
+        ]
+      },
+      "manual": {
+        "title": "启用或禁用应用",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "package": "com.example.demo",
+          "enabled": true
+        },
+        "purpose": "恢复被禁用的应用，或明确禁用某个测试应用。",
+        "expected": "普通文字启用或禁用回执。",
+        "verify": "用 list_apps 和实际启动结果核对。",
+        "problems": "enabled=false 可能使图标消失且无法启动，恢复时使用同一包名和 true。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceEdit"
+      }
+    },
+    {
+      "name": "ignore_batt_opt",
+      "description": "把应用加入电池优化白名单(deviceidle whitelist),提升后台保活稳定性。需 shell/root。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id(用 list_devices 获取)"
+          },
+          "pkg": {
+            "type": "string",
+            "description": "应用包名"
+          }
+        },
+        "required": [
+          "device_id",
+          "pkg"
+        ]
+      },
+      "manual": {
+        "title": "加入电池优化白名单",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "pkg": "com.example.demo"
+        },
+        "purpose": "允许指定应用较少受到系统电池优化限制。",
+        "expected": "文本中的 JSON，out 为系统命令输出。",
+        "verify": "到系统电池设置核对，白名单不等于所有 ROM 都保证后台常驻。",
+        "problems": "这里参数名是 pkg；部分系统需要 shell/root 权限。",
+        "response": {
+          "out": "系统命令输出（示意）"
+        },
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceEdit"
+      }
+    },
+    {
+      "name": "list_capabilities",
+      "description": "列出当前身份可调用的内部函数、第三方API和外部MCP能力及输入约束。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "manual": {
+        "title": "查看可调用的扩展能力",
+        "arguments": {},
+        "purpose": "查看当前账号能使用的内部函数、已配置 HTTP API 或外部 MCP 能力。",
+        "expected": "文本中的能力定义 JSON，包含名称、目标约束和输入规则；具体清单随配置变化。",
+        "verify": "读取实际 capability、targetKind、targetID 及输入 Schema，再调用 invoke_tool。",
+        "problems": "没有配置不代表接口坏了；不能照搬别人租户的能力名称和目标。",
+        "response": null,
+        "notes": [],
+        "defaults": {},
+        "permission": "ToolView"
+      }
+    },
+    {
+      "name": "invoke_tool",
+      "description": "调用已配置的工具。target_kind和target_id必须来自能力列表；同一次请求重试复用幂等键。结果unknown时应核对，不要再次创建操作。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "capability": {
+            "type": "string",
+            "description": ""
+          },
+          "target_id": {
+            "type": "string",
+            "description": ""
+          },
+          "target_kind": {
+            "type": "string",
+            "description": ""
+          },
+          "idempotency_key": {
+            "type": "string",
+            "description": ""
+          },
+          "input": {
+            "type": "object",
+            "description": ""
+          }
+        },
+        "required": [
+          "capability",
+          "target_id",
+          "target_kind"
+        ]
+      },
+      "manual": {
+        "title": "调用已注册能力",
+        "arguments": {
+          "capability": "device.tap",
+          "target_kind": "device",
+          "target_id": "你的设备ID",
+          "input": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "idempotency_key": "你的业务任务ID:step-01"
+        },
+        "purpose": "把已发现的能力交给统一操作入口；这个示例会点击设备中央。",
+        "expected": "文本内 JSON 含 operation、output、replayed；保存 operation.id，检查 operation.state。",
+        "verify": "用 get_operation 查询持久状态，业务效果另按能力核验。",
+        "problems": "先确认 list_capabilities 中存在此能力；同一次业务重试沿用原幂等键和参数，未知结果不创建新操作。",
+        "response": {
+          "operation": {
+            "id": "操作ID",
+            "capability": "device.tap",
+            "state": "succeeded"
+          },
+          "replayed": false
+        },
+        "notes": [
+          "device.tap 仅作为当前代码中一个具体能力示例，不表示所有租户都具有授权。",
+          "JSON-RPC id 是请求关联标识，不能填作 operation_id。"
+        ],
+        "defaults": {},
+        "permission": "ToolInvoke"
+      }
+    },
+    {
+      "name": "get_operation",
+      "description": "查询工具操作的持久状态；unknown表示副作用未确认，不能当作没有执行。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "description": ""
+          }
+        },
+        "required": [
+          "operation_id"
+        ]
+      },
+      "manual": {
+        "title": "查询一次能力调用的状态",
+        "arguments": {
+          "operation_id": "从invoke_tool返回中取得的operation.id"
+        },
+        "purpose": "查询通用能力调用的持久记录，不重复执行业务。",
+        "expected": "文本内 JSON 是操作记录，包含 id、state 等；不是完整 invoke_tool 的 output。",
+        "verify": "按 queued、running、succeeded、failed、unknown 分支处理。",
+        "problems": "直接 tap 等工具不承诺返回持久 operation.id；不能把 JSON-RPC id 当操作 ID。",
+        "response": {
+          "id": "操作ID",
+          "capability": "device.tap",
+          "state": "succeeded",
+          "version": 1
+        },
+        "notes": [],
+        "defaults": {},
+        "permission": "ToolView"
+      }
+    },
+    {
+      "name": "gesture",
+      "description": "执行有界多指轨迹。每帧 atMs 为相对毫秒，contacts 为该时刻全部活动触点；支持旋转、拖拽和多指组合。处理器要求明确传 device_id。",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "frames"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id（使用 list_devices 返回的 id）"
+          },
+          "frames": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2048,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "atMs",
+                "contacts"
+              ],
+              "properties": {
+                "atMs": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 120000
+                },
+                "contacts": {
+                  "type": "array",
+                  "maxItems": 10,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "id",
+                      "x",
+                      "y"
+                    ],
+                    "properties": {
+                      "x": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "y": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "pressure": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "touchMajor": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "touchMinor": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "widthMajor": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "widthMinor": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "orientation": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "id": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "manual": {
+        "title": "执行多指轨迹",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "frames": [
+            {
+              "atMs": 0,
+              "contacts": [
+                {
+                  "id": 0,
+                  "x": 0.45,
+                  "y": 0.5
+                },
+                {
+                  "id": 1,
+                  "x": 0.55,
+                  "y": 0.5
+                }
+              ]
+            },
+            {
+              "atMs": 300,
+              "contacts": [
+                {
+                  "id": 0,
+                  "x": 0.3,
+                  "y": 0.5
+                },
+                {
+                  "id": 1,
+                  "x": 0.7,
+                  "y": 0.5
+                }
+              ]
+            },
+            {
+              "atMs": 320,
+              "contacts": []
+            }
+          ]
+        },
+        "purpose": "把一组多指按下、移动和抬起轨迹作为一次有界动作提交。",
+        "expected": "普通文字设备动作回执，不能据此直接认定业务目标完成。",
+        "verify": "截图核对效果，必要时 input_info 确认没有残留触点。",
+        "problems": "首帧必须 atMs=0 且有触点；1～2048 帧，时间不倒退且不超过 120000ms；每帧最多 10 个 ID 为 0～9 的触点。",
+        "response": "动作函数已返回，效果待验证",
+        "notes": [
+          "每帧 contacts 是全部活动触点快照，不是增量事件；最后一个空数组显式抬起全部触点。",
+          "x/y 及可选 pressure、touchMajor、touchMinor、widthMajor、widthMinor、orientation 均为 0～1；实际可用轴和触点数量受设备限制。",
+          "当前 Schema 只将 frames 标记为必填，但处理器仍要求 device_id；此手册按实际执行要求标注。"
+        ],
+        "defaults": {},
+        "permission": "DeviceControl"
+      }
+    },
+    {
+      "name": "input_info",
+      "description": "读取输入通道、触点数量、设备节点、协议及触点占用。",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "device_id"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id（使用 list_devices 返回的 id）"
+          }
+        }
+      },
+      "manual": {
+        "title": "查看输入通道与触点状态",
+        "arguments": {
+          "device_id": "你的设备ID"
+        },
+        "purpose": "排查当前手机是否具备 C 输入通道、可用触点数及触点占用。",
+        "expected": "文本中的 JSON，包含 policy、cAvailable、rotation、maxContacts、activeGesture 等，驱动信息按设备提供。",
+        "verify": "结合实际动作日志确认本次走了哪条通道。",
+        "problems": "cAvailable=true 是能力信息，不是上一条动作一定走 C 通道的证据。",
+        "response": {
+          "policy": "设备配置值",
+          "cAvailable": true,
+          "rotation": 0,
+          "maxContacts": 10,
+          "activeGesture": false
+        },
+        "notes": [],
+        "defaults": {},
+        "permission": "DeviceView"
+      }
+    },
+    {
+      "name": "input_reset",
+      "description": "释放本次输入；force=true 会清除设备全部触点，仅用于确认现场后的残留状态恢复，不解除设备任务占用或未知结果隔离。",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "device_id"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "目标设备 id（使用 list_devices 返回的 id）"
+          },
+          "force": {
+            "type": "boolean"
+          }
+        }
+      },
+      "manual": {
+        "title": "释放残留触点",
+        "arguments": {
+          "device_id": "你的设备ID",
+          "force": false
+        },
+        "purpose": "结束本次输入残留；force=true 会清除设备全部触点。",
+        "expected": "普通文字设备动作回执。",
+        "verify": "用 input_info 检查触点状态，或观察手机是否恢复正常触摸。",
+        "problems": "这不是任务解锁按钮；不释放任务控制权，也不核对未知执行结果。",
+        "response": "动作函数已返回，效果待验证",
+        "notes": [],
+        "defaults": {
+          "force": false
+        },
+        "permission": "DeviceControl"
+      }
+    }
+  ]
+}
