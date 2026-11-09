@@ -7,9 +7,8 @@ package motion
 #include <stdlib.h>
 int  inj_open(const char* dev, int mx, int my, int pmax, int mmax);
 int  inj_probe(void);
-int  inj_down(double nx, double ny);
-int  inj_move(double nx, double ny);
-int  inj_up(void);
+int  inj_slots(void);
+int  inj_frame(int mask, double x0, double y0, double x1, double y1);
 void inj_close(void);
 */
 import "C"
@@ -39,8 +38,7 @@ var (
 	// dpPx 1dp 对应多少像素(= dpi/160)。抖动幅度必须按 dp 而不是像素定义:
 	// 手指落点误差是【物理量】,同样的像素数在 1080p 和 2K 屏上物理大小差一倍。
 	dpPx    = 3.0
-	haveInj bool       // C 注入器可用(打开且探针写成功)
-	injMu   sync.Mutex // 串行化注入器访问:C inj_* 用全局状态,并发手势会交错错乱
+	haveInj bool // C 注入器可用；所有运行期触摸都由tMu串行保护。
 )
 
 // InputBackend 可由启动参数覆盖；测试制品也可通过链接参数设置默认值。
@@ -61,145 +59,164 @@ func (e *InputError) Error() string {
 // InputUncertain 区分结果未知与明确尚未开始的错误。
 func InputUncertain(err error) bool { var e *InputError; return errors.As(err, &e) }
 
-// 每个完整手势只记开始/结束，不逐帧刷日志；失败后只在同一通道抬起，绝不换通道重播。
-func runCInput(command string, action func() error) (err error) {
-	injMu.Lock()
-	defer injMu.Unlock()
-	id, started := inputSequence.Add(1), time.Now()
-	returned := false
-	log.Printf("[input] gesture=%d command=%s backend=c_driver phase=start", id, command)
-	defer func() {
-		if !returned && err == nil {
-			err = &InputError{Backend: "c_driver", Stage: "处理器异常"}
+// touchGesture 只保存一次手势选定的通道和两个触点，不改动上层命令接口。
+// 点击、滑动、长按、双指和网页跟手共用这套选择、写帧、清理逻辑。
+type touchGesture struct {
+	command, backend string
+	id               uint64
+	started          time.Time
+	mask             int // bit0/bit1分别表示两个触点是否按下。
+	points           [2][2]float64
+	origin           [2]float64
+}
+
+var errInputNotSent = errors.New("触摸通道不可用，尚未发送")
+
+// beginTouch 是唯一的触摸通道优先级入口；只在动作明确未发送时尝试下一层。
+func beginTouch(command string, fingers int, x, y float64) (*touchGesture, error) {
+	if math.IsNaN(x+y) || math.IsInf(x+y, 0) || x < 0 || x > 1 || y < 0 || y > 1 {
+		return nil, errors.New("触摸坐标无效，动作未执行")
+	}
+	order := [3]string{"c_driver", "java_bridge", "shell_input"}
+	if !CFirst() {
+		order[0], order[1] = order[1], order[0]
+	}
+	g := &touchGesture{command: command, id: inputSequence.Add(1), started: time.Now(), origin: [2]float64{x, y}}
+	points := [2][2]float64{{x, y}, {}}
+	for _, backend := range order {
+		if backend == "c_driver" {
+			slots := 0
+			if haveInj {
+				slots = int(C.inj_slots())
+			}
+			if slots < fingers {
+				log.Printf("[input] gesture=%d backend=c_driver skipped=true available_slots=%d required_slots=%d", g.id, slots, fingers)
+				continue
+			}
 		}
-		if err != nil || !returned {
-			log.Printf("[input] gesture=%d backend=c_driver cleanup_up=%d", id, int(C.inj_up()))
+		if backend == "shell_input" && fingers > 1 {
+			continue
+		} // shell不能假冒双指。
+		g.backend = backend
+		log.Printf("[input] gesture=%d command=%s backend=%s phase=start", g.id, command, backend)
+		err := g.frame(1, points)
+		if errors.Is(err, errInputNotSent) {
+			log.Printf("[input] gesture=%d backend=%s not_sent=true fallback=true", g.id, backend)
+			g.mask = 0
+			continue
 		}
-		log.Printf("[input] gesture=%d command=%s backend=c_driver phase=end ok=%t elapsed_ms=%d error=%v", id, command, returned && err == nil, time.Since(started).Milliseconds(), err)
-	}()
-	err = action()
-	returned = true
+		if err != nil {
+			return nil, g.finish(err)
+		}
+		return g, nil
+	}
+	return nil, errors.New("没有可用的双指触摸通道，手势未执行")
+}
+
+func (g *touchGesture) failure(stage string) error {
+	return &InputError{Backend: g.backend, Stage: stage}
+}
+
+// frame 的两个触点在C中共用一次SYN_REPORT，避免把双指移动拆成两帧单指操作。
+func (g *touchGesture) frame(mask int, points [2][2]float64) error {
+	old := g.mask
+	g.mask, g.points = mask, points // 先记可能写入的触点；丢回执也能尝试全部抬起。
+	if g.backend == "shell_input" {
+		return nil
+	}
+	stage := "move"
+	if mask & ^old != 0 {
+		stage = "down"
+	} else if old & ^mask != 0 {
+		stage = "up"
+	}
+	if g.backend == "c_driver" {
+		if C.inj_frame(C.int(mask), C.double(points[0][0]), C.double(points[0][1]), C.double(points[1][0]), C.double(points[1][1])) != 0 {
+			g.mask = old | mask
+			return g.failure(stage)
+		}
+		return nil
+	}
+	var first error
+	for finger := 0; finger < 2; finger++ {
+		bit := 1 << finger
+		action := "m"
+		if mask&bit != 0 && old&bit == 0 {
+			action = "d"
+		} else if mask&bit == 0 && old&bit != 0 {
+			action = "u"
+		} else if mask&bit == 0 {
+			continue
+		}
+		x, y := px(points[finger][0], points[finger][1])
+		ack, ok := utilsExec(action + " " + itoa(finger, x, y))
+		if ok {
+			continue
+		}
+		if old == 0 && finger == 0 && (ack == ackNoBridge || ack == ackNotSent) {
+			return errInputNotSent
+		}
+		if first == nil {
+			first = g.failure(stage)
+		}
+		if mask != 0 {
+			return first
+		} // 写入中途失败立即停；清理时则继续抬起剩余手指。
+	}
+	if first != nil {
+		g.mask = old | mask
+	}
+	return first
+}
+
+// finish 统一记录结果并清理；失败只清理当前通道，不重播动作。
+func (g *touchGesture) finish(err error) error {
+	if err == nil && g.backend == "shell_input" && g.mask != 0 {
+		ax, ay := px(g.origin[0], g.origin[1])
+		bx, by := px(g.points[0][0], g.points[0][1])
+		line := "input tap " + itoa(ax, ay)
+		if math.Abs(float64(ax-bx)) >= 12 || math.Abs(float64(ay-by)) >= 12 {
+			line = "input swipe " + itoa(ax, ay, bx, by, max(50, int(time.Since(g.started)/time.Millisecond)))
+		}
+		err = g.shell(line)
+	}
+	if g.mask != 0 {
+		if cleanup := g.frame(0, g.points); cleanup != nil {
+			log.Printf("[input] gesture=%d cleanup_error=%v", g.id, cleanup)
+			if err == nil {
+				err = cleanup
+			}
+			_ = g.frame(0, g.points) // 同一通道再次抬起，不会重新按下。
+		}
+	}
+	log.Printf("[input] gesture=%d command=%s backend=%s phase=end ok=%t elapsed_ms=%d error=%v", g.id, g.command, g.backend, err == nil, time.Since(g.started).Milliseconds(), err)
 	return err
 }
 
-func cResult(stage string, code C.int) error {
-	if code != 0 {
-		return &InputError{Backend: "c_driver", Stage: stage}
+func (g *touchGesture) shell(line string) error {
+	if err := shell.Run(line); err != nil {
+		return g.failure("execute")
 	}
 	return nil
 }
 
-func cPress(command string, nx, ny float64, hold int, move bool) error {
-	return runCInput(command, func() error {
-		if err := cResult("down", C.inj_down(C.double(nx), C.double(ny))); err != nil {
-			return err
-		}
-		time.Sleep(time.Duration(hold) * time.Millisecond)
-		if move {
-			x, y := microMove(nx, ny)
-			if err := cResult("move", C.inj_move(C.double(x), C.double(y))); err != nil {
-				return err
-			}
-		}
-		return cResult("up", C.inj_up())
-	})
-}
-
-func cSwipe(x1, y1, x2, y2 float64, duration int) error {
-	steps := duration / gesture.FrameMs()
-	minimum := 6
-	if !Humanize {
-		steps = duration / 16
-		minimum = 2
+// runTouch 让完整手势共用互斥、优先级、日志和异常清理；网页跟手逐帧复用相同对象。
+func runTouch(command string, fingers int, x, y float64, shellLine string, action func(*touchGesture) error) (err error) {
+	if err = lockGesture(); err != nil {
+		return err
 	}
-	if steps < minimum {
-		steps = minimum
-	}
-	base := duration / steps
-	var points [][2]float64
-	if Humanize {
-		points = humanPath(x1, y1, x2, y2, steps, duration)
-	} else {
-		for i := 1; i <= steps; i++ {
-			t := float64(i) / float64(steps)
-			points = append(points, [2]float64{x1 + (x2-x1)*t, y1 + (y2-y1)*t})
-		}
-	}
-	return runCInput("swipe", func() error {
-		if err := cResult("down", C.inj_down(C.double(x1), C.double(y1))); err != nil {
-			return err
-		}
-		if Humanize {
-			for k, plant := 0, 1+int(rnd()*3); k < plant; k++ {
-				time.Sleep(time.Duration(gesture.FrameMs()) * time.Millisecond)
-				if err := cResult("plant", C.inj_move(C.double(x1), C.double(y1))); err != nil {
-					return err
-				}
-			}
-		}
-		for _, point := range points {
-			if err := cResult("move", C.inj_move(C.double(point[0]), C.double(point[1]))); err != nil {
-				return err
-			}
-			if Humanize {
-				time.Sleep(stepDelay(base))
-			} else {
-				time.Sleep(time.Duration(base) * time.Millisecond)
-			}
-		}
-		return cResult("up", C.inj_up())
-	})
-}
-
-func cUnavailable(command string) {
-	if CFirst() && !haveInj {
-		log.Printf("[input] command=%s policy=c-first c_available=false fallback=java_bridge reason=driver_unavailable", command)
-	}
-}
-
-// tryJavaInput 只有明确尚未发送的请求允许换层，回执丢失按结果未知处理。
-func tryJavaInput(command, start, up string, action func() error) (used bool, err error) {
-	id, started := inputSequence.Add(1), time.Now()
-	log.Printf("[input] gesture=%d command=%s backend=java_bridge phase=start", id, command)
-	ack, ok := utilsExec(start)
-	if !ok && (ack == ackNoBridge || ack == ackNotSent) {
-		log.Printf("[input] gesture=%d command=%s backend=java_bridge phase=end ok=false not_sent=true fallback=true", id, command)
-		return false, nil
-	}
-	returned := false
-	defer func() {
-		if !returned && err == nil {
-			err = &InputError{Backend: "java_bridge", Stage: "处理器异常"}
-		}
-		if err != nil {
-			_, clean := utilsExec(up)
-			log.Printf("[input] gesture=%d backend=java_bridge cleanup_up=%t", id, clean)
-		}
-		log.Printf("[input] gesture=%d command=%s backend=java_bridge phase=end ok=%t elapsed_ms=%d error=%v", id, command, err == nil, time.Since(started).Milliseconds(), err)
-	}()
-	if !ok {
-		return true, &InputError{Backend: "java_bridge", Stage: "start"}
-	}
-	err = action()
-	returned = true
-	return true, err
-}
-
-func javaStep(stage, line string) error {
-	if _, ok := utilsExec(line); !ok {
-		return &InputError{Backend: "java_bridge", Stage: stage}
-	}
-	return nil
-}
-
-func shellInput(command, line string) error {
-	started := time.Now()
-	err := shell.Run(line)
-	log.Printf("[input] command=%s backend=shell_input ok=%t elapsed_ms=%d error=%v", command, err == nil, time.Since(started).Milliseconds(), err)
+	defer tMu.Unlock()
+	g, err := beginTouch(command, fingers, x, y)
 	if err != nil {
-		return &InputError{Backend: "shell_input", Stage: "execute"}
+		return err
 	}
-	return nil
+	err = g.failure("处理器异常") // action发生panic时仍按结果未知清理；panic继续交给命令层。
+	defer func() { err = g.finish(err) }()
+	if g.backend == "shell_input" {
+		g.mask = 0
+		return g.shell(shellLine)
+	}
+	return action(g)
 }
 
 // Init 记录屏幕尺寸与像素密度,打开并探测 /dev/input 注入器。返回是否拿到低延迟注入器。
@@ -216,7 +233,7 @@ func Init(screenW, screenH, dpi int) bool {
 		C.free(unsafe.Pointer(cdev))
 		if ok {
 			haveInj = true
-			log.Printf("[motion] /dev/input 注入器就绪 (%s max %dx%d pmax=%d mmax=%d)", dev, mx, my, pmax, mmax)
+			log.Printf("[motion] /dev/input 注入器就绪 (%s max %dx%d pmax=%d mmax=%d slots=%d)", dev, mx, my, pmax, mmax, int(C.inj_slots()))
 			return true
 		}
 		C.inj_close()
@@ -440,44 +457,33 @@ func stepDelay(base int) time.Duration {
 func Tap(nx, ny float64) { logInputError(TapChecked(nx, ny)) }
 
 // TapChecked 仅在确定桥请求尚未发送时允许回退；部分注入失败不能换通道重复点击。
-func TapChecked(nx, ny float64) error {
-	if err := lockGesture(); err != nil {
-		return err
-	}
-	defer tMu.Unlock()
-	hold := 30
+func TapChecked(nx, ny float64) error { return pressChecked("tap", nx, ny, 30, true) }
+
+func pressChecked(command string, nx, ny float64, hold int, tap bool) error {
 	if Humanize {
 		nx, ny = jitterPoint(nx, ny)
-		hold = tapHoldMs()
+		if tap {
+			hold = tapHoldMs()
+		} else {
+			hold += rndRange(-hold/8, hold/8+1)
+		}
 	}
 	x, y := px(nx, ny)
+	line := "input tap " + itoa(x, y)
+	if !tap {
+		line = "input swipe " + itoa(x, y, x, y, hold)
+	}
 	preTouchDelay()
-	if CFirst() && haveInj {
-		return cPress("tap", nx, ny, hold, Humanize)
-	}
-	cUnavailable("tap")
-	start, up := "d 0 "+itoa(x, y), "u 0 "+itoa(x, y)
-	if !Humanize {
-		start = "t " + itoa(x, y)
-	}
-	used, err := tryJavaInput("tap", start, up, func() error {
-		if !Humanize {
-			return nil
-		}
+	return runTouch(command, 1, nx, ny, line, func(g *touchGesture) error {
 		time.Sleep(time.Duration(hold) * time.Millisecond)
-		ux, uy := x, y
-		if Humanize {
-			ux, uy = px(microMove(nx, ny))
+		if tap && Humanize {
+			g.points[0][0], g.points[0][1] = microMove(nx, ny)
+			if g.backend == "c_driver" {
+				return g.frame(1, g.points)
+			}
 		}
-		return javaStep("up", "u 0 "+itoa(ux, uy))
+		return nil // runTouch统一抬起。
 	})
-	if used {
-		return err
-	}
-	if haveInj {
-		return cPress("tap", nx, ny, hold, Humanize)
-	}
-	return shellInput("tap", "input tap "+itoa(x, y))
 }
 
 // flingTargetPxPerSec 滑动的目标速度(像素/秒)。
@@ -508,10 +514,6 @@ func Swipe(x1, y1, x2, y2 float64, durMs int) {
 
 // SwipeChecked 返回注入结果，曲线与节奏仍使用现有轨迹算法。
 func SwipeChecked(x1, y1, x2, y2 float64, durMs int) error {
-	if err := lockGesture(); err != nil {
-		return err
-	}
-	defer tMu.Unlock()
 	if durMs <= 0 {
 		sw, sh := screen()
 		dx := (x2 - x1) * float64(sw)
@@ -526,302 +528,149 @@ func SwipeChecked(x1, y1, x2, y2 float64, durMs int) error {
 	if Humanize {
 		durMs = jitterDurMs(durMs) // 时长 ±8%,别每次都分毫不差
 	}
-	preTouchDelay()
-	if CFirst() && haveInj {
-		return cSwipe(x1, y1, x2, y2, durMs)
+	steps, minimum := durMs/16, 2
+	if Humanize {
+		steps, minimum = durMs/gesture.FrameMs(), 6
 	}
-	cUnavailable("swipe")
-	ax, ay := px(x1, y1)
-	bx, by := px(x2, y2)
-	steps := durMs / gesture.FrameMs()
-	if steps < 6 {
-		steps = 6
-	}
-	var points [][2]float64
+	steps = max(steps, minimum)
+	points := make([][2]float64, steps)
 	if Humanize {
 		points = humanPath(x1, y1, x2, y2, steps, durMs)
+	} else {
+		for i := range points {
+			t := float64(i+1) / float64(steps)
+			points[i] = [2]float64{x1 + (x2-x1)*t, y1 + (y2-y1)*t}
+		}
 	}
-	start, up := "d 0 "+itoa(ax, ay), "u 0 "+itoa(bx, by)
-	if !Humanize {
-		start = "s " + itoa(ax, ay, bx, by, durMs)
-	}
-	used, err := tryJavaInput("swipe", start, up, func() error {
-		if !Humanize {
-			return nil
-		} // 桥已在一条请求中完成直线滑动。
+	ax, ay := px(x1, y1)
+	bx, by := px(x2, y2)
+	preTouchDelay()
+	return runTouch("swipe", 1, x1, y1, "input swipe "+itoa(ax, ay, bx, by, durMs), func(g *touchGesture) error {
 		if traceOn {
 			log.Printf("[motion] trace %v", points)
 		}
+		if Humanize && g.backend == "c_driver" {
+			for k, plant := 0, 1+int(rnd()*3); k < plant; k++ {
+				time.Sleep(time.Duration(gesture.FrameMs()) * time.Millisecond)
+				if err := g.frame(1, g.points); err != nil {
+					return err
+				}
+			}
+		}
 		for _, p := range points {
-			mx, my := px(p[0], p[1])
-			if err := javaStep("move", "m 0 "+itoa(mx, my)); err != nil {
+			g.points[0] = p
+			if err := g.frame(1, g.points); err != nil {
 				return err
 			}
-			time.Sleep(stepDelay(durMs / steps))
+			delay := time.Duration(durMs/steps) * time.Millisecond
+			if Humanize {
+				delay = stepDelay(durMs / steps)
+			}
+			time.Sleep(delay)
 		}
-		return javaStep("up", up)
+		return nil
 	})
-	if used {
-		return err
-	}
-	if haveInj {
-		return cSwipe(x1, y1, x2, y2, durMs)
-	}
-	return shellInput("swipe", "input swipe "+itoa(ax, ay, bx, by, durMs))
 }
 
-// TouchDown/Move/Up 供网页跟手；按下时选定通道，移动和抬起绝不换通道。
+// TouchDown/Move/Up 供网页跟手，手势期间持有同一个通道对象。
 var (
-	tMu                sync.Mutex
-	tsx, tsy, tlx, tly float64
-	tst                time.Time
-	touchTier          int // 0=空闲，1=Java，2=C，3=shell累积。
-	touchID            uint64
-	uLastX, uLastY     int
+	tMu         sync.Mutex
+	activeTouch *touchGesture
 )
 
-// 完整手势与跟手事件共享状态锁，避免一次点击插入尚未抬起的手势。
 func lockGesture() error {
 	tMu.Lock()
-	if touchTier != 0 {
+	if activeTouch != nil {
 		tMu.Unlock()
 		return errors.New("跟手触摸尚未结束，本次动作未开始")
 	}
 	return nil
 }
-
 func logInputError(err error) {
 	if err != nil {
 		log.Printf("[input] error=%v", err)
 	}
 }
-
 func TouchDown(nx, ny float64) { logInputError(TouchDownChecked(nx, ny)) }
 func TouchMove(nx, ny float64) { logInputError(TouchMoveChecked(nx, ny)) }
 func TouchUp()                 { logInputError(TouchUpChecked()) }
 
-// TouchDownChecked 不给重复按下创建第二个手指；异常按既定通道清理。
 func TouchDownChecked(nx, ny float64) error {
 	tMu.Lock()
 	defer tMu.Unlock()
-	if touchTier != 0 {
-		return failTouchLocked(&InputError{Backend: "touch", Stage: "重复down"})
+	if activeTouch != nil {
+		err := activeTouch.finish(activeTouch.failure("重复down"))
+		activeTouch = nil
+		return err
 	}
-	x, y := px(nx, ny)
-	touchID, tst = inputSequence.Add(1), time.Now()
-	tsx, tsy, tlx, tly = nx, ny, nx, ny
-	uLastX, uLastY = x, y
-	if CFirst() && haveInj {
-		touchTier = 2
-	} else {
-		cUnavailable("touch")
-		ack, ok := utilsExec("d 0 " + itoa(x, y))
-		if ok {
-			touchTier = 1
-		} else if ack != ackNoBridge && ack != ackNotSent {
-			touchTier = 1
-			log.Printf("[input] gesture=%d command=touch backend=java_bridge phase=start", touchID)
-			return failTouchLocked(&InputError{Backend: "java_bridge", Stage: "down"})
-		} else if haveInj {
-			touchTier = 2
-		} else {
-			touchTier = 3
-		}
-	}
-	log.Printf("[input] gesture=%d command=touch backend=%s phase=start", touchID, touchBackend())
-	if touchTier == 2 {
-		injMu.Lock()
-		err := cResult("down", C.inj_down(C.double(nx), C.double(ny)))
-		injMu.Unlock()
-		if err != nil {
-			return failTouchLocked(err)
-		}
-	}
-	return nil
+	var err error
+	activeTouch, err = beginTouch("touch", 1, nx, ny)
+	return err
 }
-
 func TouchMoveChecked(nx, ny float64) error {
 	tMu.Lock()
 	defer tMu.Unlock()
-	var err error
-	switch touchTier {
-	case 0:
+	if activeTouch == nil {
 		return errors.New("触摸未按下，本次移动未执行")
-	case 1:
-		x, y := px(nx, ny)
-		uLastX, uLastY = x, y
-		err = javaStep("move", "m 0 "+itoa(x, y))
-	case 2:
-		injMu.Lock()
-		err = cResult("move", C.inj_move(C.double(nx), C.double(ny)))
-		injMu.Unlock()
-	case 3:
-		tlx, tly = nx, ny
 	}
-	if err != nil {
-		return failTouchLocked(err)
+	g := activeTouch
+	g.points[0] = [2]float64{nx, ny}
+	if err := g.frame(1, g.points); err != nil {
+		activeTouch = nil
+		return g.finish(err)
 	}
 	return nil
 }
-
-func touchBackend() string {
-	switch touchTier {
-	case 1:
-		return "java_bridge"
-	case 2:
-		return "c_driver"
-	default:
-		return "shell_input"
-	}
-}
-
-// failTouchLocked 只做同通道抬起，shell尚未发送的缓冲手势直接丢弃。
-func failTouchLocked(cause error) error {
-	backend := touchBackend()
-	var cleanup error
-	if touchTier == 1 {
-		cleanup = javaStep("cleanup_up", "u 0 "+itoa(uLastX, uLastY))
-	}
-	if touchTier == 2 {
-		injMu.Lock()
-		cleanup = cResult("cleanup_up", C.inj_up())
-		injMu.Unlock()
-	}
-	log.Printf("[input] gesture=%d command=touch backend=%s phase=end ok=false elapsed_ms=%d error=%v cleanup_error=%v", touchID, backend, time.Since(tst).Milliseconds(), cause, cleanup)
-	touchTier = 0
-	return cause
-}
-
 func TouchUpChecked() error {
 	tMu.Lock()
 	defer tMu.Unlock()
-	return finishTouchLocked()
-}
-
-func finishTouchLocked() error {
-	if touchTier == 0 {
+	if activeTouch == nil {
 		return nil
-	} // 断线清理可重复调用。
-	backend := touchBackend()
-	var err error
-	switch touchTier {
-	case 1:
-		err = javaStep("up", "u 0 "+itoa(uLastX, uLastY))
-	case 2:
-		injMu.Lock()
-		err = cResult("up", C.inj_up())
-		injMu.Unlock()
-	case 3:
-		ax, ay := px(tsx, tsy)
-		bx, by := px(tlx, tly)
-		if math.Abs(float64(ax-bx)) < 12 && math.Abs(float64(ay-by)) < 12 {
-			err = shellInput("touch", "input tap "+itoa(ax, ay))
-		} else {
-			dur := int(time.Since(tst) / time.Millisecond)
-			if dur < 50 {
-				dur = 50
-			}
-			err = shellInput("touch", "input swipe "+itoa(ax, ay, bx, by, dur))
-		}
 	}
-	if err != nil {
-		return failTouchLocked(err)
-	}
-	log.Printf("[input] gesture=%d command=touch backend=%s phase=end ok=true elapsed_ms=%d", touchID, backend, time.Since(tst).Milliseconds())
-	touchTier = 0
-	return nil
+	g := activeTouch
+	activeTouch = nil
+	return g.finish(nil)
 }
 
-// LongPressChecked 默认长按600ms；通道选择与点击一致。
+// LongPressChecked 默认长按600ms，与点击共用按下、保持、抬起逻辑。
 func LongPress(nx, ny float64, durMs int) { logInputError(LongPressChecked(nx, ny, durMs)) }
 func LongPressChecked(nx, ny float64, durMs int) error {
-	if err := lockGesture(); err != nil {
-		return err
-	}
-	defer tMu.Unlock()
 	if durMs <= 0 {
 		durMs = 600
 	}
-	if Humanize {
-		nx, ny = jitterPoint(nx, ny)
-		durMs += rndRange(-durMs/8, durMs/8+1)
-	}
-	x, y := px(nx, ny)
-	preTouchDelay()
-	if CFirst() && haveInj {
-		return cPress("long_press", nx, ny, durMs, false)
-	}
-	cUnavailable("long_press")
-	up := "u 0 " + itoa(x, y)
-	used, err := tryJavaInput("long_press", "d 0 "+itoa(x, y), up, func() error {
-		time.Sleep(time.Duration(durMs) * time.Millisecond)
-		return javaStep("up", up)
-	})
-	if used {
-		return err
-	}
-	if haveInj {
-		return cPress("long_press", nx, ny, durMs, false)
-	}
-	return shellInput("long_press", "input swipe "+itoa(x, y, x, y, durMs))
+	return pressChecked("long_press", nx, ny, durMs, false)
 }
 
-// Pinch 双指缩放:两指沿水平轴从 中心±fromR 移到 中心±toR(半径按屏宽比例)。
-// toR<fromR=捏合缩小,toR>fromR=张开放大。仅 utils(多指 injectInputEvent)可用;
-// 无 utils 返回 false(input/dev-input 单指兜底不支持真多点触控)。
+// Pinch 双指缩放，半径为屏宽比例；C至少有两个slot时按统一优先级执行，否则尝试Java。
 func Pinch(cnx, cny, fromR, toR float64, durMs int) bool {
 	err := PinchChecked(cnx, cny, fromR, toR, durMs)
 	logInputError(err)
 	return err == nil
 }
-
-// PinchChecked 当前C驱动仅单指；双指始终走Java，不以单指滑动假冒双指。
 func PinchChecked(cnx, cny, fromR, toR float64, durMs int) error {
-	if err := lockGesture(); err != nil {
-		return err
+	radius := math.Max(fromR, toR)
+	if math.IsNaN(cnx+cny+fromR+toR) || math.IsInf(cnx+cny+fromR+toR, 0) || fromR <= 0 || toR <= 0 || cnx-radius < 0 || cnx+radius > 1 || cny < 0 || cny > 1 {
+		return errors.New("双指坐标或半径无效，两个触点必须位于屏幕内")
 	}
-	defer tMu.Unlock()
 	if durMs <= 0 {
 		durMs = 300
 	}
-	cx, cy := px(cnx, cny)
-	sw, _ := screen()
-	fr, tr := int(fromR*float64(sw)), int(toR*float64(sw))
-	log.Printf("[input] command=pinch policy=%s c_supported=false selected=java_bridge", InputBackend)
-	used, err := tryJavaInput("pinch", "d 0 "+itoa(cx-fr, cy), "u 0 "+itoa(cx-tr, cy), func() (err error) {
-		// 第二指即使回执丢失也可能已经按下，失败时仍须在同一通道尝试抬起。
-		defer func() {
-			if err != nil {
-				_ = javaStep("cleanup_up1", "u 1 "+itoa(cx+tr, cy))
-			}
-		}()
-		if err = javaStep("down1", "d 1 "+itoa(cx+fr, cy)); err != nil {
+	steps := max(4, durMs/16)
+	return runTouch("pinch", 2, cnx-fromR, cny, "", func(g *touchGesture) error {
+		g.points[1] = [2]float64{cnx + fromR, cny}
+		if err := g.frame(3, g.points); err != nil {
 			return err
 		}
-		steps := durMs / 16
-		if steps < 4 {
-			steps = 4
-		}
 		for i := 1; i <= steps; i++ {
-			t := float64(i) / float64(steps)
-			r := int(float64(fr) + (float64(tr)-float64(fr))*t)
-			if err = javaStep("move0", "m 0 "+itoa(cx-r, cy)); err != nil {
-				return err
-			}
-			if err = javaStep("move1", "m 1 "+itoa(cx+r, cy)); err != nil {
+			r := fromR + (toR-fromR)*float64(i)/float64(steps)
+			g.points = [2][2]float64{{cnx - r, cny}, {cnx + r, cny}}
+			if err := g.frame(3, g.points); err != nil {
 				return err
 			}
 			time.Sleep(time.Duration(durMs/steps) * time.Millisecond)
 		}
-		if err = javaStep("up0", "u 0 "+itoa(cx-tr, cy)); err != nil {
-			return err
-		}
-		return javaStep("up1", "u 1 "+itoa(cx+tr, cy))
+		return nil
 	})
-	if !used {
-		return errors.New("Java桥不可用，双指手势未执行")
-	}
-	return err
 }
 
 // Key 按键。**系统/物理键**(导航 HOME/BACK/最近任务、电源、音量、静音、相机、菜单)由系统策略层
