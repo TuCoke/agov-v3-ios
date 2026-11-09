@@ -153,9 +153,24 @@ export function TemplateParameters({ schema, value, onChange }: {
         <TemplateParameters schema={field} value={current && typeof current === 'object' && !Array.isArray(current) ? current as Record<string, unknown> : {}}
           onChange={next => set(next)} />
       </Stack>
-      if (field.type === 'array') return <Textarea key={key} {...common} minRows={2}
-        placeholder='例如 ["杭州", "上海"]' value={typeof current === 'string' ? current : current === undefined ? '' : JSON.stringify(current)}
-        onChange={e => { const raw = e.currentTarget.value; try { set(JSON.parse(raw)) } catch { set(raw) } }} />
+      // 【数组字段默认按"一行一条"编辑】回复模板这类字段写成 JSON 数组太反人类：
+      // 用户要么忘了引号，要么把整段粘进一个元素里。这里改成每行一个值，
+      // 显示时把数组按行展开；只有整段是合法 JSON 数组（历史写法）时才按 JSON 解析。
+      if (field.type === 'array') return <Textarea key={key} {...common} minRows={3}
+        placeholder={'一行一条，例如：\n在的，商品还在，可以直接拍下。\n价格已经是实价了。'}
+        value={Array.isArray(current) ? current.map(String).join('\n')
+          : typeof current === 'string' ? current : current === undefined ? '' : JSON.stringify(current)}
+        onChange={e => {
+          const raw = e.currentTarget.value
+          if (raw.trim() === '') { set([]); return }
+          if (/^\s*\[/.test(raw)) {
+            try {
+              const parsed = JSON.parse(raw)
+              if (Array.isArray(parsed)) { set(parsed); return }
+            } catch { /* 不是合法 JSON，落到按行处理 */ }
+          }
+          set(raw.split(/\r?\n/).map(item => item.trim()).filter(Boolean))
+        }} />
       return <TextInput key={key} {...common} minLength={field.minLength} maxLength={field.maxLength}
         value={typeof current === 'string' ? current : ''} onChange={e => set(e.currentTarget.value)} />
     })}
