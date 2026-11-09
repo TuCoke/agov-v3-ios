@@ -24,7 +24,7 @@ func NormalizeFeatures(values []string) []string {
 // RequiresActionAcknowledgment 标记旧端不返回执行回执的动作；新端必须显式声明支持。
 func RequiresActionAcknowledgment(command string) bool {
 	switch command {
-	case "tap", "touch", "swipe", "key", "long_press", "pinch", "wake", "sleep":
+	case "tap", "touch", "swipe", "key", "long_press", "pinch", "gesture", "input_reset", "wake", "sleep":
 		return true
 	default:
 		return false

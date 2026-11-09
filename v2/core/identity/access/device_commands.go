@@ -11,7 +11,7 @@ var DeviceCommand = map[string]Point{
 	"kv_get": DeviceView, "kv_list": DeviceView, "get_clipboard": DeviceView, "get_ime_list": DeviceView,
 	"video_start": DeviceView, "video_stop": DeviceView, "video_key": DeviceView, "webrtc_answer": DeviceView, "webrtc_ice": DeviceView,
 	"tap": DeviceControl, "touch": DeviceControl, "swipe": DeviceControl, "key": DeviceControl, "text": DeviceControl,
-	"long_press": DeviceControl, "pinch": DeviceControl, "wake": DeviceControl, "sleep": DeviceControl,
+	"long_press": DeviceControl, "pinch": DeviceControl, "gesture": DeviceControl, "input_reset": DeviceControl, "input_info": DeviceView, "wake": DeviceControl, "sleep": DeviceControl,
 	"findtap": DeviceControl, "watch": DeviceControl, "find_text": DeviceControl, "find_color": DeviceControl, "find_multi_colors": DeviceControl,
 	"open_app": DeviceControl, "app_stop": DeviceControl, "app_setting": DeviceControl, "start_activity": DeviceControl,
 	"ui_click": DeviceControl, "ui_long_click": DeviceControl, "ui_scroll": DeviceControl, "ui_paste": DeviceControl,

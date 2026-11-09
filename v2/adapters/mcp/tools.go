@@ -16,7 +16,9 @@ import (
 
 	"autogov1/v2/adapters/agentws"
 	"autogov1/v2/adapters/legacyvision"
+	"autogov1/v2/capability/definitions"
 	"autogov1/v2/core/identity/access"
+	"autogov1/v2/protocol"
 	"autogov1/v2/protocol/compat"
 )
 
@@ -528,6 +530,32 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 			return result, err
 		}
 		return mcp.NewToolResultText(fmt.Sprintf("已缩放 中心(%.2f,%.2f) 半径 %.2f→%.2f", x, y, from, to)), nil
+	}))
+
+	// 与工作流复用同一份轨迹schema，新增输入轴只需维护能力契约。
+	var gestureSchema map[string]any
+	_ = json.Unmarshal(definitions.Device("gesture", string(perm.DeviceControl)).InputSchema, &gestureSchema)
+	props := gestureSchema["properties"].(map[string]any)
+	rawSchema, _ := json.Marshal(map[string]any{"type": "object", "additionalProperties": false, "required": []string{"frames"}, "properties": map[string]any{"device_id": map[string]any{"type": "string"}, "frames": props["frames"]}})
+	add(mcp.NewTool("gesture", mcp.WithDescription("执行有界多指轨迹。每帧atMs为相对毫秒，contacts为该时刻全部活动触点；支持旋转、拖拽和多指组合。"), mcp.WithRawInputSchema(rawSchema)), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		raw, err := json.Marshal(r.GetArguments()["frames"])
+		if err != nil {
+			return mcp.NewToolResultError("轨迹无法编码"), nil
+		}
+		c := &proto.Cmd{Cmd: "gesture"}
+		if json.Unmarshal(raw, &c.Frames) != nil {
+			return mcp.NewToolResultError("轨迹格式无效"), nil
+		}
+		if err := protocol.ValidateCommand(*c); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return queryT(ctx, h, id, c, 3*time.Minute)
+	}))
+	add(mcp.NewTool("input_info", mcp.WithDescription("读取输入通道、触点数量、设备节点、协议及触点占用。"), deviceID), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "input_info"})
+	}))
+	add(mcp.NewTool("input_reset", mcp.WithDescription("释放本次输入；force=true会清除设备全部触点，仅用于确认现场后的残留状态恢复。"), deviceID, mcp.WithBoolean("force")), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return query(ctx, h, id, &proto.Cmd{Cmd: "input_reset", On: r.GetBool("force", false)})
 	}))
 
 	add(mcp.NewTool("notifications",

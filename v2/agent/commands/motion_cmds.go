@@ -57,6 +57,13 @@ func init() {
 		})
 	})
 	core.Register("touch", func(ctx *core.Ctx, c core.Cmd) {
+		if len(c.Frames) > 0 {
+			if inputFailure(ctx, c, motion.TouchFrameChecked(c.Frames[0])) {
+				return
+			}
+			actionReturned(ctx, c)
+			return
+		}
 		var err error
 		switch c.Action {
 		case 0:
@@ -106,6 +113,28 @@ func init() {
 			actionReturned(ctx, c)
 		})
 	})
+	core.Register("gesture", func(ctx *core.Ctx, c core.Cmd) {
+		core.Go(ctx, func() {
+			actionGapLog("gesture", actionGap(ctx, c.DeadlineAt))
+			if !inputMayStart(ctx, c) {
+				return
+			}
+			err := motion.GestureChecked(actionContext(ctx), c.Frames)
+			actionGapDone()
+			if inputFailure(ctx, c, err) {
+				return
+			}
+			actionReturned(ctx, c)
+		})
+	})
+	core.Register("input_reset", func(ctx *core.Ctx, c core.Cmd) {
+		if inputFailure(ctx, c, motion.ResetInput(c.On)) {
+			return
+		}
+		actionReturned(ctx, c)
+	})
+	core.Register("input_info", func(ctx *core.Ctx, c core.Cmd) { opResult(ctx, c.ID, true, "输入通道能力", motion.InputInfo()) })
+
 }
 
 // inputMayStart 在动作间隔等待结束后再次检查取消和截止时间。

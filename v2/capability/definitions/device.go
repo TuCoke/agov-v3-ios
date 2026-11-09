@@ -3,6 +3,7 @@ package definitions
 
 import (
 	"autogov1/v2/capability"
+	"autogov1/v2/core/gesture"
 	"autogov1/v2/protocol"
 	"encoding/json"
 	"reflect"
@@ -54,6 +55,25 @@ func Device(command, permission string) capability.Definition {
 	if command == "touch" {
 		properties["action"] = map[string]any{"type": "integer", "enum": []int{0, 1, 2}}
 	}
-	schema, _ := json.Marshal(map[string]any{"type": "object", "additionalProperties": false, "properties": properties})
+	if command == "gesture" || command == "touch" {
+		axes := map[string]any{"id": map[string]any{"type": "integer", "minimum": 0, "maximum": gesture.MaxContacts - 1}}
+		for _, name := range []string{"x", "y", "pressure", "touchMajor", "touchMinor", "widthMajor", "widthMinor", "orientation"} {
+			axes[name] = map[string]any{"type": "number", "minimum": 0, "maximum": 1}
+		}
+		point := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"id", "x", "y"}, "properties": axes}
+		frame := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"atMs", "contacts"}, "properties": map[string]any{"atMs": map[string]any{"type": "integer", "minimum": 0, "maximum": 120000}, "contacts": map[string]any{"type": "array", "maxItems": gesture.MaxContacts, "items": point}}}
+		limit, minimum := 2048, 1
+		if command == "touch" {
+			limit, minimum = 1, 0
+		}
+		properties["frames"] = map[string]any{"type": "array", "minItems": minimum, "maxItems": limit, "items": frame}
+	} else {
+		properties["frames"] = map[string]any{"type": "array", "maxItems": 0}
+	}
+	root := map[string]any{"type": "object", "additionalProperties": false, "properties": properties}
+	if command == "gesture" {
+		root["required"] = []string{"frames"}
+	}
+	schema, _ := json.Marshal(root)
 	return capability.Definition{Name: "device." + command, Version: "1", Description: "调用设备命令并等待回执；业务效果需单独核验", TargetKind: "device", DynamicTarget: true, Permission: permission, TimeoutMS: 180000, InputSchema: schema}
 }

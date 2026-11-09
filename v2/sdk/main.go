@@ -88,7 +88,7 @@ func main() {
 	core.ForegroundApp = app.Foreground
 	// 心跳顺带把当前屏幕尺寸刷进 motion —— 屏幕会转,而 Init 那次只是启动快照。
 	// 不刷的话:横屏 App 里归一化坐标仍按竖屏换算,点全落在错的位置。
-	core.OnScreenSize = motion.SetScreen
+	core.OnScreenSize = func(w, h int) { motion.SetScreen(w, h); motion.SetRotation(device.Rotation()) }
 	// 投屏编码尺寸跟随手机朝向:转屏稳定后 capture 会重开编码流(对标 scrcpy 的 reset)。
 	// 【注入的是"真实尺寸",不是"编码尺寸"】。
 	// 旧版这里返回 core.VideoSize(w,h,capture.VideoWidth) —— 一个按【全局默认宽度】
@@ -113,6 +113,7 @@ func main() {
 	ocrDraw := flag.Int("ocrdraw", 0, "本地模式:循环 N 次整屏 OCR,画标注框存 PNG(实时可视化验证)")
 	heartbeat := flag.String("heartbeat", "", "定时写心跳文件(供无root APK壳判活/看护;agent活着才更新其mtime)")
 	humanize := flag.Bool("humanize", true, "拟人化点击/滑动(曲线轨迹+速度缓动+时长与落点抖动);关掉走确定性直线,点小控件更准、可复现")
+	inputBackend := flag.String("input-backend", motion.InputBackend, "触摸通道优先级: c-first 或 java-first")
 	bitrate := flag.Int("bitrate", capture.VideoBitRate, "投屏码率 bps;带宽紧张(公网/4G/多人同看)调低,局域网可调高")
 	// -vwidth 保留但默认 0(自动按屏幕长边算)。控制台【不再暴露这一项】——
 	// 一个固定宽度不可能同时适配竖屏/超长屏/横屏,让用户选只会选出更差的值。
@@ -121,6 +122,10 @@ func main() {
 	// 帧率建流时定死(MediaCodec 的 KEY_FRAME_RATE),所以只能在这里或建流命令里给。
 	vfps := flag.Int("vfps", capture.VideoFPS, "投屏帧率;手机 UI 20 够用,高了只是把码率摊薄")
 	flag.Parse()
+	if *inputBackend != "c-first" && *inputBackend != "java-first" {
+		log.Fatal("input-backend只允许c-first或java-first")
+	}
+	motion.InputBackend = *inputBackend
 
 	transport.SetToken(*token) // 拨号时给每个端点带上 ?token=(公网服务端要求)
 
@@ -129,6 +134,7 @@ func main() {
 	// 坐标换算会整个偏掉。之后由心跳每 5s 刷新(core.OnScreenSize)。
 	w, h := device.CurrentSize()
 	motion.Init(w, h, device.Density()) // 传 dpi:抖动幅度按 dp 算,跨分辨率才一致
+	motion.SetRotation(device.Rotation())
 	motion.Humanize = *humanize
 	capture.VideoBitRate, capture.VideoWidth, capture.VideoFPS = *bitrate, *vwidth, *vfps
 

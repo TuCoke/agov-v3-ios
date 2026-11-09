@@ -43,3 +43,40 @@ Agent WS 数据写设置五秒期限，失败即关闭旧连接，避免死连�
 另一台电脑需从本批提交重新构建 Agent 及其内嵌 Java dex，再生成面具模块；不能仅替换旧 dex 或只更新服务端。前端变更需要重建控制台；审计变更需要部署服务端。本会话不与另一台机器同时构建、刷入或部署。
 
 需要后续验证连续触摸、查询期间操作、投屏切换、慢接收端、队列溢出、断线时抬起、长时间运行、Android 版本兼容，以及本机观察的 CPU/帧率。现有异常回执与原生输入 fallback 对部分结果不确定场景的表达仍需进一步梳理，不能承诺外部动作严格一次。
+
+
+## C触摸通道与通用轨迹
+
+本轮参考 DeviceFarmer/minitouch 的多触点、按帧提交、重置和设备能力探测方式，以及 Linux Type-A/Type-B 多点触摸协议。现有 C → Java → shell 优先级入口保持一处，工作流/MCP继续经过原来的权限、控制会话、写入栅栏和执行日志，不新增另一套调度器。
+
+- 最多十个逻辑触点（ID 0..9），实际数量受内核声明的slot数和tracking id范围限制。
+- `device.gesture` / MCP `gesture`：使用 `frames` 执行多指缩放、旋转、平移、拖拽、按住后移动及组合操作。每帧是该时刻的全部活动触点；省略的触点会抬起，空列表表示全部抬起。轨迹结束、取消或异常会清理本次触点。
+- `touch`可附一个`atMs=0`的`frames`快照作为实时多指输入；全部抬起时`action=1`，否则`action=0/2`。现有网页单指命令继续使用原来的x/y/action。
+- C将同帧触点合并到一次SYN_REPORT。Java回退保留逐指提交，因此不承诺Java回退具有内核级同帧原子性。
+- 可选轴：`pressure`、`touchMajor`、`touchMinor`、`widthMajor`、`widthMinor`、`orientation`，均为0..1的设备轴范围比例；orientation也是设备原始轴的比例，不是角度。未提供时沿用默认模型或不发送该轴。显式请求设备不支持的轴会在开始前拒绝，不静默忽略。
+- 从ioctl读取轴的minimum/maximum、触点数量、tracking id范围和按键能力；跟随显示旋转做逆映射，一次手势固定其开始时的方向快照。
+- 候选设备按直接触屏、协议、触点数和尺寸排序，打开或探针失败继续下一候选。可用`AGENT_TOUCH_DEVICE=/dev/input/eventN`显式选择物理触屏；指定后不回退到可能属于另一屏的Java/shell。多屏自动关联及OEM自定义校准矩阵没有自动推断，需实机配置验证。
+- 支持Type-B，保留Type-A编码分支；Type-A及十指需要对应硬件验收，不能凭模拟通过认为所有手机都支持。
+- 能读取EVIOCGMTSLOTS时，开始前检测未归属触点；执行中出现外部触点则停止，只清理自己仍持有的tracking id，避免抬起真人手指。旧式或不支持该ioctl的驱动会在诊断中显示能力不足，不承诺并发避让。
+- `device.input_info` / MCP `input_info`返回实际协议、触点数量、设备节点、可选轴掩码、方向和可读到的占用信息。查询不会在设备端等待一段完整手势结束。
+- `device.input_reset`默认只清理本进程的触点。MCP `force=true`（通用能力参数`on=true`）为显式全触点重置，用于核对现场后清除进程被强杀留下的残留状态；不会在启动时擅自抬起所有物理触点。服务器已有的未知结果隔离仍需按原核对流程处理。
+- 独立Go SDK的输入源码和IDE stub同步；Agent命令注册与独立SDK内核的命令清单仍各自管理。本轮没有把系统按键、文字输入、控件树改成C，也没有加入另一套UHID/AOA驱动。
+
+例如两指平移（参数提交到`device.gesture`，MCP工具同样传`frames`）：
+
+```json
+{"frames":[
+  {"atMs":0,"contacts":[{"id":0,"x":0.3,"y":0.4},{"id":1,"x":0.7,"y":0.4}]},
+  {"atMs":300,"contacts":[{"id":0,"x":0.3,"y":0.7},{"id":1,"x":0.7,"y":0.7}]},
+  {"atMs":320,"contacts":[]}
+]}
+```
+
+单次轨迹最多2048帧、120秒。内部JS模板可直接构造frames；任务完成后同样走现有成果中心、回执及审计流程。此能力不调用AI。
+
+验证分为纯Go契约/权限/MCP检查、C驱动模拟检查、替换边界的Go手势检查及Android真机验收。前几项通过不代表Android内核已构建，也不代替横屏、Type-A、人工触摸冲突、多屏与多指实机验收。
+
+参考：
+- https://github.com/DeviceFarmer/minitouch
+- https://docs.kernel.org/input/multi-touch-protocol.html
+- https://github.com/Genymobile/scrcpy/blob/master/doc/mouse.md

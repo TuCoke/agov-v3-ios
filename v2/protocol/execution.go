@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"autogov1/v2/core/gesture"
 	"fmt"
 	"math"
 	"sort"
@@ -97,7 +98,7 @@ func IsControlSignal(command string) bool {
 // IsObservation 的命令只读取现场，允许与动作队列并行；带点击标记的识别不在此列。
 func IsObservation(c Cmd) bool {
 	switch c.Cmd {
-	case "ui_dump", "observe", "ocr", "yolo", "cmp_color", "pixel", "color_count", "app_list", "app_info", "current_app", "device_info", "notifications", "proc_info", "cpu_usage", "kernel_info", "file_list", "file_info", "file_read", "view_file", "kv_get", "kv_list", "get_clipboard", "get_ime_list", "ui_wait":
+	case "ui_dump", "observe", "ocr", "yolo", "cmp_color", "pixel", "color_count", "app_list", "app_info", "current_app", "device_info", "notifications", "proc_info", "cpu_usage", "kernel_info", "file_list", "file_info", "file_read", "view_file", "kv_get", "kv_list", "get_clipboard", "get_ime_list", "ui_wait", "input_info":
 		return true
 	case "findtap", "find_text", "find_color", "find_multi_colors":
 		return !c.Tap
@@ -134,6 +135,24 @@ func ValidateCommand(c Cmd) error {
 	if c.Cmd == "touch" && (c.Action < 0 || c.Action > 2) {
 		return fmt.Errorf("触摸阶段无效")
 	}
+	if c.Cmd == "gesture" {
+		if err := gesture.ValidateFrames(c.Frames); err != nil {
+			return err
+		}
+	} else if c.Cmd == "touch" && len(c.Frames) > 0 {
+		if len(c.Frames) != 1 || c.Frames[0].AtMS != 0 {
+			return fmt.Errorf("实时触摸只接受一个立即提交的状态帧")
+		}
+		if err := gesture.ValidateContacts(c.Frames[0].Contacts); err != nil {
+			return err
+		}
+		if (len(c.Frames[0].Contacts) == 0) != (c.Action == 1) {
+			return fmt.Errorf("实时触摸的抬起标记与触点状态不一致")
+		}
+	} else if len(c.Frames) > 0 {
+		return fmt.Errorf("该命令不接受轨迹参数")
+	}
+
 	if len(c.Text) > 1<<20 || len(c.Script) > 1<<20 || len(c.Tpl) > 4<<20 || len(c.Path) > 4096 {
 		return fmt.Errorf("命令内容超过限制")
 	}

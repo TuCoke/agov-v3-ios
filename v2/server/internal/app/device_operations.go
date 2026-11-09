@@ -40,6 +40,8 @@ import (
 // 名单是白名单而不是黑名单：新增只读命令默认不暴露，需要时显式加进来。
 func observationCapability(command string) bool {
 	switch command {
+	case "input_info":
+		return true
 	case "screenshot", "ui_dump", "observe", "ocr", "yolo",
 		"current_app", "device_info", "app_list", "app_info",
 		"notifications", "proc_info", "cpu_usage", "kernel_info",

@@ -90,7 +90,7 @@ func Run() {
 	core.ForegroundApp = app.Foreground
 	// 心跳顺带把当前屏幕尺寸刷进 motion —— 屏幕会转,而 Init 那次只是启动快照。
 	// 不刷的话:横屏 App 里归一化坐标仍按竖屏换算,点全落在错的位置。
-	core.OnScreenSize = motion.SetScreen
+	core.OnScreenSize = func(w, h int) { motion.SetScreen(w, h); motion.SetRotation(device.Rotation()) }
 	// 投屏编码尺寸跟随手机朝向:转屏稳定后 capture 会重开编码流(对标 scrcpy 的 reset)。
 	// 【注入的是"真实尺寸",不是"编码尺寸"】。
 	// 旧版这里返回 core.VideoSize(w,h,capture.VideoWidth) —— 一个按【全局默认宽度】
@@ -136,6 +136,7 @@ func Run() {
 	// 坐标换算会整个偏掉。之后由心跳每 5s 刷新(core.OnScreenSize)。
 	w, h := device.CurrentSize()
 	motion.Init(w, h, device.Density()) // 传 dpi:抖动幅度按 dp 算,跨分辨率才一致
+	motion.SetRotation(device.Rotation())
 	motion.Humanize = *humanize
 	log.Printf("[input] policy=%s c_available=%t humanize=%t", motion.InputBackend, motion.HasInjector(), motion.Humanize)
 	capture.VideoBitRate, capture.VideoWidth, capture.VideoFPS = *bitrate, *vwidth, *vfps

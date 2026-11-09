@@ -8,12 +8,19 @@ package motion
 int  inj_open(const char* dev, int mx, int my, int pmax, int mmax);
 int  inj_probe(void);
 int  inj_slots(void);
-int  inj_frame(int mask, double x0, double y0, double x1, double y1);
+int  inj_frame_n(int mask, const double *values);
+int inj_reset(int force);
+int inj_protocol(void);
+int inj_axes(void);
+int inj_busy(void);
+int inj_slot_query(void);
+int inj_owned(void);
 void inj_close(void);
 */
 import "C"
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -43,6 +50,10 @@ var (
 
 // InputBackend 可由启动参数覆盖；测试制品也可通过链接参数设置默认值。
 // 本轮内核默认C优先；可用-input-backend=java-first恢复Java优先。
+// Contact与Frame供SDK调用方直接构造轨迹，底层契约由纯计算包统一维护。
+type Contact = gesture.Contact
+type Frame = gesture.Frame
+
 var InputBackend = "c-first"
 var inputSequence atomic.Uint64
 
@@ -59,21 +70,29 @@ func (e *InputError) Error() string {
 // InputUncertain 区分结果未知与明确尚未开始的错误。
 func InputUncertain(err error) bool { var e *InputError; return errors.As(err, &e) }
 
-// touchGesture 只保存一次手势选定的通道和两个触点，不改动上层命令接口。
+// touchGesture 保存一次手势选定的通道、触点与方向快照。
 // 点击、滑动、长按、双指和网页跟手共用这套选择、写帧、清理逻辑。
 type touchGesture struct {
 	command, backend string
 	id               uint64
 	started          time.Time
-	mask             int // bit0/bit1分别表示两个触点是否按下。
-	points           [2][2]float64
+	mask             int // 每一位表示对应ID的触点是否按下。
+	points           [gesture.MaxContacts][2]float64
 	origin           [2]float64
+	axes             [gesture.MaxContacts][6]float64
+	rotation         int
 }
+
+var displayRotation atomic.Int32
+var inputMetadata atomic.Value
+
+// SetRotation跟随显示方向刷新；一次手势始终使用开始时的快照。
+func SetRotation(rotation int) { displayRotation.Store(int32(rotation & 3)) }
 
 var errInputNotSent = errors.New("触摸通道不可用，尚未发送")
 
 // beginTouch 是唯一的触摸通道优先级入口；只在动作明确未发送时尝试下一层。
-func beginTouch(command string, fingers int, x, y float64) (*touchGesture, error) {
+func beginTouch(command string, fingers int, x, y float64, initial ...gesture.Frame) (*touchGesture, error) {
 	if math.IsNaN(x+y) || math.IsInf(x+y, 0) || x < 0 || x > 1 || y < 0 || y > 1 {
 		return nil, errors.New("触摸坐标无效，动作未执行")
 	}
@@ -81,25 +100,52 @@ func beginTouch(command string, fingers int, x, y float64) (*touchGesture, error
 	if !CFirst() {
 		order[0], order[1] = order[1], order[0]
 	}
-	g := &touchGesture{command: command, id: inputSequence.Add(1), started: time.Now(), origin: [2]float64{x, y}}
-	points := [2][2]float64{{x, y}, {}}
+	g := &touchGesture{command: command, id: inputSequence.Add(1), started: time.Now(), origin: [2]float64{x, y}, rotation: int(displayRotation.Load())}
+	for i := range g.axes {
+		for a := range g.axes[i] {
+			g.axes[i][a] = -1
+		}
+	}
+	points := [gesture.MaxContacts][2]float64{{x, y}}
+	mask, requiredAxes := 1, 0
+	if len(initial) > 0 {
+		mask, points = g.load(initial[0])
+		for _, f := range initial {
+			for _, p := range f.Contacts {
+				for a, v := range []*float64{p.Pressure, p.TouchMajor, p.TouchMinor, p.WidthMajor, p.WidthMinor, p.Orientation} {
+					if v != nil {
+						requiredAxes |= 1 << (a + 2)
+					}
+				}
+			}
+		}
+	}
 	for _, backend := range order {
 		if backend == "c_driver" {
 			slots := 0
 			if haveInj {
 				slots = int(C.inj_slots())
 			}
-			if slots < fingers {
+			if slots < fingers || requiredAxes & ^int(C.inj_axes()) != 0 {
 				log.Printf("[input] gesture=%d backend=c_driver skipped=true available_slots=%d required_slots=%d", g.id, slots, fingers)
 				continue
 			}
 		}
-		if backend == "shell_input" && fingers > 1 {
+		if backend == "java_bridge" && requiredAxes != 0 {
+			continue
+		}
+		if backend == "shell_input" && (fingers > 1 || command == "gesture") {
 			continue
 		} // shell不能假冒双指。
+		if backend == "c_driver" && (C.inj_owned() != 0 || C.inj_busy() > 0) {
+			return nil, errors.New("触屏存在未释放或人工触点，本次动作未开始；松手后重试或先核对输入状态")
+		}
+		if backend != "c_driver" && os.Getenv("AGENT_TOUCH_DEVICE") != "" {
+			return nil, errors.New("指定物理触屏不可用，已阻止跨屏回退")
+		}
 		g.backend = backend
 		log.Printf("[input] gesture=%d command=%s backend=%s phase=start", g.id, command, backend)
-		err := g.frame(1, points)
+		err := g.frame(mask, points)
 		if errors.Is(err, errInputNotSent) {
 			log.Printf("[input] gesture=%d backend=%s not_sent=true fallback=true", g.id, backend)
 			g.mask = 0
@@ -110,15 +156,32 @@ func beginTouch(command string, fingers int, x, y float64) (*touchGesture, error
 		}
 		return g, nil
 	}
-	return nil, errors.New("没有可用的双指触摸通道，手势未执行")
+	return nil, errors.New("没有满足触点数量及可选轴要求的输入通道，手势未执行")
 }
 
 func (g *touchGesture) failure(stage string) error {
 	return &InputError{Backend: g.backend, Stage: stage}
 }
 
-// frame 的两个触点在C中共用一次SYN_REPORT，避免把双指移动拆成两帧单指操作。
-func (g *touchGesture) frame(mask int, points [2][2]float64) error {
+// load保持已抬起触点的最后坐标，避免Java的up事件突然跳到原点。
+func (g *touchGesture) load(frame gesture.Frame) (int, [gesture.MaxContacts][2]float64) {
+	points := g.points
+	mask := 0
+	for _, p := range frame.Contacts {
+		mask |= 1 << p.ID
+		points[p.ID] = [2]float64{p.X, p.Y}
+		for a, v := range []*float64{p.Pressure, p.TouchMajor, p.TouchMinor, p.WidthMajor, p.WidthMinor, p.Orientation} {
+			g.axes[p.ID][a] = -1
+			if v != nil {
+				g.axes[p.ID][a] = *v
+			}
+		}
+	}
+	return mask, points
+}
+
+// frame将本帧全部触点合并到一次SYN_REPORT；通道在整段手势内不变。
+func (g *touchGesture) frame(mask int, points [gesture.MaxContacts][2]float64) error {
 	old := g.mask
 	g.mask, g.points = mask, points // 先记可能写入的触点；丢回执也能尝试全部抬起。
 	if g.backend == "shell_input" {
@@ -131,14 +194,37 @@ func (g *touchGesture) frame(mask int, points [2][2]float64) error {
 		stage = "up"
 	}
 	if g.backend == "c_driver" {
-		if C.inj_frame(C.int(mask), C.double(points[0][0]), C.double(points[0][1]), C.double(points[1][0]), C.double(points[1][1])) != 0 {
+		var values [gesture.MaxContacts * 8]C.double
+		for i := 0; i < gesture.MaxContacts; i++ {
+			x, y := gesture.ToNatural(points[i][0], points[i][1], g.rotation)
+			values[i*8], values[i*8+1] = C.double(x), C.double(y)
+			for a, v := range g.axes[i] {
+				values[i*8+2+a] = C.double(v)
+			}
+		}
+		result := C.inj_frame_n(C.int(mask), (*C.double)(unsafe.Pointer(&values[0])))
+		if result != 0 {
+			if old == 0 && (result == -C.EBUSY || result == -C.EINVAL || result == -C.ENOSPC || result == -C.EOPNOTSUPP) {
+				g.mask = 0
+				return errors.New("C输入前置检查未通过，动作未开始")
+			}
 			g.mask = old | mask
 			return g.failure(stage)
 		}
 		return nil
 	}
+	for i := range g.axes {
+		if mask&(1<<i) != 0 {
+			for _, v := range g.axes[i] {
+				if v >= 0 {
+					return g.failure("Java桥不支持显式可选轴")
+				}
+			}
+		}
+	}
 	var first error
-	for finger := 0; finger < 2; finger++ {
+	sent := false
+	for finger := 0; finger < gesture.MaxContacts; finger++ {
 		bit := 1 << finger
 		action := "m"
 		if mask&bit != 0 && old&bit == 0 {
@@ -151,9 +237,10 @@ func (g *touchGesture) frame(mask int, points [2][2]float64) error {
 		x, y := px(points[finger][0], points[finger][1])
 		ack, ok := utilsExec(action + " " + itoa(finger, x, y))
 		if ok {
+			sent = true
 			continue
 		}
-		if old == 0 && finger == 0 && (ack == ackNoBridge || ack == ackNotSent) {
+		if old == 0 && !sent && (ack == ackNoBridge || ack == ackNotSent) {
 			return errInputNotSent
 		}
 		if first == nil {
@@ -226,17 +313,19 @@ func Init(screenW, screenH, dpi int) bool {
 	if dpi > 0 {
 		dpPx = float64(dpi) / 160 // Android 定义:1dp = dpi/160 像素
 	}
-	dev, mx, my, pmax, mmax := findTouchDevice()
-	if dev != "" {
-		cdev := C.CString(dev)
-		ok := C.inj_open(cdev, C.int(mx), C.int(my), C.int(pmax), C.int(mmax)) == 0 && C.inj_probe() == 0
+	haveInj = false
+	for _, candidate := range touchCandidates() {
+		cdev := C.CString(candidate.path)
+		ok := C.inj_open(cdev, C.int(candidate.mx), C.int(candidate.my), C.int(candidate.pmax), C.int(candidate.mmax)) == 0 && C.inj_probe() == 0
 		C.free(unsafe.Pointer(cdev))
-		if ok {
-			haveInj = true
-			log.Printf("[motion] /dev/input 注入器就绪 (%s max %dx%d pmax=%d mmax=%d slots=%d)", dev, mx, my, pmax, mmax, int(C.inj_slots()))
-			return true
+		if !ok {
+			C.inj_close()
+			continue
 		}
-		C.inj_close()
+		haveInj = true
+		inputMetadata.Store(map[string]any{"backend": "c_driver", "device": candidate.path, "maxContacts": int(C.inj_slots()), "protocol": int(C.inj_protocol()), "axisMask": int(C.inj_axes()), "physicalTouchQuery": C.inj_slot_query() != 0})
+		log.Printf("[motion] C触屏就绪 device=%s slots=%d protocol=%d axes=%d", candidate.path, int(C.inj_slots()), int(C.inj_protocol()), int(C.inj_axes()))
+		return true
 	}
 	log.Printf("[motion] /dev/input 不可用，触摸将使用Java桥或shell回退")
 	return false
@@ -595,6 +684,42 @@ func TouchDown(nx, ny float64) { logInputError(TouchDownChecked(nx, ny)) }
 func TouchMove(nx, ny float64) { logInputError(TouchMoveChecked(nx, ny)) }
 func TouchUp()                 { logInputError(TouchUpChecked()) }
 
+// TouchFrameChecked用于实时多指状态快照；空触点列表统一抬起，断线清理仍复用TouchUp。
+func TouchFrameChecked(frame gesture.Frame) error {
+	if frame.AtMS != 0 {
+		return errors.New("实时触摸不能包含延迟")
+	}
+	if err := gesture.ValidateContacts(frame.Contacts); err != nil {
+		return err
+	}
+	tMu.Lock()
+	defer tMu.Unlock()
+	if activeTouch == nil {
+		if len(frame.Contacts) == 0 {
+			return nil
+		}
+		required := 1
+		for _, p := range frame.Contacts {
+			required = max(required, p.ID+1)
+		}
+		first := frame.Contacts[0]
+		var err error
+		activeTouch, err = beginTouch("touch", required, first.X, first.Y, frame)
+		return err
+	}
+	g := activeTouch
+	if len(frame.Contacts) == 0 {
+		activeTouch = nil
+		return g.finish(nil)
+	}
+	mask, points := g.load(frame)
+	if err := g.frame(mask, points); err != nil {
+		activeTouch = nil
+		return g.finish(err)
+	}
+	return nil
+}
+
 func TouchDownChecked(nx, ny float64) error {
 	tMu.Lock()
 	defer tMu.Unlock()
@@ -663,7 +788,7 @@ func PinchChecked(cnx, cny, fromR, toR float64, durMs int) error {
 		}
 		for i := 1; i <= steps; i++ {
 			r := fromR + (toR-fromR)*float64(i)/float64(steps)
-			g.points = [2][2]float64{{cnx - r, cny}, {cnx + r, cny}}
+			g.points = [gesture.MaxContacts][2]float64{{cnx - r, cny}, {cnx + r, cny}}
 			if err := g.frame(3, g.points); err != nil {
 				return err
 			}
@@ -671,6 +796,111 @@ func PinchChecked(cnx, cny, fromR, toR float64, durMs int) error {
 		}
 		return nil
 	})
+}
+
+// GestureChecked支持最多十指的完整状态帧，旋转、平移、拖拽和组合手势均用同一协议表达。
+func GestureChecked(ctx context.Context, frames []gesture.Frame) (err error) {
+	if err = gesture.ValidateFrames(frames); err != nil {
+		return err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	if err = lockGesture(); err != nil {
+		return err
+	}
+	defer tMu.Unlock()
+	first := frames[0].Contacts[0]
+	required := 1
+	for _, frame := range frames {
+		for _, p := range frame.Contacts {
+			required = max(required, p.ID+1)
+		}
+	}
+	g, err := beginTouch("gesture", required, first.X, first.Y, frames...)
+	if err != nil {
+		return err
+	}
+	err = g.failure("处理器异常")
+	defer func() { err = g.finish(err) }()
+	if g.backend == "shell_input" {
+		g.mask = 0
+		return errors.New("通用轨迹需要C或Java逐帧通道，动作未执行")
+	}
+	started := time.Now()
+	for _, frame := range frames[1:] {
+		delay := time.Until(started.Add(time.Duration(frame.AtMS) * time.Millisecond))
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return g.failure("轨迹已取消")
+			case <-timer.C:
+			}
+		}
+		if ctx.Err() != nil {
+			return g.failure("轨迹已取消")
+		}
+		mask, points := g.load(frame)
+		if err = g.frame(mask, points); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ResetInput只释放本进程的触点；force=true显式清除设备全部触点，可用于核对后恢复残留状态。
+func ResetInput(force bool) error {
+	tMu.Lock()
+	defer tMu.Unlock()
+	var cleanup error
+	if activeTouch != nil {
+		g := activeTouch
+		activeTouch = nil
+		if g.backend == "shell_input" {
+			g.mask = 0
+		} // 重置只丢弃缓冲，不补发尚未执行的手势。
+		cleanup = g.finish(nil)
+		if g.backend == "c_driver" {
+			cleanup = nil
+		} // 后面的原生reset再次确认全部自有触点释放。
+	}
+	if haveInj && C.inj_reset(C.int(boolInt(force))) != 0 {
+		return &InputError{Backend: "c_driver", Stage: "reset"}
+	}
+	return cleanup
+}
+
+func boolInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+// InputInfo返回实际协商到的能力；动作执行时不阻塞查询通道等待手势结束。
+func InputInfo() map[string]any {
+	out := map[string]any{"policy": InputBackend, "cAvailable": haveInj, "rotation": int(displayRotation.Load()), "maxContacts": gesture.MaxContacts}
+	if metadata := inputMetadata.Load(); metadata != nil {
+		for k, v := range metadata.(map[string]any) {
+			out[k] = v
+		}
+	}
+	if tMu.TryLock() {
+		defer tMu.Unlock()
+		out["activeGesture"] = activeTouch != nil
+		if haveInj {
+			out["ownedMask"] = int(C.inj_owned())
+			out["foreignContacts"] = int(C.inj_busy())
+		}
+	} else {
+		out["activeGesture"] = true
+	}
+	return out
 }
 
 // Key 按键。**系统/物理键**(导航 HOME/BACK/最近任务、电源、音量、静音、相机、菜单)由系统策略层

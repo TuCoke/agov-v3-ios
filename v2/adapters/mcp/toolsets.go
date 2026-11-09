@@ -75,7 +75,7 @@ var toolGroups = map[string][]string{
 	"ui": {
 		"ui_dump", "ui_tap", "ui_scroll", "ui_long_click", "ui_wait",
 		"ui_paste", "ui_copy", "ui_cut", "ui_collapse", "ui_expand", "ui_set_selection",
-		"long_press", "pinch", "wait_for",
+		"long_press", "pinch", "gesture", "input_info", "input_reset", "wait_for",
 	},
 	// 设备管理 + 文件 + 存储 + 网络。低频,平时不该占上下文。
 	"device": {

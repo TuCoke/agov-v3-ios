@@ -1,7 +1,5 @@
-// 触控注入(C 实现,Go 经 cgo 调用)。
-// 关键:struct input_event 大小随架构自动正确(32位=16字节,64位=24字节)——
-// 这是必须用 C 的原因:Go 里硬编码字节数会在 32 位(如 x86 模拟器)写失败(invalid argument)。
-// 多点协议 B,参考 minitouch/scrcpy。设备路径与 X/Y max 由 Go 侧解析 getevent 传入。
+// Linux触摸事件驱动：能力探测、最多十个触点、批量提交和同通道清理。
+#define _GNU_SOURCE
 #include <linux/input.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -12,120 +10,188 @@
 #include <math.h>
 #include <sys/ioctl.h>
 
-static int   g_fd = -1;
-static int   g_mx = 1080, g_my = 1920;
-static int32_t g_track = 0;
-// 压力/接触面积轴的 raw max(<=0 = 该设备不声明这条轴 → 不发,免造出设备本没有的信号)。
-// 保留现有压力和接触面积模型，仅向设备声明支持的轴写入数据。
-static int   g_pmax = 0, g_mmax = 0;
-static int   g_frame[2] = {0, 0}; // 每个触点独立记录帧序。
-static int   g_slots = 1;
-static int   g_mask = 0; // 本进程可能已按下的触点；写失败时保留，供清理。
-
-static int emit(uint16_t type, uint16_t code, int32_t val) {
-    struct input_event ev;
-    memset(&ev, 0, sizeof(ev));
-    ev.type = type;
-    ev.code = code;
-    ev.value = val;
-    // sizeof(ev) 由编译器按目标架构决定,32/64 位都对
+#define CONTACTS 10
+#define AXES 8
+#define DEVICE_SLOTS 256
+#define BITS(n) (((n) + 8 * sizeof(unsigned long) - 1) / (8 * sizeof(unsigned long)))
+static int fd = -1, slots, device_slots, type_b, owned;
+static int ids[CONTACTS], frames[CONTACTS], track, track_min, track_max;
+static struct input_absinfo axis[AXES];
+static int present[AXES];
+static const int codes[AXES] = {ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_PRESSURE,
+    ABS_MT_TOUCH_MAJOR, ABS_MT_TOUCH_MINOR, ABS_MT_WIDTH_MAJOR, ABS_MT_WIDTH_MINOR, ABS_MT_ORIENTATION};
+static unsigned long keys[BITS(KEY_MAX + 1)];
+static int physical[DEVICE_SLOTS + 1], can_read_slots, has_tracking;
+static int bit(const unsigned long *bits, int n) { return (bits[n / (8 * sizeof(unsigned long))] >> (n % (8 * sizeof(unsigned long)))) & 1; }
+static int emit(int type, int code, int value) {
+    struct input_event event;
+    memset(&event, 0, sizeof(event));
+    event.type = (uint16_t)type; event.code = (uint16_t)code; event.value = value;
     ssize_t n;
-    do { n = write(g_fd, &ev, sizeof(ev)); } while (n < 0 && errno == EINTR);
-    return n == (ssize_t)sizeof(ev) ? 0 : -1;
+    do { n = write(fd, &event, sizeof(event)); } while (n < 0 && errno == EINTR);
+    return n == (ssize_t)sizeof(event) ? 0 : -1;
 }
-
-static float frnd(void) { return (float)rand() / (float)RAND_MAX; }
-
-// raw_pressure 归一化压力模型 → 该设备 raw 单位。落下略轻→稳态偏重,叠噪声。
-// 夹在 [1, g_pmax]:不发 0(0=离屏,会被判成抬起)。设备 raw max 越粗(如雷电=2)分辨率越低,
-// 但这就是该硬件真手指的上限,粗也是"对"的。
-static int raw_pressure(int slot) {
-    // 归一化压力带取得较宽(落下 0.40~0.65,稳态 0.50~0.90):既在细分辨率设备(pmax 255+)上
-    // 平滑变化,又能在【粗分辨率设备(如雷电 pmax=2,只有 1bit)】上真正在 raw 1↔2 间跳变而非卡死。
-    float base = (g_frame[slot] < 2) ? (0.40f + frnd() * 0.25f) : (0.50f + frnd() * 0.40f);
-    float p = base + (frnd() - 0.5f) * 0.06f;
-    int raw = (int)(p * g_pmax + 0.5f);
-    if (raw < 1) raw = 1;
-    if (raw > g_pmax) raw = g_pmax;
-    return raw;
+static int key(int code, int value) { return bit(keys, code) ? emit(EV_KEY, code, value) : 0; }
+static int read_slots(void) {
+    if (!type_b) return -1;
+    physical[0] = ABS_MT_TRACKING_ID;
+    int result = ioctl(fd, EVIOCGMTSLOTS((device_slots + 1) * sizeof(int)), physical);
+    can_read_slots = result >= 0;
+    return result < 0 ? -1 : 0;
 }
-// raw_major 接触面积(指腹),归一化小值 → raw。
-static int raw_major(void) {
-    float s = 0.08f + frnd() * 0.06f;
-    int raw = (int)(s * g_mmax + 0.5f);
-    if (raw < 1) raw = 1;
-    if (raw > g_mmax) raw = g_mmax;
-    return raw;
-}
-
-// inj_open 打开触摸设备,记录坐标最大值 + 压力/接触面积轴的 raw max(<=0 = 无该轴)。返回 0 成功。
-int inj_open(const char* dev, int mx, int my, int pmax, int mmax) {
-    if (g_fd >= 0) { close(g_fd); g_fd = -1; }
-    g_fd = open(dev, O_WRONLY);
-    if (g_fd < 0) return -1;
-    if (mx > 0) g_mx = mx;
-    if (my > 0) g_my = my;
-    g_pmax = pmax > 0 ? pmax : 0;
-    g_mmax = mmax > 0 ? mmax : 0;
-    g_mask = 0;
-    memset(g_frame, 0, sizeof(g_frame));
-    // 从内核读取slot数量，无法确认时只启用已知的单指能力。
-    struct input_absinfo slots;
-    g_slots = ioctl(g_fd, EVIOCGABS(ABS_MT_SLOT), &slots) == 0 && slots.minimum == 0 && slots.maximum >= 1 ? 2 : 1;
-    srand((unsigned)(getpid() ^ (uintptr_t)&g_fd)); // 每进程不同种子,免所有设备同一压力序列
-    return 0;
-}
-
-// inj_probe 写一个无害的 SYN_REPORT,探测该设备是否真能写(尺寸/权限不对会失败)。
-int inj_probe(void) {
-    if (g_fd < 0) return -1;
-    return emit(EV_SYN, SYN_REPORT, 0);
-}
-
-// inj_slots 返回当前实现能使用的触点数，最多两个；不是假定所有触屏都支持双指。
-int inj_slots(void) { return g_fd >= 0 ? g_slots : 0; }
-
-// inj_frame 一次写入两个触点的完整状态，最后仅发一个SYN_REPORT。
-// 每个slot有独立tracking id；只有最后一个触点离开时才清除BTN_TOUCH。
-int inj_frame(int mask, double x0, double y0, double x1, double y1) {
-    if (g_fd < 0 || mask < 0 || mask >= (1 << g_slots)) return -1;
-    double xs[2] = {x0, x1}, ys[2] = {y0, y1};
-    for (int slot = 0; slot < g_slots; slot++) {
-        if ((mask & (1 << slot)) &&
-            (!isfinite(xs[slot]) || !isfinite(ys[slot]) || xs[slot] < 0 || xs[slot] > 1 || ys[slot] < 0 || ys[slot] > 1)) return -1;
+// 只识别本进程记录且tracking id仍匹配的触点，避免清理真人后来占用的slot。
+static int foreign_contacts(void) {
+    if (read_slots() != 0) return -1;
+    int count = 0;
+    for (int i = 0; i < device_slots; i++) {
+        int ours = i < slots && (owned & (1 << i)) && physical[i + 1] == ids[i];
+        if (physical[i + 1] >= 0 && !ours) count++;
     }
-    int old = g_mask, r = 0;
-    // BTN_TOUCH放在帧首；保持任意一指按下时为1。
-    r |= emit(EV_KEY, BTN_TOUCH, mask != 0);
-    for (int slot = 0; slot < g_slots; slot++) {
-        int bit = 1 << slot;
-        if (!((mask | old) & bit)) continue;
-        r |= emit(EV_ABS, ABS_MT_SLOT, slot);
-        if (!(mask & bit)) {
-            r |= emit(EV_ABS, ABS_MT_TRACKING_ID, -1);
+    return count;
+}
+static int tool_keys(int count) {
+    int result = key(BTN_TOUCH, count > 0);
+    const int tools[] = {BTN_TOOL_FINGER, BTN_TOOL_DOUBLETAP, BTN_TOOL_TRIPLETAP, BTN_TOOL_QUADTAP, BTN_TOOL_QUINTTAP};
+    for (int i = 0; i < 5; i++) result |= key(tools[i], count == i + 1);
+    return result;
+}
+int inj_owned(void) { return owned; }
+int inj_slots(void) { return fd >= 0 ? slots : 0; }
+int inj_protocol(void) { return type_b ? 2 : 1; }
+int inj_axes(void) { int mask = 0; for (int i = 0; i < AXES; i++) if (present[i]) mask |= 1 << i; return mask; }
+int inj_busy(void) { return fd >= 0 ? foreign_contacts() : -1; }
+int inj_slot_query(void) { return can_read_slots; }
+int inj_reset(int force);
+void inj_close(void) {
+    if (fd >= 0) { (void)inj_reset(0); close(fd); }
+    fd = -1; owned = 0; slots = 0;
+}
+int inj_open(const char *path, int mx, int my, int pmax, int mmax) {
+    (void)pmax; (void)mmax;
+    inj_close();
+    fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return -1;
+    memset(present, 0, sizeof(present)); memset(keys, 0, sizeof(keys));
+    memset(frames, 0, sizeof(frames));
+    for (int i = 0; i < CONTACTS; i++) ids[i] = -1;
+    unsigned long absbits[BITS(ABS_MAX + 1)]; memset(absbits, 0, sizeof(absbits));
+    if (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(absbits)), absbits) < 0) goto fail;
+    for (int i = 0; i < AXES; i++) present[i] = bit(absbits, codes[i]) && ioctl(fd, EVIOCGABS(codes[i]), &axis[i]) >= 0;
+    has_tracking = bit(absbits, ABS_MT_TRACKING_ID);
+    // 位置轴必须由内核确认，不能拿默认分辨率冒充真实输入范围。
+    if (!present[0] || !present[1] || axis[0].maximum <= axis[0].minimum || axis[1].maximum <= axis[1].minimum) goto fail;
+    (void)mx; (void)my;
+    struct input_absinfo slot, tracking;
+    type_b = bit(absbits, ABS_MT_SLOT) && ioctl(fd, EVIOCGABS(ABS_MT_SLOT), &slot) >= 0;
+    if (type_b && !has_tracking) goto fail;
+    if (type_b && (slot.minimum != 0 || slot.maximum < 0 || slot.maximum >= DEVICE_SLOTS)) goto fail;
+    device_slots = type_b ? slot.maximum + 1 : CONTACTS;
+    slots = device_slots < CONTACTS ? device_slots : CONTACTS;
+    track_min = 0; track_max = 65535;
+    if (has_tracking && ioctl(fd, EVIOCGABS(ABS_MT_TRACKING_ID), &tracking) >= 0 && tracking.maximum >= 0) {
+        track_min = tracking.minimum > 0 ? tracking.minimum : 0;
+        track_max = tracking.maximum;
+    }
+    if (track_max < track_min) goto fail;
+    if ((int64_t)track_max - track_min + 1 < slots) slots = track_max - track_min + 1;
+    track = track_min;
+    (void)ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keys)), keys);
+    can_read_slots = 0; (void)read_slots();
+    return 0;
+fail:
+    close(fd); fd = -1; slots = 0; return -1;
+}
+int inj_probe(void) { return fd >= 0 ? emit(EV_SYN, SYN_REPORT, 0) : -1; }
+static int next_id(void) {
+    for (int n = 0; n < DEVICE_SLOTS + CONTACTS + 1; n++) {
+        track = track >= track_max ? track_min : track + 1;
+        int used = 0;
+        for (int i = 0; i < slots; i++) if ((owned & (1 << i)) && ids[i] == track) used = 1;
+        if (can_read_slots) for (int i = 0; i < device_slots; i++) if (physical[i + 1] == track) used = 1;
+        if (!used) return track;
+    }
+    return -1;
+}
+static int raw_value(int a, double value) {
+    return axis[a].minimum + (int)(value * ((double)axis[a].maximum - axis[a].minimum) + .5);
+}
+static double uniform(void) { return (double)rand() / RAND_MAX; }
+// 保留原有压力/接触面积参数模型；其他可选轴仅在显式提供且设备支持时写入。
+static double automatic(int a, int slot) {
+    if (a == 2) { double v = (frames[slot] < 2 ? .40 + uniform() * .25 : .50 + uniform() * .40) + (uniform() - .5) * .06; return v < 0 ? 0 : (v > 1 ? 1 : v); }
+    if (a == 3) return .08 + uniform() * .06;
+    return -1;
+}
+// values为十个触点，每点八个归一化轴；可选轴-1表示使用默认值或不发送。
+int inj_frame_n(int mask, const double *values) {
+    if (fd < 0 || !values || mask < 0 || mask >= (1 << slots)) return -EINVAL;
+    for (int i = 0; i < slots; i++) if (mask & (1 << i)) {
+        for (int a = 0; a < AXES; a++) {
+            double v = values[i * AXES + a];
+            if (a >= 2 && v >= 0 && !present[a]) return -EOPNOTSUPP;
+            if (!isfinite(v) || (a < 2 ? (v < 0 || v > 1) : (v != -1 && (v < 0 || v > 1)))) return -EINVAL;
+        }
+    }
+    int foreign = foreign_contacts();
+    // 新动作不抢占真人触点；执行中出现额外触点也停止，交给Go层清理本次动作。
+    if (mask && foreign > 0) return -EBUSY;
+    int old = owned, result = 0, count = foreign > 0 ? foreign : 0;
+    for (int i = 0; i < slots; i++) if ((mask & ~old) & (1 << i)) {
+        ids[i] = next_id(); if (ids[i] < 0) { owned = old; return -ENOSPC; }
+        owned |= 1 << i; frames[i] = 0;
+    }
+    for (int i = 0; i < slots; i++) if (mask & (1 << i)) count++;
+    result |= tool_keys(count);
+    for (int i = 0; i < slots; i++) {
+        int flag = 1 << i;
+        if (!((mask | old) & flag)) continue;
+        // 原slot已被其他触点替换时不抬起它，也不覆盖它的位置。
+        if (type_b && can_read_slots && (old & flag) && physical[i + 1] >= 0 && physical[i + 1] != ids[i]) {
+            if (mask & flag) return -EBUSY;
             continue;
         }
-        if (!(old & bit)) {
-            if (++g_track > 65000) g_track = 1;
-            g_frame[slot] = 0;
-            r |= emit(EV_ABS, ABS_MT_TRACKING_ID, g_track);
-        } else { g_frame[slot]++; }
-        r |= emit(EV_ABS, ABS_MT_POSITION_X, (int)(xs[slot] * g_mx));
-        r |= emit(EV_ABS, ABS_MT_POSITION_Y, (int)(ys[slot] * g_my));
-        if (g_pmax > 0) r |= emit(EV_ABS, ABS_MT_PRESSURE, raw_pressure(slot));
-        if (g_mmax > 0) r |= emit(EV_ABS, ABS_MT_TOUCH_MAJOR, raw_major());
+        if (type_b) result |= emit(EV_ABS, ABS_MT_SLOT, i);
+        if (!(mask & flag)) {
+            if (type_b) result |= emit(EV_ABS, ABS_MT_TRACKING_ID, -1);
+            continue;
+        }
+        if (has_tracking && (!type_b || !(old & flag))) result |= emit(EV_ABS, ABS_MT_TRACKING_ID, ids[i]);
+        if (old & flag) frames[i]++;
+        for (int a = 0; a < AXES; a++) if (present[a]) {
+            double v = values[i * AXES + a]; int auto_value = v == -1;
+            if (auto_value) v = automatic(a, i);
+            if (v >= 0) {
+                int raw = raw_value(a, v);
+                if (auto_value && (a == 2 || a == 3) && raw == axis[a].minimum && axis[a].maximum > raw) raw++;
+                result |= emit(EV_ABS, codes[a], raw);
+            }
+        }
+        if (!type_b) result |= emit(EV_SYN, SYN_MT_REPORT, 0);
     }
-    r |= emit(EV_SYN, SYN_REPORT, 0);
-    // 部分写入后无法确定驱动状态；保留所有可能按下的slot，禁止直接遗忘。
-    g_mask = r == 0 ? mask : (old | mask);
-    return r;
+    if (!type_b && !mask) result |= emit(EV_SYN, SYN_MT_REPORT, 0);
+    result |= emit(EV_SYN, SYN_REPORT, 0);
+    owned = result == 0 ? mask : (old | mask);
+    return result;
 }
-
-void inj_close(void) {
-    if (g_fd >= 0) {
-        if (g_mask) (void)inj_frame(0, 0, 0, 0, 0);
-        close(g_fd);
-        g_fd = -1;
+// 保留两点包装，现有调用和小型诊断程序可继续使用。
+int inj_frame(int mask, double x0, double y0, double x1, double y1) {
+    double v[CONTACTS * AXES]; for (int i = 0; i < CONTACTS * AXES; i++) v[i] = -1;
+    v[0] = x0; v[1] = y0; v[AXES] = x1; v[AXES + 1] = y1;
+    return inj_frame_n(mask, v);
+}
+int inj_reset(int force) {
+    if (fd < 0) return 0;
+    if (!force) {
+        double v[CONTACTS * AXES]; memset(v, 0, sizeof(v));
+        return inj_frame_n(0, v);
     }
-    g_mask = 0;
+    // 强制重置只由显式操作触发，可解除进程被强杀后无法归属的残留触点。
+    int result = tool_keys(0);
+    if (type_b) for (int i = 0; i < device_slots; i++) {
+        result |= emit(EV_ABS, ABS_MT_SLOT, i);
+        result |= emit(EV_ABS, ABS_MT_TRACKING_ID, -1);
+    } else result |= emit(EV_SYN, SYN_MT_REPORT, 0);
+    result |= emit(EV_SYN, SYN_REPORT, 0);
+    if (!result) owned = 0;
+    return result;
 }

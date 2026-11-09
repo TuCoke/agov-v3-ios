@@ -1,70 +1,118 @@
 package motion
 
-// 触摸设备查找(纯 Go:解析 getevent)。真正的事件注入在 inject.c(C),见 motion.go。
-
+// 只做候选设备排序。是否可写、轴范围及触点数量由C用ioctl确认，失败继续下一个候选。
 import (
+	"autogov1/v2/device/android/system/shell"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
-
-	"autogov1/v2/device/android/system/shell"
 )
 
-// findTouchDevice 解析 getevent -pl,返回带 ABS_MT_POSITION_X 的设备路径、X/Y 最大值,
-// 以及压力/接触面积轴的 raw max(ABS_MT_PRESSURE / ABS_MT_TOUCH_MAJOR;0 = 该设备不声明该轴)。
-// 压力/面积交给 inject.c 逐帧仿真 —— 但【仅在设备真声明该轴时】才发,免造出设备本没有的信号。
-func findTouchDevice() (path string, mx, my, pmax, mmax int) {
-	s, err := shell.Out("getevent -pl")
-	if err != nil || s == "" {
-		return "", 0, 0, 0, 0
-	}
-	var curPath string
-	var cmx, cmy, cpmax, cmmax int // 当前设备块累积的轴
-	hasX, hasSlot := false, false
-	// C注入实现使用Type-B的slot；只接受坐标轴完整且声明slot的设备，其他设备交给Java回退。
-	finalize := func() bool {
-		if hasX && hasSlot && cmx > 0 && cmy > 0 && curPath != "" {
-			path, mx, my, pmax, mmax = curPath, cmx, cmy, cpmax, cmmax
-			return true
-		}
+type touchCandidate struct {
+	path, name                       string
+	mx, my, pmax, mmax, slots, score int
+	hasX, hasY, direct               bool
+}
+
+func validTouchPath(path string) bool {
+	if !strings.HasPrefix(path, "/dev/input/event") {
 		return false
 	}
-	for _, line := range strings.Split(s, "\n") {
-		if i := strings.Index(line, "/dev/input/event"); i >= 0 {
-			if finalize() { // 上一个块就是触摸屏 → 用它(轴都在块内,读全了才返回)
-				return
+	suffix := strings.TrimPrefix(path, "/dev/input/event")
+	if suffix == "" {
+		return false
+	}
+	for _, digit := range suffix {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	_, err := strconv.Atoi(suffix)
+	return err == nil
+}
+func touchCandidates() []touchCandidate {
+	if path := os.Getenv("AGENT_TOUCH_DEVICE"); path != "" {
+		if validTouchPath(path) {
+			return []touchCandidate{{path: path}}
+		}
+		return nil
+	}
+	text, _ := shell.Out("getevent -pl")
+	candidates := parseTouchCandidates(text)
+	if len(candidates) == 0 {
+		paths, _ := filepath.Glob("/dev/input/event*")
+		for _, path := range paths {
+			if validTouchPath(path) {
+				candidates = append(candidates, touchCandidate{path: path})
 			}
-			curPath = strings.TrimSpace(line[i:])
-			hasX, hasSlot = false, false
-			cmx, cmy, cpmax, cmmax = 0, 0, 0, 0
+		}
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].score != candidates[j].score {
+			return candidates[i].score > candidates[j].score
+		}
+		a, _ := strconv.Atoi(strings.TrimPrefix(candidates[i].path, "/dev/input/event"))
+		b, _ := strconv.Atoi(strings.TrimPrefix(candidates[j].path, "/dev/input/event"))
+		return a < b
+	})
+	return candidates
+}
+func parseTouchCandidates(text string) []touchCandidate {
+	var out []touchCandidate
+	var c touchCandidate
+	finish := func() {
+		if !c.hasX || !c.hasY || !validTouchPath(c.path) {
+			return
+		}
+		c.score = int(math.Sqrt(float64(max(0, c.mx))*float64(max(0, c.my)))) + c.slots
+		if c.direct {
+			c.score += 1000000
+		}
+		if c.slots > 0 {
+			c.score += 10000
+		}
+		if strings.Contains(strings.ToLower(c.name), "key") || strings.Contains(c.name, "_side") {
+			c.score -= 20000
+		}
+		out = append(out, c)
+	}
+	for _, line := range strings.Split(text, "\n") {
+		if i := strings.Index(line, "/dev/input/event"); i >= 0 {
+			finish()
+			c = touchCandidate{path: strings.Fields(line[i:])[0]}
 			continue
 		}
 		switch {
+		case strings.Contains(line, "name:"):
+			c.name = strings.TrimSpace(strings.SplitN(line, "name:", 2)[1])
+		case strings.Contains(line, "INPUT_PROP_DIRECT"):
+			c.direct = true
 		case strings.Contains(line, "ABS_MT_SLOT"):
-			hasSlot = true
+			c.slots = parseMax(line) + 1
 		case strings.Contains(line, "ABS_MT_POSITION_X"):
-			hasX = true
-			cmx = parseMax(line)
+			c.hasX = true
+			c.mx = parseMax(line)
 		case strings.Contains(line, "ABS_MT_POSITION_Y"):
-			cmy = parseMax(line)
+			c.hasY = true
+			c.my = parseMax(line)
 		case strings.Contains(line, "ABS_MT_PRESSURE"):
-			cpmax = parseMax(line)
+			c.pmax = parseMax(line)
 		case strings.Contains(line, "ABS_MT_TOUCH_MAJOR"):
-			cmmax = parseMax(line)
+			c.mmax = parseMax(line)
 		}
 	}
-	finalize() // 最后一个块(无后继设备行触发)
-	return
+	finish()
+	return out
 }
-
 func parseMax(line string) int {
 	if i := strings.Index(line, "max "); i >= 0 {
-		rest := line[i+4:]
-		end := strings.IndexAny(rest, ", ")
-		if end < 0 {
-			end = len(rest)
-		}
-		if v, err := strconv.Atoi(strings.TrimSpace(rest[:end])); err == nil {
-			return v
+		parts := strings.FieldsFunc(line[i+4:], func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
+		if len(parts) > 0 {
+			n, _ := strconv.Atoi(parts[0])
+			return n
 		}
 	}
 	return 0

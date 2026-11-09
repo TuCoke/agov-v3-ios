@@ -4,6 +4,7 @@
 package motion
 
 import (
+	"context"
 
 	/*
 	   #include <stdlib.h>
@@ -273,3 +274,42 @@ func ClipPaste(s string) error { var r0 error; return r0 }
 // 也会在用户下次手动粘贴时冒出来。清掉失败不算输入失败,所以忽略错误。
 
 // isASCII 判断能否走 shell 的 input text —— 它只认 ASCII。
+
+// 以下接口与V2原生输入实现同步；此包仅用于SDK编辑补全。
+var InputBackend = "c-first"
+
+type InputError struct{ Backend, Stage string }
+
+func (e *InputError) Error() string                              { return "" }
+func CFirst() bool                                               { return false }
+func InputUncertain(error) bool                                  { return false }
+func SetRotation(int)                                            {}
+func TapChecked(float64, float64) error                          { return nil }
+func TapInsideChecked(int, int, int, int) (int, int, error)      { return 0, 0, nil }
+func SwipeChecked(float64, float64, float64, float64, int) error { return nil }
+func LongPressChecked(float64, float64, int) error               { return nil }
+func PinchChecked(float64, float64, float64, float64, int) error { return nil }
+func TouchDownChecked(float64, float64) error                    { return nil }
+func TouchMoveChecked(float64, float64) error                    { return nil }
+func TouchUpChecked() error                                      { return nil }
+func TouchFrameChecked(Frame) error                              { return nil }
+func GestureChecked(context.Context, []Frame) error              { return nil }
+func ResetInput(bool) error                                      { return nil }
+func InputInfo() map[string]any                                  { return nil }
+
+// 轨迹数据结构与原生SDK导出的别名保持字段一致，stub不依赖服务端模块。
+type Contact struct {
+	ID          int      `json:"id"`
+	X           float64  `json:"x"`
+	Y           float64  `json:"y"`
+	Pressure    *float64 `json:"pressure,omitempty"`
+	TouchMajor  *float64 `json:"touchMajor,omitempty"`
+	TouchMinor  *float64 `json:"touchMinor,omitempty"`
+	WidthMajor  *float64 `json:"widthMajor,omitempty"`
+	WidthMinor  *float64 `json:"widthMinor,omitempty"`
+	Orientation *float64 `json:"orientation,omitempty"`
+}
+type Frame struct {
+	AtMS     int       `json:"atMs"`
+	Contacts []Contact `json:"contacts"`
+}

@@ -9,6 +9,7 @@
 package gesture
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
 	"os"
@@ -164,4 +165,78 @@ func Wander(steps int, distNorm float64) []float64 {
 		out[i] = amp * math.Sin(2*math.Pi*(cycles*p+phase)) * taper
 	}
 	return out
+}
+
+// MaxContacts与原生输入驱动保持一致；实际可用数量还受设备能力限制。
+const MaxContacts = 10
+
+// Contact是一帧中的活动触点，ID在同一手势内保持稳定。可选轴均为0..1归一化值。
+type Contact struct {
+	ID          int      `json:"id"`
+	X           float64  `json:"x"`
+	Y           float64  `json:"y"`
+	Pressure    *float64 `json:"pressure,omitempty"`
+	TouchMajor  *float64 `json:"touchMajor,omitempty"`
+	TouchMinor  *float64 `json:"touchMinor,omitempty"`
+	WidthMajor  *float64 `json:"widthMajor,omitempty"`
+	WidthMinor  *float64 `json:"widthMinor,omitempty"`
+	Orientation *float64 `json:"orientation,omitempty"`
+}
+
+// Frame是相对起点atMs时刻的全部活动触点；空contacts表示全部抬起。
+type Frame struct {
+	AtMS     int       `json:"atMs"`
+	Contacts []Contact `json:"contacts"`
+}
+
+// ValidateFrames在云端、设备端和本地SDK共用；有界轨迹不能夹带重复触点或非有限坐标。
+func ValidateFrames(frames []Frame) error {
+	if len(frames) < 1 || len(frames) > 2048 || frames[0].AtMS != 0 || len(frames[0].Contacts) == 0 {
+		return fmt.Errorf("轨迹需1..2048帧，首帧从0毫秒开始且至少有一个触点")
+	}
+	previous := 0
+	for _, frame := range frames {
+		if frame.AtMS < previous || frame.AtMS > 120000 {
+			return fmt.Errorf("轨迹时间超过限制或发生倒退")
+		}
+		previous = frame.AtMS
+		if err := ValidateContacts(frame.Contacts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ValidateContacts同时用于实时快照和完整轨迹，防止两种入口的限制不一致。
+func ValidateContacts(points []Contact) error {
+	if len(points) > MaxContacts {
+		return fmt.Errorf("同帧最多十个触点")
+	}
+	seen := 0
+	for _, p := range points {
+		if p.ID < 0 || p.ID >= MaxContacts || seen&(1<<p.ID) != 0 {
+			return fmt.Errorf("触点ID无效或在同帧重复")
+		}
+		seen |= 1 << p.ID
+		for _, v := range []*float64{&p.X, &p.Y, p.Pressure, p.TouchMajor, p.TouchMinor, p.WidthMajor, p.WidthMinor, p.Orientation} {
+			if v != nil && (math.IsNaN(*v) || math.IsInf(*v, 0) || *v < 0 || *v > 1) {
+				return fmt.Errorf("触点坐标及可选轴必须是0..1有限数值")
+			}
+		}
+	}
+	return nil
+}
+
+// ToNatural是Android显示旋转的逆变换，把当前屏幕坐标映射回触摸面板的自然朝向。
+func ToNatural(x, y float64, rotation int) (float64, float64) {
+	switch rotation & 3 {
+	case 1:
+		return 1 - y, x
+	case 2:
+		return 1 - x, 1 - y
+	case 3:
+		return y, 1 - x
+	default:
+		return x, y
+	}
 }

@@ -154,3 +154,23 @@ func TestWanderShape(t *testing.T) {
 		}
 	}
 }
+
+func TestFrameValidationAndRotation(t *testing.T) {
+	good := []Frame{{AtMS: 0, Contacts: []Contact{{ID: 0, X: .2, Y: .3}, {ID: 9, X: .8, Y: .7}}}, {AtMS: 100, Contacts: []Contact{}}}
+	if err := ValidateFrames(good); err != nil {
+		t.Fatal(err)
+	}
+	cases := [][]Frame{nil, {{AtMS: 1, Contacts: good[0].Contacts}}, {{AtMS: 0, Contacts: []Contact{{ID: 1, X: .5, Y: .5}, {ID: 1, X: .2, Y: .2}}}}, {{AtMS: 0, Contacts: []Contact{{ID: 10, X: .5, Y: .5}}}}, {{AtMS: 0, Contacts: []Contact{{ID: 0, X: math.NaN(), Y: .5}}}}, {{AtMS: 0, Contacts: good[0].Contacts}, {AtMS: 120001}}}
+	for i, f := range cases {
+		if ValidateFrames(f) == nil {
+			t.Fatalf("非法轨迹%d被接受", i)
+		}
+	}
+	for r := 0; r < 4; r++ {
+		x, y := ToNatural(.2, .7, r)
+		a, b := ToNatural(x, y, (4-r)&3)
+		if math.Abs(a-.2) > 1e-9 || math.Abs(b-.7) > 1e-9 {
+			t.Fatal("旋转往返不一致", r, a, b)
+		}
+	}
+}
