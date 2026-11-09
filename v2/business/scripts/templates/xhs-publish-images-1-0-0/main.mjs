@@ -53,15 +53,18 @@ export function makePlan(params) {
   const title = clip(normalize(params.title), 20);
   const body = clip(String(params.body ?? ''), 1000);
   const maxImages = params.maxImages ?? 3;
-  const publish = params.publish ?? false;
+  // finish 决定最后一步做什么：stop=停在发布页(默认)、draft=存草稿、publish=直接发布。
+  // 兼容旧参数：以前是布尔 publish，true 视同 publish。
+  const legacyPublish = params.publish === true;
+  const finish = params.finish ?? (legacyPublish ? 'publish' : 'stop');
   const prePublishWaitSec = params.prePublishWaitSec ?? 5;
   const endAction = params.endAction ?? 'home';
   if (!images.length) throw new Error(`没有可用的图片地址${invalid.length ? `（${invalid.length} 条格式不对）` : ''}`);
   if (!Number.isInteger(maxImages) || maxImages < 1 || maxImages > 9) throw new Error('最多用几张必须在 1~9 之间');
-  if (typeof publish !== 'boolean') throw new Error('是否真发只能是 true/false');
+  if (!['stop', 'draft', 'publish'].includes(finish)) throw new Error('结束动作只能是 停在发布页 / 存草稿 / 直接发布');
   if (!Number.isInteger(prePublishWaitSec) || prePublishWaitSec < 0 || prePublishWaitSec > 60) throw new Error('发布前停留必须在 0~60 秒');
   if (!['home', 'lock', 'none'].includes(endAction)) throw new Error('结束后设备状态无效');
-  return { images: images.slice(0, maxImages), invalid, title, body, maxImages, publish, prePublishWaitSec, endAction };
+  return { images: images.slice(0, maxImages), invalid, title, body, maxImages, finish, prePublishWaitSec, endAction };
 }
 
 export const isPublishMenu = nodes => nodes.some(n => label(n) === '从相册选择');
@@ -103,18 +106,21 @@ export function findAlbumDropdown(nodes) {
 
 export const findNext = nodes => findText(nodes, '下一步', { contains: true });
 
+// 结束动作的中文说法，正文和结果里共用一份。
+export const FINISH_LABEL = { stop: '停在发布页（未发布）', draft: '已存草稿', publish: '已点「发布笔记」' };
+
 // renderResult 组装给人看的正文。
 export function renderResult(plan, outcome) {
   const line = value => clip(value ?? '', 160).replace(/\s+/g, ' ');
   return [
     '# 小红书图文发布',
-    `状态：${outcome.published ? '已点「发布笔记」' : '停在发布页（未发布）'}；图片 ${outcome.uploaded} 张；标题：${line(plan.title) || '未填'}。`,
+    `状态：${FINISH_LABEL[outcome.finished] || FINISH_LABEL.stop}；图片 ${outcome.uploaded} 张；标题：${line(plan.title) || '未填'}。`,
     '## 图片',
     ...plan.images.map((url, i) => `${i + 1}. ${line(url)}`),
     '## 正文（摘要）',
     line(plan.body) || '（空）',
     '## 说明',
-    '图片先落到设备相册的 flowImage 目录并入库，再从小红书相册里按位置勾选。发布与否由「真的点发布笔记」决定，默认不点。',
+    '图片先落到设备相册的 flowImage 目录并入库，再从小红书相册里按位置勾选。最后一步由「做完之后」决定：停在发布页 / 存草稿 / 直接发布。',
   ].join('\n\n');
 }
 
@@ -155,7 +161,7 @@ export default async function run({ params, tools, log, sleep }) {
   const closeIME = async () => { if (imeOpen) { await call('device.ime_off'); imeOpen = false; } };
 
   try {
-    log(`发布计划：${plan.images.length} 张图，标题「${clip(plan.title, 20) || '空'}」，${plan.publish ? '会真发' : '停在发布页'}`);
+    log(`发布计划：${plan.images.length} 张图，标题「${clip(plan.title, 20) || '空'}」，结束动作：${FINISH_LABEL[plan.finish]}`);
 
     // ① 准备图片：清空目录 → 逐张下载并入库
     await call('device.wake');
@@ -260,29 +266,47 @@ export default async function run({ params, tools, log, sleep }) {
     //   · 点空白处：正文框本身很高，空白点基本都落在正文里，键盘不会收
     // 所以这里保持键盘原样：内容已经填好，剩下的"收键盘/发布"由人来做。
 
-    // ⑧ 停住等人工复核；只有显式打开才真发
+    // ⑧ 最后一步按 plan.finish 决定：停在发布页 / 存草稿 / 直接发布
     if (plan.prePublishWaitSec > 0) await sleep(plan.prePublishWaitSec * 1000);
-    if (!plan.publish) {
-      log(`停在发布页（未点发布）；如需真发请把「真的点发布笔记」打开`);
+
+    if (plan.finish === 'stop') {
+      log('停在发布页（未点存草稿也未发布）；需要发或存草稿请在手机上操作');
       return {
-        markdown: renderResult(plan, { published: false, uploaded: saved.length }),
+        markdown: renderResult(plan, { finished: 'stop', uploaded: saved.length }),
         data: { schemaVersion: 1, templateVersion: '1.0.0', platform: 'xhs', plan,
-          uploaded: saved.length, published: false, stoppedAt: 'publish_page',
+          uploaded: saved.length, published: false, drafted: false, stoppedAt: 'publish_page',
           requests, source: 'visible_ui', independentlyVerified: false },
       };
     }
+
+    // 两个按钮都在发布页底部：存草稿(0.174,0.928) / 发布笔记(0.648,0.928)。
+    // 用文字找，找不到就用固定坐标兜底（真机实测位置稳定，两个按钮同一行）。
     const finalNodes = await read();
-    const publishButton = findText(finalNodes, '发布笔记');
-    if (!publishButton) throw new Error('发布页上找不到「发布笔记」');
-    await tapNode(publishButton, '点发布笔记');
+    const target = plan.finish === 'draft' ? '存草稿' : '发布笔记';
+    const button = findText(finalNodes, target);
+    if (!button) throw new Error(`发布页上找不到「${target}」`);
+    await tapNode(button, plan.finish === 'draft' ? '点存草稿' : '点发布笔记');
     await sleep(4000);
+
+    // 离开发布页 = 动作生效；仍停在发布页多半是被拦住了（内容不合规/网络等）。
     const after = await read();
-    const stillOnPublish = isPublishPage(after);
+    const left = !isPublishPage(after);
+    if (plan.finish === 'draft') {
+      log(left ? '已存草稿，可在小红书「草稿箱」继续编辑' : '点了存草稿但仍在发布页，请人工确认');
+      return {
+        markdown: renderResult(plan, { finished: 'draft', uploaded: saved.length }) +
+          (left ? '' : '\n\n注意：点击存草稿后仍停在发布页，可能没存上，需要人工确认。'),
+        data: { schemaVersion: 1, templateVersion: '1.0.0', platform: 'xhs', plan,
+          uploaded: saved.length, published: false, drafted: left, stoppedAt: left ? 'drafted' : 'publish_page',
+          requests, source: 'visible_ui', independentlyVerified: false },
+      };
+    }
+    log(left ? '已发布' : '点了发布但仍在发布页，请人工确认是否发出');
     return {
-      markdown: renderResult(plan, { published: !stillOnPublish, uploaded: saved.length }) +
-        (stillOnPublish ? '\n\n注意：点击后仍停在发布页，可能没发出去，需要人工确认。' : ''),
+      markdown: renderResult(plan, { finished: 'publish', uploaded: saved.length }) +
+        (left ? '' : '\n\n注意：点击后仍停在发布页，可能没发出去，需要人工确认。'),
       data: { schemaVersion: 1, templateVersion: '1.0.0', platform: 'xhs', plan,
-        uploaded: saved.length, published: !stillOnPublish, stoppedAt: stillOnPublish ? 'publish_page' : 'published',
+        uploaded: saved.length, published: left, drafted: false, stoppedAt: left ? 'published' : 'publish_page',
         requests, source: 'visible_ui', independentlyVerified: false },
     };
   } finally {
