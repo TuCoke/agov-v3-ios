@@ -10,11 +10,11 @@ import (
 
 	"autogov1/v2/agent/core"
 	"autogov1/v2/agent/selfupdate"
-	"autogov1/v2/device/android/files"
-	"autogov1/v2/device/android/files/kv"
-	"autogov1/v2/device/android/media"
-	"autogov1/v2/device/android/network"
-	"autogov1/v2/device/android/system/shell"
+	"autogov1/v2/sdk/files"
+	"autogov1/v2/sdk/storages"
+	"autogov1/v2/sdk/media"
+	"autogov1/v2/sdk/https"
+	"autogov1/v2/sdk/shell"
 )
 
 // 文件 / KV存储 / HTTP —— 对标 AutoGo files/storages/https 包。均查询类(回 op_result),纯 Go。

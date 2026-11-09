@@ -7,8 +7,8 @@ import (
 	"os"
 	"time"
 
-	"autogov1/v2/device/android/input"
-	"autogov1/v2/device/android/system/shell"
+	"autogov1/v2/sdk/motion"
+	"autogov1/v2/sdk/shell"
 )
 
 // ADBKeyBoard 输入法(开源,com.android.adbkeyboard)内嵌进内核二进制。

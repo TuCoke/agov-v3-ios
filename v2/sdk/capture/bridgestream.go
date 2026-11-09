@@ -53,9 +53,11 @@ type bridgeStream struct {
 	// 没有"转屏了请重发"这条路。停掉不重开的表现是【转屏后画面永久停住】。
 	// 成熟做法也是自愈:screenrecord 检测到方向变化自己重开,scrcpy 的编码器在旋转时 reset 后继续。
 	// 我们自己的 H264Stream.loop 本来也是这个模式(外层 loop 用新尺寸重入)。
-	spec    ScreenSpec
-	bitRate int
-	onChunk ChunkFunc
+	spec         ScreenSpec
+	bitRate      int
+	onChunk      ChunkFunc
+	lastFrame    time.Time // 最近一帧到达时间,判断画面静止用
+	lastRecovery time.Time // 静止画面恢复冷却，不能因多个观众催帧反复重启。
 }
 
 // LastErr 最近一次起流失败的原因。给 autoSource 打降级日志用 ——
@@ -107,6 +109,8 @@ func (s *bridgeStream) startLocked(spec ScreenSpec, bitRate int, onChunk ChunkFu
 		// 桥明确告诉我们为什么不行(no_avc_encoder / create_display_failed / 异常名)。
 		// 这条信息要留住:它决定了这台机器以后该不该再试。
 		s.lastErr = ack
+		// 必须打日志:以前只存 lastErr,起流失败在日志里完全看不见,进去没画面就只能靠猜。
+		log.Printf("[video] 桥起流失败: %s(屏幕%dx%d 编码%dx%d @%d)", ack, spec.ScreenW, spec.ScreenH, spec.EncW, spec.EncH, bitRate)
 		return
 	}
 
@@ -115,12 +119,14 @@ func (s *bridgeStream) startLocked(spec ScreenSpec, bitRate int, onChunk ChunkFu
 		// 桥那边已经起流了,这里连不上就得让它停下,否则编码器白跑、白耗电。
 		_, _ = motion.UtilsExec("vid.stop")
 		s.lastErr = "连视频 socket 失败: " + err.Error()
+		log.Printf("[video] 桥起流后连不上视频 socket: %v", err)
 		return
 	}
 
 	s.conn = conn
 	s.stop = make(chan struct{})
 	s.running = true
+	s.lastFrame = time.Now()
 	log.Printf("[video] 桥编码器已起流 屏幕%dx%d→编码%dx%d @%d bps(桥回执 %s)",
 		spec.ScreenW, spec.ScreenH, spec.EncW, spec.EncH, bitRate, ack)
 
@@ -131,9 +137,12 @@ func (s *bridgeStream) startLocked(spec ScreenSpec, bitRate int, onChunk ChunkFu
 // Stop 停流。幂等。
 func (s *bridgeStream) Stop() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.stopLocked()
-	s.mu.Unlock()
-	_, _ = motion.UtilsExec("vid.stop") // 出锁再发命令:UtilsExec 会阻塞等回执,不该占着我们的锁
+	ack, ok := motion.UtilsExec("vid.stop") // 与 Start 串行，旧停止命令不能关闭刚启动的新流。
+	if !ok {
+		log.Printf("[video] 桥停流未成功: %s", ack)
+	}
 }
 
 // stopLocked 只清本地状态(不发命令)。调用方须持 s.mu。
@@ -168,11 +177,35 @@ func (s *bridgeStream) SetBitrate(bps int) bool {
 // 有了它,服务端那套"新观众要等下一个关键帧"和"静止画面 IDR 被扣留导致黑屏"
 // 两个老问题就从根上解决了(见 docs/memory/video-static-idr-hold.md)。
 func (s *bridgeStream) RequestKeyFrame() bool {
-	if !s.Running() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.running {
 		return false
+	}
+	// 普通催帧只请求同步帧。部分 ROM 静止时不产帧，允许有冷却的恢复，
+	// 但不能把 400ms 的正常静止当故障。状态锁覆盖整个替换，停止/换 sink
+	// 必须等待替换结束，避免旧请求在 Stop 后把编码器重新启动。
+	if time.Since(s.lastFrame) > 2*time.Second && time.Since(s.lastRecovery) >= 15*time.Second {
+		spec, br, sink := s.spec, s.bitRate, s.onChunk
+		s.lastRecovery = time.Now()
+		s.stopLocked()
+		if ack, ok := motion.UtilsExec("vid.stop"); !ok {
+			s.lastErr = "静止画面恢复时停流失败: " + ack
+			log.Printf("[video] %s", s.lastErr)
+			return false
+		}
+		s.startLocked(spec, br, sink)
+		return s.running
 	}
 	_, ok := motion.UtilsExec("vid.key")
 	return ok
+}
+
+// noteFrame 记录一帧到达时间(RequestKeyFrame 据此判断画面是否静止)。
+func (s *bridgeStream) noteFrame() {
+	s.mu.Lock()
+	s.lastFrame = time.Now()
+	s.mu.Unlock()
 }
 
 // pump 读 [8 字节大端 PTS(微秒)][4 字节大端长度][H.264 数据],整段 + PTS 交给 onChunk。
@@ -191,23 +224,28 @@ func (s *bridgeStream) pump(conn net.Conn, stop <-chan struct{}, onChunk ChunkFu
 		// 不设读超时:静止画面本来就长时间没有帧,超时会把正常情况误判成断线。
 		// 真断线时 ReadFull 会直接返回错误。
 		if _, err := io.ReadFull(conn, hdr[:]); err != nil {
-			s.dropped(err)
+			s.dropped(conn, err)
 			return
 		}
 		ptsUs := int64(binary.BigEndian.Uint64(hdr[0:8]))
 		n := binary.BigEndian.Uint32(hdr[8:12])
 		if n == 0 || n > maxVideoFrameBytes {
 			// 长度异常 = 流错位,继续读只会读出垃圾。断掉让上层重来。
-			s.dropped(fmt.Errorf("帧长度异常 %d", n))
+			s.dropped(conn, fmt.Errorf("帧长度异常 %d", n))
 			return
 		}
 		buf := make([]byte, n)
 		if _, err := io.ReadFull(conn, buf); err != nil {
-			s.dropped(err)
+			s.dropped(conn, err)
 			return
 		}
-		if onChunk != nil {
-			onChunk(buf, ptsUs)
+		// 【每帧现取 sink,不是启动时捕获的 onChunk 参数】。
+		// 重订阅时要换新的 publisher,但【不能】为此重启编码器:
+		// 实测重起后硬编码器只吐约 20 帧就再也不出帧,观感就是"连上一秒然后黑屏"。
+		// 这里每帧读一次当前 sink,Rewire 只换回调、流和编码器一直活着。
+		s.noteFrame()
+		if fn := s.currentSink(); fn != nil {
+			fn(buf, ptsUs)
 		}
 	}
 }
@@ -224,11 +262,14 @@ const maxVideoFrameBytes = 8 << 20
 // 【还必须告诉桥停下来】—— 否则那边编码器继续跑、没人读,白耗电还占着虚拟屏。
 // 成熟做法同理:minicap 是"socket 断开就停止捕获",scrcpy 是 server 直接退出;
 // 我们的桥要长期活(还管注入/控件树),所以只停编码器、不退进程。
-func (s *bridgeStream) dropped(err error) {
+func (s *bridgeStream) dropped(conn net.Conn, err error) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conn != conn {
+		return // 旧 pump 的迟到错误不能清掉替换后的编码流。
+	}
 	was := s.running
 	s.stopLocked()
-	s.mu.Unlock()
 	if was {
 		log.Printf("[video] 桥视频通道断开: %v", err)
 		_, _ = motion.UtilsExec("vid.stop")
@@ -241,10 +282,11 @@ func (s *bridgeStream) dropped(err error) {
 // —— 表现是大片黑边或被压扁。
 //
 // 两个关键点:
-//   ① 【只比真实尺寸】(SameScreen)。比编码尺寸会误判:编码尺寸随宽度上限变,
-//      而"屏幕转没转"只和真实尺寸有关。用非默认宽度起的流曾因此每隔几秒被误判一次。
-//   ② 【自己重开,不是停掉等上层】。上层只在"首个观众/重连"时发 video_start,
-//      没有"转屏了请重发"这条路 —— 停掉不重开就是转屏后画面永久停住。
+//
+//	① 【只比真实尺寸】(SameScreen)。比编码尺寸会误判:编码尺寸随宽度上限变,
+//	   而"屏幕转没转"只和真实尺寸有关。用非默认宽度起的流曾因此每隔几秒被误判一次。
+//	② 【自己重开,不是停掉等上层】。上层只在"首个观众/重连"时发 video_start,
+//	   没有"转屏了请重发"这条路 —— 停掉不重开就是转屏后画面永久停住。
 //
 // 去抖沿用 H264Stream 的做法:连续 stableHits 次读到同一个新朝向才动,
 // 避开转屏过程中的瞬时中间态。
@@ -285,20 +327,44 @@ func (s *bridgeStream) watchRotation(cur ScreenSpec, stop <-chan struct{}) {
 // restart 用新朝向重开流,onChunk 沿用原来那个 —— 对上层完全无感。
 func (s *bridgeStream) restart(spec ScreenSpec) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.running {
+		return // 用户已停流，转屏观察者不能复活它。
+	}
 	bitRate, onChunk := s.bitRate, s.onChunk
 	s.stopLocked()
-	s.mu.Unlock()
 
 	// 出锁发 vid.stop(UtilsExec 会阻塞等回执),再重新起。
 	_, _ = motion.UtilsExec("vid.stop")
 
-	s.mu.Lock()
 	s.startLocked(spec, bitRate, onChunk)
 	failed := !s.running
-	s.mu.Unlock()
 	if failed {
 		// 重开失败(比如转屏瞬间编码器忙)。不在这里死循环重试 ——
 		// running=false 之后,上层下次 Start 会重新探测,也可能直接回退 screenrecord。
-		log.Printf("[video] 转屏后重开桥编码流失败(%s),等上层重试", s.LastErr())
+		log.Printf("[video] 转屏后重开桥编码流失败(%s),等上层重试", s.lastErr)
 	}
+}
+
+// currentSink 取当前帧回调(pump 每帧调用)。
+func (s *bridgeStream) currentSink() ChunkFunc {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.onChunk
+}
+
+// Rewire 在【不重启编码器】的前提下把帧换给新的消费者(publisher)。
+//
+// 【为什么需要它】video_start 原来先 Stop 再 Start,靠 Java 侧 running 标志做幂等;
+// 实测这条路上硬编码器起流后只吐约 20 帧就再也不出帧(Java 那边 start 命中幂等分支,
+// 编码器其实已经在拆),观感就是"连上一秒然后黑屏/卡住"。
+// Rewire 只换回调,编码器和虚拟屏一直活着,重订阅零中断。
+func (s *bridgeStream) Rewire(onChunk ChunkFunc) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.running {
+		return false
+	}
+	s.onChunk = onChunk
+	return true
 }

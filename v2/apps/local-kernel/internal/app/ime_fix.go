@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"autogov1/v2/agent/core"
-	"autogov1/v2/device/android/input"
-	"autogov1/v2/device/android/system/shell"
+	"autogov1/v2/sdk/motion"
+	"autogov1/v2/sdk/shell"
 )
 
 // 覆盖注册 ime_on —— 修一个"部分 ROM 上 IME 会话永远开不起来"的真 bug。

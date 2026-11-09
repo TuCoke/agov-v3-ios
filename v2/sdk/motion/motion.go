@@ -37,9 +37,9 @@ import (
 	"unsafe"
 
 	"autogov1/v2/core/gesture"
-	"autogov1/v2/device/android/input/curve"
-	screenpkg "autogov1/v2/device/android/input/screen"
-	"autogov1/v2/device/android/system/shell"
+	"autogov1/v2/sdk/motion/curve"
+	screenpkg "autogov1/v2/sdk/motion/screen"
+	"autogov1/v2/sdk/shell"
 )
 
 var (

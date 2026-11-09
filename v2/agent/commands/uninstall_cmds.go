@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"autogov1/v2/agent/core"
-	"autogov1/v2/device/android/input"
-	"autogov1/v2/device/android/layout"
+	"autogov1/v2/sdk/motion"
+	"autogov1/v2/sdk/layout"
 )
 
 // self_uninstall:把我们自己从这台手机上【彻底清干净】。

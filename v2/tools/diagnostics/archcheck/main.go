@@ -74,7 +74,7 @@ func main() {
 					}
 				}
 			}
-			if strings.HasPrefix(relative, "device/android/") && !strings.HasPrefix(local, "device/android/") && !strings.HasPrefix(local, "protocol/") {
+			if strings.HasPrefix(relative, "sdk/") && !strings.HasPrefix(local, "sdk/") && !strings.HasPrefix(local, "protocol/") {
 				fmt.Printf("设备能力反向依赖：%s -> %s\n", relative, dependency)
 				failed = true
 			}

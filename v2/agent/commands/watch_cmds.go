@@ -20,9 +20,9 @@ import (
 
 	"autogov1/v2/agent/core"
 	"autogov1/v2/agent/tplstore"
-	"autogov1/v2/device/android/capture"
-	"autogov1/v2/device/android/images"
-	motion "autogov1/v2/device/android/input"
+	"autogov1/v2/sdk/capture"
+	"autogov1/v2/sdk/images"
+	motion "autogov1/v2/sdk/motion"
 )
 
 func init() {

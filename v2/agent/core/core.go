@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"autogov1/v2/agent/transport"
-	"autogov1/v2/device/android/capture"
-	"autogov1/v2/device/android/info"
+	"autogov1/v2/sdk/capture"
+	"autogov1/v2/sdk/device"
 	"autogov1/v2/protocol"
 )
 

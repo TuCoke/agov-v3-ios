@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"autogov1/v2/agent/core"
-	"autogov1/v2/device/android/app"
-	"autogov1/v2/device/android/info"
+	"autogov1/v2/sdk/app"
+	"autogov1/v2/sdk/device"
 )
 
 func init() {

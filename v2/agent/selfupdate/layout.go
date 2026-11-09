@@ -57,7 +57,7 @@ func SlotOf(dir string) (string, bool) {
 //	面具模块(Magisk)          /data/local/tmp/agent.bin(扁平)            → 根就是二进制所在目录
 //	shell 手工部署             /data/local/tmp/autogov2/agent.bin         → 同上
 //
-// 规则与 device/android/layout 完全一致:**二进制所在目录就是落脚点**;
+// 规则与 sdk/layout 完全一致:**二进制所在目录就是落脚点**;
 // 只有当这个目录本身是 slot_a/slot_b 时,根才上移一层(因为 active 在槽的上一层)。
 // 这样 root 与否、哪种部署,都不需要分支判断。
 //

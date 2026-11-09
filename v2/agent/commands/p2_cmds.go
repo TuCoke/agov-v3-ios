@@ -5,10 +5,10 @@ import (
 	"time"
 
 	"autogov1/v2/agent/core"
-	"autogov1/v2/device/android/info"
-	"autogov1/v2/device/android/input"
-	"autogov1/v2/device/android/media"
-	"autogov1/v2/device/android/system"
+	"autogov1/v2/sdk/device"
+	"autogov1/v2/sdk/motion"
+	"autogov1/v2/sdk/media"
+	"autogov1/v2/sdk/system"
 )
 
 // P2 补齐命令(对标 AutoGo media/ime/system/device 真源码):字段复用 Path/Val/Value。

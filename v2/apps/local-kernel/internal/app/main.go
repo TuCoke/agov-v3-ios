@@ -33,10 +33,10 @@ import (
 	"autogov1/v2/agent/keepalive"
 	"autogov1/v2/agent/pausegate"
 	"autogov1/v2/agent/transport"
-	"autogov1/v2/device/android/app"
-	"autogov1/v2/device/android/capture"
-	"autogov1/v2/device/android/info"
-	"autogov1/v2/device/android/input"
+	"autogov1/v2/sdk/app"
+	"autogov1/v2/sdk/capture"
+	"autogov1/v2/sdk/device"
+	"autogov1/v2/sdk/motion"
 )
 
 // exitDuplicate 退出码:本机已经有内核在跑。看护脚本看到这个码【不要再重拉】——

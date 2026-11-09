@@ -212,8 +212,8 @@ function Install-Agent {
   # 加载 libopencv_java4/libyolo/libppocr 和两套模型。只推 agent.bin 的话,
   # 设备一起来就 CANNOT LINK EXECUTABLE: library "libopencv_java4.so" not found —— 起不来。
   # 这里用 arm64 的资源(装机脚本只装真机;模拟器请走 APK 壳或 debug 包)。
-  $libs = Join-Path $v2 "device\android\resources\libs\arm64-v8a"
-  $models = Join-Path $v2 "device\android\resources\models"
+  $libs = Join-Path $v2 "sdk\resources\libs\arm64-v8a"
+  $models = Join-Path $v2 "sdk\resources\models"
   if (Test-Path $libs) {
     & $adb -s $serial push "$libs\*.so" /data/local/tmp/ | Out-Null
     Ok "已推送 4 个 so"

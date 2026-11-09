@@ -2,7 +2,7 @@ package commands
 
 import (
 	"autogov1/v2/agent/core"
-	"autogov1/v2/device/android/system"
+	"autogov1/v2/sdk/system"
 )
 
 func init() {

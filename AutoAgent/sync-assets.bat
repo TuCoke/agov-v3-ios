@@ -59,16 +59,16 @@ for %%B in (%ABIS%) do call :abi %%B
 
 echo [models]
 mkdir "%AS%\models" 2>nul
-copy /y "%A%\device\android\resources\models\yolo\yolov8n.bin" "%AS%\models\" >nul
-copy /y "%A%\device\android\resources\models\yolo\yolov8n.param" "%AS%\models\" >nul
+copy /y "%A%\sdk\resources\models\yolo\yolov8n.bin" "%AS%\models\" >nul
+copy /y "%A%\sdk\resources\models\yolo\yolov8n.param" "%AS%\models\" >nul
 echo [ocr models]  (det/rec -^> ocr_det/ocr_rec, names agent expects)
-copy /y "%A%\device\android\resources\models\ocr\det.bin" "%AS%\models\ocr_det.bin" >nul
-copy /y "%A%\device\android\resources\models\ocr\det.param" "%AS%\models\ocr_det.param" >nul
-copy /y "%A%\device\android\resources\models\ocr\rec.bin" "%AS%\models\ocr_rec.bin" >nul
-copy /y "%A%\device\android\resources\models\ocr\rec.param" "%AS%\models\ocr_rec.param" >nul
+copy /y "%A%\sdk\resources\models\ocr\det.bin" "%AS%\models\ocr_det.bin" >nul
+copy /y "%A%\sdk\resources\models\ocr\det.param" "%AS%\models\ocr_det.param" >nul
+copy /y "%A%\sdk\resources\models\ocr\rec.bin" "%AS%\models\ocr_rec.bin" >nul
+copy /y "%A%\sdk\resources\models\ocr\rec.param" "%AS%\models\ocr_rec.param" >nul
 
 echo [utils.dex]  (Java framework bridge: injectInputEvent/...)
-if exist "%A%\device\android\resources\utils.dex" copy /y "%A%\device\android\resources\utils.dex" "%AS%\utils.dex" >nul
+if exist "%A%\sdk\resources\utils.dex" copy /y "%A%\sdk\resources\utils.dex" "%AS%\utils.dex" >nul
 
 echo done. assets under %AS%
 exit /b 0
@@ -96,7 +96,7 @@ if "%_ABI%"=="x86_64"      set "_BIN=agent-amd64.bin"
 if "%_ABI%"=="x86"         set "_BIN=agent-386.bin"
 if not defined _BIN ( echo    [skip] %_ABI%: unknown abi name & exit /b 0 )
 set "DST=%AS%\%_ABI%"
-set "SRC=%A%\device\android\resources\libs\%_ABI%"
+set "SRC=%A%\sdk\resources\libs\%_ABI%"
 if not exist "%AK%\%_BIN%" ( echo    [skip] %_ABI%: no %_BIN% & exit /b 0 )
 if not exist "%SRC%\libppocr.so" ( echo    [skip] %_ABI%: no resources\libs\%_ABI%\libppocr.so & exit /b 0 )
 echo [%_ABI%]  (%_BIN% -^> agent.bin)

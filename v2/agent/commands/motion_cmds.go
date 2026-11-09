@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"autogov1/v2/agent/core"
-	"autogov1/v2/device/android/info"
-	"autogov1/v2/device/android/input"
-	"autogov1/v2/device/android/ui"
+	"autogov1/v2/sdk/device"
+	"autogov1/v2/sdk/motion"
+	"autogov1/v2/sdk/uiacc"
 )
 
 func init() {

@@ -5,7 +5,7 @@ import (
 	"log"
 	"os"
 
-	"autogov1/v2/device/android/input"
+	"autogov1/v2/sdk/motion"
 )
 
 // utils.dex(Java 框架桥)内嵌进内核二进制。

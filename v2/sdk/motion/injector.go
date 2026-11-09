@@ -2,7 +2,7 @@ package motion
 
 // 只做候选设备排序。是否可写、轴范围及触点数量由C用ioctl确认，失败继续下一个候选。
 import (
-	"autogov1/v2/device/android/system/shell"
+	"autogov1/v2/sdk/shell"
 	"math"
 	"os"
 	"path/filepath"

@@ -1,6 +1,7 @@
 package motion
 
 import (
+	"autogov1/v2/sdk/layout"
 	"encoding/binary"
 	"io"
 	"log"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,14 +32,21 @@ const bridgeSocket = "@autogov-bridge"
 //   - 断连(agent 退出)Java 侧 read 得 EOF 自行退出,桥随 agent 生死(防孤儿占 UiAutomation)。
 //
 // LD_LIBRARY_PATH 已在 main 启动时 Unsetenv(见 main.go),故这里起 app_process 不会被污染。
-// UtilsDexPath 导出:main 启动时把内嵌 utils.dex 释放到这里(对标 AutoGo //go:embed ags.dex)。
-const UtilsDexPath = "/data/local/tmp/utils.dex"
+// UtilsDexPath 曾写死成 /data/local/tmp/autogov2/utils.dex —— 在【无 root 的 APK 壳】
+// 场景下必然失败:壳把内核和 dex 铺在自己的外部私有目录(它写不进 /data/local/tmp),
+// agent 也就跑在那儿;写死的路径既写不进去、app_process 也读不到 → err no_bridge →
+// 桥编码器不可用 → 控制台"WebRTC 已连接但没画面"。这是"同一件事两套路径"的又一次复现。
+//
+// 现在的规则:**dex 跟内核放同一个目录**(= 正在运行的 bin 所在目录),因为壳铺内核和
+// dex 用的是同一条决策;只有那个目录不可写(如 shell 身份手工部署)才退回旧路径。
+var UtilsDexPath = layout.File("utils.dex")
 
 var (
-	uMu    sync.Mutex
-	uConn  net.Conn // 到桥的 socket 连接
-	uProc  *exec.Cmd
-	uState int // 0=未初始化 1=就绪 2=不可用(不再重试)
+	uMu              sync.Mutex
+	uConn            net.Conn // 到桥的 socket 连接
+	uProc            *exec.Cmd
+	uState           int           // 0=未初始化 1=就绪 2=不可用(不再重试)
+	bridgeGeneration atomic.Uint64 // 辅助连接必须绑定当前桥进程，不能复用旧进程的 socket。
 )
 
 // utilsStart 确保 utils.dex 助手在跑且已连上(懒启动)。返回是否可用。调用方须持 uMu。
@@ -86,6 +95,7 @@ func utilsStart() bool {
 		return false
 	}
 	uConn, uState = conn, 1
+	bridgeGeneration.Add(1)
 	log.Printf("[utils] 框架桥就绪(socket %s)", bridgeSocket)
 	return true
 }
@@ -101,6 +111,9 @@ func utilsStart() bool {
 // 只重试【一次】:抢完还失败说明占槽的不是我们认识的东西(日志里已写明),
 // 再试也是同样的结果。
 func utilsExec(line string) (string, bool) {
+	if lane := auxiliaryBridgeFor(line); lane != nil {
+		return lane.exec(line)
+	}
 	uMu.Lock()
 	defer uMu.Unlock()
 	ack, ok := utilsExecLocked(line)
@@ -139,9 +152,9 @@ func utilsExec(line string) (string, bool) {
 //	             绝不能重试:粘贴会粘两次、点击会点两次,而且看不出来
 //	ackNoBridge  桥根本起不起来 → 重试没有意义
 const (
-	ackNotSent   = ""
-	ackLost      = "err bridge_lost"
-	ackNoBridge  = "err no_bridge"
+	ackNotSent  = ""
+	ackLost     = "err bridge_lost"
+	ackNoBridge = "err no_bridge"
 )
 
 // utilsExecLocked 真正的一问一答。调用方须持 uMu。
@@ -155,11 +168,18 @@ func utilsExecLocked(line string) (string, bool) {
 	body := []byte(line)
 	var hdr [4]byte
 	binary.BigEndian.PutUint32(hdr[:], uint32(len(body)))
-	if _, err := uConn.Write(append(hdr[:], body...)); err != nil {
-		// 写不进去 = 对面进程已经没了(unix socket 的对端关了,write 立刻 EPIPE)。
-		// 这条命令一个字节都没送到,重试完全安全 —— 交给上层重连后再来一次。
-		utilsDropLocked()
-		return ackNotSent, false
+	frame := append(hdr[:], body...)
+	written := 0
+	for written < len(frame) {
+		n, err := uConn.Write(frame[written:])
+		written += n
+		if err != nil || n == 0 {
+			utilsDropLocked()
+			if written == 0 {
+				return ackNotSent, false
+			}
+			return ackLost, false // 部分写入不能冒充未发送并自动重放。
+		}
 	}
 	// 读回执帧
 	var rh [4]byte
@@ -238,6 +258,7 @@ func UtilsGrabFrame() (rgba []byte, w, h int, ok bool) {
 
 // utilsDropLocked 运行中出错:关连接、杀桥、置未初始化(下次调用会尝试重启一次;失败则永久回退)。
 func utilsDropLocked() {
+	bridgeGeneration.Add(1)
 	if uConn != nil {
 		_ = uConn.Close()
 		uConn = nil

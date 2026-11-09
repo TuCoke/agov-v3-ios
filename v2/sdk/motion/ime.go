@@ -1,8 +1,10 @@
 package motion
 
 import (
+	"autogov1/v2/sdk/layout"
 	"encoding/base64"
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -12,7 +14,7 @@ import (
 
 // imePrevFile 记住"会话开始前的原输入法",落盘是为了【崩溃兜底】——
 // 会话中 agent 挂了,重启时能据它把输入法切回去,不然人对着无键盘的 ADBKeyBoard 打不了字。
-const imePrevFile = "/data/local/tmp/autogov-ime-prev"
+var imePrevFile = layout.File("autogov-ime-prev")
 
 // ADBKeyBoard —— 自动化输入法(第三方开源,com.android.adbkeyboard),【用时临时切、用完切回】。
 //
@@ -104,7 +106,7 @@ func IMEInputText(s string) error {
 func waitIMEReady(timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for {
-		if IMEActive() {
+		if IMEActive() || imeActiveByDumpsys() {
 			time.Sleep(200 * time.Millisecond) // 再给它绑定到焦点框的时间
 			return true
 		}
@@ -113,6 +115,36 @@ func waitIMEReady(timeout time.Duration) bool {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// imeActiveByDumpsys 直接问 InputMethodManagerService "现在的输入法是谁"。
+//
+// 【为什么不能只看 secure setting】
+// IMEActive 读的是 `settings get secure default_input_method`，那是【持久化的那一份】，
+// 有些 ROM 上它不跟着 ime set 更新。实测（雷电 Android 9 与部分 MIUI）：
+//
+//	$ ime set com.android.adbkeyboard/.AdbIME
+//	Input method ... selected                       ← 切成功
+//	$ dumpsys input_method | grep mCurMethodId
+//	mCurMethodId=com.android.adbkeyboard/.AdbIME    ← 系统已经认了
+//	$ settings get secure default_input_method
+//	com.android.inputmethod.pinyin/.InputService    ← 这个值 4.8 秒都没变
+//
+// 于是 IMEBegin 判"切换后未就绪"，会话永远开不起来，日志里只剩一句
+// "IME 会话未开(可能没装 ADBKeyBoard)" —— 而 ADBKeyBoard 明明装着、也启用着，
+// 用户看到这句话只会去重装输入法，永远修不好。
+// 这里补一问：dumpsys 认了就算切成功。
+func imeActiveByDumpsys() bool {
+	out, err := shell.Out("dumpsys input_method")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "mCurMethodId") && strings.Contains(line, adbIMEPkg) {
+			return true
+		}
+	}
+	return false
 }
 
 // IMEType 通过 ADBKeyBoard 输入文本(中文走 base64,免 shell 转义丢字符)。
@@ -164,24 +196,71 @@ func IMEBegin() error {
 	if out, err := shell.Out("ime set " + adbIMEID); err != nil {
 		return fmt.Errorf("切到 ADBKeyBoard 失败: %v %s", err, strings.TrimSpace(out))
 	}
-	if !waitIMEReady(1500 * time.Millisecond) {
-		return fmt.Errorf("ADBKeyBoard 切换后未就绪")
+	// 【给足时间 + 兜底写法】切输入法后系统要把 ADBKeyBoard 的 InputService 拉起来,
+	// 首次切换(刚开机、刚拉起 App、模拟器负载高)经常需要一两秒。
+	//
+	// 更麻烦的是:某些 ROM(实测雷电模拟器 Android 9)上 `ime set` 会打印
+	// "Input method ... selected",但 secure 设置根本没变 —— 命令报成功、状态没生效,
+	// 只靠等永远等不到。所以这里先等,等不到就改用直接写 secure 设置(实测立即生效)。
+	if waitIMEReady(2 * time.Second) {
+		return nil
+	}
+	if _, err := shell.Out("settings put secure default_input_method " + adbIMEID); err == nil {
+		if waitIMEReady(2 * time.Second) {
+			return nil
+		}
+	}
+	return fmt.Errorf("ADBKeyBoard 切换后未就绪(ime set 与 settings put 均未生效)")
+}
+
+// IMEEnd 保留已有无返回值接口；需要回报真实结果的命令使用IMEEndChecked。
+func IMEEnd() {
+	if err := IMEEndChecked(); err != nil {
+		log.Printf("[输入法] 恢复未确认，保留恢复记录: %v", err)
+	}
+}
+
+// IMEEndChecked 只有读回原输入法后才清掉恢复标记，失败留待接管或重启恢复。
+func IMEEndChecked() error {
+	b, err := os.ReadFile(imePrevFile)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("读取输入法恢复记录失败: %w", err)
+	}
+	prev := strings.TrimSpace(string(b))
+	if prev == "" || strings.Contains(prev, adbIMEPkg) {
+		return fmt.Errorf("输入法恢复记录无效，未删除记录")
+	}
+	if err := restoreIME(prev, func(command string) (string, error) {
+		return shell.OutCtx(command, 1500*time.Millisecond)
+	}); err != nil {
+		return err
+	}
+	if err := os.Remove(imePrevFile); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("输入法已恢复，清理恢复记录失败: %w", err)
 	}
 	return nil
 }
 
-// IMEEnd 结束 IME 会话:切回记住的原输入法,清掉标记文件。
-// 没有标记(没开过会话 / 开始时本就是 ADBKeyBoard)则什么都不做。
-func IMEEnd() {
-	b, err := os.ReadFile(imePrevFile)
+// restoreIME 不用“当前是否仍是ADBKeyBoard”作为跳过校验的条件。
+// ime set可能假成功，必须核对目标值；两条路径都失败时绝不报成功。
+func restoreIME(previous string, run func(string) (string, error)) error {
+	quoted := "'" + strings.ReplaceAll(previous, "'", "'\\''") + "'"
+	_, _ = run("ime set " + quoted)
+	if current, err := run("settings get secure default_input_method"); err == nil && strings.TrimSpace(current) == previous {
+		return nil
+	}
+	_, _ = run("settings put secure default_input_method " + quoted)
+	current, err := run("settings get secure default_input_method")
 	if err != nil {
-		return
+		return fmt.Errorf("核对恢复后的输入法失败: %w", err)
 	}
-	prev := strings.TrimSpace(string(b))
-	if prev != "" && !strings.Contains(prev, adbIMEPkg) {
-		_, _ = shell.Out("ime set " + prev)
+	if strings.TrimSpace(current) != previous {
+		return fmt.Errorf("系统未恢复原输入法，保留恢复记录")
 	}
-	_ = os.Remove(imePrevFile)
+	return nil
 }
 
 // IMERestoreIfInterrupted agent 启动时调:若上次会话没正常结束(标记文件还在),

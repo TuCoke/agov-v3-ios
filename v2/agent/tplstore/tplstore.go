@@ -22,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	"autogov1/v2/device/android/layout"
+	"autogov1/v2/sdk/layout"
 )
 
 const (

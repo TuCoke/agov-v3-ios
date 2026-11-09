@@ -1,15 +1,15 @@
 package app
 
 import (
-	"autogov1/v2/device/android/layout"
+	"autogov1/v2/sdk/layout"
 	_ "embed"
 	"encoding/base64"
 	"log"
 	"os"
 	"time"
 
-	"autogov1/v2/device/android/input"
-	"autogov1/v2/device/android/system/shell"
+	"autogov1/v2/sdk/motion"
+	"autogov1/v2/sdk/shell"
 )
 
 // ADBKeyBoard 输入法(开源,com.android.adbkeyboard)内嵌进 agent 二进制。

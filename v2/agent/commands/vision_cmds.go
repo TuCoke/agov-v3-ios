@@ -1,7 +1,7 @@
 package commands
 
 import (
-	"autogov1/v2/device/android/layout"
+	"autogov1/v2/sdk/layout"
 	"encoding/base64"
 	"fmt"
 	"log"
@@ -9,10 +9,10 @@ import (
 	"time"
 
 	"autogov1/v2/agent/core"
-	"autogov1/v2/device/android/capture"
-	"autogov1/v2/device/android/images"
-	"autogov1/v2/device/android/input"
-	"autogov1/v2/device/android/yolo"
+	"autogov1/v2/sdk/capture"
+	"autogov1/v2/sdk/images"
+	"autogov1/v2/sdk/motion"
+	"autogov1/v2/sdk/yolo"
 )
 
 // YOLO 模型文件(部署时随包推到这)。

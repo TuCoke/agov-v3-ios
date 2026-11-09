@@ -161,7 +161,7 @@ func dumpViaUtils() ([]Node, bool) {
 }
 
 func dumpOnce() ([]Node, error) {
-	out, err := shell.Out("uiautomator dump /data/local/tmp/uidump.xml >/dev/null 2>&1; cat /data/local/tmp/uidump.xml 2>/dev/null")
+	out, err := shell.Out("uiautomator dump /data/local/tmp/autogov2/uidump.xml >/dev/null 2>&1; cat /data/local/tmp/autogov2/uidump.xml 2>/dev/null")
 	if err != nil {
 		return nil, err
 	}

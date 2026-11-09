@@ -397,4 +397,3 @@ int PPOCRv5::detect_and_recognize(const cv::Mat& rgb, std::vector<Object>& objec
 
     return 0;
 }
-

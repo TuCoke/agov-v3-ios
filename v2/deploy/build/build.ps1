@@ -24,7 +24,7 @@ if ($Target -eq "agent") {
 }
 
 $v2Root = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
-$nativeRoot = Join-Path $v2Root "device/android"
+$nativeRoot = Join-Path $v2Root "sdk"
 $outputRoot = Join-Path $v2Root "dist"
 New-Item -ItemType Directory -Force -Path $outputRoot | Out-Null
 $environmentNames = @("GOWORK", "CGO_ENABLED", "GOOS", "GOARCH", "GOARM", "CC", "CXX", "CGO_CPPFLAGS", "CGO_CXXFLAGS", "CGO_LDFLAGS")
@@ -86,7 +86,7 @@ try {
   # 除三处 embed 目录外，SDK（v2/sdk）自己也要一份：它由 agent/ 整棵复制而来，
   # 里面的 assets_dex.go 同样 embed resources/utils.dex。少这一处，干净 clone 下
   # `go build ./sdk/...` 会直接报 "no matching files found"。
-  foreach ($resource in @("device/android/resources", "agent/internal/app/resources", "apps/local-kernel/internal/app/resources", "sdk/resources")) {
+  foreach ($resource in @("sdk/resources", "agent/internal/app/resources", "apps/local-kernel/internal/app/resources")) {
     Copy-Item -LiteralPath (Join-Path $bridgeBuild "classes.dex") -Destination (Join-Path $v2Root "$resource/utils.dex") -Force
   }
   $env:CGO_ENABLED = "1"; $env:GOOS = "android"; $env:GOARCH = $arch

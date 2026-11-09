@@ -1,15 +1,15 @@
 package commands
 
 import (
-	"autogov1/v2/device/android/layout"
+	"autogov1/v2/sdk/layout"
 	"fmt"
 	"log"
 	"strings"
 
 	"autogov1/v2/agent/core"
-	"autogov1/v2/device/android/capture"
-	"autogov1/v2/device/android/input"
-	"autogov1/v2/device/android/ocr"
+	"autogov1/v2/sdk/capture"
+	"autogov1/v2/sdk/motion"
+	"autogov1/v2/sdk/ppocr"
 )
 
 // OCR 模型(部署时随包推到设备)。PP-OCRv5 mobile:det=DBNet,rec=CRNN。

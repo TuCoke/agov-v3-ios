@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"autogov1/v2/device/android/system/shell"
+	"autogov1/v2/sdk/shell"
 )
 
 const lockName = "autogov"

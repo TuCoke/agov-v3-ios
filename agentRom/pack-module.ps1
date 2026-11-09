@@ -14,12 +14,12 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo  = Split-Path $PSScriptRoot -Parent          # E:\Code\autogov1
-# 【唯一来源 = v2】内核取自 v2\dist(构建产物),.so/模型取自 v2\device\android\resources。
+# 【唯一来源 = v2】内核取自 v2\dist(构建产物),.so/模型取自 v2\sdk\resources。
 # 原来读的是 v1 的 ..\agent —— 于是模块里打的是 v1 老内核,和 v2 热更新/APK 又是两份,
 # 装完怎么都不一致。v1 目录只作历史参考,不再被任何人读取。
 $v2    = Join-Path $repo 'v2'
 $kern  = Join-Path $v2 'dist'
-$res   = Join-Path $v2 'device\android\resources'
+$res   = Join-Path $v2 'sdk\resources'
 if (-not (Test-Path "$kern\agent-arm64.bin")) {
   throw "缺 $kern\agent-arm64.bin —— 先跑 buildsh\lib\build.ps1 -Task agent-arm64"
 }

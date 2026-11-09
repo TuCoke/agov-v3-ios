@@ -7,8 +7,8 @@ import (
 	"autogov1/v2/agent/core"
 	"autogov1/v2/agent/transport"
 	"autogov1/v2/agent/webrtc"
-	"autogov1/v2/device/android/capture"
-	"autogov1/v2/device/android/info"
+	"autogov1/v2/sdk/capture"
+	"autogov1/v2/sdk/device"
 )
 
 func init() {
