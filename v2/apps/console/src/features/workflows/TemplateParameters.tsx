@@ -5,6 +5,10 @@ export type ParameterSchema = {
   type?: string; title?: string; description?: string; default?: unknown; enum?: unknown[]; enumNames?: string[]
   minLength?: number; maxLength?: number; minimum?: number; maximum?: number
   properties?: Record<string, ParameterSchema>; required?: string[]; items?: ParameterSchema
+  // 【条件显示】模板可以声明"只有另一个字段取某些值时我才出现"。
+  // 例：taskMode=只在处理消息时才需要回复模板/上限/演练开关，
+  // 选"只浏览选品"时这些框全都不该出现，否则表单会劝退用户。
+  visibleWhen?: { field: string; equals?: unknown[] }
 }
 export type ScriptTemplate = {
   id: string; version: string; digest: string; name: string; description: string; timeoutSec: number
@@ -12,6 +16,16 @@ export type ScriptTemplate = {
 }
 export type TemplateCatalog = { available: boolean; items: ScriptTemplate[] }
 export const templateKey = (t: ScriptTemplate) => `${t.id}@${t.version}`
+
+// fieldVisible 判断某个字段在当前取值下是否应该显示。
+export function fieldVisible(field: ParameterSchema, value: Record<string, unknown>): boolean {
+  const rule = field.visibleWhen
+  if (!rule) return true
+  const wanted = rule.equals ?? []
+  // 没写 equals 视为"只要那个字段有值就显示"。
+  if (!wanted.length) { const current = value?.[rule.field]; return current !== undefined && current !== null && current !== '' }
+  return wanted.includes(value?.[rule.field])
+}
 
 export function parameterDefaults(schema: ParameterSchema): Record<string, unknown> {
   return Object.fromEntries(Object.entries(schema.properties || {}).flatMap(([key, field]) => {
@@ -44,6 +58,8 @@ const rangeHint = (field: ParameterSchema) => {
 // （那样等于程序替人改参数），所以这条前端校验是配套的安全网。
 export function validateParams(schema: ParameterSchema, value: Record<string, unknown>): string | null {
   for (const [key, field] of Object.entries(schema.properties || {})) {
+    // 被 visibleWhen 藏起来的字段不参与校验：用户看不到的框不该拦提交。
+    if (!fieldVisible(field, value)) continue
     const title = field.title || key
     const current = value[key]
     const required = schema.required?.includes(key)
@@ -113,6 +129,9 @@ export function TemplateParameters({ schema, value, onChange }: {
 
   return <Stack gap="sm">
     {Object.entries(schema.properties || {}).map(([key, field]) => {
+      // 【按当前模式显示相关字段】选"只浏览选品"时不显示回复模板/演练开关，
+      // 选"只处理消息"时不显示关键词/浏览数量/停留时间 —— 表单只留当前模式用得上的项。
+      if (!fieldVisible(field, draft)) return null
       const label = field.title || key
       const required = schema.required?.includes(key)
       const current = draft[key]
@@ -156,21 +175,27 @@ export function TemplateParameters({ schema, value, onChange }: {
       // 【数组字段默认按"一行一条"编辑】回复模板这类字段写成 JSON 数组太反人类：
       // 用户要么忘了引号，要么把整段粘进一个元素里。这里改成每行一个值，
       // 显示时把数组按行展开；只有整段是合法 JSON 数组（历史写法）时才按 JSON 解析。
-      if (field.type === 'array') return <Textarea key={key} {...common} minRows={3}
-        placeholder={'一行一条，例如：\n在的，商品还在，可以直接拍下。\n价格已经是实价了。'}
-        value={Array.isArray(current) ? current.map(String).join('\n')
-          : typeof current === 'string' ? current : current === undefined ? '' : JSON.stringify(current)}
-        onChange={e => {
-          const raw = e.currentTarget.value
-          if (raw.trim() === '') { set([]); return }
-          if (/^\s*\[/.test(raw)) {
-            try {
-              const parsed = JSON.parse(raw)
-              if (Array.isArray(parsed)) { set(parsed); return }
-            } catch { /* 不是合法 JSON，落到按行处理 */ }
-          }
-          set(raw.split(/\r?\n/).map(item => item.trim()).filter(Boolean))
-        }} />
+      // 字段下方实时显示"共 N 条"，让"一行一条"这件事在界面上说得明白。
+      if (field.type === 'array') {
+        const rows = Array.isArray(current) ? current : []
+        const countHint = Array.isArray(current) ? `共 ${rows.length} 条，每行一条，轮换使用` : '每行一条'
+        return <Textarea key={key} {...common} minRows={4} autosize maxRows={10}
+          description={[field.description, countHint].filter(Boolean).join(' · ') || undefined}
+          placeholder={'一行一条，例如：\n在的，商品还在，可以直接拍下。\n价格已经是实价了。'}
+          value={Array.isArray(current) ? current.map(String).join('\n')
+            : typeof current === 'string' ? current : current === undefined ? '' : JSON.stringify(current)}
+          onChange={e => {
+            const raw = e.currentTarget.value
+            if (raw.trim() === '') { set([]); return }
+            if (/^\s*\[/.test(raw)) {
+              try {
+                const parsed = JSON.parse(raw)
+                if (Array.isArray(parsed)) { set(parsed); return }
+              } catch { /* 不是合法 JSON，落到按行处理 */ }
+            }
+            set(raw.split(/\r?\n/).map(item => item.trim()).filter(Boolean))
+          }} />
+      }
       return <TextInput key={key} {...common} minLength={field.minLength} maxLength={field.maxLength}
         value={typeof current === 'string' ? current : ''} onChange={e => set(e.currentTarget.value)} />
     })}
