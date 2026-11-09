@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import run, { makePlan, normalize, visibleNodes, readAccount, readCards, readDetail, tapPoint, historyTarget, navigationState, resolveTapTarget } from './main.mjs';
+import run, { makePlan, normalize, visibleNodes, readAccount, readCards, readDetail, tapPoint, historyTarget, navigationState, resolveTapTarget, parseConversations, parseThread, normalizeReplyTemplates, pickReplyTemplate, DEFAULT_REPLY_TEMPLATES } from './main.mjs';
 
 const pkg = 'com.taobao.idlefish';
 const id = name => `${pkg}:id/${name}`;
@@ -283,7 +283,7 @@ test('完整任务遇到搜索推荐词轮播仍用节点执行，不额外调�
   const f=phone({rotatingSearch:true});f.params.useAI=false;
   const result=await run(f);
   assert.equal(result.data.recordedCount,3);
-  assert.equal(result.data.templateVersion,'1.0.1');
+  assert.equal(result.data.templateVersion,'1.0.2');
   assert.equal(f.calls.filter(c=>c.name==='ai.task').length,0);
 });
 
@@ -428,4 +428,182 @@ test('pic 前缀被剥掉，同标题不同价只算一件', () => {
     n('', '¥120', '', 0.25, 0.65), n('', '机械键盘型号9，成色及配置见卖家描述', '', 0.25, 0.61),
   ]));
   assert.equal(cards2.length, 1, '同标题不同价应视为同一件');
+});
+
+// ── 1.0.2 消息处理 ─────────────────────────────────────────────────────
+//
+// 这些测试用的坐标全部是 mgk-6301f9c4 真机 dump 里的实际值，
+// 不是"凑一个能过"的假数据：消息列表的时间戳 cx≈0.5、名字在它上方 0.022；
+// 聊天页买家头像 cx≈0.092、我方 0.908，气泡在头像下方约 0.024。
+
+const msgRow = (name, cy, preview = '有需要直接拍', time = '刚刚') => [
+  n('', name, name, 0.25, cy),
+  n('', '', time, 0.5, cy + 0.022),
+  n('', '', preview, 0.48, cy + 0.027),
+];
+
+const messageList = () => [
+  n('', '消息', '', 0.085, 0.068),
+  n('', '', '清除未读', 0.837, 0.069),
+  n('', '', '设置', 0.929, 0.069),
+  n('', '交易消息', '', 0.28, 0.122), n('', '', '刚刚', 0.5, 0.144),
+  ...msgRow('x***8', 0.223),
+  ...msgRow('桃溪路乖乖的主任', 0.323, '[30分钟内回复能更快卖出哦]', '2小时前'),
+  n('tab_title', '消息', '', 0.705, 0.974),
+];
+
+// 聊天页：messages = [{ sender: 'buyer'|'me', text }]，按顺序自下往上排。
+const chatPage = (messages, { typed = '' } = {}) => {
+  const out = [
+    n('', '', '返回', 0.045, 0.068),
+    n('', 'x***8', '', 0.48, 0.068),
+    n('', '', '更多', 0.933, 0.068),
+    n('', '', '商品信息, ¥2.90 含运费0.00元 等待买家付款', 0.581, 0.14),
+    // 系统消息：没有头像，parseThread 必须忽略它
+    n('', '你当前宝贝拍下未付款', '', 0.523, 0.30),
+  ];
+  let y = 0.36;
+  for (const message of messages) {
+    const buyer = message.sender === 'buyer';
+    out.push(n('', '', '头像', buyer ? 0.092 : 0.908, y));
+    out.push(n('', message.text, '', buyer ? 0.5 : 0.72, y + 0.024));
+    y += 0.09;
+  }
+  out.push(n('', '', '语音按钮', 0.054, typed ? 0.930 : 0.952));
+  out.push(n('', '', '表情按钮', 0.832, typed ? 0.930 : 0.952));
+  if (typed) {
+    out.push(n('', typed, '', 0.421, 0.925));
+    out.push(n('', '', '发送', 0.898, 0.931));
+  } else {
+    out.push(n('', '想跟TA说点什么...', '', 0.449, 0.947));
+    out.push(n('', '', '更多选择', 0.924, 0.952));
+  }
+  return out;
+};
+
+// 轻量手机模拟：只覆盖消息流程需要的页面跳转。
+function messagePhone({ lastFromBuyer = true, extraConversations = [] } = {}) {
+  let page = 'home';
+  let typed = '';
+  let lastSent = '';
+  let sent = false;
+  let opened = '';
+  const calls = [];
+  const conversations = [
+    { name: 'x***8', cy: 0.223, messages: lastFromBuyer
+      ? [{ sender: 'buyer', text: '你好，还在吗' }]
+      : [{ sender: 'buyer', text: '你好，还在吗' }, { sender: 'me', text: '在的' }] },
+    ...extraConversations,
+  ];
+  const nodes = () => {
+    if (page === 'home') return [n('tab_title', '消息', '', 0.705, 0.974), n('tab_title', '我的', '', 0.887, 0.974)];
+    if (page === 'messages') return messageList().map(node => {
+      const row = conversations.find(c => Math.abs(c.cy - (node.cy - 0.022)) < 0.01 && node.text === c.name);
+      return row ? { ...node, cy: row.cy } : node;
+    });
+    const current = conversations.find(c => c.name === opened) || conversations[0];
+    const list = sent ? [...current.messages, { sender: 'me', text: lastSent }] : current.messages;
+    return chatPage(list, { typed });
+  };
+  return {
+    calls,
+    params: { keyword: '机械键盘', itemMinCount: 1, itemMaxCount: 1, dwellMinSec: 3, dwellMaxSec: 3,
+      taskMode: 'messages', replyMax: 3, replyDryRun: true, replyIntervalSec: 5 },
+    log() {},
+    sleep: async () => {},
+    tools: { call: async (name, input) => {
+      calls.push({ name, input, page });
+      if (name === 'device.wake' || name === 'device.open_app' || name === 'device.current_app') return { OK: true, Msg: pkg };
+      if (name === 'device.ime_on' || name === 'device.ime_off') return { OK: true };
+      if (name === 'device.ui_dump') return { OK: true, Data: nodes() };
+      if (name === 'device.swipe') return { OK: true };
+      if (name === 'device.text') { typed = input.text; return { OK: true }; }
+      if (name === 'device.key') { page = 'messages'; return { OK: true }; }
+      if (name === 'device.tap') {
+        if (page === 'home') { page = 'messages'; return { OK: true }; }
+        if (page === 'messages') {
+          const row = conversations.find(c => Math.abs(input.y - c.cy) < 0.05);
+          if (row) { opened = row.name; page = 'chat'; }
+          return { OK: true };
+        }
+        if (page === 'chat' && input.x > 0.85) { sent = true; lastSent = typed; typed = ''; return { OK: true }; }
+        return { OK: true };
+      }
+      return { OK: true };
+    } },
+  };
+}
+
+test('消息：列表解析出真人会话，官方通道被标记出来', () => {
+  const rows = parseConversations(messageList());
+  const names = rows.map(r => r.name);
+  assert.ok(names.includes('x***8'), '应识别到真人会话，实际: ' + names.join(','));
+  const official = rows.find(r => r.name === '交易消息');
+  assert.ok(official && official.official, '官方通道必须被标记');
+});
+
+test('消息：聊天页能分辨买家/我方，并忽略系统消息', () => {
+  const thread = parseThread(chatPage([
+    { sender: 'buyer', text: '你好，还在吗' },
+    { sender: 'me', text: '在的，可以直接拍' },
+  ]));
+  assert.equal(thread.messages.length, 2);
+  assert.deepEqual(thread.messages.map(m => m.sender), ['buyer', 'me']);
+  assert.equal(thread.last.sender, 'me');
+  assert.equal(thread.messages.some(m => m.text.includes('你当前宝贝拍下未付款')), false, '系统消息不该算进消息流');
+});
+
+test('消息：回复模板接受数组与"一行一条"，去空行去重', () => {
+  assert.deepEqual(normalizeReplyTemplates(['在的', ' 在的 ', '', '稍等']), ['在的', '稍等']);
+  assert.deepEqual(normalizeReplyTemplates('在的\n\n稍等\r\n在的'), ['在的', '稍等']);
+  assert.deepEqual(normalizeReplyTemplates(''), []);
+  assert.equal(pickReplyTemplate([], 0), DEFAULT_REPLY_TEMPLATES[0], '空模板回退内置话术');
+  assert.equal(pickReplyTemplate(['a', 'b'], 3), 'b');
+});
+
+test('消息：演练模式只记录，不输入也不点发送', async () => {
+  const phone = messagePhone({ lastFromBuyer: true });
+  const result = await run({ ...phone, params: phone.params });
+  assert.equal(result.data.mode, 'messages');
+  assert.equal(result.data.messageMode, 'dry_run');
+  assert.equal(result.data.replies.length, 1);
+  assert.equal(result.data.replies[0].sent, false);
+  assert.equal(phone.calls.some(c => c.name === 'device.text'), false, '演练绝不能输入');
+  assert.equal(phone.calls.some(c => c.name === 'device.tap' && c.input.x > 0.85 && c.page === 'chat'), false,
+    '演练绝不能点发送');
+  assert.match(result.markdown, /演练/);
+});
+
+test('消息：关掉演练才真发，且要核对到我方气泡', async () => {
+  const phone = messagePhone({ lastFromBuyer: true });
+  const result = await run({ ...phone, params: { ...phone.params, replyDryRun: false } });
+  assert.equal(result.data.messageMode, 'send');
+  assert.equal(result.data.sent, 1);
+  assert.equal(result.data.replies[0].sent, true);
+  assert.equal(phone.calls.some(c => c.name === 'device.text'), true, '真实模式必须输入模板');
+  assert.equal(phone.calls.some(c => c.name === 'device.tap' && c.input.x > 0.85 && c.page === 'chat'), true,
+    '真实模式必须点发送');
+});
+
+test('消息：最后一条是我方就不再回复', async () => {
+  const phone = messagePhone({ lastFromBuyer: false });
+  const result = await run({ ...phone, params: { ...phone.params, replyDryRun: false } });
+  assert.equal(result.data.replies.length, 0);
+  assert.equal(result.data.sent, 0);
+  assert.equal(phone.calls.some(c => c.name === 'device.text'), false);
+});
+
+test('消息：参数校验（模式/上限/间隔/演练开关）', () => {
+  const base = { keyword: '机械键盘', itemMinCount: 1, itemMaxCount: 1, dwellMinSec: 3, dwellMaxSec: 3 };
+  assert.equal(makePlan(base).taskMode, 'browse', '默认仍是只浏览，保持原行为');
+  assert.equal(makePlan(base).replyDryRun, true, '默认必须演练');
+  assert.equal(makePlan(base).browse, true);
+  assert.equal(makePlan(base).messages, false);
+  const messagesOnly = makePlan({ ...base, taskMode: 'messages' });
+  assert.equal(messagesOnly.browse, false);
+  assert.equal(messagesOnly.messages, true);
+  assert.throws(() => makePlan({ ...base, taskMode: 'chat' }), /无效/);
+  assert.throws(() => makePlan({ ...base, replyMax: 0 }), /无效/);
+  assert.throws(() => makePlan({ ...base, replyIntervalSec: 1 }), /无效/);
+  assert.throws(() => makePlan({ ...base, replyDryRun: 'yes' }), /无效/);
 });

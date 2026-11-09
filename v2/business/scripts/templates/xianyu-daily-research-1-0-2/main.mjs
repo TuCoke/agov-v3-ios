@@ -56,6 +56,154 @@ export function pickReadSlides(choose = randomInt) {
   return 3;
 }
 
+// ── 消息处理（1.0.2 新增）─────────────────────────────────────────────
+//
+// 【选择器全部来自真机探测】mgk-6301f9c4 / 闲鱼当前版本上实测：
+//   · 消息列表与聊天页的节点【没有可用 id】（只有底部 tab_title 有 id），
+//     所以只能靠"文字内容 + 几何位置"定位，不能用 id 选择器。
+//   · 聊天页结构：
+//       顶栏 返回(0.045) / 标题(0.48) / 更多(0.933)
+//       买家消息：头像 cx≈0.092，气泡在其右侧
+//       我方消息：头像 cx≈0.908，气泡在其左侧
+//       系统消息：整行居中、没有头像 → 用"有没有头像"自然排除
+//       输入行：语音(0.054) | 占位"想跟TA说点什么..."(0.449) | 表情(0.832) | 更多选择(0.924)
+//       输入文字后：占位变成内容，"更多选择"被"发送"(≈0.898) 顶替
+//   · 列表里的未读角标是图片叠加，ui_dump 读不到；所以"要不要回"用
+//     【最后一条是买家还是我方】判定 —— 比未读标记稳，也不怕中途有人手动回过。
+
+// 官方通道不是真人买家，不能回复。
+export const OFFICIAL_CHANNELS = ['交易消息', '闲鱼精选', '热门活动', '通知消息'];
+
+// 内置话术：模板参数留空时用这三条。
+export const DEFAULT_REPLY_TEMPLATES = [
+  '在的，商品还在，可以直接拍下。',
+  '你好，有什么想了解的可以直接问，看到会尽快回复。',
+  '价格已经是实价了，拍下后我这边尽快安排发货。',
+];
+
+const TIME_RE = /^(刚刚|\d+\s*分钟前|\d+\s*小时前|\d+\s*天前|昨天|前天|星期[一二三四五六日天]|\d{1,2}-\d{1,2})$/;
+const TRADE_RE = /^(等待买家付款|等待买家收货|等待卖家发货|已发货|交易成功|交易关闭|退款中|待付款|待发货|待收货)$/;
+// 聊天页里不是"消息正文"的固定文字。
+const NON_MESSAGE = ['返回', '更多', '修改价格', '表情按钮', '语音按钮', '更多选择', '发送', '头像'];
+
+export function isMessageList(nodes) {
+  const texts = (nodes || []).map(label).filter(Boolean);
+  // 「清除未读」是消息页独有的顶部按钮；没有它时退回"标题是消息 + 出现时间戳"。
+  if (texts.includes('清除未读')) return true;
+  return texts.includes('消息') && texts.some(t => TIME_RE.test(t));
+}
+
+export function isChatPage(nodes) {
+  const texts = (nodes || []).map(label).filter(Boolean);
+  if (texts.includes('想跟TA说点什么...')) return true;
+  // 输入框已有草稿时占位文字会消失，这时用"返回 + 表情按钮"兜底。
+  return texts.includes('返回') && texts.includes('表情按钮');
+}
+
+// parseConversations 从消息列表里取会话行。
+//
+// 时间戳是每行最稳定的锚点（cx≈0.5，cy 每行递增约 0.1），名字在它上方约 0.022、
+// 预览在它下方约 0.005。没有 id 只能这样对齐。
+export function parseConversations(nodes) {
+  const items = (nodes || []).map(n => ({ text: label(n), cx: n.cx, cy: n.cy })).filter(i => i.text);
+  // 下界取 0.10：官方通道行紧贴顶部（实测「交易消息」在 cy≈0.12）。
+  // 用 0.15 会把这一整行漏掉 —— 官方通道既认不出、也就排除不掉，那才是最危险的情况。
+  const times = items.filter(i => TIME_RE.test(i.text) && i.cx > 0.35 && i.cx < 0.65 && i.cy > 0.10 && i.cy < 0.95);
+  const rows = [];
+  for (const time of times) {
+    const near = (target, lo, hi) => items
+      .filter(i => i.cy >= lo && i.cy <= hi && i.cx >= 0.15 && i.cx <= 0.9 && !TIME_RE.test(i.text) &&
+        !TRADE_RE.test(i.text) && !/^\[/.test(i.text) && !NON_MESSAGE.includes(i.text))
+      .sort((a, b) => Math.abs(a.cy - target) - Math.abs(b.cy - target))[0];
+    const name = near(time.cy - 0.022, time.cy - 0.05, time.cy - 0.004);
+    if (!name) continue;
+    if (rows.some(r => r.name === name.text && Math.abs(r.cy - time.cy) < 0.03)) continue;
+    const preview = items.find(i => i.cy >= time.cy && i.cy <= time.cy + 0.04 && i.cx > 0.3 && !TIME_RE.test(i.text));
+    rows.push({ name: name.text, cy: time.cy, preview: preview ? clip(preview.text, 60) : '',
+      official: OFFICIAL_CHANNELS.includes(name.text) });
+  }
+  return rows.sort((a, b) => a.cy - b.cy);
+}
+
+// parseThread 把聊天页还原成"谁说了什么"。
+//
+// 用头像配对：每个头像代表一条真实消息，气泡取纵向最近的那个文本节点。
+// 系统消息没有头像，因此自动被排除 —— 不需要维护系统文案清单。
+export function parseThread(nodes) {
+  const items = (nodes || []).map(n => ({ text: label(n), cx: n.cx, cy: n.cy })).filter(i => i.text);
+  const avatars = items.filter(i => i.text === '头像' && i.cy > 0.1 && i.cy < 0.96);
+  const messages = [];
+  for (const avatar of avatars) {
+    const bubble = items
+      .filter(i => Math.abs(i.cy - avatar.cy) <= 0.03 && i.text && !NON_MESSAGE.includes(i.text) &&
+        !/^商品信息/.test(i.text) && !/未读/.test(i.text) && !TIME_RE.test(i.text) &&
+        i.cx > 0.15 && i.cx < 0.9)
+      .sort((a, b) => Math.abs(a.cy - avatar.cy) - Math.abs(b.cy - avatar.cy))[0];
+    if (!bubble) continue;
+    messages.push({ text: bubble.text, cy: avatar.cy, sender: avatar.cx < 0.2 ? 'buyer' : 'me' });
+  }
+  messages.sort((a, b) => a.cy - b.cy);
+  return { messages, last: messages.length ? messages[messages.length - 1] : null };
+}
+
+// findChatInput 返回输入框的点击点：占位文字优先（它就在输入框里），
+// 有草稿时退回"语音按钮"那一行。
+export function findChatInput(nodes) {
+  const items = (nodes || []).filter(n => label(n));
+  const placeholder = items.find(n => label(n) === '想跟TA说点什么...');
+  if (placeholder) return { x: 0.449, y: placeholder.cy };
+  const voice = items.find(n => label(n) === '语音按钮');
+  if (voice) return { x: 0.449, y: voice.cy };
+  return { x: 0.449, y: 0.947 };
+}
+
+// findSendButton 只在输入了文字后才存在；找不到就说明没输入成功。
+export function findSendButton(nodes) {
+  const send = (nodes || []).find(n => label(n) === '发送');
+  return send ? { x: send.cx, y: send.cy } : null;
+}
+
+// normalizeReplyTemplates 接受数组或"一行一条"的文本，去空行、去重、限量。
+export function normalizeReplyTemplates(value) {
+  const list = Array.isArray(value) ? value
+    : typeof value === 'string' ? value.split(/\r?\n/) : [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of list) {
+    const text = normalize(raw);
+    if (!text || Array.from(text).length > 200 || seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+// pickReplyTemplate 轮换使用模板，避免同一轮里对每个买家说同样的话。
+export function pickReplyTemplate(templates, index = 0) {
+  const list = templates && templates.length ? templates : DEFAULT_REPLY_TEMPLATES;
+  return list[((index % list.length) + list.length) % list.length];
+}
+
+// renderMessages 「只处理消息」模式的正文。单轮结果很小，不需要像浏览那样四级压缩，
+// 但仍按 16KiB 上限兜底（平台对单次输出是硬限制）。
+export function renderMessages(plan, result) {
+  const line = value => clip(value ?? '', 180).replace(/\s+/g, ' ');
+  const replies = result?.replies || [];
+  return [
+    '# 闲鱼消息处理记录',
+    `模式：${result?.messageMode === 'dry_run' ? '演练（只记录，未发送）' : '真实发送'}；` +
+      `扫描到真人会话 ${result?.conversations ?? 0} 个，处理 ${result?.handled ?? 0} 个，实际发送 ${result?.sent ?? 0} 条。`,
+    '## 处理明细',
+    ...(replies.length
+      ? replies.map((r, i) => `${i + 1}. ${line(r.conversation)}｜买家：${line(r.incoming)}｜${r.dryRun ? '计划回复' : (r.sent ? '已发送' : '未确认')}：${line(r.reply)}`)
+      : ['本轮没有需要回复的买家消息。']),
+    ...(result?.error ? ['## 异常', line(result.error)] : []),
+    '## 说明',
+    '只回复「最后一条是买家」的会话；官方通道与系统消息不回复。演练模式不会真正发出任何消息。',
+  ].join('\n\n');
+}
+
 export function makePlan(params, choose = randomInt) {
   // 【数量区间上限从 5 提到 50】原来 1~5 太小：一次巡检只能看几个商品，
   // 想要一轮多看点就得反复建任务。上限放到 50，默认下限 10（原来是 2/4）。
@@ -72,11 +220,20 @@ export function makePlan(params, choose = randomInt) {
   //   lock        → 回桌面再锁屏，长时间不执行时更省电
   //   none        → 什么都不做（需要停在结果页时用）
   const endAction = params.endAction ?? 'home';
+  // 【1.0.2 三种模式】browse=只浏览（原行为）、messages=只处理消息、both=先浏览再处理消息。
+  // 定时任务通常用 messages：几分钟一轮，不占浏览时间。
+  const taskMode = params.taskMode ?? 'browse';
+  const replyMax = params.replyMax ?? 3;
+  const replyDryRun = params.replyDryRun ?? true;
+  const replyIntervalSec = params.replyIntervalSec ?? 30;
+  const replyTemplates = normalizeReplyTemplates(params.replyTemplates);
   if (!keyword || Array.from(keyword).length > 40 || typeof checkAccount !== 'boolean' || typeof useAI !== 'boolean' || typeof allowAIRecovery !== 'boolean' ||
-      !['home', 'lock', 'none'].includes(endAction) ||
+      !['home', 'lock', 'none'].includes(endAction) || !['browse', 'messages', 'both'].includes(taskMode) ||
+      typeof replyDryRun !== 'boolean' || !Number.isInteger(replyMax) || replyMax < 1 || replyMax > 10 ||
+      !Number.isInteger(replyIntervalSec) || replyIntervalSec < 5 || replyIntervalSec > 180 ||
       !Number.isInteger(min) || !Number.isInteger(max) || min < 1 || max > 50 || min > max ||
       !Number.isInteger(dwellMin) || !Number.isInteger(dwellMax) || dwellMin < 3 || dwellMax > 30 || dwellMin > dwellMax) {
-    throw new Error('关键词、数量区间（1~50）、停留区间、收尾方式或开关无效；下限不能大于上限');
+    throw new Error('关键词、数量区间（1~50）、停留区间、任务模式、回复设置或收尾方式无效；下限不能大于上限');
   }
   const count = choose(min, max + 1);
   // 翻页预算跟着数量走：一屏大约能看到 10 个卡片，取 count 条至少要翻 count/10 屏；
@@ -87,6 +244,9 @@ export function makePlan(params, choose = randomInt) {
   // 一次都不滑时，画面在详情页钉住 5~12 秒，机器味同样重，所以两者都要有。
   const readScrolls = Array.from({ length: count }, () => pickReadSlides(choose));
   return { keyword, count, checkAccount, useAI, allowAIRecovery, endAction, readScrolls,
+    taskMode, browse: taskMode !== 'messages', messages: taskMode !== 'browse',
+    replyMax, replyDryRun, replyIntervalSec,
+    replyTemplates: replyTemplates.length ? replyTemplates : DEFAULT_REPLY_TEMPLATES,
     limits: { itemMinCount: min, itemMaxCount: max,
       dwellMinSec: dwellMin, dwellMaxSec: dwellMax, maxScrolls },
     dwellMs: Array.from({ length: count }, () => choose(dwellMin * 1000, dwellMax * 1000 + 1)) };
@@ -563,6 +723,91 @@ export default async ({ params, tools, log, sleep }) => {
   }
   await call('device.open_app', { pkg });
   await foreground();
+
+  // ── 1.0.2：消息处理 ─────────────────────────────────────────────────
+  //
+  // 判定"要不要回"用【最后一条是买家还是我方】，不用未读角标：
+  // 列表里的未读点是图片叠加，ui_dump 读不到（真机探测确认）。
+  // 这样即使中途有人手动回过，也不会重复发。
+  //
+  // 三条硬规则：
+  //   · 官方通道（交易消息/闲鱼精选/热门活动/通知消息）不碰
+  //   · 系统消息没有头像，parseThread 自然排除
+  //   · 默认演练（replyDryRun=true）：只记录"本来会回什么"，不发
+  const messageLog = [];
+  const replies = [];
+  const handleMessages = async () => {
+    let nodes = await read();
+    if (!isMessageList(nodes)) {
+      const tab = nodes.find(n => label(n) === '消息' && n.cy > 0.9);
+      if (!tab) throw new Error('找不到底部「消息」入口，可能不在闲鱼主界面');
+      await call('device.tap', tapPoint(tab));
+      nodes = await wait('消息列表', isMessageList);
+    }
+    const rows = parseConversations(nodes).filter(row => !row.official);
+    messageLog.push(`消息列表：真人会话 ${rows.length} 个，本轮最多处理 ${plan.replyMax} 个`);
+    const targets = rows.slice(0, plan.replyMax);
+    let sentCount = 0;
+    for (const [index, row] of targets.entries()) {
+      await call('device.tap', { x: 0.45, y: row.cy });
+      const chat = await wait('聊天页', isChatPage, true);
+      if (!chat) {
+        messageLog.push(`「${row.name}」打不开，跳过`);
+        await call('device.key', { key: 4 });
+        await sleep(randomInt(600, 1201));
+        continue;
+      }
+      const thread = parseThread(chat);
+      if (!thread.last || thread.last.sender !== 'buyer') {
+        messageLog.push(`「${row.name}」最后一条不是买家消息，不用回`);
+        await call('device.key', { key: 4 });
+        await sleep(randomInt(600, 1201));
+        continue;
+      }
+      const template = pickReplyTemplate(plan.replyTemplates, index);
+      const record = { conversation: row.name, incoming: clip(thread.last.text, 120), reply: template,
+        dryRun: plan.replyDryRun, sent: false };
+      if (plan.replyDryRun) {
+        messageLog.push(`「${row.name}」演练：本来会回复「${clip(template, 40)}」`);
+      } else {
+        if (!imeSessionOpen) { await call('device.ime_on'); imeSessionOpen = true; }
+        const input = findChatInput(chat);
+        await call('device.tap', { x: input.x, y: input.y });
+        await sleep(randomInt(400, 801));
+        await call('device.text', { text: template });
+        await sleep(randomInt(400, 901));
+        // 发送按钮只在有文字后出现，必须重新 dump 再按它的坐标点，不能写死。
+        const send = findSendButton(await read());
+        if (!send) throw new Error('输入后没有出现「发送」按钮，回复未发出');
+        await call('device.tap', { x: send.x, y: send.y });
+        await sleep(randomInt(900, 1501));
+        const after = parseThread(await read());
+        record.sent = !!(after.last && after.last.sender === 'me' &&
+          normalize(after.last.text).includes(normalize(clip(template, 12))));
+        if (record.sent) sentCount++;
+        messageLog.push(`「${row.name}」${record.sent ? '已回复并核对到气泡' : '已点发送但未核对到气泡'}`);
+      }
+      replies.push(record);
+      await call('device.key', { key: 4 });
+      await sleep(randomInt(700, 1301));
+      if (index < targets.length - 1 && !plan.replyDryRun) {
+        // 两条回复之间留够间隔：连续秒回是真人不会有的节奏。
+        const base = plan.replyIntervalSec * 1000;
+        await sleep(randomInt(Math.round(base * 0.7), Math.round(base * 1.3)));
+      }
+    }
+    if (messageLog.length) log(messageLog.join('；'));
+    return { messageMode: plan.replyDryRun ? 'dry_run' : 'send', conversations: rows.length,
+      handled: targets.length, sent: sentCount, replies, notes: messageLog };
+  };
+
+  if (plan.taskMode === 'messages') {
+    const result = await handleMessages();
+    return { markdown: renderMessages(plan, result), data: { schemaVersion: 1, templateVersion: '1.0.2',
+      platform: 'xianyu', plan, mode: 'messages', ...result,
+      source: 'visible_ui', independentlyVerified: false } };
+  }
+
   let account = { loginState: 'not_checked', publishedCountText: null, soldCountText: null, boughtCountText: null };
   if (plan.checkAccount) {
     let previous = '', unchanged = 0;
@@ -779,6 +1024,20 @@ export default async ({ params, tools, log, sleep }) => {
     }
   }
 
+  // 先浏览再处理消息（taskMode='both'）：消息放在浏览之后，
+  // 这样买家消息不会打断正在看的商品；失败也不影响已经采到的挂牌资料。
+  let messageResult = null;
+  if (plan.messages) {
+    try {
+      messageResult = await handleMessages();
+    } catch (error) {
+      const reason = clip(String(error?.message || error), 140);
+      messageResult = { error: reason, replies: [], conversations: 0, handled: 0, sent: 0,
+        messageMode: plan.replyDryRun ? 'dry_run' : 'send', notes: [] };
+      log(`消息处理失败：${reason}`);
+    }
+  }
+
   let analysisState = plan.useAI ? 'pending' : 'disabled';
   let analysis = '';
   if (plan.useAI && records.length && requests < 93 && performance.now() - started < 720000) {
@@ -812,12 +1071,19 @@ export default async ({ params, tools, log, sleep }) => {
     `固定节点与输入法执行；AI辅助导航${aiAssists.length}次。`,
     ...aiAssists.map(a => `- ${line(a.stage)}：${line(a.reason)}；节点核对${a.verified ? '通过' : '未通过'}。`),
     ...(plan.useAI ? ['## AI整理（分析建议）', analysis || `本次AI状态：${analysisState}`] : ['本次未调用AI。']),
+    ...(messageResult ? ['## 消息处理',
+      `模式：${messageResult.messageMode === 'dry_run' ? '演练（未发送）' : '真实发送'}；扫描真人会话 ${messageResult.conversations ?? 0} 个，处理 ${messageResult.handled ?? 0} 个，实际发送 ${messageResult.sent ?? 0} 条。` +
+        (messageResult.error ? `异常：${line(messageResult.error)}` : ''),
+      ...(messageResult.replies?.length
+        ? messageResult.replies.map((r, i) => `${i + 1}. ${line(r.conversation)}｜买家：${line(r.incoming)}｜${r.dryRun ? '计划回复' : (r.sent ? '已发送' : '未确认')}：${line(r.reply)}`)
+        : ['本轮没有需要回复的买家消息。'])] : []),
     '本记录不证明账号权重提升；挂牌价、起价及卖家声明均未经交易验证，样本不能代表市场成交行情。',
   ].join('\n\n');
   let recordDropped = 0;
-  const output = { markdown: render(), data: { schemaVersion: 1, templateVersion: '1.0.1', platform: 'xianyu', plan,
+  const output = { markdown: render(), data: { schemaVersion: 1, templateVersion: '1.0.2', platform: 'xianyu', plan,
     account, decisions, aiAssists, searchMethod, requestedCount: plan.count, recordedCount: records.length, completion: records.length === plan.count ? 'complete' : 'partial',
-    stopReason: stopReason || null, records, analysisState, source: 'visible_ui', independentlyVerified: false } };
+    stopReason: stopReason || null, records, analysisState, messages: messageResult,
+    source: 'visible_ui', independentlyVerified: false } };
   const size = () => Buffer.byteLength(JSON.stringify(output));
   // 【四级压缩，一级都不许直接失败】平台对单次输出有 16KiB 硬上限（jsrunner），
   // 超了整轮结果全丢 —— 之前就是跑到第 10 条才因为体积炸掉。
