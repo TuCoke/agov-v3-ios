@@ -1,4 +1,4 @@
-import { Button, Checkbox, Group, Image, Modal, NumberInput, ScrollArea, Select, SimpleGrid, Stack, Switch, Text, Textarea, TextInput } from '@mantine/core'
+import { Badge, Button, Group, Image, Modal, NumberInput, ScrollArea, Select, SimpleGrid, Stack, Switch, Text, Textarea, TextInput, UnstyledButton } from '@mantine/core'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { assetURL } from '../../app/store'
 
@@ -219,17 +219,20 @@ export function TemplateParameters({ schema, value, onChange }: {
   </Stack>
 }
 
-// MaterialPickerButton 给「图片」这类数组参数用：从素材库挑图，追加带 token 的绝对地址。
+
+// MaterialPickerButton 让「图片」这类数组参数直接从素材库【整组】挑。
 //
-// 【为什么必须带 token】设备侧用 device.download 直接拉这个 URL，而 /materials/img/
-// 是走鉴权的（--strict 下裸拉 401）。assetURL() 会补基址并拼 ?token=，
-// 设备拿到的是「能直接下载的完整地址」，模板里不用再操心鉴权。
-type PickerMaterial = { id: string; title: string; images?: string[] }
+// 【为什么按组选而不是按张勾】素材库里一条素材本来就是"一篇笔记的图组"
+// （标题/正文/3~9 张图）。按张勾的话，用户要为每篇笔记点 3 次以上，
+// 还容易漏一张；按组选一次就把整组图按原顺序塞进来。
+//
+// 地址用 assetURL() 补成"带 token 的绝对地址"：设备侧 device.download 直接可用。
+type PickerMaterial = { id: string; title: string; images?: string[]; platforms?: string[] }
 
 function MaterialPickerButton({ onPick }: { onPick: (urls: string[]) => void }) {
   const [open, setOpen] = useState(false)
   const [items, setItems] = useState<PickerMaterial[]>([])
-  const [sel, setSel] = useState<Set<string>>(new Set())
+  const [picked, setPicked] = useState<string[]>([])   // 按点击顺序记素材 id
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(false)
 
@@ -244,42 +247,60 @@ function MaterialPickerButton({ onPick }: { onPick: (urls: string[]) => void }) 
       .finally(() => setLoading(false))
   }, [open])
 
-  const images = items.flatMap(m => (m.images || []).map(src => ({ src, title: m.title || '' })))
-  const toggle = (src: string) => setSel(prev => {
-    const next = new Set(prev)
-    if (next.has(src)) next.delete(src); else next.add(src)
-    return next
-  })
+  const toggle = (id: string) => setPicked(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id])
+  const chosen = picked.map(id => items.find(m => m.id === id)).filter(Boolean) as PickerMaterial[]
+  const totalImages = chosen.reduce((sum, m) => sum + (m.images?.length || 0), 0)
+
   const confirm = () => {
-    onPick(Array.from(sel).map(src => assetURL(src)))
-    setSel(new Set())
+    const urls: string[] = []
+    for (const m of chosen) {
+      for (const src of m.images || []) {
+        const abs = assetURL(src)
+        if (!urls.includes(abs)) urls.push(abs)
+      }
+    }
+    onPick(urls)
+    setPicked([])
     setOpen(false)
   }
 
   return <>
     <Group gap={8}>
-      <Button size="xs" variant="light" onClick={() => setOpen(true)}>从素材库选择图片</Button>
-      {sel.size > 0 && <Text size="xs" c="dimmed">已选 {sel.size} 张</Text>}
+      <Button size="xs" variant="light" onClick={() => setOpen(true)}>从素材库选择</Button>
+      {picked.length > 0 && <Text size="xs" c="dimmed">已选 {picked.length} 组 / {totalImages} 张</Text>}
     </Group>
-    <Modal opened={open} onClose={() => setOpen(false)} title="从素材库选择图片" size="lg">
+    <Modal opened={open} onClose={() => setOpen(false)} title="从素材库选择（按组）" size="lg">
       {loading && <Text size="sm">加载素材…</Text>}
       {!loading && err && <Text size="sm" c="red">素材库读取失败：{err}</Text>}
-      {!loading && !err && images.length === 0 && <Text size="sm" c="dimmed">素材库还没有图片，先去「素材库」上传。</Text>}
-      <ScrollArea.Autosize mah={420}>
+      {!loading && !err && !items.length && <Text size="sm" c="dimmed">素材库还是空的，先去「素材库」上传。</Text>}
+      <ScrollArea.Autosize mah={430}>
         <SimpleGrid cols={3} spacing="sm">
-          {images.map(img => (
-            <Stack key={img.src} gap={4}>
-              <Image src={assetURL(img.src)} alt={img.title} radius="sm" h={110} fit="cover"
-                style={{ cursor: 'pointer', outline: sel.has(img.src) ? '2px solid var(--mantine-color-blue-5)' : undefined }}
-                onClick={() => toggle(img.src)} />
-              <Checkbox size="xs" label={img.title || '未命名'} checked={sel.has(img.src)} onChange={() => toggle(img.src)} />
-            </Stack>
-          ))}
+          {items.map(m => {
+            const on = picked.includes(m.id)
+            const cover = (m.images || [])[0]
+            return (
+              <UnstyledButton key={m.id} onClick={() => toggle(m.id)} style={{ textAlign: 'left' }}>
+                <Stack gap={4}>
+                  <div style={{ position: 'relative' }}>
+                    {cover
+                      ? <Image src={assetURL(cover)} alt={m.title} radius="sm" h={120} fit="cover" />
+                      : <div style={{ height: 120, background: 'var(--mantine-color-dark-6)', borderRadius: 6 }} />}
+                    {on && <Badge color="blue" style={{ position: 'absolute', top: 6, right: 6 }}>已选</Badge>}
+                  </div>
+                  <Text size="xs" lineClamp={1}>{m.title || '未命名'}</Text>
+                  <Text size="xs" c="dimmed">{(m.images || []).length} 张图</Text>
+                </Stack>
+              </UnstyledButton>
+            )
+          })}
         </SimpleGrid>
       </ScrollArea.Autosize>
-      <Group justify="flex-end" mt="md">
+      <Group justify="flex-end" mt="md" gap={8}>
+        <Text size="xs" c="dimmed" style={{ marginRight: 'auto' }}>
+          {picked.length ? `已选 ${picked.length} 组，共 ${totalImages} 张` : '选一组会把该组的全部图片按顺序填进去'}
+        </Text>
         <Button variant="default" onClick={() => setOpen(false)}>取消</Button>
-        <Button onClick={confirm} disabled={!sel.size}>加入（{sel.size}）</Button>
+        <Button onClick={confirm} disabled={!picked.length}>填入（{totalImages} 张）</Button>
       </Group>
     </Modal>
   </>
