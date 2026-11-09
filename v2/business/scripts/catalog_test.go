@@ -25,6 +25,7 @@ func TestEmbeddedTemplatesOnlyKeepLatestVersion(t *testing.T) {
 		{"douyin-daily-browse", "1.1.0"},
 		{"xianyu-daily-research", "1.0.2"},
 		{"xhs-daily-nurture", "1.0.0"},
+		{"xhs-publish-images", "1.0.0"},
 	} {
 		if _, ok := catalog.Lookup(want.id, want.version); !ok {
 			t.Fatalf("缺少内置模板 %s@%s", want.id, want.version)
