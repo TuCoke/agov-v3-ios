@@ -8,6 +8,8 @@ metadata:
   modified: 2026-07-20T07:21:28.803Z
 ---
 
+> 历史记录：本文保留最初接入过程，旧目录、工具数量与待办不能作为当前接口契约。外部客户端请阅读 [v2 MCP 对接指南](../../contracts/mcp.md)（2026-11-09 核对）。
+
 给 server 加了 **MCP 服务**,让任意 MCP 宿主(Claude Desktop/Cline/自研 client)+ 任意模型驱动设备。**纯增量,与 router 的 task/agent/agentv2 并存,未删任何东西**(用户强调别大改)。见 [[prefer-mature-solutions]](该用成熟库而非手搓)、[[backend-layering]]、[[llm-vision-integration]]。
 
 **库**:`github.com/mark3labs/mcp-go` **v0.48.0**。为什么锁 0.48.0:v0.49.0 起 go.mod 要 `go 1.25.5`,而本项目 server 是 `go 1.25.1`;**v0.48.0 只要 go 1.23**,不用动工具链。升级 mcp-go 需先把 server go 版本提到 1.25.5。
