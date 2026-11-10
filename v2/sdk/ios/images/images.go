@@ -2,7 +2,7 @@
 //
 // 分工：
 //   · 取图：CaptureScreen 走我们的 capture 包（CARenderServer + IOSurface）
-//   · 算法：复用 autogov1/v2/sdk/images 的纯 Go 实现（找色/比色/多点/阈值/裁剪）
+//   · 算法：复用 autogov1/v2/sdk/imaging 的纯 Go 实现（找色/比色/多点/阈值/裁剪）
 //   · 编解码：标准库 image/png、image/jpeg
 //
 // 【为什么算法复用安卓侧那份】它没有任何平台依赖（只吃 []byte + 宽高），
@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	core "autogov1/v2/sdk/images"
+	core "autogov1/v2/sdk/imaging"
 	"autogov1/v2/sdk/ios/capture"
 	"autogov1/v2/sdk/ios/files"
 )
@@ -221,7 +221,7 @@ func FindMultiColorsAll(x1, y1, x2, y2 int, colors string, sim float32, dir int)
 		return nil
 	}
 	rgb, w, h := toRGB(img)
-	raw := core.FindMultiColorsAll(rgb, w, h, x1, y1, x2, y2, colors, float64(sim), float64(dir))
+	raw := core.FindMultiColorsAll(rgb, w, h, x1, y1, x2, y2, colors, float64(sim))
 	out := make([]Point, 0, len(raw))
 	for _, p := range raw {
 		out = append(out, Point{X: p[0], Y: p[1]})

@@ -1,4 +1,4 @@
-package images
+package imaging
 
 // 图像处理链 —— 对标 AutoGo images 的功能点(Grayscale/Threshold/AdaptiveThreshold/Binarization),
 // 实现闭源不可得,故只对齐【API 面 + 语义】,算法纯 Go 自写(和 color.go 同哲学,不碰 cgo)。
