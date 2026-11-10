@@ -82,39 +82,43 @@ app.Launch(ctx,…)    → app.LaunchBundle        （AutoGo: Launch(packageName
 uiacc.Rect(float64)  → uiacc.Bounds            （AutoGo: Rect 为 int 的 8 字段结构）
 ```
 
-## 原生侧待实现的方法（Go 已经调用的契约）
+## 原生侧进度（2026-11-10 第二轮）
 
-```
-files       —（纯 Go，无原生）
-https       —（纯 Go，无原生）
-storages    —（纯 Go，无原生）
-system      system.pid{name} / system.memory{pid} / system.cpu{pid} / system.restart_self
-utils       utils.toast / utils.alert / utils.input_alert / utils.exec
-images      （走 capture.Screenshot，已有 motion/capture 原生）
-ppocr       ppocr.ocr{version,base64,color} / ppocr.close
-yolo        yolo.load / yolo.set_image / yolo.detect / yolo.detect_image / yolo.close
-dotocr      dotocr.set_dict / dotocr.ocr / dotocr.find
-motion      motion.key{code}（按下/移动/抬起已走 motion.frame）
-ime         device.clipget / device.clipset（已有）
-app         app.stop / app.bundle_path / app.data_path / app.list_all / app.self /
-            app.info / app.icon / app.installed / app.uninstall / app.install /
-            app.clear / app.open_url（app.launch/foreground/list 已有）
-device      device.battery / device.battery_status / device.screen_on / device.unlocked /
-            device.brightness_get / device.memory / device.vpn_status / device.vpn_set /
-            device.wifi_set / device.keep_awake / device.ip / device.wifi_mac / device.reboot
-uiacc       uiacc.snapshot → {nodes:[{text,value,identifier,class,role,bundle,
-                                    left,top,right,bottom,parentL/T/R/B,index,
-                                    childCount,clickable,selected,enabled,scrollable,
-                                    editable,checked,password}]}
-hud         hud.show/hide/visible/destroy
-console     console.show/hide/visible/destroy/print/clear
-apkctl      apkctl.eval / apkctl.reg_event / apkctl.poll
-```
+原生分派已扩到 **62 个方法**，按文件：
 
-## 下一轮（原生侧）
+| 文件 | 方法数 | 覆盖 |
+| --- | --- | --- |
+| `app_ios.m` | 15 | foreground / launch / stop / list / list_all / self / info / installed / bundle_path / data_path / icon / install / uninstall / clear / open_url |
+| `device_ios.m` | 21 | display / info / battery / battery_status / brightness / brightness_get / screen_on / unlocked / keep_awake / wake / clipget / clipset / button / lock / ip / wifi_mac / memory / vpn_status / vpn_set / wifi_set / reboot |
+| `host_ios.m` | 8 | system.pid / system.memory / system.cpu / system.restart_self / utils.toast / utils.alert / utils.input_alert / utils.exec |
+| `touch_ios.m` | 6 | motion.frame / motion.configure / motion.key / ime.text / ime.key / device.button |
+| `uiacc_ios.m` | 1 | uiacc.snapshot（AXUIElement 广度优先遍历，取不到授权时明确报不可用） |
+| `overlay_ios.m` | 9 | hud.show/hide/visible/destroy + console.show/hide/visible/destroy/print/clear（独立 UIWindow，触摸穿透） |
+| `apkctl_ios.m` | 3 | apkctl.eval（无 JS 引擎，明确报不可用）/ reg_event / poll |
+| `video_ios.m` | 5 | video.start / stop / read / keyframe / bitrate |
+| `capture_ios.m` | 2 | capture.image / capture.release |
+| `runtime_ios.m` | 3 | runtime.capabilities + 统一分派 |
 
-1. `internal/native` 增加上述方法的 C 桥（ObjC 实现 + dlsym 解析私有符号）
-2. uiacc.snapshot：接 `AXBootstrap` / `AXSweepNodesJSON`，返回上面那份节点 JSON
-3. ppocr/yolo/dotocr：编 ncnn + 模型为 iOS arm64 dylib，桥接
-4. entitlements + ldid 打包（platform-application / run-unsigned-code / frontboard.*）
-5. imgui/opencv 绑定按生成流程补齐（不手写）
+### 仍未实现（3 组，都需要外部模型库）
+
+| 方法 | 卡在哪 |
+| --- | --- |
+| `ppocr.ocr` / `ppocr.close` | 需要把 ncnn + PP-OCRv5 det/rec 编成 iOS arm64 dylib，并确定其 C ABI |
+| `yolo.load` / `set_image` / `detect` / `detect_image` / `close` | 同上（ncnn + 检测模型） |
+| `dotocr.set_dict` / `ocr` / `find` | 点阵 OCR 库的 ABI |
+
+这三组在 Go 侧已经是完整实现，原生没接上时调用返回空结果（不假装成功）。
+
+### 可用性前提（写进打包环节）
+
+- 触摸/键盘/采集/编码：`IOHIDEvent*` / `CARenderServer` / `IOSurface` / `VideoToolbox`（已能用）
+- 控件树：需要 Accessibility 授权（AXUIElement 系列），普通签名拿不到
+- 安装/卸载/清数据、强杀、VPN/WiFi 开关、重启：需要 `platform-application` 权限
+- 悬浮层：UIWindow 方案，不需要额外权限，但要在主线程创建
+
+### 本轮新增的原生约定
+
+- 所有私有入口先 `dlsym` 再 `respondsToSelector` 双重判定，缺失时返回"不可用"，不返回假数据
+- `motion.key` 内置 Android 键码 → HID usage 映射表（HOME/POWER/VOLUME/DPAD/ENTER/DEL/ESC/APP_SWITCH）
+- `uiacc.snapshot` 用 AXUIElementCreateApplication + 广度优先遍历，输出 19 个字段（含 parent 矩形与布尔态）
+- 悬浮层窗口 `pointInside:` 返回 NO，触摸穿透到下层应用
