@@ -101,9 +101,33 @@ res := ppocr.New("v5").Ocr(0, 0, 0, 0, "")
 
 ### 第 2 步：SDK 编成 dylib
 
-- `-buildmode=c-shared` 产出 `libagovsdk.dylib`
-- 壳 `dlopen` + `dlsym` 取入口
-- 需 CI 验证（iOS 上 c-shared 未实测；编不出来就退回"Runtime/app 独立可执行文件"）
+**实测结论（2026-11-10，CI 报错）：**
+
+```
+$ GOOS=ios GOARCH=arm64 go build -buildmode=c-shared
+-buildmode=c-shared not supported on ios/arm64
+```
+
+**Go 在 iOS 上不产出 dylib。** 参考实现能出 `libgoeval.dylib`，走的是另一条路：
+
+```bash
+# 1. 先出静态库（Go 原生支持）
+go build -buildmode=c-archive -o libagovios.a ./cmd/ioshost
+# 2. 用 clang 把它包成动态库
+clang -dynamiclib -arch arm64 -isysroot "$SDK" -mios-version-min=14.0 \
+      -Wl,-all_load libagovios.a \
+      -framework Foundation -framework UIKit -framework CoreFoundation \
+      -framework CoreGraphics -framework ImageIO -framework VideoToolbox \
+      -framework CoreMedia -framework CoreVideo -framework Security \
+      -o libagovios.dylib
+```
+
+**符号完全不变**（`agov_ios_invoke` / `agov_ios_free`），宿主照旧 `dlopen` + `dlsym`。
+
+**两个已知限制：**
+
+1. `-all_load` 会把整个 Go 归档都拉进 dylib —— 体积和静态链接一样大，这是必然代价
+2. dylib 必须与宿主用同一套 framework 版本；漏一个 framework 会在 dlopen 时报符号缺失
 
 ### 第 3 步：壳瘦身
 
