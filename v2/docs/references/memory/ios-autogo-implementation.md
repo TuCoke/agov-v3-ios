@@ -209,3 +209,132 @@ P1 传输层补齐（需先确认他的帧格式）
 P2 ScriptUI + imgui 注册进 yaegi 符号表
 P3 AGAppCtl 会话层（仅在要与他的工具链互通时需要）
 ```
+
+## 15. 附录：逆向得到的原始事实（证据台账）
+
+> 以下全部来自对 `reverse/libgoeval.dylib`、`reverse/AutoGoRunner`、`host/ios/Runtime/*.dylib`
+> 的 Mach-O 解析（符号表 / LC_LOAD_DYLIB / LC_RPATH / 字符串），不是推测。
+> 复现方法：`.github/workflows/reverse.yml`（手动触发，产出 nm/otool 报告）。
+
+### 15.1 他是谁（模块与包）
+
+```
+模块路径：github.com/Dasongzi1366/AutoGo
+包清单（从 Go 符号直接读出，17 个）：
+  AutoGo（根） AutoGo/core AutoGo/app AutoGo/hud AutoGo/console AutoGo/device
+  AutoGo/files AutoGo/https AutoGo/imgui AutoGo/ppocr AutoGo/yolo AutoGo/dotocr
+  AutoGo/uiacc AutoGo/utils AutoGo/motion AutoGo/system AutoGo/storages AutoGo/apkctl AutoGo/opencv
+```
+
+**对比我们**：`autogov1/v2/sdk/ios/*` 共 24 个包。包名不同，能力覆盖一致；
+他的 `script/tunnel/types` 不在这 17 个包里（应在 `core` 或壳侧）。
+
+### 15.2 他带进来的第三方依赖（dylib 里可见的模块路径）
+
+```
+github.com/gin-gonic/gin            HTTP 框架
+github.com/gorilla/websocket        WebSocket
+github.com/eclipse/paho.mqtt.golang MQTT
+github.com/quic-go/quic-go          QUIC / HTTP3
+github.com/liyue201/goqr            二维码识别
+github.com/tidwall/gjson            JSON 路径查询
+protobuf / crypto(ed25519,rsa) / xml(KML,GPX,GML,XSD,OWL)
+```
+
+**我们只用了 `net/http`**，所以我们的 dylib 天然比他的 39.7 MB 小（体积不是缺点）。
+
+### 15.3 端口与域名常量（壳与 dylib 里挖出来的）
+
+```
+http://127.0.0.1:8989/status          任务执行体状态
+http://127.0.0.1:8989/task?cmd=<源>   任务下发（源码 base64/URL 编码）
+127.0.0.1:8990 + [appctl][send]       AGAppCtl 会话通道（壳↔dylib 帧通信）
+http://localhost:65005/index.html     UI 页面（独立端口）
+api.52ailin.com:7000                  他的 frps 服务器
+resources/ui/index.html               本地 UI 资源路径
+```
+
+**我们的对应**：8989 完全照做；UI 与 API 合并到 18989；8990/65005 未做；
+frps 可配（当前探针传空 → 报"缺少 serverAddr"）。
+
+### 15.4 壳里挖出的字符串（行为证据）
+
+```
+Runtime/                       它自己拼的 dylib 目录
+libgoeval.dylib                要加载的库名
+ERR:libgoeval.dylib not found  找不到时的报错
+@_dlopen / _dlopen             用 dlopen 加载
+uiacc: dlopen libAccessibility failed: %s     控件树走私有库，失败降级
+/System/Library/PrivateFrameworks/AXRuntime.framework/AXRuntime
+MGCopyAnswer                   设备信息走 libMobileGestalt
+_AXSFullKeyboardAccessEnabled / _AXSFullKeyboardAccessSetEnabled
+uiacc: _AXSFullKeyboardAccessSetEnabled not found, falling back to CFPreferences write
+```
+
+**我们的对应**：前三项等价（三级候选 + 分类型报错）；`MGCopyAnswer` 已用；
+`AXSFullKeyboardAccess` 降级链未做（影响极小）。
+
+### 15.5 符号统计（用于判断"他有多大/调了什么"）
+
+```
+libgoeval.dylib
+  导出符号          —（以 Go 符号为主，体积 39.7 MB）
+  导入符号          5726 个，其中 imgui 相关 4282 个
+  yaegi 出现        2609 次（"app/yaegi/interp"、"YAEGI_NO_RUN" 等 → fork 版 yaegi）
+  ig* / ImGui::     igBegin 256 次、igEnd 127 次、igNewFrame 4 次；"ImGui::" 0 次
+
+libimgui.dylib
+  导出符号          6527 个
+  命名形态          ig*（UI 入口）+ ImGuiListClipper_Begin 等结构体方法 + _destroy（生成器产物）
+  Metal 后端        __Z24ImGui_ImplMetal_NewFrameP23MTLRenderPassDescriptor（官方后端）
+  版本号串          1.92.5
+
+libppocr / libyolo / libdotocr
+  C 入口            ppocr_new/load/ocr/close/set_target_size/set_threshold
+                    newYolo/loadModelYolo/detectYolo/closeYolo
+                    dotocr_setDict/dotocr_detect/dotocr_findStr
+  接口特征          全部收 cv::Mat&（所以必须链同一份 OpenCV）
+```
+
+### 15.6 依赖与 rpath（Mach-O 实测）
+
+```
+AutoGoRunner（壳）
+  LC_LOAD_DYLIB  Foundation UIKit QuartzCore CoreGraphics CoreFoundation CoreLocation
+                 AudioToolbox IOSurface AVFoundation AVKit Accelerate JavaScriptCore
+                 ImageIO NetworkExtension WebKit libz libobjc
+  LC_RPATH       @executable_path/Frameworks
+
+libgoeval.dylib
+  LC_LOAD_DYLIB  Foundation UIKit QuartzCore CoreGraphics CoreFoundation CoreMedia
+                 CoreVideo VideoToolbox Accelerate IOKit IOSurface Security
+                 NetworkExtension Metal MetalKit libresolv.9 libc++
+                 @rpath/libdotocr.libimgui.libncnn.libopencv_core,imgcodecs,imgproc
+                 libppocr.libyolo
+  LC_RPATH       @executable_path
+
+libppocr    → @rpath/libncnn + @rpath/libopencv_{core,imgproc,imgcodecs}
+libyolo     → @rpath/libncnn
+libdotocr   → @rpath/libopencv_{core,imgproc}
+libncnn     → 仅系统库
+（它们的 LC_RPATH 还指向作者本机 /Users/song/代码/... —— 坏的，必须我们补 rpath）
+```
+
+### 15.7 事实 → 我们的映射（一张表看完）
+
+| 逆向事实 | 我们怎么做的 | 状态 |
+|---|---|---|
+| 壳 dlopen `Runtime/libgoeval.dylib` | 三级候选 + `Runtime/libagovios.dylib` | ✅ |
+| 5 个 C 入口 | 同名同签名，nm 断言 | ✅ |
+| 75 个 `_Bridge*` | 76 个 `Bridge*` | ✅ |
+| 17 包 222 API | 24 包 381 API | ✅ |
+| 识别栈 8 个 @rpath dylib | 原样 7 个 + 自编 imgui | ✅ |
+| imgui 1.92.5 + `ig*` + Metal | 同版本、同符号、同结构 | ✅ |
+| yaegi 端上解释 | yaegi v0.16.3（上游） | ✅ |
+| 端口 8989 任务通道 | 完全照做 | ✅ |
+| 端口 8990 appctl / 65005 UI | 未做 | ❌ |
+| gin/WS/MQTT/QUIC | 仅 net/http | ❌ |
+| ScriptUI（脚本弹原生视图） | 未做 | ❌ |
+| `AXSFullKeyboardAccess` 降级 | 未做 | 🟡 |
+| AXRuntime 私有框架 | 用公开 AX API + BFS | 🟡 等价 |
+
