@@ -13,7 +13,7 @@ import (
 )
 
 // InputTextContext 逐个 Unicode 码点提交 UTF-8 数据；取消时返回已经提交的事实，不自动重发。
-// （AutoGo 形状的 InputText 在 autogo.go。）
+// （简版 InputText 在 text.go。）
 func InputTextContext(ctx context.Context, text string) error {
 	if !utf8.ValidString(text) || len(text) > 65536 {
 		return fmt.Errorf("%w: 文本必须是有效 UTF-8 且不超过 64 KiB", types.ErrInvalid)

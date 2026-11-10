@@ -60,11 +60,11 @@ images 23 · motion 12 · ppocr 6 · storages 6 · system 4 · uiacc 59 · utils
 | ppocr | 6 | ✅ 桥 | `sdk/ios/ppocr/ppocr.go` | 原生 `ppocr.*`，字段名与 AutoGo 一致（中文 tag） |
 | yolo | 7 | ✅ 桥 | `sdk/ios/yolo/yolo.go` | 原生 `yolo.*`，模型 param/bin/labels 由调用方给 |
 | dotocr | 9 | ✅ 桥 | `sdk/ios/dotocr/dotocr.go` | 原生 `dotocr.*` |
-| motion | 12 | ✅ 桥 | `sdk/ios/motion/autogo.go` | TouchDown/Move/Up 走 TouchFrame；Swipe2 二次贝塞尔 |
-| ime | 3 | ✅ 桥 | `sdk/ios/ime/autogo.go` | InputText/GetClipText/SetClipText |
-| app | 15 | ✅ 桥 | `sdk/ios/app/autogo.go` | 含 Install/Uninstall/Clear（需 MobileInstallation 权限） |
-| device | 16 | ✅ 桥 | `sdk/ios/device/autogo.go` | 电量/内存/IP/MAC/亮屏/VPN/WiFi/Reboot |
-| uiacc | 59 | ✅ 桥 + 纯 Go 过滤 | `sdk/ios/uiacc/autogo.go` | 选择器与节点封装全部实现；原生 `uiacc.snapshot` 待接 |
+| motion | 12 | ✅ 桥 | `sdk/ios/motion/touch.go + key.go` | TouchDown/Move/Up 走 TouchFrame；Swipe2 二次贝塞尔 |
+| ime | 3 | ✅ 桥 | `sdk/ios/ime/text.go` | InputText/GetClipText/SetClipText |
+| app | 15 | ✅ 桥 | `sdk/ios/app/manage.go` | 含 Install/Uninstall/Clear（需 MobileInstallation 权限） |
+| device | 16 | ✅ 桥 | `sdk/ios/device/status.go` | 电量/内存/IP/MAC/亮屏/VPN/WiFi/Reboot |
+| uiacc | 59 | ✅ 桥 + 纯 Go 过滤 | `sdk/ios/uiacc/selector.go` | 选择器与节点封装全部实现；原生 `uiacc.snapshot` 待接 |
 | hud | 9 | ✅ 桥 | `sdk/ios/hud/hud.go` | 原生 `hud.*` |
 | console | 12 | ✅ 桥 | `sdk/ios/console/console.go` | 原生 `console.*` |
 | apkctl | 3 | ✅ 桥 + 轮询 | `sdk/ios/apkctl/apkctl.go` | 事件用 300ms 轮询拉回 |

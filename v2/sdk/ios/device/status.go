@@ -1,11 +1,8 @@
-// 这份文件补齐 AutoGo iOS 的 device 公开 API（16 个函数）。
+// 设备状态与开关：电量、内存、亮屏/解锁、亮度、VPN、WiFi、IP/MAC、重启。
 //
-// 我们原有的 device 包是"能力探测 + 少量控制"（Info/Display/Capabilities/
-// Clipboard/SetClipboard/Lock/Press/SetBrightness），与 AutoGo 的 Get* 命名不冲突，
-// 因此直接并列存在，不重命名。
-//
-// 这些接口几乎全部依赖私有入口：电量/亮屏状态要 IOKit，内存要 host_statistics64，
+// 这些几乎都要私有入口：电量/亮屏要 IOKit，内存要 host_statistics64，
 // IP/MAC 要 ifaddrs + 私有字段，VPN/WiFi 开关要 networkd 授权。统一走原生桥。
+
 package device
 
 import (

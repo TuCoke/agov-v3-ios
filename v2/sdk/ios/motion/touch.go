@@ -1,10 +1,10 @@
-// 这份文件补齐 AutoGo iOS 的 motion 公开 API（12 个函数 + 键码常量）。
+// 触摸与滑动：按下 / 移动 / 抬起 三段式，以及两种滑动轨迹。
 //
-// 命名冲突处理：我们原有的 motion.Swipe 是"归一化坐标 + context"的版本，
-// 为了与 AutoGo 完全同名，把它改名为 SwipePath（见 motion.go），
-// 这里提供 AutoGo 形状的 Swipe（像素坐标 + fingerID，无 error）。
+// 【为什么是"手指标识 + 三段式"而不是只给一个 Tap】
+// 很多场景要的是"按住不放、边移动边观察"（拖拽排序、长按菜单、双指缩放）；
+// 只暴露 Tap/Swipe 会把这类操作逼回原生层，脚本没法组合。
 //
-// 【实现方式】按下/移动/抬起都走现有的 TouchFrame（进程内输入闸门 + 自然坐标换算），
+// 【实现方式】按下/移动/抬起都走 TouchFrame（进程内输入闸门 + 坐标换算），
 // 不另开一条原生通道 —— 两套手指状态并存迟早会互相踩。
 package motion
 
@@ -19,25 +19,6 @@ import (
 	"autogov1/v2/sdk/ios/types"
 )
 
-// 键码与 AutoGo 完全一致（沿用 Android 的编号，iOS 侧由原生映射到 HID usage）。
-const (
-	KEYCODE_HOME        = 3
-	KEYCODE_DPAD_UP     = 19
-	KEYCODE_DPAD_DOWN   = 20
-	KEYCODE_DPAD_LEFT   = 21
-	KEYCODE_DPAD_RIGHT  = 22
-	KEYCODE_VOLUME_UP   = 24
-	KEYCODE_VOLUME_DOWN = 25
-	KEYCODE_POWER       = 26
-	KEYCODE_TAB         = 61
-	KEYCODE_SPACE       = 62
-	KEYCODE_ENTER       = 66
-	KEYCODE_DEL         = 67 // Backspace
-	KEYCODE_SEARCH      = 84 // 等同于 Enter（iOS 搜索框中回车即搜索）
-	KEYCODE_ESCAPE      = 111
-	KEYCODE_FORWARD_DEL = 112
-	KEYCODE_APP_SWITCH  = 187
-)
 
 // randInt 返回 [0,n) 的随机数（只用于抖动，不做密码学用途）。
 func randInt(n int) int {
@@ -197,26 +178,4 @@ func swipeLine(x1, y1, x2, y2, duration, fingerID int, curved bool) {
 		time.Sleep(time.Duration(stepMs) * time.Millisecond)
 	}
 	TouchUp(x2, y2, fingerID)
-}
-
-// Home 按下 Home 键（回到桌面）。
-func Home() { KeyAction(KEYCODE_HOME) }
-
-// Recents 打开最近任务。
-func Recents() { KeyAction(KEYCODE_APP_SWITCH) }
-
-// VolumeUp 音量加。
-func VolumeUp() { KeyAction(KEYCODE_VOLUME_UP) }
-
-// VolumeDown 音量减。
-func VolumeDown() { KeyAction(KEYCODE_VOLUME_DOWN) }
-
-// KeyAction 按下任意键码（用上面的 KEYCODE_* 常量）。
-func KeyAction(code int) {
-	if code <= 0 {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = native.Call(ctx, "motion.key", map[string]any{"code": code}, nil)
 }

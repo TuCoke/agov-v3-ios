@@ -1,8 +1,8 @@
-// 这份文件补齐 AutoGo iOS 的 ime 公开 API（3 个函数）。
+// 文本输入与剪贴板。
 //
-// 命名冲突处理：我们原有的 ime.InputText 带 context 与 error，为了与 AutoGo
-// 完全同名，它被改名为 InputTextContext（见 ime.go）；这里提供 AutoGo 形状的
-// InputText(text string)、GetClipText、SetClipText。
+// 这里给的是"阻塞到打完"的简版 InputText 和剪贴板读写；
+// 需要可取消/可分批的版本用 InputTextContext（ime.go）。
+
 package ime
 
 import (

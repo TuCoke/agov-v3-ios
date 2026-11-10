@@ -1,6 +1,6 @@
-// Package bridge 给"无 context、出错返回零值"的 AutoGo 风格 API 用。
+// Package bridge 给"无 context、出错返回零值"的简版 API 用。
 //
-// 为什么单独一层：AutoGo 的 iOS SDK 所有函数都不返回 error（读不到就返回零值），
+// 为什么单独一层：简版 API 不返回 error（读不到就返回零值），
 // 我们要做到同名同参同返回，就不能把 context 和 error 摆到台面上；
 // 但内部仍然走 native.Call 那套可取消、可分类的边界。
 // 这里统一给 10 秒超时，避免原生卡住把调用方一起拖死。

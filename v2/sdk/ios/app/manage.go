@@ -1,11 +1,9 @@
-// 这份文件补齐 AutoGo iOS 的 app 公开 API（15 个函数 + AppInfo）。
+// 应用管理：启动、强杀、安装/卸载/清数据、包信息与图标。
 //
-// 命名冲突处理：我们原有的 app.Launch(ctx, bundleID) 为了与 AutoGo 同名改成了
-// LaunchBundle（见 app.go）；这里提供 AutoGo 形状的 Launch，以及其余 14 个函数。
-//
-// 【安装/卸载/清数据】这四件事在 iOS 上要走 MobileInstallation 私有服务，
-// 与 Android 的 PackageManager 对应；同样要求 platform-application 权限
-// （TrollStore/越狱环境），普通签名调用会被系统拒绝并返回 false。
+// 【安装/卸载/清数据】iOS 上要走 MobileInstallation 私有服务，与 Android 的
+// PackageManager 对应；要求 platform-application 权限（TrollStore/越狱环境），
+// 普通签名调用会被系统拒绝并返回 false。
+
 package app
 
 import (
