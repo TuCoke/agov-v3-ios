@@ -3,6 +3,7 @@
 当前事实以[实际目录](directory-structure.md)与[实施清单](implementation-status.md)为准。原评审文档和原目标树保留作为历史设计输入，不代表全部已经实现。
 
 - [当前架构](architecture/overview.md)
+- [iOS SDK 接入 Agent：完整方案、视频首阶段与备份回退](proposals/ios-agent-integration.md)
 - [iOS SDK：AutoGo 对标状态与剩余缺项](ios-autogo-status.md)
 - [iOS SDK：新增能力、脚本示例与更新流程](ios-sdk-features.md)
 - [iOS SDK：本地编译与 GitHub 四项验证记录](ios-sdk-ci-20261111.md)
