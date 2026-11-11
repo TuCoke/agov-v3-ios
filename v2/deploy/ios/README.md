@@ -1,9 +1,8 @@
 # iOS 穿透（frps 服务端 + frpc 手机端）
 
-> 给 AgovHost 用的反向隧道。**为什么必须走 frp**：
-> 真机实测（iPhone 11 / iOS 16.5.1）电脑直连手机 `:18990` 一直被丢包，
-> 但手机自己访问 `127.0.0.1:18990` 正常 —— iOS 不放行普通 App 的入站连接。
-> AutoGo 也是同一套做法：App 内起 frpc 出站连公网 frps，把本地端口映射出去。
+> 给 AgovHost 用的反向隧道：App 内 frpc 主动连接公网 frps，将手机本地端口映射出去。
+> 本项目目前选择该连接方式；此前直连失败不等于 iOS 一律禁止普通 App 入站，
+> frp 也不自动解决宿主后台挂起问题。
 
 ## 一、版本必须对齐
 
@@ -60,8 +59,8 @@ journalctl -u frps -n 50 --no-pager
   "server": "<服务器公网IP>",
   "serverPort": 7000,
   "token": "<和服务器一致>",
-  "localPort": 18989,
-  "remotePort": 18989,
+  "localPort": 18990,
+  "remotePort": 18990,
   "name": "agov-iphone"
 }
 ```
@@ -71,31 +70,28 @@ journalctl -u frps -n 50 --no-pager
 启动后从任意电脑访问：
 
 ```bash
-curl http://<服务器IP>:18989/status
+curl "http://<服务器IP>:18990/health?token=1234567"
 ```
 
-## 五、当前 App 的限制（需要补的一步）
+## 五、App 内填写和修改配置
 
-壳里的「启动穿透」按钮目前传的是空 payload：
+主界面右上角进入 **穿透设置**，填写服务器地址、连接端口、frps token、手机本地端口、公网映射端口、隧道名称，并选择是否启用 TLS。
 
-```objc
-[AGBridge invoke:@"tunnel.start" payload:@"{}"]
-```
+- 默认地址 `49.235.187.13`，连接端口 `7000`，本地/公网端口均为 `18990`。
+- token 由用户输入并保存到本机 Keychain，不硬编码到安装包；其他字段保存为 App 偏好设置。
+- 保存后返回主界面点 **启动穿透**。配置不完整会打开设置页面。
+- 已运行时不会重复启动进程。改配置后点 **停止穿透**，再点 **启动穿透**；仅保存不会偷偷重连。
+- 启动时不再自动执行空参数的穿透探针，也不自动连接尚未确认的服务器配置。
+- frpc 必需的 TOML、PID 与日志写到 `Documents/Tunnel`；TOML 含运行所需明文 token，权限为 `0600`。
+- 多台手机使用不同的隧道名称、公网映射端口；服务器还需允许相应端口。
 
-→ 会返回 `缺少 serverAddr`。
-
-**两种补法（二选一）：**
-
-1. **读配置文件**（推荐，不用改 UI）：
-   在 App 沙盒 `Documents/Tunnel/tunnel.json` 放上面的 JSON，
-   壳启动时若文件存在就把它作为 payload 调 `tunnel.start`。
-2. **UI 输入框**：主界面加四个字段（server / port / token / remotePort）。
+手机发起连接后，用“隧道状态”检查 frpc 日志。进程存在不代表服务端登录与代理注册成功，需要查看真实回执。
 
 ## 六、常见问题
 
 | 现象 | 原因 |
 |---|---|
-| `缺少 serverAddr` | App 没拿到参数（见第五节） |
+| `缺少 serverAddr` | App 没拿到参数；在穿透设置中填写并保存（见第五节） |
 | `token in login doesn't match` | 两边 token 不一致 |
 | 连上又立刻断开 | 版本不匹配（客户端 0.67.0 ↔ 服务端版本不同） |
 | 端口被占 | 同一 `remotePort` 已有别的设备在用，或 `allowPorts` 没放开 |
