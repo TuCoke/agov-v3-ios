@@ -119,10 +119,15 @@ func Run(ctx context.Context, source, filename string, params map[string]any) (s
 	if timeout <= 0 {
 		return script.Result{}, ctx.Err()
 	}
-	// 样本宿主在拉起 Runtime 文件前调用 chmod(0755)；安装器可能把资源权限还原为 0644。
-	binary := filepath.Join(paths.Bundle, "Runtime", "app")
-	if err = os.Chmod(binary, 0755); err != nil {
-		return script.Result{}, fmt.Errorf("准备工作进程执行权限失败: %w", err)
+	// 【为什么不再直接对包内 Runtime/app 做 chmod】
+	// 真机日志实测（iPhone 11 / iOS 16.5.1）：
+	//   chmod /private/var/containers/Bundle/Application/…/AgovHost.app/Runtime/app:
+	//   operation not permitted
+	// App 包在设备上是只读挂载的，运行期 chmod 必然失败；模拟器的 App 包可写，
+	// 所以这条只在真机暴露。做法：复制到沙盒可写目录（Documents/Worker）再 chmod。
+	binary, err := prepareWorkerBinary(paths)
+	if err != nil {
+		return script.Result{}, err
 	}
 	sdkLibrary, err := update.ActiveLibrary(ctx)
 	if err != nil {
@@ -196,4 +201,41 @@ func stopWorker(pid int, dir string, clean *bool, cause error) error {
 		return fmt.Errorf("%w；未确认工作进程退出，保留现场 %s: %v", cause, dir, err)
 	}
 	return cause
+}
+
+// prepareWorkerBinary 把包内的 Runtime/app 复制到沙盒可写目录，并在那里设置执行位。
+//
+// 【为什么必须复制】
+// 设备上的 App 包是只读挂载，运行期 chmod 一定 operation not permitted（真机实测）。
+// Documents/Worker 属于 App 自己，chmod 才能成功。
+//
+// 【为什么先比对大小】
+// 工作进程二进制十几 MB，每次跑脚本都拷一遍没必要；大小一致就复用，
+// 只重设权限。内容不一致（SDK 升级后）才重新写。
+func prepareWorkerBinary(paths device.RuntimePaths) (string, error) {
+	src := filepath.Join(paths.Bundle, "Runtime", "app")
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return "", fmt.Errorf("读取工作进程失败: %w", err)
+	}
+	if len(data) == 0 {
+		return "", fmt.Errorf("工作进程二进制为空: %s", src)
+	}
+	dir := filepath.Join(paths.Documents, "Worker")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return "", fmt.Errorf("创建工作进程目录失败: %w", err)
+	}
+	dst := filepath.Join(dir, "app")
+	if old, err := os.ReadFile(dst); err == nil && len(old) == len(data) {
+		if err := os.Chmod(dst, 0755); err == nil {
+			return dst, nil
+		}
+	}
+	if err := os.WriteFile(dst, data, 0755); err != nil {
+		return "", fmt.Errorf("写入工作进程失败: %w", err)
+	}
+	if err := os.Chmod(dst, 0755); err != nil {
+		return "", fmt.Errorf("设置工作进程执行权限失败: %w", err)
+	}
+	return dst, nil
 }
