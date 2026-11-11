@@ -39,8 +39,8 @@ host/ios/                壳（ObjC，零 Go 符号）
   entitlements.plist     970 行权限（TrollStore 用）
   project.yml            xcodegen 工程（壳不链 Go）
 
-sdk/ios/                 24 个能力包（381 个导出函数）
-  internal/native/       13 个 .m（触摸 / 采集 / 视频 / 设备 / 应用 / 悬浮层 / AX / Bridge …）
+sdk/ios/                 能力包源码（数量不代表真机功能通过）
+  internal/native/       原生实现（触摸 / 采集 / 视频 / 设备 / 应用 / 悬浮层 / AX / Bridge …）
   internal/bridge/       原生调用封装
   imgui/                 cimgui 的 Go 绑定（ag_bridge.h + cgo）
   script/                yaegi 解释器 + 符号表
@@ -57,6 +57,10 @@ cmd/
 ```
 
 ## 关键文档
+
+最新截图/AX 根因、修复和 SDK 原生 JPEG 验收记录：[截图与节点树失败定位](docs/ios-capture-ax-diagnostics.md)。模拟器结果与真机验收边界分别记录。
+
+最新技术对照、修正与验收边界：主仓库 `v2/docs/references/memory/ios-autogo-sdk-alignment.md`。`ios-autogo-stack-audit.md` 保留上一轮核查记录；不能据此认为本轮新代码已经通过 Apple 编译或真机验证。
 
 完整技术说明、12 条构建坑、与 AutoGo 的逐层对标都在主仓库：
 

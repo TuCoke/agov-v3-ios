@@ -4,6 +4,7 @@ package native
 
 /*
 #cgo CFLAGS: -fblocks
+// 识别边界使用 RGBA C ABI，原生依赖在宿主构建中链接，不在这里猜测 C++ Mat 布局。
 // 不链 -framework IOSurface：iOS 上它是私有框架，且代码已改为 dlsym 解析符号。
 #cgo LDFLAGS: -framework Foundation -framework UIKit -framework CoreFoundation -framework CoreGraphics -framework ImageIO -framework VideoToolbox -framework CoreMedia -framework CoreVideo
 #include "bridge.h"
