@@ -54,22 +54,44 @@ if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
 fi
 command -v tar >/dev/null 2>&1 || die "缺 tar"
 
-# ---------- 2. 下载并安装 frps ----------
+# ---------- 2. 安装 frps（优先用本地压缩包，服务器连不上 GitHub 也能装）----------
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 PKG="frp_${FRP_VERSION}_linux_${ARCH}.tar.gz"
 URL="https://github.com/fatedier/frp/releases/download/v${FRP_VERSION}/${PKG}"
 
-log "下载 ${URL}"
-if command -v curl >/dev/null 2>&1; then
-  curl -fL --retry 3 --connect-timeout 15 -o "${TMP}/${PKG}" "$URL" || die "下载失败（检查服务器能否访问 GitHub）"
+# 本地包来源优先级：
+#   ① 第一个命令行参数：bash frps-install.sh /root/frp_0.67.0_linux_amd64.tar.gz
+#   ② 环境变量 LOCAL_PKG
+#   ③ 和脚本同目录的同名压缩包（一起 scp 上来即可）
+LOCAL_PKG="${1:-${LOCAL_PKG:-}}"
+if [ -z "$LOCAL_PKG" ]; then
+  HERE="$(cd "$(dirname "$0")" && pwd)"
+  [ -f "${HERE}/${PKG}" ] && LOCAL_PKG="${HERE}/${PKG}"
+fi
+
+if [ -n "$LOCAL_PKG" ]; then
+  [ -f "$LOCAL_PKG" ] || die "本地包不存在: $LOCAL_PKG"
+  log "使用本地包: $LOCAL_PKG"
+  case "$(basename "$LOCAL_PKG")" in
+    *_linux_${ARCH}.tar.gz) : ;;
+    *_linux_*) warn "本地包名字与当前架构(${ARCH})不一致，继续尝试解包" ;;
+  esac
+  cp -f "$LOCAL_PKG" "${TMP}/${PKG}"
 else
-  wget -q -O "${TMP}/${PKG}" "$URL" || die "下载失败（检查服务器能否访问 GitHub）"
+  log "下载 ${URL}"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fL --retry 3 --connect-timeout 15 -o "${TMP}/${PKG}" "$URL" || die "下载失败（服务器无法访问 GitHub，可先把包 scp 上来再用本地模式）"
+  else
+    wget -q -O "${TMP}/${PKG}" "$URL" || die "下载失败（服务器无法访问 GitHub，可先把包 scp 上来再用本地模式）"
+  fi
 fi
 
 tar -xzf "${TMP}/${PKG}" -C "$TMP"
-SRC_DIR="${TMP}/frp_${FRP_VERSION}_linux_${ARCH}"
-[ -x "${SRC_DIR}/frps" ] || die "压缩包里没找到 frps"
+# 不假设目录名：从解包结果里找 frps，避免版本/架构命名不一致导致失败
+SRC_DIR="$(find "$TMP" -maxdepth 2 -type d -name 'frp_*' | head -n 1)"
+[ -n "$SRC_DIR" ] || SRC_DIR="$TMP"
+[ -x "${SRC_DIR}/frps" ] || die "压缩包里没找到 frps（期望 ${SRC_DIR}/frps）"
 
 install -m 0755 "${SRC_DIR}/frps" "$BIN"
 log "已安装: $BIN ($($BIN --version 2>/dev/null || echo '版本未知'))"
