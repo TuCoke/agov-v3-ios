@@ -1,5 +1,7 @@
 # v2/ios —— iOS 端源码（对标 AutoGo 的实现）
 
+当前完整对标与缺项：[iOS SDK 状态总表](docs/ios-autogo-status.md)。
+
 > 这个目录是 **iOS 端源码的镜像**，方便在 v2 主仓库里直接看代码。
 > 完整仓库（含二进制与 CI）在 GitHub：**https://github.com/TuCoke/iosBuild**（分支 main）
 
