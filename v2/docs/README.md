@@ -3,6 +3,9 @@
 当前事实以[实际目录](directory-structure.md)与[实施清单](implementation-status.md)为准。原评审文档和原目标树保留作为历史设计输入，不代表全部已经实现。
 
 - [当前架构](architecture/overview.md)
+- [iOS SDK：AutoGo 对标状态与剩余缺项](ios-autogo-status.md)
+- [iOS SDK：新增能力、脚本示例与更新流程](ios-sdk-features.md)
+- [iOS SDK：本地编译与 GitHub 四项验证记录](ios-sdk-ci-20261111.md)
 - [源码隔离决策](decisions/0001-isolated-v2.md)
 - [新增运行接口](contracts/runtime-additions.md)
 - [MCP 手机操作手册：按功能查找工具、参数与示例](contracts/mcp.md)
