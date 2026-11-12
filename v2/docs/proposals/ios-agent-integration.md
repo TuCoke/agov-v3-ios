@@ -1,6 +1,7 @@
 # iOS SDK 接入 v2 Agent 完整方案
 
-日期：2026-11-12。状态：设计待实施；本文件不代表 iOS 已接入云控。
+最新待办与验收结果见 [iOS Agent 状态清单](ios-agent-status-20261112.md)。以下早期编译/安装描述保留历史上下文；当前真实链路仍是电脑桥，不能冒充原生 Agent 已验收。
+日期：2026-11-12。最新状态：独立手机端 iOS Agent 首轮代码已接入，桌面协议/隔离测试通过；本轮 Apple 编译、安装及原生 Agent 真机验收待执行。电脑 FRP 联调桥保留。以 `v2/agent/ios/README.md` 的最新边界为准，后文包含早期方案和分阶段记录。
 
 ## 1. 目标与备份基线
 
@@ -24,7 +25,7 @@
 - `v2/sdk/ios/` 是 iOS 能力源码，独立于 Android SDK，不引入租户或云控业务依赖。
 - `v2/ios/sdk/ios/` 是 Apple 构建镜像，不是另一套实现；修改必须同步，避免两份逻辑分叉。
 - `v2/ios/cmd/ioshost/` 是现有 C ABI 装配入口，ObjC 宿主加载 Go SDK 动态库；这个入口可以装配 Agent，但 SDK 包不能反向 import Agent。
-- `v2/agent/core/core.go` 仍直接依赖 Android `sdk/capture`、`sdk/device`：注册、心跳、缩略图和默认视频源需要抽离平台依赖。
+- `v2/agent/core/core.go` 仍直接依赖 Android `sdk/capture`、`sdk/device`；本轮保持安卓实现不动，iOS 使用独立 `agent/ios`，不再按早期方案重构安卓核心。
 - `v2/agent/commands/capture_cmds.go` 仍使用 Android 屏幕尺寸、编码设置；不能直接作为 iOS 实现。
 - `v2/agent/webrtc/publisher.go`、transport 和现有服务端媒体网关可以评估复用；需处理 H.264 完整帧边界，不能直接认定格式相同就没有问题。
 - 现有设备注册主要包含 androidVer，需补充平台、系统版本和实际能力，不按型号字符串猜平台。
@@ -255,3 +256,88 @@ git worktree add --detach D:\work\ttt\agent-cgo-before-ios backup/v2-before-ios-
 ## 15. 当前结论
 
 整体路线可行：复用云控执行治理和媒体链路，新增小型平台适配，SDK 保持独立。最需要先验证的是连续视频、完整帧协议、平台依赖抽离和后台运行环境。第一步不是开放全部命令，而是用真实 iOS 设备打通上线与视频闭环；本文件仅完成备份记录和实施设计，不代表上述 Agent 接入已实现。
+
+## 本地 FRP 联调进度（2026-11-12）
+
+新增 `adapters/iosremote/` 与 `agent/cmd/iosremote/`，电脑端连接现有本地服务端 `/agent`，经 FRP 调用手机已安装的 SDK 调试接口。仅允许接入回环服务端；调试口令从环境变量读取。执行日志复用 `agent/kernel`，执行身份、回执和取消沿用既有协议；电脑侧栅栏不能冒充手机端多实例生产治理。
+
+协议与在线设备补充 platform/osVersion，前端按本地 iOS 能力选择 WS。iOS SDK 源码、手机安装包和安卓能力实现不因此改动。图片明确请求 JPEG，避免默认 PNG 被缩略图接收端误判；复用 transport.StartHeartbeat，避免一分钟的读超时重连。现有无 ID 的投屏 wake 提示只读检查屏幕，不能绕过写栅栏；息屏时提示用户解锁，正式有身份的 wake 映射到 SDK。
+
+已验证本地设备注册、缩略图、完整 WS 视频转发与有受控回执的 tap：本地客户端订阅收到视频，点击测试块计数实际增加。原始画布 touch 按下/抬起也已验证，测试块计数实际增加；本地订阅第二轮收到 454 帧，日志没有未声明命令警告。长时间观看、AI 对话、工作流/定时任务尚需分别核验，不能由直接调 SDK 的既有测试代替。本轮单次手机调试视频仍限时 120 秒；不是生产常驻 Agent。未支持的安卓能力与多指轨迹明确拒绝。
+
+本地前端启动必须设置 VITE_LOCAL=1、VITE_DEFAULT_VIDEOMODE=ws；后端使用独立 SQLite 数据目录、仅监听 127.0.0.1:9092，并显式启用仅回环的匿名开发身份。前端测试地址 http://127.0.0.1:5174/，不连接线上数据库。
+
+### 控制台黑屏修复（仅 API 与本地检查）
+
+手机已解锁且截图正常。通过本地 `/client` API 抓取的 148 个视频访问单元，用独立 H.264 解码器实际解出 148 帧（294×640），帧内容非黑色，未发现多 slice 分包问题。
+
+前端 `useH264` 的 Worker 生命周期存在可复现问题：React StrictMode 同步重放 effect 时，第一次已转移 OffscreenCanvas，cleanup 却终止 Worker 并清空记账；第二次创建 Worker 后无法再转移同一 canvas，异常又被吞掉。修复为代次保护与微任务延迟释放，同步重放复用持有画布的 Worker，真正卸载再释放；转移失败明确显示原因。
+
+`npm run test:video-lifecycle` 使用 Node API 执行实际 hook 的生命周期回归，不启动浏览器，覆盖 StrictMode 重放、画布更换、真实卸载和错误提示。TypeScript 类型检查通过。本地 Vite API 已返回修复代码；现有失效画布需要整页刷新后重新打开设备。未通过浏览器自动化声称已验证最终绘制效果。
+
+### 2026-11-12 AI 接入核验（通过 API，无浏览器操作）
+
+链路为 AI → MCP → 既有 Session/Operation/栅栏 → 电脑 iosremote → FRP → iOS SDK。没有在 iPhone 上执行 ADB。已补齐 app_list 的 pkg/label 协议、current_app 文本回执、observe 只读观察、iOS 输入准备状态和 Android Back 键明确拒绝。聊天与 ai.task 入口统一补充 iOS 平台说明，避免只改定时任务入口。
+
+真实 AI 调用已取得原生输入准备、主页键、点击和滑动成功回执，但“打开设置并进入通用”未达成，最终因连续无进展停止；应用名“系统设置”匹配失败，且测试期间有其他客户端下发电源键、主页键和投屏请求，不能据此宣布端到端通过。直接 ai.task HTTP 调用另出现 execution_failed，尚未定位，不能用聊天链路的动作回执替代其验证。保留测试证据于本地输出目录，不提交模型口令。
+
+本轮适配包测试通过，服务端及 iosremote 的 Windows 无 CGO 构建通过。扩大范围测试中 core/ai 的环境回落断言和 app 包授权/加密相关测试失败，尚未处理，不能写成全部测试通过。open_url MCP 仍构造 Android start_activity；多指轨迹、本地桥生产部署和跨实例设备治理未完成。
+
+### iOS AI 任务启动前屏幕准备
+
+内部 AI 桥在获得设备控制会话后，通过带持久栅栏的 prepare_task 命令执行亮屏、读取解锁状态、返回首页并核对 SpringBoard 前台。无密码/已通过生物识别的锁屏只尝试一次普通上滑；仍锁定则终止本次启动，提示等待用户解锁后重新执行，不自动输入密码。状态不可读取或首页未确认也不启动模型。仅在新 AI 任务开始时准备，不在任务中途强制回首页，也不在队列等待期间抢先操作。该准备目前接在本地内部 AI 桥，未覆盖外部独立 MCP 调用或纯 JS 工作流；不承诺跨 App 后整段任务防息屏。适配包测试与 Windows 构建通过，尚未完成这一改动的真机锁屏回归。
+
+### 待修复：任务全程常亮与状态展示
+
+当前 prepare_task 仅处理启动前亮屏/解锁检查/回首页。device.keep_awake 仅设置宿主 UIApplication.idleTimerDisabled，不能据此承诺跨 App 的持续常亮；界面也缺少可核实的常亮状态。后续需要按任务生命周期申请/释放保活，并验证跨 App 与任务结束恢复，不能只补一个静态“已开启”提示。2026-11-12 已确认真机曾息屏且锁定。
+
+### 2026-11-12 Agent 接入真机回归（仅 API）
+
+设备 ios-51b3104835338382（iPhone11 / iOS16.5.1），经电脑本地 Agent 桥和 FRP 测试，未操作浏览器、未安装卸载应用。常亮待办已记录，上述全程常亮尚未实现。
+
+| 项目 | 结果与证据 |
+| --- | --- |
+| 默认 MCP 工具发现 | 修复 gesture 的双 schema 冲突后，tools/list 实际返回 86 项 |
+| 应用列表 | 真实取到 179 项；filter 修复后可按名称或 bundleId 过滤；内部系统组件仍混在列表，4 项同名“设置”，不能声称已实现可启动应用去重 |
+| 应用启动与前台核对 | 经 MCP 分别启动 com.apple.Preferences、com.apple.mobiletimer、com.apple.calculator、dev.autogov.host，实际前台均一致；接口耗时约 547–797ms |
+| 截图、节点、观察 | 四个 App 均返回有效 JPEG；节点数分别 109、30、30、256，observe 分别 63、20、25、242 项 |
+| 点击效果 | 宿主计数 7→8；停止任务后再次点击 8→9 |
+| 第三方页面交互 | 计算器依次点击清除、1、加、2、等于；等待页面更新后读到 0→1→1→2→3，结果核实为 3；立即读取曾得到旧结果 0，不可只凭成功回执验收 |
+| 原生中文输入 | 设置搜索框收到 Agent测试123（AX value 核实），随后退格清空，未修改设置 |
+| AI 完整任务 | 智谱 autoglm-phone 实际执行“打开计算器”，启动前准备确认解锁及首页，2 步完成；另用 current_app 核实 com.apple.calculator |
+| AI 停止及恢复 | 主动停止约 187ms 收到 canceled，运行列表无该任务；随后可启动宿主并点击计数增加 |
+| 本地投屏切 App | 设置→计算器→宿主，收到 282 帧，最大收帧间隔约 0.422 秒；各切换阶段仍收到 76、77、76 帧；仅证明本次收帧连续性，未用浏览器验证绘制 |
+
+本轮修复：应用过滤未生效；无数据回执携带 data:null 导致 current_app 内容丢失；MCP gesture schema 无法序列化；本地桥自动截图与操作并发撞到调试宿主单请求闸门。普通 HTTP 请求改为可取消的串行等待，不自动重试写入；/sdk/health 是独立只读健康探测，不因长动作排队而误判掉线。适配包及 MCP 包测试通过，补充工具 schema 发布与排队取消回归。
+
+明确未完成：同名系统组件过滤及启动歧义；app_info、cpu_usage 等命令未在本地桥声明；pinch/多指轨迹尚未对接（SDK 有能力不等于 Agent 已对接）；open_url 的 MCP 实现仍为 Android Intent，未执行打开浏览器测试；Android Back 在 iOS 不存在；外部纯 JS/Python 全链路、定时任务 ai.task HTTP 失败原因、长任务全程常亮、超过 120 秒投屏续期、生产 iOS Agent 尚未验收。部分不支持动作在 MCP 仅显示 execution_failed，具体原因仍需后台日志，错误信息透传待完善。
+
+完整原始证据存放本机 outputs/ios-local-console/ 下 agent-ios-readonly.json、agent-ios-actions.json、agent-ios-interactions.json、agent-calculator-fresh.json、agent-ai-calculator.json、agent-stop-recovery.json、agent-video-switch.json；未把用户设备数据或凭据提交到 Git。
+
+
+## 独立 iOS Agent 首轮接入（最新）
+
+新增 `v2/agent/ios/{runtime,commands,app}`，以 `v2/ios/cmd/ioshost/agent_ios.go` 装配到现有宿主。共享部分仅为协议、纯 Go WS 传输、执行日志和栅栏；安卓 core/commands/internal/app 未用于 iOS。手机界面新增 Agent 设置，凭据进入独立 Keychain 项；启动/停止/状态与后台 owner、SDK 升级互斥已接好。MCP 内外入口共用能力预检，iOS open_url 改走自身能力；iOS 名称解析与安卓表分离，系统设置只在实际列表含 com.apple.Preferences 时采用该标识。安卓升级通道显式排除 iOS，避免同为 arm64 被误推送。
+
+当前仅有桌面协议测试与编译验证，新宿主并未安装到真机。此前真机测试记录仍属于电脑桥，不得写成新原生 Agent 已通过。详细目录、配置方式、已接命令与剩余项见 `v2/agent/ios/README.md`。
+
+
+### 2026-11-12：重装后的本地桥栅栏隔离修复
+
+- 真实原因：重装使设备身份由 `ios-51b3104835338382` 变为 `ios-33aaeefbc1d7995e`，电脑桥却继续共享旧 `journal`。旧栅栏为 235，新设备服务端版本较小，被拒绝后又误报成“执行前取消”。
+- `adapters/iosremote/journal_scope.go` 按后端地址和实际设备 ID 选择独立日志。已有旧目录必须先核对归属，通过本地 `legacy-journal-owner.json` 绑定原后端与原设备；不删除旧日志、不降低栅栏。
+- `agent/kernel.Journal.RejectBeforeStart` 持久化未执行的具体拒绝原因，电脑桥与独立 iOS Agent 共用；不能覆盖已开始或已结束的回执。
+- 本地已重建并重启电脑 iOS 桥，后端无需重启，也无需因此重新安装 IPA。MCP 实测打开设置，前台确认为 `com.apple.Preferences`；返回宿主，前台确认为 `dev.autogov.host`。旧栅栏仍为 235，新设备独立日志成功接受自己的命令。
+- 回归检查：设备及后端日志隔离、旧记录归属不明时拒绝自动迁移、重连保留栅栏、拒绝原因持久化；相关 Go 包测试及 iOS 镜像同步、平台依赖边界检查通过。
+- 尚需独立处理：本次测得手机时钟比电脑快约 273 秒。当前电脑桥执行不受此差值直接影响；正式手机端 Agent 的绝对截止时间需要另行验证时钟偏差场景，不能把本次恢复等同于全部生产链路验证完成。
+
+
+### 2026-11-12：应用启动失败与 Session 释放
+
+- 应用启动是可重新观测的前台状态切换，不应与支付、发布、输入等未知业务写入采用同一永久隔离策略。
+- 命令级预约、Operation 结果未知回调、WebSocket 写失败三个入口统一对 `open_app` 免除永久设备隔离；Session 的独占、排队、栅栏、命令去重和释放机制继续生效。未确认成功仍不得向调用方报告成功。
+- 电脑桥和独立 iOS Agent 均只提交一次启动，在当前会话内有界核对前台（最多 8 秒且服从调用方取消）。已受理但未达到目标时返回失败，附目标、实际前台与最后查询错误；不能自动重放启动或后续动作。
+- 传输断开仍如实记录结果未知并停止当前任务，但不因单个打开应用动作阻断全部后续 Session。下一任务必须重新观测，不继承成功假设。点击、文本输入、URL 等现有未知副作用隔离规则不因此放宽。
+- 历史上已经存在的隔离记录仍需有审计的显式核对，不批量清空；本次设备旧隔离已按用户明确要求解除。
+
+- 验证结果：相关 iOS 驱动、联调桥、Agent WS 测试与服务端针对性策略测试通过；本地服务与桥已更新。真机经 MCP 连续打开天气、设置、返回宿主，均核对到真实前台，最后隔离状态 `released`、内存阻断版本为 0。本轮未在真机复现启动核对超时；该分支由模拟后端测试验证失败分类、保留实际前台且不重复启动。

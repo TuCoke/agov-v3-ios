@@ -19,7 +19,7 @@ type LocalInvoker struct {
 func NewLocalInvoker(h *hub.Hub, toolset string) *LocalInvoker {
 	invoker := &LocalInvoker{handlers: map[string]mcpserver.ToolHandlerFunc{}}
 	registerTools(func(tool mcp.Tool, handler mcpserver.ToolHandlerFunc) {
-		invoker.handlers[tool.Name] = authMiddleware(controlMiddleware(h)(handler))
+		invoker.handlers[tool.Name] = authMiddleware(capabilityMiddleware(h)(controlMiddleware(h)(handler)))
 	}, h, wantedGroups(toolset))
 	return invoker
 }

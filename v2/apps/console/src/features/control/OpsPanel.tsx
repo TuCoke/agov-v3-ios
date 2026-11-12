@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Menu, Popover } from '@mantine/core'
 import { connMeta, onServerMsg, targets, useStore } from '../../app/store'
 import type { Box } from '../../shared/types'
+import { supportsCommand, supportsKey } from '../../shared/deviceCapabilities'
 
 // 设备操控。两种形态,同一套逻辑/状态:
 //   variant='rail'(桌面)—— 竖排图标条(仿艾琳),多控件的收进弹层;
@@ -64,7 +65,9 @@ export function OpsPanel({
   ocrLiveRef.current = ocrLive
 
   const sendCmd = (id: string, cmd: unknown) => send({ type: 'cmd', deviceId: id, cmd })
-  const allKey = (key: number) => targets().forEach((id) => sendCmd(id, { cmd: 'key', key }))
+  const canKey = (key: number) => targets().length > 0 && targets().every((id) => supportsKey(useStore.getState().devices.find((d) => d.id === id), key))
+  const canKeepAlive = targets().length > 0 && targets().every((id) => supportsCommand(useStore.getState().devices.find((d) => d.id === id), 'keepalive'))
+  const allKey = (key: number) => { if (canKey(key)) targets().forEach((id) => sendCmd(id, { cmd: 'key', key })) }
 
   function drawYolo(boxes: Box[]) {
     const scr = screenRef.current
@@ -171,7 +174,7 @@ export function OpsPanel({
   }
 
   // 识别/文本/开App/连接方式 这几组控件两种形态都要用,抽出来复用。
-  const connBlock = (
+  const connBlock = !supportsCommand(dev, 'switch_conn') ? (<div className="hint">当前设备使用独立 iOS Agent；连接地址请在手机的 Agent 设置中修改，不使用 ADB。</div>) : (
     <div className="row">
       <button className="opbtn" title="改用 adb 隧道(USB/本机转发 127.0.0.1);需 USB 插着" onClick={() => switchConn('adb')}>切到 ADB</button>
       <button className="opbtn" title="改用局域网直连(WiFi);切过去后可拔 USB。不通会自动退回 ADB" onClick={() => switchConn('lan')}>切到 WiFi</button>
@@ -186,7 +189,7 @@ export function OpsPanel({
   )
   const appBlock = (
     <div className="txt">
-      <input value={appInput} onChange={(e) => setAppInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && launchApp()} placeholder="如:微信 / 设置 / com.tencent.mm" />
+      <input value={appInput} onChange={(e) => setAppInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && launchApp()} placeholder="应用名称、Android 包名或 iOS bundleId" />
       <label className="hint" style={{ flex: '0 0 auto', display: 'flex', alignItems: 'center', gap: 4 }}>
         <input type="checkbox" checked={appBatch} onChange={(e) => setAppBatch(e.target.checked)} />批量
       </label>
@@ -212,8 +215,8 @@ export function OpsPanel({
         <summary>🎯 YOLO 目标检测(端上 ncnn)</summary>
         <div className="acc-body">
           <div className="row">
-            <button className="opbtn" onClick={() => { if (openId) { setYoloResult('检测中…'); sendYolo() } }}>检测一次</button>
-            <button className={'opbtn' + (yoloLive ? ' on' : '')} onClick={() => { if (!openId) { alert('先打开一台设备'); return } setLive(!yoloLive) }}>{yoloLive ? '停止实时' : '开启实时'}</button>
+            <button className="opbtn" disabled={!supportsCommand(dev, 'yolo')} onClick={() => { if (openId) { setYoloResult('检测中…'); sendYolo() } }}>检测一次</button>
+            <button className={'opbtn' + (yoloLive ? ' on' : '')} disabled={!supportsCommand(dev, 'yolo')} onClick={() => { if (!openId) { alert('先打开一台设备'); return } setLive(!yoloLive) }}>{yoloLive ? '停止实时' : '开启实时'}</button>
             <button className="opbtn" onClick={() => { clearYolo(); setYoloResult('') }}>清框</button>
           </div>
           <div className="hint">{yoloResult}</div>
@@ -223,8 +226,8 @@ export function OpsPanel({
         <summary>🔤 OCR 文字识别(端上 PP-OCRv5)</summary>
         <div className="acc-body">
           <div className="row">
-            <button className="opbtn" onClick={() => { if (openId) { setOcrResult('识别中…'); sendOcr() } }}>识别一次</button>
-            <button className={'opbtn' + (ocrLive ? ' on' : '')} onClick={() => { if (!openId) { alert('先打开一台设备'); return } setLiveOcr(!ocrLive) }}>{ocrLive ? '停止实时' : '开启实时'}</button>
+            <button className="opbtn" disabled={!supportsCommand(dev, 'ocr')} onClick={() => { if (openId) { setOcrResult('识别中…'); sendOcr() } }}>识别一次</button>
+            <button className={'opbtn' + (ocrLive ? ' on' : '')} disabled={!supportsCommand(dev, 'ocr')} onClick={() => { if (!openId) { alert('先打开一台设备'); return } setLiveOcr(!ocrLive) }}>{ocrLive ? '停止实时' : '开启实时'}</button>
             <button className="opbtn" onClick={() => { clearYolo(); setOcrResult('') }}>清框</button>
           </div>
           <div className="hint">{ocrResult}</div>
@@ -268,13 +271,13 @@ export function OpsPanel({
 
         {/* 电源组拆成三个独立图标(取代原来的弹层) */}
         <div className="rsep" />
-        <button className="rbtn" title="电源键(锁屏/亮屏切换)" onClick={() => allKey(26)} aria-label="电源键">{ICO.power}</button>
+        <button className="rbtn" title="电源键(锁屏/亮屏切换)" disabled={!canKey(26)} onClick={() => allKey(26)} aria-label="电源键">{ICO.power}</button>
         <button className="rbtn" title="亮屏" onClick={() => targets().forEach((id) => sendCmd(id, { cmd: 'wake' }))} aria-label="亮屏">{ICO.sun}</button>
-        <button className={'rbtn' + (keepAlive ? ' on' : '')} title="息屏保活:CPU唤醒锁+关doze,息屏也在线可远程唤醒(费电)" onClick={toggleKeepAlive} aria-label="息屏保活">{ICO.zap}</button>
+        <button className={'rbtn' + (keepAlive ? ' on' : '')} title="息屏保活:CPU唤醒锁+关doze,息屏也在线可远程唤醒(费电)" disabled={!canKeepAlive} onClick={toggleKeepAlive} aria-label="息屏保活">{ICO.zap}</button>
 
         <div className="rsep" />
-        <button className="rbtn" title="音量 +" onClick={() => allKey(24)} aria-label="音量+">{ICO.volUp}</button>
-        <button className="rbtn" title="音量 −" onClick={() => allKey(25)} aria-label="音量-">{ICO.volDown}</button>
+        <button className="rbtn" title="音量 +" disabled={!canKey(24)} onClick={() => allKey(24)} aria-label="音量+">{ICO.volUp}</button>
+        <button className="rbtn" title="音量 −" disabled={!canKey(25)} onClick={() => allKey(25)} aria-label="音量-">{ICO.volDown}</button>
         <button className="rbtn" title="截屏刷新(刷新缩略图)" onClick={() => targets().forEach((id) => sendCmd(id, { cmd: 'snap' }))} aria-label="截屏">{ICO.camera}</button>
 
         <RailPop label="文本输入" icon={ICO.text}>
@@ -315,9 +318,9 @@ export function OpsPanel({
         <button className="rbtn stop" title="全部停止:掐掉所有设备上正在跑的 AI 任务" onClick={stopAllBrain} aria-label="全部停止">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2" /></svg>
         </button>
-        <button className="rbtn nav" title="返回" onClick={() => allKey(4)} aria-label="返回">{ICO.back}</button>
-        <button className="rbtn nav" title="主页" onClick={() => allKey(3)} aria-label="主页">{ICO.home}</button>
-        <button className="rbtn nav" title="多任务" onClick={() => allKey(187)} aria-label="多任务">{ICO.recents}</button>
+        <button className="rbtn nav" title="返回" disabled={!canKey(4)} onClick={() => allKey(4)} aria-label="返回">{ICO.back}</button>
+        <button className="rbtn nav" title="主页" disabled={!canKey(3)} onClick={() => allKey(3)} aria-label="主页">{ICO.home}</button>
+        <button className="rbtn nav" title="多任务" disabled={!canKey(187)} onClick={() => allKey(187)} aria-label="多任务">{ICO.recents}</button>
       </div>
     )
   }
@@ -327,19 +330,19 @@ export function OpsPanel({
     <div className="ops" style={isMobile ? { width: '100%', maxHeight: 'none', overflow: 'visible' } : undefined}>
       <h4>导航</h4>
       <div className="row">
-        <button className="opbtn" onClick={() => allKey(4)}>◁ 返回</button>
-        <button className="opbtn" onClick={() => allKey(3)}>○ 主页</button>
-        <button className="opbtn" onClick={() => allKey(187)}>▢ 多任务</button>
+        <button className="opbtn" disabled={!canKey(4)} onClick={() => allKey(4)}>◁ 返回</button>
+        <button className="opbtn" disabled={!canKey(3)} onClick={() => allKey(3)}>○ 主页</button>
+        <button className="opbtn" disabled={!canKey(187)} onClick={() => allKey(187)}>▢ 多任务</button>
       </div>
       <h4>系统</h4>
       <div className="row">
-        <button className="opbtn" onClick={() => allKey(24)}>音量+</button>
-        <button className="opbtn" onClick={() => allKey(25)}>音量−</button>
-        <button className="opbtn" onClick={() => allKey(26)}>电源</button>
+        <button className="opbtn" disabled={!canKey(24)} onClick={() => allKey(24)}>音量+</button>
+        <button className="opbtn" disabled={!canKey(25)} onClick={() => allKey(25)}>音量−</button>
+        <button className="opbtn" disabled={!canKey(26)} onClick={() => allKey(26)}>电源</button>
       </div>
       <div className="row">
         <button className="opbtn" onClick={() => targets().forEach((id) => sendCmd(id, { cmd: 'wake' }))}>亮屏</button>
-        <button className={'opbtn' + (keepAlive ? ' on' : '')} title="息屏保活:CPU唤醒锁+关doze,息屏也在线可远程唤醒(费电)" onClick={toggleKeepAlive}>{keepAlive ? '保活开' : '息屏保活'}</button>
+        <button className={'opbtn' + (keepAlive ? ' on' : '')} title="息屏保活:CPU唤醒锁+关doze,息屏也在线可远程唤醒(费电)" disabled={!canKeepAlive} onClick={toggleKeepAlive}>{keepAlive ? '保活开' : '息屏保活'}</button>
       </div>
       <h4>连接方式{dev?.conn ? <> · 当前 <span className={'cbadge ' + connMeta(dev.conn).cls}>{connMeta(dev.conn).label}</span></> : ''}</h4>
       {connBlock}

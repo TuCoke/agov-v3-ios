@@ -34,9 +34,10 @@ type Server struct {
 
 // 只允许已审查的调试能力，不暴露 shell、任意文件、卸载、重启、清数据或 SDK 安装。
 // tunnel.start/stop/logs 用于真机联调：入站连接被 iOS 限制，必须能远程拉起 frpc 验证穿透。
-var allowed = strings.Fields(`background.status background.enable localapi.stop capabilities device.info device.display device.battery device.battery_status device.screen_on device.unlocked device.brightness_get device.memory device.ip device.wifi_mac device.vpn_status device.keep_awake device.brightness device.button device.lock device.wake device.clipget device.clipset app.foreground app.self app.list app.list_all app.info app.installed app.bundle_path app.data_path app.bundle_dir app.icon app.launch app.stop app.open_url motion.gesture motion.pinch motion.tap motion.longpress motion.swipe motion.frame motion.pointer motion.status motion.configure motion.key ime.text ime.segments ime.key capture.screenshot capture.json capture.release uiacc.snapshot uiacc.warmup uiacc.prepare uiacc.restore system.pid system.memory system.cpu utils.toast utils.alert utils.input_alert hud.show hud.visible hud.hide hud.destroy console.show console.print console.clear console.hide console.visible console.destroy ppocr.load ppocr.ocr ppocr.close yolo.load yolo.set_image yolo.detect yolo.detect_image yolo.close dotocr.set_dict dotocr.ocr dotocr.find opencv.decode opencv.rgba opencv.info opencv.encode opencv.match opencv.clone opencv.gray opencv.crop opencv.resize opencv.rotate opencv.threshold opencv.blur opencv.canny opencv.close resources.status sdk.status script.status tunnel.status tunnel.start tunnel.stop tunnel.logs apkctl.selftest video.start video.read video.status video.keyframe video.bitrate video.stop`)
+var allowed = strings.Fields(`background.status background.enable localapi.stop capabilities device.info device.display device.battery device.battery_status device.screen_on device.unlocked device.brightness_get device.memory device.ip device.wifi_mac device.vpn_status device.keep_awake device.brightness device.button device.lock device.wake device.clipget device.clipset app.foreground app.self app.list app.list_all app.info app.installed app.bundle_path app.data_path app.bundle_dir app.icon app.launch app.stop app.open_url motion.gesture motion.pinch motion.tap motion.longpress motion.swipe motion.frame motion.pointer motion.status motion.configure motion.key ime.text ime.segments ime.key capture.screenshot capture.json capture.release uiacc.snapshot uiacc.warmup uiacc.prepare uiacc.restore system.pid system.memory system.cpu utils.toast utils.alert utils.input_alert hud.show hud.visible hud.hide hud.destroy console.show console.print console.clear console.hide console.visible console.destroy ppocr.load ppocr.ocr ppocr.close yolo.load yolo.set_image yolo.detect yolo.detect_image yolo.close dotocr.set_dict dotocr.ocr dotocr.find opencv.decode opencv.rgba opencv.info opencv.encode opencv.match opencv.clone opencv.gray opencv.crop opencv.resize opencv.rotate opencv.threshold opencv.blur opencv.canny opencv.close resources.status sdk.status sdk.health script.status tunnel.status tunnel.start tunnel.stop tunnel.logs apkctl.selftest video.start video.read video.status video.keyframe video.bitrate video.stop`)
 var routes = map[string]string{
 	"/background": "background.status",
+	"/sdk/health": "sdk.health",
 	"/status":     "device.info", "/capabilities": "capabilities", "/selftest": "runtime.selftest.all",
 	"/diagnostics": "runtime.diagnostics", "/diagnostics/worker": "runtime.diagnostics.worker",
 	"/screenshot": "capture.screenshot", "/ui-tree": "uiacc.snapshot", "/sdk": "sdk.status",
@@ -78,6 +79,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	// 浏览器 WebSocket 无法设置 Authorization；此入口在升级后的首条消息鉴权。
+	// 其他 HTTP 入口继续使用原有鉴权和跨源限制。
+	if r.URL.Path == "/video/ws" {
+		s.videoSocket(w, r)
+		return
+	}
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if token == "" {
 		token = r.URL.Query().Get("token")
@@ -99,7 +106,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/", "/api":
-		writeJSON(w, 200, map[string]any{"ok": true, "data": map[string]any{"version": 2, "routes": routes, "videoRoutes": videoRoutes, "extra": []string{"GET /health", "GET /log", "GET /results", "POST /invoke", "POST /script/test", "GET /video/stream (Annex B H.264，限时独占采集)"}, "allowedMethods": allowed, "note": "GET /selftest 会触发自检，可能点击界面或改变剪贴板、悬浮层；只用于受控测试"}})
+		writeJSON(w, 200, map[string]any{"ok": true, "data": map[string]any{"version": 2, "routes": routes, "videoRoutes": videoRoutes, "extra": []string{"GET /health", "GET /log", "GET /results", "POST /invoke", "POST /script/test", "GET /video/stream (Annex B H.264，限时独占采集)", "GET /video/ws (WebSocket，首消息鉴权，AGV1 二进制帧)"}, "allowedMethods": allowed, "note": "GET /selftest 会触发自检，可能点击界面或改变剪贴板、悬浮层；只用于受控测试"}})
 		return
 	case "/health":
 		writeJSON(w, 200, map[string]any{"ok": true, "data": map[string]any{"pid": os.Getpid(), "uptimeSec": int(time.Since(s.started).Seconds()), "port": 18990, "busy": len(s.gate) > 0}})
@@ -213,7 +220,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 不把忙请求排成无限队列；取消请求不会提前释放尚未返回的原生调用。
-	if method != "script.status" && method != "background.status" {
+	if method != "script.status" && method != "background.status" && method != "sdk.health" {
 		select {
 		case s.gate <- struct{}{}:
 			defer func() { <-s.gate }()

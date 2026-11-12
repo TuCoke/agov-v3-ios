@@ -9,8 +9,11 @@ export interface DeviceInfo {
   online: boolean
   battery: number
   fgApp: string
+  platform?: string
+  osVersion?: string
   androidVer?: string
   features?: string[]
+  commands?: string[]
   conn?: string // adb | lan | wan
   addr?: string // 远端地址 ip:port
   group?: string // 分组(设备档案)

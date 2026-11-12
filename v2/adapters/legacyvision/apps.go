@@ -25,7 +25,8 @@ func ResolveOnDeviceContext(ctx context.Context, h *hub.Hub, deviceID, input str
 	if value == "" || ctx.Err() != nil {
 		return "", false
 	}
-	if profiles.ValidPackage(value) {
+	isIOS := h != nil && h.DevicePlatform(deviceID) == "ios"
+	if (isIOS && profiles.ValidIOSBundleID(value)) || (!isIOS && profiles.ValidPackage(value)) {
 		return value, true
 	}
 	if h != nil && deviceID != "" {
@@ -38,8 +39,14 @@ func ResolveOnDeviceContext(ctx context.Context, h *hub.Hub, deviceID, input str
 			if json.Unmarshal(rep.Data, &apps) != nil {
 				return "", false
 			}
+			if isIOS {
+				return profiles.MatchIOSInstalled(value, apps)
+			}
 			return profiles.MatchInstalled(value, apps)
 		}
+	}
+	if isIOS {
+		return "", false
 	}
 	return profiles.ResolvePackage(value)
 }

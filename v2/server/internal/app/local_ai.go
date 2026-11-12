@@ -1,8 +1,10 @@
 package app
 
 import (
+	"autogov1/v2/protocol"
 	"context"
 	"crypto/rand"
+	"fmt"
 	"time"
 
 	"autogov1/v2/adapters/mcp"
@@ -40,6 +42,22 @@ func installLocalAIBridge() {
 			return ctx, nil, nil, err
 		}
 		controlled = context.WithValue(controlled, ctxTenant, actor)
+		// 先持有本次控制会话，再准备屏幕，避免排队期间提前唤醒或抢占其他任务。
+		for _, target := range h.Snapshot(principal.TenantID) {
+			if target.ID == device && target.Platform == "ios" {
+				h.Logf(device, "info", "🧠 任务准备：唤醒屏幕、检查解锁并返回首页")
+				reply, prepErr := h.QueryContext(controlled, device, &protocol.Cmd{Cmd: "prepare_task"}, 15*time.Second)
+				if prepErr != nil || !reply.OK {
+					release()
+					if prepErr != nil {
+						return ctx, nil, nil, fmt.Errorf("任务屏幕准备失败: %w", prepErr)
+					}
+					return ctx, nil, nil, fmt.Errorf("任务屏幕准备失败: %s", reply.Msg)
+				}
+				h.Logf(device, "ok", "🧠 任务准备完成：设备已解锁并回到首页")
+				break
+			}
+		}
 		return controlled, brain.NewLocalBridge(controlled, invoker), release, nil
 	}
 }

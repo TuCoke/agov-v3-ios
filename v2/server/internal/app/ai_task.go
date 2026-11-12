@@ -168,6 +168,13 @@ func registerAITaskOperation() error {
 			goal = req.Prompt + "\n\n（已知信息，无需再查）" + hint
 			h.Logf(device, "info", "🧠 应用线索: %s", hint)
 		}
+		// 平台信息来自本次租户可见的在线设备注册，不能由模型或用户猜测。
+		for _, target := range h.Snapshot(p.TenantID) {
+			if target.ID == device && target.Platform == "ios" {
+				goal = brain.WithDeviceContext(goal, target.Platform, target.OSVersion)
+				break
+			}
+		}
 		h.Logf(device, "info", "🧠 MCP 执行开始〔%s〕: %q", cfg.Label, req.Prompt)
 		if err := rtr.BrainManager().StartContext(runCtx, device, goal, token, cfg,
 			brain.RunOptions{Principal: p, MaxSteps: maxSteps}, logf,

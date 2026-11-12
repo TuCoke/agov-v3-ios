@@ -237,7 +237,9 @@ func selfCorrectingCommand(cmd string) bool {
 	//     （真机踩过：日志里锁的命令是 unconfirmed_result，实际来源是 device.watch）
 	cmd = strings.TrimPrefix(cmd, "device.")
 	switch cmd {
-	case "watch", "findtap", "find_text", "screenshot", "snap", "ocr", "ui_dump":
+	// 打开应用只改变可重新观测的前台状态；会话仍串行持有设备，失败不重放。
+	// 即使启动回执未知，也不能因此永久隔离后续会话；下一任务先重新观测现场。
+	case "open_app", "watch", "findtap", "find_text", "screenshot", "snap", "ocr", "ui_dump":
 		return true
 	}
 	return false

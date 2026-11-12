@@ -243,7 +243,7 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 	}))
 
 	add(mcp.NewTool("press_key",
-		mcp.WithDescription("发送 Android 按键。常用 keycode:3=HOME,4=返回,187=多任务,66=回车,26=电源,24/25=音量+/-。"),
+		mcp.WithDescription("发送设备支持的按键：3=主页、66=回车、26=电源、24/25=音量。4=返回和187=多任务为安卓专属，iOS 不支持。"),
 		deviceID,
 		mcp.WithNumber("key", mcp.Required(), mcp.Description("Android keycode")),
 	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -537,7 +537,7 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 	_ = json.Unmarshal(definitions.Device("gesture", string(perm.DeviceControl)).InputSchema, &gestureSchema)
 	props := gestureSchema["properties"].(map[string]any)
 	rawSchema, _ := json.Marshal(map[string]any{"type": "object", "additionalProperties": false, "required": []string{"frames"}, "properties": map[string]any{"device_id": map[string]any{"type": "string"}, "frames": props["frames"]}})
-	add(mcp.NewTool("gesture", mcp.WithDescription("执行有界多指轨迹。每帧atMs为相对毫秒，contacts为该时刻全部活动触点；支持旋转、拖拽和多指组合。"), mcp.WithRawInputSchema(rawSchema)), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	add(mcp.NewToolWithRawSchema("gesture", "执行有界多指轨迹。每帧atMs为相对毫秒，contacts为该时刻全部活动触点；支持旋转、拖拽和多指组合。", rawSchema), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		raw, err := json.Marshal(r.GetArguments()["frames"])
 		if err != nil {
 			return mcp.NewToolResultError("轨迹无法编码"), nil
@@ -612,7 +612,7 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 	})
 
 	add(mcp.NewTool("launch_app",
-		mcp.WithDescription("按名称或包名拉起 App。中文名(如「微信」)走内置别名表;含「.」视作包名直传。"),
+		mcp.WithDescription("按实际安装名称或应用标识启动：安卓使用包名，iOS 使用 bundleId；名称映射分平台处理。"),
 		deviceID,
 		mcp.WithString("name", mcp.Required(), mcp.Description("App 显示名或包名,如 微信 / com.tencent.mm")),
 	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -623,7 +623,7 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 		// 以设备实际装了什么为准:先问设备的已装应用清单按中文名匹配,
 		// 查不到才退回静态兜底表。静态表永远追不上真机(BOSS 直聘就漏过),
 		// 而且每台设备装的东西不一样。
-		pkg, ok := automation.ResolveOnDevice(h, id, name)
+		pkg, ok := automation.ResolveOnDeviceContext(ctx, h, id, name)
 		if !ok {
 			// 【别再让模型"去调 list_apps"】它没有这个动作。
 			// brain 走文本动作协议（不传 tools），动作空间只有 Launch/Tap/Type/…，
@@ -641,13 +641,17 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 	}))
 
 	add(mcp.NewTool("open_url",
-		mcp.WithDescription("用默认浏览器/应用打开一个 URL 或深链(走 am start VIEW)。"),
+		mcp.WithDescription("用设备默认浏览器/应用打开 URL 或深链；由对应平台实现。"),
 		deviceID,
 		mcp.WithString("url", mcp.Required(), mcp.Description("要打开的 URL 或深链")),
 	), withDevice(h, func(ctx context.Context, id string, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		url, bad := argStr(r, "url")
 		if bad != nil {
 			return bad, nil
+		}
+		// 平台差异只在工具边界选择对应命令，安卓原有 Intent 行为保持不变。
+		if d, ok := deviceSummary(ctx, h, id); ok && d.Platform == "ios" {
+			return queryT(ctx, h, id, &proto.Cmd{Cmd: "open_url", Val: url}, 15*time.Second)
 		}
 		if result, err := queryT(ctx, h, id, &proto.Cmd{Cmd: "start_activity",
 			Intent: &proto.Intent{Action: "android.intent.action.VIEW", Data: url}}, 2*time.Minute); err != nil || result.IsError {

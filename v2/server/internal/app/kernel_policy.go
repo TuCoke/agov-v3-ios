@@ -61,7 +61,7 @@ func publicBaseURL() string {
 
 // noteDeviceKernel 设备上线时比对它的内核版本并落库。
 func noteDeviceKernel(d *hub.Device) {
-	if d == nil || d.Kernel == nil || d.AuthTenant == "" || d.ID == "" {
+	if d == nil || d.Platform == "ios" || d.Kernel == nil || d.AuthTenant == "" || d.ID == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -124,6 +124,9 @@ func kernelOutdated(current, desired string) bool {
 // (当前真机全是 arm64)。配了多种又不知道设备架构 → 返回空,不参与自动升级,
 // 免得把 arm64 的包装到 amd64 设备上。
 func kernelArchFor(d *hub.Device) string {
+	if d == nil || d.Platform == "ios" {
+		return ""
+	} // iOS 的 arm64 不能套用安卓内核包。
 	// 【只用设备上报的 arch,不猜】这一批设备里就有 arm64 真机和 amd64 模拟器;
 	// 靠"策略里只配了一种架构就按它算"会把 arm64 的包装到 amd64 设备上,直接装坏。
 	// 老内核(没上报 arch)因此不参与自动升级 —— 人工推一次带 arch 的新内核后,

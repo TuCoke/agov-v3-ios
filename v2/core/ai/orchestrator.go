@@ -84,7 +84,7 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 	// IME 会话:整段任务先切到 ADBKeyBoard —— 之后所有输入走 commitText,评论框(底部弹层)
 	// 不会被"中途切输入法"收起,搜索框联想也触发;结束/停止/异常都切回原输入法。
 	// 设备没装 ADBKeyBoard 时 ime_on 会失败,忽略即可(input_text 自动退回粘贴,见 agent inputText)。
-	if _, err := b.Bridge.CallAction(ctx, task.DeviceID, "ime_on", nil); err != nil {
+	if inputSession, err := b.Bridge.CallAction(ctx, task.DeviceID, "ime_on", nil); err != nil {
 		if errors.Is(err, hub.ErrExecutionUnknown) {
 			tag(OutcomeTakeover)
 			return err
@@ -95,9 +95,9 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 		// 也启用着（settings 和 dumpsys 都指向它）。那句话把人往"去重装输入法"上带，
 		// 排查方向直接错。ime_on 失败的原因有很多种：设备被隔离、控制权被占、切输入法超时、
 		// 系统不让改…… 每一种的处理方式都不一样，必须原样打出来。
-		b.Log("warn", "IME 会话未开，输入将退回粘贴（失败原因: "+err.Error()+"）")
+		b.Log("warn", "设备输入会话准备失败: "+err.Error()+"；后续输入以设备实际能力为准")
 	} else {
-		b.Log("info", "IME 会话已开启(ADBKeyBoard),输入走 commitText")
+		b.Log("info", "设备输入会话已准备: "+inputSession)
 		defer func() {
 			// 独立 ctx:任务被停止时 ctx 已取消,但输入法【必须】切回去,否则人对着无键盘的
 			// ADBKeyBoard 打不了字。
@@ -110,7 +110,7 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 					tag(OutcomeTakeover)
 				}
 			} else {
-				b.Log("info", "IME 会话已结束(切回原输入法)")
+				b.Log("info", "设备输入会话已结束")
 			}
 		}()
 	}
@@ -435,4 +435,12 @@ func waitIfPaused(ctx context.Context, paused func() bool, log func(kind, msg st
 	}
 	log("resume", "已继续")
 	return nil
+}
+
+// WithDeviceContext 为不同入口统一补充设备平台约束，不改变模型动作协议。
+func WithDeviceContext(goal, platform, version string) string {
+	if platform != "ios" {
+		return goal
+	}
+	return goal + "\n\n设备环境：iOS " + version + "。点击、滑动和输入由 iOS SDK 实现，不使用 ADB、shell 或 Android 输入法。启动应用请采用本机实际列表中的名称或 bundleId，不要猜 com.android.*。iOS 没有 Android 全局 Back 键，返回请点击截图中的返回按钮或使用应用支持的边缘返回手势。"
 }

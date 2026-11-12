@@ -80,6 +80,10 @@ func registerKernelWork() error {
 		if tenant != p.TenantID || !actor.CanTouchDevice(tenant, group) {
 			return outcome, operation.ErrDenied
 		}
+		if h.DevicePlatform(input.Device) == "ios" {
+			outcome.StopReason = "unsupported_platform"
+			return outcome, fmt.Errorf("%w: iOS 必须使用独立 SDK 发布通道，不能安装安卓内核包", operation.ErrNotExecuted)
+		}
 		artifact, exists := kernel.Get(input.Version, input.Arch)
 		if !exists || artifact.SHA256 != input.SHA256 {
 			return outcome, fmt.Errorf("固定内核制品不可用或摘要已变化")

@@ -119,6 +119,13 @@ func (r *Router) registerAll() {
 			return
 		}
 		deviceID, instruction, periodic := m.DeviceID, m.Instruction, m.Periodic
+		// 与定时任务入口使用同一平台约束，不能让聊天入口默认按安卓规划。
+		for _, target := range h.Snapshot(c.Tenant()) {
+			if target.ID == deviceID {
+				instruction = brain.WithDeviceContext(instruction, target.Platform, target.OSVersion)
+				break
+			}
+		}
 		logStep := func(kind, msg string) {
 			level := "info"
 			switch kind {

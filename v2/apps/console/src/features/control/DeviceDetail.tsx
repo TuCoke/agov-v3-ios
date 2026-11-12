@@ -6,6 +6,7 @@ import { connMeta, effectiveVideoMode, inTauri, targets, TASK_META, taskOf, useP
 import { useH264 } from '../screen/useH264'
 import { useWebRTC } from '../screen/useWebRTC'
 import { OpsPanel } from './OpsPanel'
+import { supportsKey } from '../../shared/deviceCapabilities'
 import { FileManager } from './FileManager'
 import { LogLine } from '../../shared/components/LogLine'
 import { VideoSettings } from '../screen/VideoSettings'
@@ -101,7 +102,7 @@ export function DeviceDetail() {
   // 双模投屏:按能力/设置选 WebRTC 或 WS。两个 hook 都无条件调用(hook 规则),
   // 只有当前模式那个是激活的:WS 靠 setVideoSink 喂帧,WebRTC 靠 deviceId 建 PC。
   const videoMode = useStore((s) => s.videoMode)
-  const mode = effectiveVideoMode(videoMode)
+  const mode = effectiveVideoMode(videoMode, devices.find((x) => x.id === openId)?.features)
   // onNeedKey:worker 丢帧后催服务端出一个关键帧(WebRTC 硬解路径专用,加快撕裂后的恢复)。
   const wsVid = useH264(screenRef, () => {
     if (openId) send({ type: 'webrtc_keyframe', deviceId: openId })
@@ -284,7 +285,8 @@ export function DeviceDetail() {
     //                 监听器就绑在刚卸载的 <video> 上 → 触摸没人收。桥修好后画面真的出来了、
     //                 codecMode 翻成 true 走 canvas,这个漏依赖才暴露成"手机点不动"。
   }, [isMobile, openId, mode, rtcCodec])
-  const sendKey = (k: number) => targets().forEach((id) => send({ type: 'cmd', deviceId: id, cmd: { cmd: 'key', key: k } }))
+  const canKey = (k: number) => targets().length > 0 && targets().every((id) => supportsKey(devices.find((x) => x.id === id), k))
+  const sendKey = (k: number) => { if (canKey(k)) targets().forEach((id) => send({ type: 'cmd', deviceId: id, cmd: { cmd: 'key', key: k } })) }
 
   // 窗口置顶:客户端壳里让这台的操控窗常在最前(盯一台时省得被别的窗口盖住)。
   const togglePin = () => {
@@ -437,9 +439,9 @@ export function DeviceDetail() {
 
         {/* 底部固定虚拟键条:返回/主页/多任务是最高频的三个,不该藏在抽屉里 */}
         <nav className="pnav">
-          <button onClick={() => sendKey(4)} aria-label="返回">◁</button>
-          <button onClick={() => sendKey(3)} aria-label="主页">○</button>
-          <button onClick={() => sendKey(187)} aria-label="多任务">▢</button>
+          <button disabled={!canKey(4)} onClick={() => sendKey(4)} aria-label="返回">◁</button>
+          <button disabled={!canKey(3)} onClick={() => sendKey(3)} aria-label="主页">○</button>
+          <button disabled={!canKey(187)} onClick={() => sendKey(187)} aria-label="多任务">▢</button>
           <button className="pmore" onClick={() => setSheet(true)} aria-label="更多操作">⋯</button>
         </nav>
 
@@ -516,7 +518,7 @@ export function DeviceDetail() {
               <span className="kv">🔋 <b>{d.battery ? d.battery + '%' : '--'}</b></span>
               <span className="kv">📐 <b>{d.w}×{d.h}</b></span>
               {d.model && <span className="kv">📱 <b>{d.model}</b></span>}
-              {d.androidVer && <span className="kv">Android <b>{d.androidVer}</b></span>}
+              {d.platform === 'ios' ? <span className="kv">iOS <b>{d.osVersion}</b></span> : d.androidVer && <span className="kv">Android <b>{d.androidVer}</b></span>}
               {d.fgApp && <span className="kv">前台 <b>{d.fgApp}</b></span>}
               <span className="kv">ID <span className="ip">{d.id}</span></span>
             </div>
@@ -543,7 +545,7 @@ export function DeviceDetail() {
           yoloOverlayRef={yoloOverlayRef}
           pinned={pinned}
           onPinToggle={inTauri() ? togglePin : undefined}
-          onOpenFiles={inTauri() ? () => setFileMgr(true) : undefined}
+          onOpenFiles={inTauri() && d?.platform !== 'ios' ? () => setFileMgr(true) : undefined}
           onPrev={devices.length > 1 ? () => cycleDevice(-1) : undefined}
           onNext={devices.length > 1 ? () => cycleDevice(1) : undefined}
           onEdit={canEdit ? () => setEdit(true) : undefined}

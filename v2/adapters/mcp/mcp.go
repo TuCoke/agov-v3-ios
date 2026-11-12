@@ -85,7 +85,7 @@ func Handler(h *hub.Hub) http.Handler {
 			// (device id 是手机序列号,xiaomi14 这种本来就好猜)。
 			// 靠"记得加"必然会再漏第二次 —— 放在这里,新工具想绕都绕不过。
 			mcpserver.WithToolHandlerMiddleware(func(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandlerFunc {
-				return authMiddleware(controlMiddleware(h)(next))
+				return authMiddleware(capabilityMiddleware(h)(controlMiddleware(h)(next)))
 			}),
 		)
 		registerTools(func(tool mcp.Tool, handler mcpserver.ToolHandlerFunc) { s.AddTool(tool, handler) }, h, wantedGroups(key))

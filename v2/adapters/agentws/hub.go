@@ -33,6 +33,8 @@ type Device struct {
 	Model        string
 	Width        int
 	Height       int
+	Platform     string
+	OSVersion    string
 	AndroidVer   string
 	Features     []string
 	SessionID    string
@@ -94,13 +96,22 @@ func (h *Hub) Controller() *devices.Controller { return h.Controls }
 // NewDevice 由注册帧 + 连接建设备。连接类型/远端地址由 WS 远端地址推定。
 func NewDevice(reg proto.AgentMsg, conn *SafeConn) *Device {
 	addr := conn.RemoteAddr()
+	platform := reg.Platform
+	if platform == "" && reg.AndroidVer != "" {
+		platform = "android"
+	}
+	connection := classifyConn(addr)
+	if platform == "ios" && connection == "adb" {
+		connection = "forward"
+	}
 	return &Device{
 		ID: reg.DeviceID, Name: reg.Name, Model: reg.Model, Kernel: reg.Kernel,
+		Platform: platform, OSVersion: reg.OSVersion,
 		Width: reg.Width, Height: reg.Height, AndroidVer: reg.AndroidVer, Features: protocol.NormalizeFeatures(reg.Features),
 		SessionID: reg.SessionID, Commands: protocol.NormalizeCommands(reg.Commands),
 		conn: conn,
 		Addr: addr,
-		Conn: classifyConn(addr),
+		Conn: connection,
 	}
 }
 
@@ -628,7 +639,9 @@ func (h *Hub) SendCmdResult(deviceID string, cmd *proto.Cmd) error {
 	// 写超时说明这条连接已经废了(gorilla 语义),关掉让读循环退出、设备自然重连。
 	if err := d.conn.WriteJSONTimeout(&request, deviceWriteTimeout); err != nil {
 		d.conn.Close()
-		if permission, known := perm.DeviceCommand[cmd.Cmd]; !known || permission != perm.DeviceView {
+		// 打开应用的前台状态可在下一会话重新观测；连接失败仍上报未知，不能永久锁设备。
+		// 点击、输入等非幂等写入继续保留隔离保护。
+		if permission, known := perm.DeviceCommand[cmd.Cmd]; cmd.Cmd != "open_app" && (!known || permission != perm.DeviceView) {
 			_ = h.HoldDevice(context.Background(), deviceID)
 		}
 		return fmt.Errorf("下发失败，%w: %w", ErrExecutionUnknown, err)
@@ -785,8 +798,10 @@ func (h *Hub) snapshot() []proto.DeviceInfo {
 			ID: d.ID, Name: d.Name, Model: d.Model,
 			Width: d.Width, Height: d.Height,
 			Online: true, Battery: d.Battery, FgApp: d.FgApp,
+			Platform: d.Platform, OSVersion: d.OSVersion,
 			AndroidVer: d.AndroidVer,
 			Features:   append([]string(nil), d.Features...),
+			Commands:   append([]string(nil), d.Commands...),
 			Conn:       d.Conn, Addr: d.Addr,
 		}
 		// 套用设备档案:备注名覆盖显示名,补分组/备注(重连不丢)。
@@ -848,4 +863,14 @@ func packBinary(typ byte, deviceID string, payload []byte) []byte {
 	copy(buf[2:], id)
 	copy(buf[2+len(id):], payload)
 	return buf
+}
+
+// DevicePlatform 仅提供内部路由元数据，不能代替入口的租户和设备权限校验。
+func (h *Hub) DevicePlatform(id string) string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if d := h.devices[id]; d != nil {
+		return d.Platform
+	}
+	return ""
 }

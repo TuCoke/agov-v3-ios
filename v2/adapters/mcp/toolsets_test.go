@@ -1,6 +1,11 @@
 package mcp
 
-import "testing"
+import (
+	"encoding/json"
+	"github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
+	"testing"
+)
 
 // 分组错了不会报错,只会让工具悄悄消失 —— ui_dump 就这么静默失踪过一阵子
 // (它在 ui 组,而 brain 用的 agent 预设没带 ui,每步取控件树都在无声失败)。
@@ -76,5 +81,19 @@ func TestFullPresetCoversEveryGroup(t *testing.T) {
 		if !want[g] {
 			t.Errorf("full 预设漏了分组 %q", g)
 		}
+	}
+}
+
+// 列工具是外部客户端接入的第一步，任一 schema 无法编码都会让整个列表失败。
+func TestAllRegisteredToolSchemasSerialize(t *testing.T) {
+	count := 0
+	registerTools(func(tool mcp.Tool, _ mcpserver.ToolHandlerFunc) {
+		count++
+		if _, err := json.Marshal(tool); err != nil {
+			t.Errorf("工具 %s 无法发布: %v", tool.Name, err)
+		}
+	}, nil, wantedGroups("full"))
+	if count == 0 {
+		t.Fatal("全量工具意外为空")
 	}
 }

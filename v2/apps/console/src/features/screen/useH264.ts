@@ -68,9 +68,13 @@ export function useH264(canvasRef: React.RefObject<HTMLCanvasElement>, onNeedKey
   const workerRef = useRef<Worker | null>(null)
   const transferredRef = useRef<HTMLCanvasElement | null>(null) // 已把控制权转给 worker 的那个 canvas 元素
 
+  const workerGeneration = useRef(0)
+
   useEffect(() => {
     if (!canWorker) return
-    const w = new Worker(new URL('./videoWorker.ts', import.meta.url), { type: 'module' })
+    const generation = ++workerGeneration.current
+    // StrictMode 的 setup→cleanup→setup 使用同一画布，不能销毁已经取得画布的 Worker。
+    const w = workerRef.current || new Worker(new URL('./videoWorker.ts', import.meta.url), { type: 'module' })
     workerRef.current = w
     w.onmessage = (e: MessageEvent) => {
       const m = e.data as { type: string; w?: number; h?: number; msg?: string; fps?: number; dec?: number; drawMs?: number }
@@ -85,9 +89,15 @@ export function useH264(canvasRef: React.RefObject<HTMLCanvasElement>, onNeedKey
       else if (m.type === 'needkey') onNeedKeyRef.current?.() // 丢帧后催关键帧,加快恢复
     }
     return () => {
-      w.terminate()
-      workerRef.current = null
-      transferredRef.current = null
+      // 同一轮同步重建会先增加代次并复用 Worker；真正卸载则在微任务中释放。
+      queueMicrotask(() => {
+        if (workerGeneration.current !== generation) return
+        w.terminate()
+        if (workerRef.current === w) {
+          workerRef.current = null
+          transferredRef.current = null
+        }
+      })
     }
   }, [])
 
@@ -101,8 +111,8 @@ export function useH264(canvasRef: React.RefObject<HTMLCanvasElement>, onNeedKey
         const off = (c as unknown as { transferControlToOffscreen(): OffscreenCanvas }).transferControlToOffscreen()
         w.postMessage({ type: 'canvas', canvas: off }, [off as unknown as Transferable])
         transferredRef.current = c
-      } catch {
-        /* 已转移过 / 不支持:忽略 */
+      } catch (error) {
+        setHint('视频画布初始化失败，请重新打开设备画面：' + String(error))
       }
     }
   })

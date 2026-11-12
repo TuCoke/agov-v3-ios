@@ -2,9 +2,11 @@
 package transport
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -91,8 +93,18 @@ const (
 	pingPeriod = 54 * time.Second
 )
 
-func Dial(url string) (*Conn, error) {
-	c, _, err := dialer.Dial(withToken(url), nil)
+func Dial(url string) (*Conn, error) { return dialContext(context.Background(), withToken(url), nil) }
+
+// DialAuthenticated 用每次连接自己的凭据，iOS 与安卓进程互不覆盖鉴权状态。
+func DialAuthenticated(ctx context.Context, url, token string) (*Conn, error) {
+	h := http.Header{}
+	if token != "" {
+		h.Set("Authorization", "Bearer "+token)
+	}
+	return dialContext(ctx, url, h)
+}
+func dialContext(ctx context.Context, url string, headers http.Header) (*Conn, error) {
+	c, _, err := dialer.DialContext(ctx, url, headers)
 	if err != nil {
 		return nil, err
 	}

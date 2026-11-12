@@ -6,10 +6,20 @@ on:
   push:
     paths:
       - 'v2/sdk/ios/**'
+      - 'v2/agent/ios/**'
+      - 'v2/agent/kernel/**'
+      - 'v2/agent/transport/**'
+      - 'v2/protocol/**'
+      - 'v2/core/gesture/**'
       - '.github/workflows/ios-sdk.yml'
   pull_request:
     paths:
       - 'v2/sdk/ios/**'
+      - 'v2/agent/ios/**'
+      - 'v2/agent/kernel/**'
+      - 'v2/agent/transport/**'
+      - 'v2/protocol/**'
+      - 'v2/core/gesture/**'
       - '.github/workflows/ios-sdk.yml'
   workflow_dispatch:
 
@@ -89,6 +99,7 @@ jobs:
           set -euo pipefail
           go build ./sdk/ios/...
           go test ./sdk/ios/...
+          go test ./agent/ios/... ./agent/kernel ./agent/transport ./protocol
 
       - name: GOOS=ios + cgo 编 Go 包（关键一步）
         working-directory: v2
@@ -106,7 +117,7 @@ jobs:
           export CGO_LDFLAGS="-arch arm64 -isysroot ${SDK} \
             -framework Foundation -framework UIKit -framework CoreGraphics \
             -framework ImageIO -framework VideoToolbox -framework CoreVideo -framework CoreMedia"
-          go build ./sdk/ios/...
+          go build ./sdk/ios/... ./agent/ios/...
 
       - name: 上传编译产物（.o）与日志
         if: always()

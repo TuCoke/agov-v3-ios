@@ -27,6 +27,8 @@ type AgentMsg struct {
 	Model      string          `json:"model,omitempty"`
 	Width      int             `json:"w,omitempty"`
 	Height     int             `json:"h,omitempty"`
+	Platform   string          `json:"platform,omitempty"`
+	OSVersion  string          `json:"osVersion,omitempty"`
 	AndroidVer string          `json:"androidVer,omitempty"`
 	Features   []string        `json:"features,omitempty"`
 	SessionID  string          `json:"sessionId,omitempty"`
@@ -202,12 +204,15 @@ type DeviceInfo struct {
 	Online     bool     `json:"online"`
 	Battery    int      `json:"battery"`
 	FgApp      string   `json:"fgApp"`
+	Platform   string   `json:"platform,omitempty"`
+	OSVersion  string   `json:"osVersion,omitempty"`
 	AndroidVer string   `json:"androidVer,omitempty"` // 安卓版本(register 上报)
 	Features   []string `json:"features,omitempty"`
-	Conn       string   `json:"conn,omitempty"`  // 连接类型:adb|lan|wan
-	Addr       string   `json:"addr,omitempty"`  // 客户端远端地址 ip:port
-	Group      string   `json:"group,omitempty"` // 分组(来自设备档案)
-	Note       string   `json:"note,omitempty"`  // 备注(来自设备档案)
+	Commands   []string `json:"commands,omitempty"` // 实际设备支持的命令，供调用方预检
+	Conn       string   `json:"conn,omitempty"`     // 连接类型:adb|lan|wan
+	Addr       string   `json:"addr,omitempty"`     // 客户端远端地址 ip:port
+	Group      string   `json:"group,omitempty"`    // 分组(来自设备档案)
+	Note       string   `json:"note,omitempty"`     // 备注(来自设备档案)
 }
 
 // LogEntry 是一条后台事件日志。

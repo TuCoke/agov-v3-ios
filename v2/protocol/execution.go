@@ -98,7 +98,7 @@ func IsControlSignal(command string) bool {
 // IsObservation 的命令只读取现场，允许与动作队列并行；带点击标记的识别不在此列。
 func IsObservation(c Cmd) bool {
 	switch c.Cmd {
-	case "ui_dump", "observe", "ocr", "yolo", "cmp_color", "pixel", "color_count", "app_list", "app_info", "current_app", "device_info", "notifications", "proc_info", "cpu_usage", "kernel_info", "file_list", "file_info", "file_read", "view_file", "kv_get", "kv_list", "get_clipboard", "get_ime_list", "ui_wait", "input_info":
+	case "screen_state", "ui_dump", "observe", "ocr", "yolo", "cmp_color", "pixel", "color_count", "app_list", "app_info", "current_app", "device_info", "notifications", "proc_info", "cpu_usage", "kernel_info", "file_list", "file_info", "file_read", "view_file", "kv_get", "kv_list", "get_clipboard", "get_ime_list", "ui_wait", "input_info":
 		return true
 	case "findtap", "find_text", "find_color", "find_multi_colors":
 		return !c.Tap

@@ -444,7 +444,9 @@ interface Store {
 export type VideoMode = 'auto' | 'webrtc' | 'ws'
 
 // effectiveVideoMode 把设置落成实际用哪条:非安全上下文一律 ws(WebRTC 的 RTCPeerConnection 不可用)。
-export function effectiveVideoMode(mode: VideoMode): 'webrtc' | 'ws' {
+export function effectiveVideoMode(mode: VideoMode, features?: string[]): 'webrtc' | 'ws' {
+  // 远程 iOS 联调端只发布已验证的 WS 视频，不能按浏览器安全上下文猜测 WebRTC 能力。
+  if (features?.some((f) => f === 'ios_frp_local_v1' || f === 'ios_native_agent_v1')) return 'ws'
   if (mode === 'ws') return 'ws'
   const cap =
     typeof RTCPeerConnection !== 'undefined' &&
@@ -668,7 +670,7 @@ export const useStore = create<Store>((set, get) => ({
   openDetail: (id) => {
     const prev = get().openId
     // WebRTC 由播放器在处理器和 PC 就绪后订阅，避免 offer 早于组件挂载而丢失。
-    const mode = effectiveVideoMode(get().videoMode)
+    const mode = effectiveVideoMode(get().videoMode, get().devices.find((d) => d.id === id)?.features)
     if (mode === 'ws' && prev && prev !== id) get().send({ type: 'unsubscribe', deviceId: prev })
     set({ openId: id, devLogs: [] })
     if (mode === 'ws' && id) get().send({ type: 'subscribe', deviceId: id })
@@ -709,6 +711,8 @@ export function assetURL(u: string): string {
 
 export function connMeta(c?: string): { cls: string; label: string; title: string } {
   switch (c) {
+    case 'forward':
+      return { cls: 'lan', label: '转发连接', title: '通过本地桥或代理转发连接，不代表 ADB' }
     case 'adb':
       return { cls: 'adb', label: 'ADB', title: 'adb reverse 隧道(USB/本机转发,服务端呈现为回环地址)' }
     case 'lan':

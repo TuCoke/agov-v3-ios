@@ -10,6 +10,7 @@ var DeviceCommand = map[string]Point{
 	"file_list": DeviceView, "file_info": DeviceView, "file_read": DeviceView, "view_file": DeviceView,
 	"kv_get": DeviceView, "kv_list": DeviceView, "get_clipboard": DeviceView, "get_ime_list": DeviceView,
 	"video_start": DeviceView, "video_stop": DeviceView, "video_key": DeviceView, "webrtc_answer": DeviceView, "webrtc_ice": DeviceView,
+	"open_url": DeviceControl, "prepare_task": DeviceControl, "screen_state": DeviceView,
 	"tap": DeviceControl, "touch": DeviceControl, "swipe": DeviceControl, "key": DeviceControl, "text": DeviceControl,
 	"long_press": DeviceControl, "pinch": DeviceControl, "gesture": DeviceControl, "input_reset": DeviceControl, "input_info": DeviceView, "wake": DeviceControl, "sleep": DeviceControl,
 	"findtap": DeviceControl, "watch": DeviceControl, "find_text": DeviceControl, "find_color": DeviceControl, "find_multi_colors": DeviceControl,
