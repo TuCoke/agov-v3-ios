@@ -1156,7 +1156,7 @@ func handleAgent(w http.ResponseWriter, r *http.Request) {
 		dev.Conn = hub.ClassifyConn(a)
 	}
 	if protocol.WantsRegistrationAck(reg) {
-		if err := conn.WriteJSONTimeout(protocol.RegistrationAck{Type: "register_ack", DeviceID: reg.DeviceID, SessionID: reg.SessionID}, 5*time.Second); err != nil {
+		if err := conn.WriteJSONTimeout(protocol.RegistrationAck{Type: "register_ack", DeviceID: reg.DeviceID, SessionID: reg.SessionID, ServerTimeMS: time.Now().UnixMilli()}, 5*time.Second); err != nil {
 			return
 		}
 	}
