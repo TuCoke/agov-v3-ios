@@ -4,6 +4,7 @@
 
 - [当前架构](architecture/overview.md)
 - [iOS SDK 接入 Agent：完整方案、视频首阶段与备份回退](proposals/ios-agent-integration.md)
+- [iOS 后台运行：视频、脚本、宿主 JS 与进程生命周期梳理](proposals/ios-background-runtime.md)
 - [iOS SDK：AutoGo 对标状态与剩余缺项](ios-autogo-status.md)
 - [iOS SDK：新增能力、脚本示例与更新流程](ios-sdk-features.md)
 - [iOS SDK：本地编译与 GitHub 四项验证记录](ios-sdk-ci-20261111.md)
