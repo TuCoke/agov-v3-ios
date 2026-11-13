@@ -2703,12 +2703,30 @@ func handleMe(w http.ResponseWriter, r *http.Request) {
 //
 // 开新租户【不在这里】:那是运营动作(发卡给客户),走服务器上的 token 命令。
 // 放进客户界面等于让任何人都能凭空造账号。
+// tokenOwnerTenant 决定一次"按指纹操作卡"该落到哪个租户：
+//   · 平台管理员：列表是跨租户的，按指纹反查真实归属
+//   · 其他人：固定自己租户（传别人的指纹会查不到，退化成 404）
+func tokenOwnerTenant(ctx context.Context, ownTenant, fingerprint string) (string, error) {
+	id := identityOf(ctx)
+	if !id.PlatformAdmin {
+		return ownTenant, nil
+	}
+	return db.TenantOfToken(ctx, fingerprint)
+}
+
 func handleTokens(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	tid := tenantOf(r.Context())
 	switch r.Method {
 	case http.MethodGet:
-		list, err := db.ListTokens(r.Context(), tid)
+		// 平台管理员看全部租户的卡（前端多一列"租户"）；租户管理员只看自己的。
+		var list []*store.Token
+		var err error
+		if id := identityOf(r.Context()); id.PlatformAdmin {
+			list, err = db.ListAllTokens(r.Context())
+		} else {
+			list, err = db.ListTokens(r.Context(), tid)
+		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -2723,6 +2741,9 @@ func handleTokens(w http.ResponseWriter, r *http.Request) {
 			Label      string `json:"label"`
 			Days       int    `json:"days"`
 			MaxDevices int    `json:"maxDevices"` // 999 = 不限
+			// TenantID 只对平台管理员有效：给指定客户发卡。
+			// 租户管理员传了别人的租户会被下面挡成 403 —— 不能靠前端不传。
+			TenantID string `json:"tenantId"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		// 归一化:0 和负数一律当"不限"存成 999。
@@ -2731,6 +2752,34 @@ func handleTokens(w http.ResponseWriter, r *http.Request) {
 		if req.MaxDevices <= 0 || req.MaxDevices > store.Unlimited {
 			req.MaxDevices = store.Unlimited
 		}
+
+		// 目标租户：默认自己；平台管理员可指定给别人（给客户发卡）。
+		targetTenant := tid
+		if req.TenantID != "" && req.TenantID != tid {
+			if !identityOf(r.Context()).PlatformAdmin {
+				http.Error(w, "只有平台管理员能给其他租户发卡", http.StatusForbidden)
+				return
+			}
+			// 校验租户真实存在，避免把卡发进一个不存在的 tenant（之后谁也查不到）。
+			tenants, terr := db.ListTenants(r.Context())
+			if terr != nil {
+				http.Error(w, terr.Error(), http.StatusInternalServerError)
+				return
+			}
+			found := false
+			for _, tn := range tenants {
+				if tn.ID == req.TenantID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				http.Error(w, "目标租户不存在", http.StatusNotFound)
+				return
+			}
+			targetTenant = req.TenantID
+		}
+
 		tok, err := store.NewToken()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -2740,7 +2789,7 @@ func handleTokens(w http.ResponseWriter, r *http.Request) {
 		if req.Days > 0 {
 			exp = time.Now().AddDate(0, 0, req.Days).Unix()
 		}
-		if err := db.AddTokenWithQuota(r.Context(), tid, tok, req.Label, exp, req.MaxDevices); err != nil {
+		if err := db.AddTokenWithQuota(r.Context(), targetTenant, tok, req.Label, exp, req.MaxDevices); err != nil {
 			// 超配额【不是服务端出错】,是用户要发的比他买的多。回 409 而不是 500 ——
 			// 前端据此把这句话原样摆给用户看,而 500 会被当成"系统坏了"去查日志。
 			if errors.Is(err, store.ErrQuotaExceeded) {
@@ -2763,7 +2812,13 @@ func handleTokens(w http.ResponseWriter, r *http.Request) {
 		// 【指纹这条路必须限定租户】—— 指纹是显示在界面上的,
 		// 不限定的话,拿到别人截图里的一串指纹就能吊销别人的卡。
 		if id := r.URL.Query().Get("id"); id != "" {
-			if err := db.RevokeTokenByID(r.Context(), tid, id); err != nil {
+			// 平台管理员按指纹反查租户（列表是跨租户的），其他人固定自己租户。
+			owner, terr := tokenOwnerTenant(r.Context(), tid, id)
+			if terr != nil {
+				http.Error(w, "这张卡不存在", http.StatusNotFound)
+				return
+			}
+			if err := db.RevokeTokenByID(r.Context(), owner, id); err != nil {
 				http.Error(w, "这张卡不存在或不属于当前账号", http.StatusNotFound)
 				return
 			}
@@ -2800,7 +2855,12 @@ func handleTokens(w http.ResponseWriter, r *http.Request) {
 func handleTokenReveal(w http.ResponseWriter, r *http.Request) {
 	id := identityOf(r.Context())
 	fp := r.URL.Query().Get("id")
-	plain, err := db.RevealToken(r.Context(), id.TenantID, fp)
+	owner, terr := tokenOwnerTenant(r.Context(), id.TenantID, fp)
+	if terr != nil {
+		http.Error(w, "这张卡不存在", http.StatusNotFound)
+		return
+	}
+	plain, err := db.RevealToken(r.Context(), owner, fp)
 	if err != nil {
 		// 三种失败的处置完全不同,别糊成一句"失败":
 		//   老卡没存过 -> 只能重新生成
@@ -2843,7 +2903,12 @@ func handleTokenRegenerate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	label, err := db.RegenerateToken(r.Context(), id.TenantID, fp, tok)
+	owner, terr := tokenOwnerTenant(r.Context(), id.TenantID, fp)
+	if terr != nil {
+		http.Error(w, "这张卡不存在", http.StatusNotFound)
+		return
+	}
+	label, err := db.RegenerateToken(r.Context(), owner, fp, tok)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			http.Error(w, "这张卡不存在、已吊销,或不属于当前账号", http.StatusNotFound)
@@ -3033,6 +3098,12 @@ func ensureAdmin(ctx context.Context) (password, username string, err error) {
 	if err := db.CreateUserForTenant(ctx, "admin", pw, ts[0].ID); err != nil {
 		return "", "", err
 	}
+	// 【首个账号必须同时是平台管理员】。否则新装的库里没人能开客户、看运营看板、
+	// 给别的租户发卡 —— 只能 SSH 上去敲 token 命令加标记，而新用户根本不知道有这一步。
+	// 老库升级时这里会跳过（上面 len(us)>0 直接返回），不会把已有账号提权。
+	if err := db.SetPlatformAdmin(ctx, "admin", true); err != nil {
+		log.Printf("  [警告] 未能把 admin 设为平台管理员: %v", err)
+	}
 	// 【必须给角色】。建了账号不给角色 = 建了个登得进去但什么都干不了的号:
 	// 侧栏一项菜单都没有、每个接口都 403,而现象看起来像"系统坏了"。
 	// 这个坑真的踩过一次(admin 是 RBAC 之前建的,没人给它补角色)。
@@ -3107,7 +3178,15 @@ func handleMembers(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
-		list, err := db.ListMembers(ctx, id.TenantID)
+		// 平台管理员看【全部租户】的用户（带租户列）；租户管理员只看本租户。
+		// 这是"客户下面有谁"唯一的入口，别在别处再开一条只读旁路。
+		var list []*store.Member
+		var err error
+		if id.PlatformAdmin {
+			list, err = db.ListAllMembers(ctx)
+		} else {
+			list, err = db.ListMembers(ctx, id.TenantID)
+		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return

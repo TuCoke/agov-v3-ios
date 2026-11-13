@@ -207,6 +207,11 @@ type Member struct {
 	Groups      []string `json:"groups,omitempty"`
 	LastLoginAt int64    `json:"lastLoginAt,omitempty"`
 	IsSelf      bool     `json:"isSelf,omitempty"`
+
+	// 下面两个字段只有平台管理员调 ListAllMembers 时才有值；
+	// 租户内的 ListMembers 留空，前端据此决定要不要显示"租户"列。
+	TenantID   string `json:"tenantId,omitempty"`
+	TenantName string `json:"tenantName,omitempty"`
 }
 
 // ListMembers 列出本租户的成员。

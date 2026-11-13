@@ -17,6 +17,9 @@ type Member = {
   groups?: string[]
   lastLoginAt?: number
   isSelf?: boolean
+  // 平台管理员看全量列表时才有；租户内成员列表不带这两个字段。
+  tenantId?: string
+  tenantName?: string
 }
 
 const ROLES = [
@@ -27,6 +30,10 @@ const ROLES = [
 
 export function Members() {
   const devices = useStore((s) => s.devices)
+  const me = useStore((s) => s.me)
+  // 平台管理员：/api/members 返回全部租户的用户（带 tenantId/tenantName）。
+  const isAdmin = !!me?.perms?.includes('platform:*')
+  const [tenantFilter, setTenantFilter] = useState<string | null>(null)
   const [list, setList] = useState<Member[]>([])
   const [err, setErr] = useState('')
   const [adding, setAdding] = useState(false)
@@ -52,6 +59,13 @@ export function Members() {
   // 而且界面上完全看不出哪里错了。
   const knownGroups = [...new Set(devices.map((d) => d.group?.trim()).filter(Boolean) as string[])]
 
+  // 管理员可按租户筛；普通租户管理员拿到的是同一租户的列表，没有这个筛选。
+  const tenants = isAdmin
+    ? [...new Map(list.filter((m) => m.tenantId).map((m) => [m.tenantId!, (m.tenantName || m.tenantId!)])).entries()]
+        .map(([value, label]) => ({ value, label }))
+    : []
+  const shown = tenantFilter ? list.filter((m) => m.tenantId === tenantFilter) : list
+
   return (
     <div className="page">
       <div className="page-head">
@@ -60,9 +74,23 @@ export function Members() {
           <p className="page-sub">
             成员是<b>你团队里的人</b>，和你共享同一批设备和卡密
           </p>
-          <p className="page-sub">{list.length} 人 · 角色决定能做什么,设备范围决定能操作哪些手机</p>
+          <p className="page-sub">{shown.length} 人 · 角色决定能做什么,设备范围决定能操作哪些手机</p>
         </div>
-        <Button size="xs" onClick={() => setAdding(true)}>+ 添加成员</Button>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          {isAdmin && tenants.length > 0 && (
+            <Select
+              size="xs"
+              placeholder="按租户筛选"
+              data={tenants}
+              value={tenantFilter}
+              onChange={setTenantFilter}
+              clearable
+              searchable
+              style={{ width: 220 }}
+            />
+          )}
+          <Button size="xs" onClick={() => setAdding(true)}>+ 添加成员</Button>
+        </div>
       </div>
 
       {err && <div className="page-err">{err}</div>}
@@ -70,11 +98,12 @@ export function Members() {
       <div className="tablewrap">
         <table className="dtable">
           <thead>
-            <tr><th>账号</th><th>角色</th><th>设备范围</th><th>最近登录</th><th style={{ width: 150 }}>操作</th></tr>
+            <tr>{isAdmin && <th style={{ width: 180 }}>租户</th>}<th>账号</th><th>角色</th><th>设备范围</th><th>最近登录</th><th style={{ width: 150 }}>操作</th></tr>
           </thead>
           <tbody>
-            {list.map((m) => (
+            {shown.map((m) => (
               <tr key={m.id}>
+                {isAdmin && <td className="dim" title={m.tenantId}>{m.tenantName || m.tenantId}</td>}
                 <td><b>{m.username}</b>{m.isSelf && <span className="minipill">你自己</span>}</td>
                 <td><span className="pill role">{m.roleName || m.role}</span></td>
                 <td>{m.scope === 'GROUP' ? (m.groups?.join('、') || <span className="dim">未分配任何组</span>) : '全部设备'}</td>

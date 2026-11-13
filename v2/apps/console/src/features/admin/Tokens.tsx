@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Button, Modal, NumberInput, TextInput } from '@mantine/core'
-import { usePerm } from '../../app/store'
+import { Button, Modal, NumberInput, Select, TextInput } from '@mantine/core'
+import { usePerm, useStore } from '../../app/store'
 
 // 卡密管理:发卡、看名额、吊销。
 //
@@ -47,6 +47,10 @@ type Token = {
 export function Tokens() {
   const canIssue = usePerm('token:issue')
   const canRevoke = usePerm('token:revoke')
+  // 平台管理员：列表是跨租户的，发卡时能选「发给哪个客户」。
+  const me = useStore((s) => s.me)
+  const isAdmin = !!me?.perms?.includes('platform:*')
+  const [tenants, setTenants] = useState<{ value: string; label: string }[]>([])
   const [list, setList] = useState<Token[]>([])
   const [quota, setQuota] = useState<Quota | null>(null)
   const [err, setErr] = useState('')
@@ -66,6 +70,17 @@ export function Tokens() {
         }
       })
       .catch(() => {})
+    if (isAdmin) {
+      void fetch('/api/customers')
+        .then((r) => (r.ok ? r.json() : []))
+        .then((cs: { tenant: string; name?: string; users?: string[] }[]) => {
+          setTenants((cs || []).map((c) => ({
+            value: c.tenant,
+            label: (c.name || c.tenant) + (c.users?.length ? ' · ' + c.users.join('/') : ''),
+          })))
+        })
+        .catch(() => {})
+    }
     return fetch('/api/tokens')
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))))
       .then((d) => { setList(d || []); setErr('') })
@@ -225,6 +240,7 @@ export function Tokens() {
       {adding && (
         <IssueForm
           remaining={remaining}
+          tenants={isAdmin ? tenants : []}
           onClose={() => setAdding(false)}
           onDone={(tok) => { setAdding(false); setIssued(tok); void load() }}
         />
@@ -245,13 +261,15 @@ export function Tokens() {
   )
 }
 
-function IssueForm({ remaining, onClose, onDone }:
-  { remaining: number; onClose: () => void; onDone: (token: string) => void }) {
+function IssueForm({ remaining, tenants, onClose, onDone }:
+  { remaining: number; tenants: { value: string; label: string }[]; onClose: () => void; onDone: (token: string) => void }) {
   const limited = Number.isFinite(remaining)
   const [label, setLabel] = useState('')
   // 默认值不能超过还能发的数量 —— 原来固定 5,配额只剩 2 台的人打开就是个必错的值。
   const [devices, setDevices] = useState<number | string>(limited ? Math.min(5, remaining) : 5)
   const [days, setDays] = useState<number | string>(0)
+  // 平台管理员可选目标客户；不选 = 发给自己（沿用原有行为）。
+  const [tenant, setTenant] = useState<string | null>(null)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -265,7 +283,12 @@ function IssueForm({ remaining, onClose, onDone }:
       const r = await fetch('/api/tokens', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label: label.trim(), days: Number(days) || 0, maxDevices: Number(devices) || 0 }),
+        body: JSON.stringify({
+          label: label.trim(),
+          days: Number(days) || 0,
+          maxDevices: Number(devices) || 0,
+          ...(tenant ? { tenantId: tenant } : {}),
+        }),
       })
       if (!r.ok) { setErr((await r.text()).trim() || '发卡失败'); return }
       const d = await r.json()
@@ -279,6 +302,18 @@ function IssueForm({ remaining, onClose, onDone }:
     <Modal opened onClose={onClose} title="发一张卡" zIndex={90}>
       <div className="form">
         <TextInput label="备注" placeholder="给人看的,如「张三的手机」" value={label} onChange={(e) => setLabel(e.currentTarget.value)} />
+        {tenants.length > 0 && (
+          <Select
+            label="发给哪个客户"
+            description="不选 = 发给当前账号（你自己的租户）"
+            placeholder="选择客户（租户）"
+            data={tenants}
+            value={tenant}
+            onChange={setTenant}
+            searchable
+            clearable
+          />
+        )}
         <NumberInput
           label="设备名额"
           description={limited
@@ -291,7 +326,22 @@ function IssueForm({ remaining, onClose, onDone }:
           onChange={setDevices}
           error={over ? `超了,最多还能发 ${remaining} 台` : undefined}
         />
-        <NumberInput label="有效天数" description="0 = 永久" min={0} value={days} onChange={setDays} />
+        <div>
+          <div style={{ fontSize: 12, marginBottom: 6 }}>有效期</div>
+          <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+            {[{ v: 0, t: "永久" }, { v: 7, t: "7 天" }, { v: 30, t: "30 天" }].map((x) => (
+              <Button
+                key={x.v}
+                size="compact-sm"
+                variant={Number(days) === x.v ? "filled" : "default"}
+                onClick={() => setDays(x.v)}
+              >
+                {x.t}
+              </Button>
+            ))}
+          </div>
+          <NumberInput label="自定义天数" description="0 = 永久；也可直接填任意天数" min={0} value={days} onChange={setDays} />
+        </div>
         {limited && (
           <p className="form-hint">
             总名额是<b>上级设定的</b>,你这边改不了。名额不够就吊销一张不用的卡,
