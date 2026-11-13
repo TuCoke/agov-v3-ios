@@ -48,6 +48,15 @@ export function Members() {
   const [extDays, setExtDays] = useState<number | string>(7)
   const [extBusy, setExtBusy] = useState(false)
   const [extErr, setExtErr] = useState('')
+  // 试用转正式：开一个登录账号，设备与卡都留在原租户。
+  const [promoting, setPromoting] = useState<Member | null>(null)
+  const [pUser, setPUser] = useState('')
+  const [pPass, setPPass] = useState('')
+  const [pQuota, setPQuota] = useState<number | string>(5)
+  const [pPermanent, setPPermanent] = useState(true)
+  const [pBusy, setPBusy] = useState(false)
+  const [pErr, setPErr] = useState('')
+  const [pDone, setPDone] = useState<{ username: string; password: string } | null>(null)
 
   const load = () =>
     fetch('/api/members')
@@ -82,6 +91,30 @@ export function Members() {
     } catch (e) {
       setExtErr(String((e as Error).message || e))
     } finally { setExtBusy(false) }
+  }
+
+  const submitPromote = async () => {
+    if (!promoting) return
+    if (pPass.length < 6) { setPErr('密码至少 6 位'); return }
+    setPBusy(true); setPErr('')
+    try {
+      const r = await fetch('/api/trials/promote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tenantId: promoting.tenantId,
+          username: pUser.trim(),
+          password: pPass,
+          maxDevices: Number(pQuota) || 0,
+          permanent: pPermanent,
+        }),
+      })
+      if (!r.ok) { setPErr((await r.text()).trim() || '转正失败'); return }
+      setPDone({ username: pUser.trim(), password: pPass })
+      void load()
+    } catch (e) {
+      setPErr(String((e as Error).message || e))
+    } finally { setPBusy(false) }
   }
 
   // 设备分组从现有设备里推出来,不用手打 —— 打错一个字这个人就什么都看不到,
@@ -147,10 +180,24 @@ export function Members() {
                 </td>
                 <td>
                   {m.role === 'trial' ? (
-                    <Button size="compact-xs" variant="default" disabled={!m.tokenId}
-                      onClick={() => { setExtending(m); setExtDays(7); setExtErr('') }}>
-                      延长试用
-                    </Button>
+                    <>
+                      <Button size="compact-xs" variant="default" disabled={!m.tokenId}
+                        onClick={() => { setExtending(m); setExtDays(7); setExtErr('') }}>
+                        延长试用
+                      </Button>
+                      <Button size="compact-xs" ml={6}
+                        onClick={() => {
+                          setPromoting(m)
+                          setPUser((m.tenantName || '').replace(/^试用·/, '').replace(/\(.*$/, ''))
+                          setPPass('')
+                          setPQuota(5)
+                          setPPermanent(true)
+                          setPErr('')
+                          setPDone(null)
+                        }}>
+                        转为正式
+                      </Button>
+                    </>
                   ) : m.isSelf ? (
                     // 不能改自己:唯一的管理员把自己降级之后,这个租户就再没人能管成员和卡密了。
                     <span className="dim">—</span>
@@ -198,6 +245,41 @@ export function Members() {
               <Button loading={extBusy} onClick={() => void submitExtend()}>确认延长</Button>
             </div>
           </div>
+        </Modal>
+      )}
+      {promoting && (
+        <Modal opened onClose={() => setPromoting(null)} title={'转为正式账号 · ' + (promoting.tenantName || promoting.tenantId)} zIndex={90}>
+          {pDone ? (
+            <div className="form">
+              <p className="form-hint">已转正。把下面这组账号密码发给客户：</p>
+              <p className="form-ok">账号：{pDone.username}<br />密码：{pDone.password}</p>
+              <p className="form-hint">原有的设备、卡密都保留在这个租户里，客户登录就能看到。</p>
+              <div className="form-actions">
+                <Button variant="default" onClick={() => { navigator.clipboard?.writeText(`账号：${pDone.username}\n密码：${pDone.password}`) }}>复制</Button>
+                <Button onClick={() => setPromoting(null)}>完成</Button>
+              </div>
+            </div>
+          ) : (
+            <div className="form">
+              <p className="form-hint">
+                会在<b>原租户</b>下建一个登录账号；设备、卡密、分组全部保留，不用重装。
+              </p>
+              <TextInput label="登录账号" value={pUser} onChange={(e) => setPUser(e.currentTarget.value)} />
+              <PasswordInput label="密码" description="至少 6 位" value={pPass} onChange={(e) => setPPass(e.currentTarget.value)} />
+              <NumberInput label="设备配额" description="卖给他几台就填几台；0 = 不限" min={0} value={pQuota} onChange={setPQuota} />
+              <Select
+                label="现有卡密"
+                data={[{ value: 'keep', label: '改成永久（推荐）' }, { value: 'keep-date', label: '保留原到期时间' }]}
+                value={pPermanent ? 'keep' : 'keep-date'}
+                onChange={(v) => setPPermanent(v !== 'keep-date')}
+              />
+              {pErr && <p className="form-err">{pErr}</p>}
+              <div className="form-actions">
+                <Button variant="default" onClick={() => setPromoting(null)}>取消</Button>
+                <Button loading={pBusy} disabled={!pUser.trim() || pPass.length < 6} onClick={() => void submitPromote()}>确认转正</Button>
+              </div>
+            </div>
+          )}
         </Modal>
       )}
       {adding && <MemberForm groups={knownGroups} onClose={() => setAdding(false)} onDone={() => { setAdding(false); void load() }} />}
