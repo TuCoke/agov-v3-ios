@@ -106,6 +106,49 @@ func (d *DB) ListAllMembers(ctx context.Context) ([]*Member, error) {
 		return nil, err
 	}
 
+	// 试用租户也要列出来：它是「临时用户」，只有 token、没有登录账号，
+	// 在 users 表里查不到。不补这一段，后台会以为「这些试用的人不存在」，
+	// 而实际上每天都在发。
+	// 判据：id 以 trial 开头，且名下没有任何用户。
+	// 同时带出这个试用租户【最新一张有效卡】的指纹与到期时间：
+	// 后台要能直接点「延长试用」，而延长是按卡（token）操作的。
+	// substr 在 MySQL 和 SQLite 上都有，不引方言分支。
+	trows, terr := d.db.QueryContext(ctx,
+		`SELECT t.id, t.name, t.created_at,
+		        COALESCE((SELECT substr(tk.key_hash,1,10) FROM tokens tk
+		                   WHERE tk.tenant_id = t.id AND tk.status = 'active'
+		                   ORDER BY tk.created_at DESC LIMIT 1), '') ,
+		        COALESCE((SELECT tk.expires_at FROM tokens tk
+		                   WHERE tk.tenant_id = t.id AND tk.status = 'active'
+		                   ORDER BY tk.created_at DESC LIMIT 1), 0)
+		   FROM tenants t
+		  WHERE t.id LIKE 'trial%'
+		    AND NOT EXISTS (SELECT 1 FROM users u WHERE u.tenant_id = t.id)
+		  ORDER BY t.created_at DESC`)
+	if terr != nil {
+		return nil, terr
+	}
+	for trows.Next() {
+		var tid, tname, tokenID string
+		var created, tokenExp int64
+		if err := trows.Scan(&tid, &tname, &created, &tokenID, &tokenExp); err != nil {
+			trows.Close()
+			return nil, err
+		}
+		out = append(out, &Member{
+			UserID:     "",
+			Username:   "",
+			TenantID:   tid,
+			TenantName: tname,
+			Role:       "trial",
+			RoleName:   "试用（无账号）",
+			CreatedAt:  created,
+			TokenID:    tokenID,
+			TokenExpiry: tokenExp,
+		})
+	}
+	trows.Close()
+
 	// 分组单独查，避免 JOIN 出笛卡尔积后还要在内存里去重（与 ListMembers 同策略）。
 	for _, m := range out {
 		if m.Scope != "GROUP" {

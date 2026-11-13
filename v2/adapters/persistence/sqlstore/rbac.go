@@ -212,6 +212,11 @@ type Member struct {
 	// 租户内的 ListMembers 留空，前端据此决定要不要显示"租户"列。
 	TenantID   string `json:"tenantId,omitempty"`
 	TenantName string `json:"tenantName,omitempty"`
+	// CreatedAt 只有试用租户行会填（行本身是"租户"而不是"用户"）。
+	CreatedAt int64 `json:"createdAt,omitempty"`
+	// 试用行还带最新一张有效卡的指纹与到期时间，给"延长试用"用。
+	TokenID     string `json:"tokenId,omitempty"`
+	TokenExpiry int64  `json:"tokenExpiry,omitempty"`
 }
 
 // ListMembers 列出本租户的成员。

@@ -827,6 +827,8 @@ func Run() {
 	route("/api/tokens/reveal", perm.TokenIssue, handleTokenReveal)
 	// 重新生成 = 发一张 + 吊销一张,所以要 TokenIssue(发卡权比看列表高一档)。
 	route("/api/tokens/regenerate", perm.TokenIssue, handleTokenRegenerate)
+	// 续期：试用到期后再给 7/30 天。和发卡同一道权限（TokenIssue）。
+	route("/api/tokens/extend", perm.TokenIssue, handleTokenExtend)
 	// 邀请码只有能管人的角色看得到 —— 拿到它就能注册出一个新客户。
 	route("/api/invite", perm.MemberManage, handleInvite)
 	// 开客户 = 卖额度,【只有平台管理员(卖家自己)能做】。

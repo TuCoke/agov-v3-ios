@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Button, Modal, PasswordInput, Select, TagsInput, TextInput } from '@mantine/core'
+import { Button, Modal, NumberInput, PasswordInput, Select, TagsInput, TextInput } from '@mantine/core'
 import { useStore } from '../../app/store'
 
 // 成员管理:加人、改角色、分设备组、移除。
@@ -20,6 +20,11 @@ type Member = {
   // 平台管理员看全量列表时才有；租户内成员列表不带这两个字段。
   tenantId?: string
   tenantName?: string
+  // 试用租户行：没有账号（username 为空），只有租户与发放时间。
+  createdAt?: number
+  // 试用行：最新一张有效卡的指纹与到期时间（用于「延长试用」）。
+  tokenId?: string
+  tokenExpiry?: number
 }
 
 const ROLES = [
@@ -38,6 +43,11 @@ export function Members() {
   const [err, setErr] = useState('')
   const [adding, setAdding] = useState(false)
   const [editing, setEditing] = useState<Member | null>(null)
+  // 试用延长：{ 行, 加多少天 }
+  const [extending, setExtending] = useState<Member | null>(null)
+  const [extDays, setExtDays] = useState<number | string>(7)
+  const [extBusy, setExtBusy] = useState(false)
+  const [extErr, setExtErr] = useState('')
 
   const load = () =>
     fetch('/api/members')
@@ -53,6 +63,25 @@ export function Members() {
     const r = await fetch('/api/members?id=' + encodeURIComponent(m.id), { method: 'DELETE' })
     if (!r.ok) { setErr((await r.text()).trim() || '移除失败'); return }
     void load()
+  }
+
+  const submitExtend = async () => {
+    if (!extending?.tokenId) { setExtErr('这一行没有可续期的卡'); return }
+    const d = Number(extDays) || 0
+    if (d <= 0) { setExtErr('天数要大于 0'); return }
+    setExtBusy(true); setExtErr('')
+    try {
+      const r = await fetch('/api/tokens/extend', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: extending.tokenId, days: d, tenantId: extending.tenantId }),
+      })
+      if (!r.ok) { setExtErr((await r.text()).trim() || '延长失败'); return }
+      setExtending(null)
+      void load()
+    } catch (e) {
+      setExtErr(String((e as Error).message || e))
+    } finally { setExtBusy(false) }
   }
 
   // 设备分组从现有设备里推出来,不用手打 —— 打错一个字这个人就什么都看不到,
@@ -104,12 +133,25 @@ export function Members() {
             {shown.map((m) => (
               <tr key={m.id}>
                 {isAdmin && <td className="dim" title={m.tenantId}>{m.tenantName || m.tenantId}</td>}
-                <td><b>{m.username}</b>{m.isSelf && <span className="minipill">你自己</span>}</td>
+                <td>
+                  {m.role === 'trial'
+                    ? <span className="dim">（试用，无登录账号）</span>
+                    : <><b>{m.username}</b>{m.isSelf && <span className="minipill">你自己</span>}</>}
+                </td>
                 <td><span className="pill role">{m.roleName || m.role}</span></td>
                 <td>{m.scope === 'GROUP' ? (m.groups?.join('、') || <span className="dim">未分配任何组</span>) : '全部设备'}</td>
-                <td className="mono dim">{m.lastLoginAt ? new Date(m.lastLoginAt * 1000).toLocaleString() : '从未登录'}</td>
+                <td className="mono dim">
+                  {m.role === 'trial'
+                    ? '到期 ' + (m.tokenExpiry ? new Date(m.tokenExpiry * 1000).toLocaleString() : '未记录')
+                    : (m.lastLoginAt ? new Date(m.lastLoginAt * 1000).toLocaleString() : '从未登录')}
+                </td>
                 <td>
-                  {m.isSelf ? (
+                  {m.role === 'trial' ? (
+                    <Button size="compact-xs" variant="default" disabled={!m.tokenId}
+                      onClick={() => { setExtending(m); setExtDays(7); setExtErr('') }}>
+                      延长试用
+                    </Button>
+                  ) : m.isSelf ? (
                     // 不能改自己:唯一的管理员把自己降级之后,这个租户就再没人能管成员和卡密了。
                     <span className="dim">—</span>
                   ) : (
@@ -136,6 +178,28 @@ export function Members() {
         <b>「客户」</b>页，那里开通时能顺手把卡一起发了。
       </p>
 
+      {extending && (
+        <Modal opened onClose={() => setExtending(null)} title={"延长试用 · " + (extending.tenantName || extending.tenantId)} zIndex={90}>
+          <div className="form">
+            <p className="form-hint">
+              当前到期：{extending.tokenExpiry ? new Date(extending.tokenExpiry * 1000).toLocaleString() : "未记录"}
+              <br />续期从「当前到期时间」往后加；已过期则从现在开始算。
+            </p>
+            <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+              {[7, 30].map((x) => (
+                <Button key={x} size="compact-sm" variant={Number(extDays) === x ? "filled" : "default"}
+                  onClick={() => setExtDays(x)}>+{x} 天</Button>
+              ))}
+            </div>
+            <NumberInput label="自定义天数" min={1} value={extDays} onChange={setExtDays} />
+            {extErr && <p className="form-err">{extErr}</p>}
+            <div className="form-actions">
+              <Button variant="default" onClick={() => setExtending(null)}>取消</Button>
+              <Button loading={extBusy} onClick={() => void submitExtend()}>确认延长</Button>
+            </div>
+          </div>
+        </Modal>
+      )}
       {adding && <MemberForm groups={knownGroups} onClose={() => setAdding(false)} onDone={() => { setAdding(false); void load() }} />}
       {editing && <MemberForm member={editing} groups={knownGroups} onClose={() => setEditing(null)} onDone={() => { setEditing(null); void load() }} />}
     </div>
