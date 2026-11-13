@@ -277,6 +277,27 @@ var MySQL = []string{
 		UNIQUE KEY uniq_flow_name (tenant_id, name),
 		KEY idx_flow_intent (tenant_id, platform, intent, status)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+	// ---- user_presence：最近一次活动时间（实时在线判定，按分钟级写入） ----
+	// 单独一张表而不是给 users 加列：SQLite 每次启动都重放建表语句（IF NOT EXISTS），
+	// ALTER 不在那套幂等语义里；拆表则两边都只是 CREATE TABLE IF NOT EXISTS。
+	`CREATE TABLE IF NOT EXISTS user_presence (
+		user_id      VARCHAR(64) PRIMARY KEY,
+		tenant_id    VARCHAR(64) NOT NULL DEFAULT '',
+		last_seen_at BIGINT NOT NULL DEFAULT 0
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+	`CREATE INDEX idx_presence_seen ON user_presence(last_seen_at)`,
+
+	// ---- user_activity：按天去重的活跃记录（日活/月活的数据源） ----
+	// day = Unix 天数（1970 起），不用 DATE 类型：两个方言对 DATE 处理不一致。
+	`CREATE TABLE IF NOT EXISTS user_activity (
+		user_id   VARCHAR(64) NOT NULL,
+		tenant_id VARCHAR(64) NOT NULL DEFAULT '',
+		day       INT NOT NULL,
+		first_at  BIGINT NOT NULL,
+		last_at   BIGINT NOT NULL,
+		PRIMARY KEY (user_id, day)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+	`CREATE INDEX idx_activity_day ON user_activity(day)`,
 }
 
 var SQLite = []string{
@@ -426,4 +447,20 @@ var SQLite = []string{
 		UNIQUE (tenant_id, name)
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_flow_intent ON flows(tenant_id, platform, intent, status)`,
+	// user_presence / user_activity 见 MySQL 段注释：拆表是为了幂等重建。
+	`CREATE TABLE IF NOT EXISTS user_presence (
+		user_id      VARCHAR(64) PRIMARY KEY,
+		tenant_id    VARCHAR(64) NOT NULL DEFAULT '',
+		last_seen_at BIGINT NOT NULL DEFAULT 0
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_presence_seen ON user_presence(last_seen_at)`,
+	`CREATE TABLE IF NOT EXISTS user_activity (
+		user_id   VARCHAR(64) NOT NULL,
+		tenant_id VARCHAR(64) NOT NULL DEFAULT '',
+		day       INT NOT NULL,
+		first_at  BIGINT NOT NULL,
+		last_at   BIGINT NOT NULL,
+		PRIMARY KEY (user_id, day)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_activity_day ON user_activity(day)`,
 }

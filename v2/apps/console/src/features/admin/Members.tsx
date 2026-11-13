@@ -25,6 +25,9 @@ type Member = {
   // 试用行：最新一张有效卡的指纹与到期时间（用于「延长试用」）。
   tokenId?: string
   tokenExpiry?: number
+  // 在线：lastSeenAt 是最近一次活动（秒），online 由服务端按 5 分钟窗口算好
+  lastSeenAt?: number
+  online?: boolean
 }
 
 const ROLES = [
@@ -160,12 +163,23 @@ export function Members() {
       <div className="tablewrap">
         <table className="dtable">
           <thead>
-            <tr>{isAdmin && <th style={{ width: 180 }}>租户</th>}<th>账号</th><th>角色</th><th>设备范围</th><th>最近登录</th><th style={{ width: 150 }}>操作</th></tr>
+            <tr><th style={{ width: 78 }}>状态</th>{isAdmin && <th style={{ width: 180 }}>租户</th>}<th>账号</th><th>角色</th><th>设备范围</th><th>最近登录</th><th style={{ width: 150 }}>操作</th></tr>
           </thead>
           <tbody>
             {shown.map((m) => (
               <tr key={m.id}>
                 {isAdmin && <td className="dim" title={m.tenantId}>{m.tenantName || m.tenantId}</td>}
+                <td>
+                  {m.role === 'trial'
+                    ? <span className="dim">—</span>
+                    : <span title={m.lastSeenAt ? '最近活动 ' + new Date(m.lastSeenAt * 1000).toLocaleString() : '从未活动'}>
+                        <span style={{
+                          display: 'inline-block', width: 7, height: 7, borderRadius: '50%', marginRight: 6,
+                          background: m.online ? 'var(--ok)' : 'var(--dim)',
+                        }} />
+                        <span style={{ color: m.online ? 'var(--ok)' : 'var(--dim)' }}>{m.online ? '在线' : '离线'}</span>
+                      </span>}
+                </td>
                 <td>
                   {m.role === 'trial'
                     ? <span className="dim">（试用，无登录账号）</span>
@@ -210,7 +224,7 @@ export function Members() {
                 </td>
               </tr>
             ))}
-            {!list.length && <tr><td colSpan={5} className="dim" style={{ textAlign: 'center', padding: 28 }}>还没有其他成员</td></tr>}
+            {!list.length && <tr><td colSpan={isAdmin ? 7 : 6} className="dim" style={{ textAlign: 'center', padding: 28 }}>还没有其他成员</td></tr>}
           </tbody>
         </table>
       </div>

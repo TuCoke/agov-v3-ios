@@ -45,6 +45,10 @@ type Stats = {
   events7d: number
   runsTotal: number
   sessionsActive: number
+  // 在线（此刻，5 分钟窗口）/ 今日活跃（去重）/ 日活曲线
+  onlineUsers: number
+  activeToday: number
+  dau: Point[]
   newTenants: Point[]
   newUsers: Point[]
   newDevices: Point[]
@@ -210,6 +214,7 @@ export function Ops() {
         { k: '租户', v: data.tenants, d: `含 ${data.trialTenants} 个试用` },
         { k: '用户', v: data.users, d: `近 7 天登录 ${data.usersLogged7d}` },
         { k: '有效设备', v: data.devicesTotal, d: `近 24h 活跃 ${data.devicesActive24h}` },
+        { k: '在线用户', v: data.onlineUsers, d: `今日活跃 ${data.activeToday}` },
         { k: '近 24h 事件', v: data.events24h, d: `近 7 天 ${data.events7d}` },
         { k: '累计任务', v: data.runsTotal, d: `未过期会话 ${data.sessionsActive}` },
       ]
@@ -265,6 +270,11 @@ export function Ops() {
               <div style={{ fontSize: 13, fontWeight: 600 }}>会话 / 对话数</div>
               <div style={{ color: 'var(--dim)', fontSize: 11, margin: '2px 0 8px' }}>每日新建登录会话，反映真实使用</div>
               <LineChart points={data.sessionsPerDay} color="#34d399" />
+            </div>
+            <div style={{ border: '1px solid var(--line)', borderRadius: 8, background: 'var(--panel)', padding: 14 }}>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>日活用户（DAU）</div>
+              <div style={{ color: 'var(--dim)', fontSize: 11, margin: '2px 0 8px' }}>每天有实际操作的用户数（去重）</div>
+              <LineChart points={data.dau || []} color="#a78bfa" />
             </div>
             <div style={{ border: '1px solid var(--line)', borderRadius: 8, background: 'var(--panel)', padding: 14 }}>
               <div style={{ fontSize: 13, fontWeight: 600 }}>新增设备</div>
@@ -347,7 +357,7 @@ export function Ops() {
 
           <p className="page-note">
             <b>口径说明：</b>「有效设备」= 未被移除的设备；「活跃设备」= 该时段内有交互事件的设备去重；
-            设备最后上报时间来自 devices.updated_at，它是状态变化时间而不是心跳，因此长时间待机的设备会显示较早。
+            设备最后上报时间来自 devices.updated_at，它是状态变化时间而不是心跳，因此长时间待机的设备会显示较早。「在线用户」= 最近 5 分钟内有请求的登录账号；「日活」= 当天有过请求的用户去重（用户表里没有账号的试用租户不计入）。
           </p>
         </>
       )}

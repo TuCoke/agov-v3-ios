@@ -310,8 +310,48 @@ func withAuth(next http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		touchPresence(id) // 在线/日活：节流后写库，见 presence.go
 		next(w, r.WithContext(context.WithValue(r.Context(), ctxTenant, id)))
 	}
+}
+
+// ---- 在线状态（user_presence / user_activity）----
+//
+// 【为什么在这里做节流】控制台一个页面会打十来个接口，用户点一下就是几十次
+// 认证。每次都写库的话，这张"在线表"会成为整个系统写入量最大的一张表。
+// 按 userID 记一个进程内时间戳，同一用户 OnlineWindow/3 内只写一次。
+//
+// 多实例部署时各进程各节流一次 —— 在线表只是"最近活动时间"，
+// 被不同实例各写一次是幂等的（值都是 now），不影响判定。
+var (
+	presenceMu   sync.Mutex
+	presenceLast = map[string]time.Time{}
+)
+
+// presenceMinGap 同一用户两次写库的最小间隔。
+const presenceMinGap = store.OnlineWindow / 3
+
+func touchPresence(id perm.Identity) {
+	if id.UserID == "" {
+		return // 卡身份/匿名：没有"用户"可记
+	}
+	now := time.Now()
+	presenceMu.Lock()
+	if last, ok := presenceLast[id.UserID]; ok && now.Sub(last) < presenceMinGap {
+		presenceMu.Unlock()
+		return
+	}
+	presenceLast[id.UserID] = now
+	presenceMu.Unlock()
+
+	// 异步写：在线状态不该拖慢任何一次 API 响应，也不该因为写失败而让请求报错。
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := db.TouchPresence(ctx, id.UserID, id.TenantID, now); err != nil {
+			log.Printf("[presence] 写入失败 user=%s: %v", id.Username, err)
+		}
+	}()
 }
 
 // flowStoreAdapter 在创建时绑定租户，不通过请求间切换全局变量隔离数据。
@@ -3198,6 +3238,22 @@ func handleMembers(w http.ResponseWriter, r *http.Request) {
 		for _, m := range list {
 			m.IsSelf = m.UserID == id.UserID
 		}
+		// 在线状态：一次查完再配对（见 LastSeenMap 注释里的 N+1 说明）。
+		uids := make([]string, 0, len(list))
+		for _, m := range list {
+			if m.UserID != "" {
+				uids = append(uids, m.UserID)
+			}
+		}
+		if seen, err := db.LastSeenMap(ctx, uids); err == nil {
+			now := time.Now()
+			for _, m := range list {
+				if ts, ok := seen[m.UserID]; ok {
+					m.LastSeenAt = ts
+					m.Online = now.Sub(time.Unix(ts, 0)) < store.OnlineWindow
+				}
+			}
+		}
 		_ = json.NewEncoder(w).Encode(list)
 
 	case http.MethodPost:
@@ -3387,6 +3443,9 @@ func handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setSessionCookie(w, r, sid)
+	// 登录那一刻就算"在线"：控制台登录后未必马上打别的接口，
+	// 不在这里记一次的话，刚登录的用户会短暂显示离线。
+	touchPresence(perm.Identity{UserID: u.ID, Username: u.Username, TenantID: u.TenantID})
 	_ = json.NewEncoder(w).Encode(map[string]any{"username": u.Username, "ok": true})
 }
 

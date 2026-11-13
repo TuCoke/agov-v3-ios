@@ -56,12 +56,16 @@ type OpsStats struct {
 	Events7d        int `json:"events7d"`
 	RunsTotal       int `json:"runsTotal"`
 	SessionsActive  int `json:"sessionsActive"`
+	// 在线与日活。OnlineUsers 是"此刻"（窗口 5 分钟），ActiveToday 是今天去重后的用户数。
+	OnlineUsers int `json:"onlineUsers"`
+	ActiveToday int `json:"activeToday"`
 
 	NewTenants     []OpsPoint `json:"newTenants"`
 	NewUsers       []OpsPoint `json:"newUsers"`
 	NewDevices     []OpsPoint `json:"newDevices"`
 	Events         []OpsPoint `json:"events"`
 	SessionsPerDay []OpsPoint `json:"sessionsPerDay"`
+	DAU            []OpsPoint `json:"dau"`
 
 	Logins  []OpsLogin  `json:"logins"`
 	Devices []OpsDevice `json:"devices"`
@@ -125,6 +129,16 @@ func (d *DB) OpsStats(ctx context.Context, days int) (OpsStats, error) {
 		return OpsStats{}, err
 	}
 	if out.SessionsPerDay, err = d.opsBucket(ctx, `SELECT created_at FROM sessions WHERE created_at > ?`, since, days, false); err != nil {
+		return OpsStats{}, err
+	}
+	// 在线用户 / 今日活跃 / 日活曲线
+	if out.OnlineUsers, err = d.OnlineUsers(ctx, now); err != nil {
+		return OpsStats{}, err
+	}
+	if out.ActiveToday, err = d.ActiveOn(ctx, DayKey(now)); err != nil {
+		return OpsStats{}, err
+	}
+	if out.DAU, err = d.DAUSeries(ctx, days); err != nil {
 		return OpsStats{}, err
 	}
 

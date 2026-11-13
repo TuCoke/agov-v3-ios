@@ -215,6 +215,9 @@ type Member struct {
 	// CreatedAt 只有试用租户行会填（行本身是"租户"而不是"用户"）。
 	CreatedAt int64 `json:"createdAt,omitempty"`
 	// 试用行还带最新一张有效卡的指纹与到期时间，给"延长试用"用。
+	// 在线状态：LastSeenAt 来自 user_presence，Online 由服务端按窗口算好再下发。
+	LastSeenAt int64 `json:"lastSeenAt,omitempty"`
+	Online     bool  `json:"online,omitempty"`
 	TokenID     string `json:"tokenId,omitempty"`
 	TokenExpiry int64  `json:"tokenExpiry,omitempty"`
 }
