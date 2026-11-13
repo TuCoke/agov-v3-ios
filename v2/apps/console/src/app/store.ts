@@ -135,6 +135,7 @@ export type View =
   | 'members'    // 团队里的人:共享你名下的设备和卡
   | 'customers'  // 独立客户:自己的设备和卡,和你互不可见
   | 'tokens' | 'models' | 'audit' | 'flash'
+  | 'ops'        // 运营看板：菜单只对平台管理员下发（后端 menuDefs）
 
 // LLMModel 一条模型配置。【永远不含完整 API Key】——服务端只给尾四位。
 export type LLMModel = {
@@ -888,3 +889,4 @@ export function can(p: string): boolean {
 export function usePerm(p: string): boolean {
   return useStore((s) => (s.me?.perms || []).includes(p))
 }
+

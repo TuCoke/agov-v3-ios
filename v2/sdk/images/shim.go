@@ -29,7 +29,7 @@ func FindMultiColors(rgb []byte, w, h, x1, y1, x2, y2 int, colors string, sim, d
 }
 
 func FindMultiColorsAll(rgb []byte, w, h, x1, y1, x2, y2 int, colors string, sim, dir float64) [][2]int {
-	return imaging.FindMultiColorsAll(rgb, w, h, x1, y1, x2, y2, colors, sim, dir)
+	return imaging.FindMultiColorsAll(rgb, w, h, x1, y1, x2, y2, colors, sim)
 }
 
 func Grayscale(rgb []byte, w, h int) []byte { return imaging.Grayscale(rgb, w, h) }

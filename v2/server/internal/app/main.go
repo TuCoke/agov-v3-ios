@@ -817,6 +817,8 @@ func Run() {
 	// WebRTC 的 STUN/TURN 配置(浏览器建 PeerConnection 前拉一次)。只认证不鉴权:
 	// 任何登录身份都要看画面,而这就是看画面的前置。凭证来自 env(见 hub.ICEServersFromEnv)。
 	http.HandleFunc("/api/rtcconfig", withAuth(handleRTCConfig))
+	// 运营看板数据：只给平台管理员。租户管理员即使拿到 URL 也是 403。
+	route("/api/admin/stats", perm.PlatformAdmin, handleAdminStats)
 
 	// 以下全部经 route/routeRW 注册 —— 权限点是必填参数,漏了写不出来。
 	routeRW("/api/tokens", perm.TokenView, perm.TokenIssue, perm.TokenRevoke, handleTokens)
@@ -3073,6 +3075,9 @@ var menuDefs = []struct {
 	// 后果是新账号一登录就看到了别人的全部设备。名字本身就是最好的说明。
 	{menuItem{"members", "成员", "👥"}, perm.MemberManage},
 	{menuItem{"customers", "客户", "🏢"}, perm.PlatformAdmin},
+	// 运营看板是【平台方自己看数据】用的，所以权限点用 PlatformAdmin：
+	// 租户管理员（tenant_owner）与操作员都看不到，也不会在菜单里出现。
+	{menuItem{"ops", "运营看板", "📈"}, perm.PlatformAdmin},
 	{menuItem{"tokens", "卡密", "🎫"}, perm.TokenView},
 	// 模型单列一项而不是塞进「系统设置」:它是每天要碰的东西(换模型、看哪个更稳),
 	// 埋在设置里等于每次都多两步。而且它有自己的列表形态,和设置那种表单不是一类。

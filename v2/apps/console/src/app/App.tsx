@@ -14,6 +14,7 @@ import { Members } from '../features/admin/Members'
 import { Customers } from '../features/admin/Customers'
 import { Tokens } from '../features/admin/Tokens'
 import { Audit } from '../features/admin/Audit'
+import { Ops } from '../features/admin/Ops'
 import { Flash } from '../features/devices/Flash'
 import { KernelUpdate } from '../features/devices/KernelUpdate'
 import { ShellRun } from '../features/control/ShellRun'
@@ -66,6 +67,8 @@ export function App() {
         {view === 'tokens' && <Tokens />}
         {view === 'models' && <Models />}
         {view === 'audit' && <Audit />}
+        {/* 运营看板：仅平台管理员可见（菜单由后端按 PlatformAdmin 下发） */}
+        {view === 'ops' && <Ops />}
         {/* 【装机页切走时只隐藏,不卸载】。
             卸载会把这一批的进度、日志、事件监听全清掉,而 Rust 那边【还在装】——
             切回来看到的是"插上手机"第一屏,人会以为没在跑,于是又点一次装同一台。
