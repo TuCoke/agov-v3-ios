@@ -38,6 +38,15 @@
   header{position:sticky;top:0;z-index:50;background:rgba(10,14,20,.72);
     backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
   .nav{display:flex;align-items:center;gap:28px;height:64px}
+  /* 导航项多了以后不能换行：换行会把 64px 的顶栏撑高，首屏跟着往下掉 */
+  .nav .links{display:flex;align-items:center;gap:18px;flex-wrap:nowrap}
+  .nav .links a{white-space:nowrap}
+  /* 右侧按钮不能被挤成两行：「开发文档 ↗」「登录后台」在 1440 下曾经各折成两行 */
+  .nav .right{display:flex;align-items:center;gap:9px;flex-shrink:0;white-space:nowrap}
+  .nav .right a{white-space:nowrap}
+  @media(max-width:1300px){.nav .links{gap:13px;font-size:13px}.nav{gap:14px}}
+  @media(max-width:1180px){.nav .links{gap:11px;font-size:12.5px}.nav .right .ghostbtn{font-size:12.5px;padding:6px 9px}}
+
   .brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:19px;letter-spacing:.2px}
   .logo{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;
     background:linear-gradient(135deg,var(--acc),var(--acc2));color:#05130d;font-family:var(--mono);font-weight:800}
@@ -190,6 +199,11 @@
   .cbottom .send{background:linear-gradient(135deg,var(--acc),var(--acc2));color:#05130d;font-weight:700;font-size:12px;padding:7px 16px;border-radius:8px;flex:0 0 auto}
 
   /* ---- 能力卡片 ---- */
+  .flow-points{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:34px}
+  .flow-points div{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:18px 20px}
+  .flow-points b{display:block;font-size:15px;margin-bottom:6px}
+  .flow-points span{color:var(--mut);font-size:13.5px;line-height:1.7}
+  @media(max-width:720px){.flow-points{grid-template-columns:1fr}}
   .cards{display:grid;grid-template-columns:repeat(2,1fr);gap:18px;margin-top:52px}
   .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px;
     transition:.2s;position:relative;overflow:hidden}
@@ -352,6 +366,8 @@
   .foot .fl a:hover{color:var(--tx)}
 
   @media(max-width:880px){
+    /* 链接在这个断点就藏了，汉堡必须同时出现 —— 否则 720~880 之间顶栏是空的 */
+    .burger{display:block}
     .hero-grid,.pv-grid,.dev-grid{grid-template-columns:1fr;gap:36px}
     .cards,.steps{grid-template-columns:1fr}
     .step:not(:last-child)::after{display:none}
@@ -416,6 +432,7 @@
       <a href="#how">工作原理</a>
       <a href="#dev">开发者</a>
       <a href="#sdk">Go SDK</a>
+      <a href="#flow">内置模板</a>
       <a href="#download">下载</a>
       <a href="#faq">常见问题</a>
       <a href="/mcp.html">MCP 文档</a>
@@ -437,6 +454,7 @@
   <a href="#how">工作原理</a>
   <a href="#dev">开发者</a>
   <a href="#sdk">Go SDK</a>
+  <a href="#flow">内置模板</a>
   <a href="#download">下载</a>
   <a href="#faq">常见问题</a>
   <a href="/mcp.html">MCP 文档</a>
@@ -492,6 +510,33 @@
       </div>
       <img class="cshot" src="/wall.png" width="1600" height="772"
            alt="云控台设备墙：左侧是导航与设备列表，右侧是多台手机的实时画面、在线状态与电量" loading="lazy" />
+    </div>
+  </div>
+</section>
+
+<!-- ============ 内置模板（工作流） ============ -->
+<section id="flow" style="background:var(--bg2);border-top:1px solid var(--line);border-bottom:1px solid var(--line)">
+  <div class="wrap">
+    <div class="center">
+      <div class="kicker">内置模板</div>
+      <h2>开箱即用的流程,不用从零写</h2>
+      <p class="lead">平台维护的固定模板:选设备、填几个参数就能跑,跑完留下截图与证据。<br/>模板是只读的 —— 平台审核后随服务端发布,不让改源码。</p>
+    </div>
+
+    <div class="console" style="margin-top:36px">
+      <div class="cbrowser">
+        <i class="r"></i><i class="y"></i><i class="g"></i>
+        <div class="url">https://frpc.api-y.cn/console/ · 工作流 → 内置脚本模板</div>
+      </div>
+      <img class="cshot" src="/flow.png" width="1600" height="772"
+           alt="工作流页的内置脚本模板：设备状态检查、抖音日常浏览、查询天气、小红书养号、小红书图文发布、闲鱼巡检"
+           loading="lazy" />
+    </div>
+
+    <div class="flow-points">
+      <div><b>只读模板</b><span>平台审核后随服务端发布，改不了源码，也就不会有人往模板里塞私货。</span></div>
+      <div><b>参数化</b><span>标题、正文、图片、停留区间这些才需要填；其余按模板走。</span></div>
+      <div><b>跑完有据</b><span>每次执行都留截图与操作记录，能回看哪一步做了什么。</span></div>
     </div>
   </div>
 </section>
