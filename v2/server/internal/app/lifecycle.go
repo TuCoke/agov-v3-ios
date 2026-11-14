@@ -58,6 +58,8 @@ func serveApplication(addr string, handler http.Handler) error {
 	sharedControlsDone := startSharedControls(dispatchCtx)
 	ownershipDone := h.StartOwnershipWatch(dispatchCtx)
 	verificationJobsDone := startVerificationJobs(dispatchCtx)
+	// 设备锁兜底回收：任务结束/会话结束都没收掉的 unknown 锁，由它按冷却期收掉。
+	holdReaperDone := startHoldReaper(dispatchCtx)
 	// 内核自动升级的兜底扫描:设备上线时已有即时比对,这里只管"一直在线、中途才空闲下来"的。
 	kernelPolicyDone := startKernelPolicySweeper(dispatchCtx)
 	defer stopDispatchRecovery()
@@ -112,6 +114,14 @@ func serveApplication(addr string, handler http.Handler) error {
 	closeStep("证据保留清理", func(ctx context.Context) error {
 		select {
 		case <-retentionDone:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	closeStep("设备锁回收", func(ctx context.Context) error {
+		select {
+		case <-holdReaperDone:
 			return nil
 		case <-ctx.Done():
 			return ctx.Err()

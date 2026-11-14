@@ -413,6 +413,13 @@ func (d *DB) FinishDispatch(ctx context.Context, lease execution.DispatchLease, 
 	if err := d.releaseDispatchTx(ctx, tx, lease); err != nil {
 		return err
 	}
+	// 【任务结束就释放它自己留下的设备锁】。
+	// 成功、失败、取消、中断都算结束 —— 结束之后这台设备不该再被这次任务锁着，
+	// 否则下一条命令只会拿到 execution_resource_unavailable，而且没人会去核对。
+	// 只按本次 run_id 匹配，不碰别的任务。
+	if _, err := releaseHoldsForRunTx(ctx, tx, lease.TenantID, lease.RunID, "", "run_end"); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

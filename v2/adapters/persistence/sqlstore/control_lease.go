@@ -144,6 +144,11 @@ func (d *DB) ReleaseControlLease(ctx context.Context, lease execution.DispatchLe
 	if n != 1 {
 		return execution.ErrDispatchLeaseLost
 	}
+	// 控制会话结束（用户退出投屏/关控制台/超时）时，把它留下的锁一起收掉：
+	// 会话已经结束，它那条命令的结果再也不会有人来核对。
+	if _, err := releaseHoldsForRunTx(ctx, tx, lease.TenantID, lease.RunID, "", "control_end"); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
