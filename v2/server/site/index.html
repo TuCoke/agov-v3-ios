@@ -12,6 +12,17 @@
 <meta property="og:url" content="https://frpc.api-y.cn/">
 <meta property="og:image" content="https://frpc.api-y.cn/og.png">
 <meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0a0e14">
+<link rel="canonical" href="https://frpc.api-y.cn/">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication",
+ "name":"AutoAgent 云控台",
+ "applicationCategory":"BusinessApplication",
+ "operatingSystem":"Windows, Android",
+ "description":"用自然语言指挥真机自动化:多设备群控、实时投屏、AI 对话执行、内置流程模板与 MCP 接入。",
+ "url":"https://frpc.api-y.cn/",
+ "offers":{"@type":"Offer","price":"0","priceCurrency":"CNY"}}
+</script>
 <meta name="description" content="AutoAgent:自然语言指挥真机自动化。多设备群控、实时投屏、AI 对话执行、MCP 一行接入。">
 <style>
   :root{
@@ -387,6 +398,17 @@
   .mnav a:last-child{border-bottom:0}
   .mnav.open{display:flex}
 
+  /* 锚点跳转后标题会被 64px 固定顶栏盖住 */
+  section[id]{scroll-margin-top:76px}
+  /* 键盘操作时能看出焦点在哪（原来完全没有） */
+  a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible{
+    outline:2px solid var(--acc);outline-offset:2px;border-radius:6px}
+  /* 系统开了「减少动态效果」就不跑那几段装饰动画 */
+  @media(prefers-reduced-motion:reduce){
+    *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;
+      transition-duration:.001ms!important;scroll-behavior:auto!important}
+  }
+
   @media(max-width:720px){
     html,body{overflow-x:hidden}
     .wrap{padding:0 16px}
@@ -508,7 +530,8 @@
         <i class="r"></i><i class="y"></i><i class="g"></i>
         <div class="url">https://frpc.api-y.cn/console/</div>
       </div>
-      <img class="cshot" src="/wall.png" width="1600" height="772"
+      <img class="cshot" src="/wall-1x.png" srcset="/wall-1x.png 1x, /wall.png 2x"
+           width="1600" height="772" decoding="async"
            alt="云控台设备墙：左侧是导航与设备列表，右侧是多台手机的实时画面、在线状态与电量" loading="lazy" />
     </div>
   </div>
@@ -526,9 +549,10 @@
     <div class="console" style="margin-top:36px">
       <div class="cbrowser">
         <i class="r"></i><i class="y"></i><i class="g"></i>
-        <div class="url">https://frpc.api-y.cn/console/ · 工作流 → 内置脚本模板</div>
+        <div class="url">https://frpc.api-y.cn/console/</div>
       </div>
-      <img class="cshot" src="/flow.png" width="1600" height="772"
+      <img class="cshot" src="/flow-1x.png" srcset="/flow-1x.png 1x, /flow.png 2x"
+           width="1600" height="772" decoding="async"
            alt="工作流页的内置脚本模板：设备状态检查、抖音日常浏览、查询天气、小红书养号、小红书图文发布、闲鱼巡检"
            loading="lazy" />
     </div>
