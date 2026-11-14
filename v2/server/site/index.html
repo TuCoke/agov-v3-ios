@@ -115,6 +115,7 @@
   /* ---- 产品一览:云控台后台(仿真实控制台)---- */
   .console{border:1px solid var(--line2);border-radius:14px;overflow:hidden;margin-top:44px;
     box-shadow:0 50px 100px -40px rgba(0,0,0,.85);background:var(--bg2)}
+  .cshot{display:block;width:100%;height:auto}
   .cbrowser{display:flex;align-items:center;gap:8px;padding:11px 15px;background:#0b0f16;border-bottom:1px solid var(--line)}
   .cbrowser i{width:11px;height:11px;border-radius:50%}
   .cbrowser .url{margin-left:12px;flex:1;max-width:340px;background:#11161d;border:1px solid var(--line);
@@ -482,57 +483,15 @@
       <p class="lead">投屏墙一眼看清谁在跑;选中一批,底部一句话群发下去 —— 成百上千台像一个团队一样协同。</p>
     </div>
 
+    <!-- 设备墙：按真实控制台重画的示意图（来源 console-shot.html），
+         而不是截图 —— 文字清晰、可随文案改，也不带客户手机上的内容。 -->
     <div class="console">
       <div class="cbrowser">
-        <i style="background:#ff5f56"></i><i style="background:#ffbd2e"></i><i style="background:#27c93f"></i>
-        <span class="url">https://frpc.api-y.cn/console/</span>
+        <i class="r"></i><i class="y"></i><i class="g"></i>
+        <div class="url">https://frpc.api-y.cn/console/</div>
       </div>
-      <div class="capp">
-        <!-- 侧栏(照真实云控台) -->
-        <aside class="cside">
-          <div class="brand"><span class="logo" style="width:22px;height:22px;font-size:12px">A</span>云控台</div>
-          <nav class="cnav">
-            <a>➕ 接入 AI 员工</a>
-            <a class="on">🤖 AI 员工</a>
-            <a>🔀 工作流</a>
-            <a>🖼️ 素材库</a>
-            <a>✅ 任务</a>
-            <a>👥 成员</a>
-            <a>🎫 token</a>
-            <a>🧠 模型</a>
-            <a>📋 操作日志</a>
-            <a>⚙️ 系统设置</a>
-          </nav>
-        </aside>
-
-        <!-- 主区 -->
-        <main class="cmain">
-          <div class="ctop">
-            <span class="h">AI 员工</span>
-            <span class="stat">● 8 在线 · 0 离线</span>
-            <span class="csearch">搜索名称 / ID / 型号</span>
-            <span class="seg"><b class="on">全部</b><b>在线优先</b><b>分组</b></span>
-            <span class="prim">＋ 接入新 AI 员工</span>
-          </div>
-
-          <div class="cgrid">
-            <div class="dcard"><div class="dscreen xhs"><span class="dbadge">发布中</span></div><div class="dmeta"><span class="ddot"></span>2206122SC<span class="dtag">公网</span><span class="dbat">100%</span></div></div>
-            <div class="dcard"><div class="dscreen xhs"><span class="dbadge">发布中</span></div><div class="dmeta"><span class="ddot"></span>Redmi K60<span class="dbat">92%</span></div></div>
-            <div class="dcard"><div class="dscreen home"></div><div class="dmeta"><span class="ddot"></span>小米 14<span class="dbat">98%</span></div></div>
-            <div class="dcard"><div class="dscreen vid"><span class="dbadge">发布中</span></div><div class="dmeta"><span class="ddot"></span>OPPO Find<span class="dbat">76%</span></div></div>
-            <div class="dcard"><div class="dscreen xhs"></div><div class="dmeta"><span class="ddot"></span>vivo X100<span class="dbat">88%</span></div></div>
-            <div class="dcard"><div class="dscreen home"></div><div class="dmeta"><span class="ddot"></span>三星 S23<span class="dtag">公网</span><span class="dbat">100%</span></div></div>
-            <div class="dcard"><div class="dscreen vid"><span class="dbadge">发布中</span></div><div class="dmeta"><span class="ddot"></span>一加 12<span class="dbat">54%</span></div></div>
-            <div class="dcard"><div class="dscreen xhs"></div><div class="dmeta"><span class="ddot"></span>Redmi Note<span class="dbat">92%</span></div></div>
-          </div>
-
-          <div class="cbottom">
-            <span class="lbl">📣 群发指令</span>
-            <span class="cin">对选中的 8 台一起下指令 —— 例:把「雪山」发成图文草稿…</span>
-            <span class="send">群发 ➤</span>
-          </div>
-        </main>
-      </div>
+      <img class="cshot" src="/wall.png" width="1600" height="772"
+           alt="云控台设备墙：左侧是导航与设备列表，右侧是多台手机的实时画面、在线状态与电量" loading="lazy" />
     </div>
   </div>
 </section>
