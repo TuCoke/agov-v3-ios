@@ -210,6 +210,25 @@
   .cbottom .send{background:linear-gradient(135deg,var(--acc),var(--acc2));color:#05130d;font-weight:700;font-size:12px;padding:7px 16px;border-radius:8px;flex:0 0 auto}
 
   /* ---- 能力卡片 ---- */
+  /* 演示视频:16:9 自适应容器。iframe 用绝对定位铺满,避免 iOS 上 height:100% 失效 */
+  .video-box{position:relative;margin-top:38px;aspect-ratio:16/9;background:#05070a;
+    border:1px solid var(--line2);border-radius:16px;overflow:hidden;
+    box-shadow:0 50px 100px -50px rgba(0,0,0,.9)}
+  .video-box iframe{position:absolute;inset:0;width:100%;height:100%;border:0;display:block}
+  .video-facade{position:absolute;inset:0;display:block;padding:0;border:0;background:#05070a;
+    cursor:pointer;overflow:hidden}
+  .video-facade img{width:100%;height:100%;object-fit:cover;display:block;opacity:.9;transition:.25s}
+  .video-facade:hover img{opacity:1;transform:scale(1.015)}
+  .video-play{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+    width:84px;height:84px;border-radius:50%;display:grid;place-items:center;
+    background:rgba(10,14,20,.62);border:1px solid rgba(255,255,255,.28);
+    color:#fff;font-size:26px;padding-left:5px;backdrop-filter:blur(6px);transition:.2s}
+  .video-facade:hover .video-play{background:linear-gradient(135deg,#3ecf8e,#22d3ee);color:#05130d}
+  .video-meta{position:absolute;left:16px;bottom:14px;font-size:12.5px;color:#e6edf5;
+    background:rgba(6,10,16,.62);border:1px solid rgba(255,255,255,.12);border-radius:999px;
+    padding:5px 12px;backdrop-filter:blur(6px)}
+  .video-note{color:var(--dim);font-size:13px;margin-top:14px;text-align:center}
+  .video-note a{color:var(--acc);border-bottom:1px solid rgba(62,207,142,.35)}
   .flow-points{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:34px}
   .flow-points div{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:18px 20px}
   .flow-points b{display:block;font-size:15px;margin-bottom:6px}
@@ -493,7 +512,7 @@
       <p class="sub">自然语言下达任务,AI 自己看屏、点按、填字。投屏可见、流程可存、多机可群发 —— 让重复的手机操作彻底自动化。</p>
       <div class="cta-row">
         <a class="btn primary lg" href="#download">立即体验 →</a>
-        <a class="btn ghost lg" href="#preview">看完整演示</a>
+        <a class="btn ghost lg" href="#demo">看完整演示</a>
       </div>
       <div class="metrics">
         <div class="m"><b class="acc">100+</b><span>可编排设备</span></div>
@@ -511,6 +530,32 @@
       </div>
       <div class="feed" id="feed"></div>
     </div>
+  </div>
+</section>
+
+<!-- ============ 演示视频（B 站） ============ -->
+<section id="demo">
+  <div class="wrap">
+    <div class="center">
+      <div class="kicker">演示视频</div>
+      <h2>9 分钟,看 AI 怎么把手机接管</h2>
+      <p class="lead">不依赖无障碍、不写一行代码:自然语言说需求,AI 自己接管手机、分析控件、真机自测并排错。<br/>视频来自 B 站,可直接在页面里播放。</p>
+    </div>
+
+    <!-- 【为什么用 iframe 而不是自己写播放器】B 站视频的转码、清晰度、字幕都由官方播放器负责,
+         自己拉流既不稳定也违反平台规则。这里只负责"嵌进去",并做好 16:9 自适应与懒加载。 -->
+    <!-- 【为什么用"封面 + 点击再载入"】B 站播放器首次加载要拉脚本、样式和封面,
+         直接内嵌会让首屏多等 1MB;而且它加载失败时是一整块黑,像挂了。
+         这里先渲染封面,点击才把 iframe 塞进去 —— 首屏轻,画面也永远有东西可看。 -->
+    <div class="video-box" id="videoBox">
+      <button class="video-facade" id="videoFacade" type="button" aria-label="播放演示视频">
+        <img src="https://i0.hdslb.com/bfs/archive/caf2d868b58a8de31c5287da504a78a1834e7499.jpg"
+             alt="演示视频封面" loading="lazy" referrerpolicy="no-referrer">
+        <span class="video-play" aria-hidden="true">▶</span>
+        <span class="video-meta">B 站 · 9 分 18 秒 · 点这里播放</span>
+      </button>
+    </div>
+    <p class="video-note">播放不了?<a href="https://www.bilibili.com/video/BV1D3sG6SEmW" target="_blank" rel="noopener">在哔哩哔哩打开 ↗</a></p>
   </div>
 </section>
 
@@ -878,6 +923,24 @@ function render(){
   })();
 }
 render();
+
+// 演示视频:点击封面才载入 B 站播放器(autoplay=1),不点就一直只显示封面。
+(function(){
+  var facade = document.getElementById('videoFacade');
+  var box = document.getElementById('videoBox');
+  if (!facade || !box) return;
+  facade.addEventListener('click', function(){
+    var frame = document.createElement('iframe');
+    frame.src = '//player.bilibili.com/player.html?bvid=BV1D3sG6SEmW&page=1&high_quality=1&danmaku=0&autoplay=1';
+    frame.setAttribute('scrolling', 'no');
+    frame.setAttribute('frameborder', '0');
+    frame.setAttribute('allowfullscreen', 'true');
+    frame.setAttribute('referrerpolicy', 'no-referrer');
+    frame.title = 'AutoAgent 演示：deepseekHermes + Bridge 自动操控手机';
+    box.innerHTML = '';
+    box.appendChild(frame);
+  });
+})();
 
 // 移动端汉堡菜单：点开/收起；点任意链接后自动收起（否则跳转后菜单还盖在内容上）。
 (function(){
