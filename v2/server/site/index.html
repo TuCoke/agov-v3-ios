@@ -3,7 +3,16 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>AutoAgent · 让 AI 替你操作手机</title>
+<title>AutoAgent · AI 数字员工 · 真机自动化云控台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%233ecf8e'/%3E%3Ctext x='32' y='45' font-size='38' font-family='system-ui' font-weight='700' text-anchor='middle' fill='%2305130d'%3EA%3C/text%3E%3C/svg%3E">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="AutoAgent">
+<meta property="og:title" content="AutoAgent · 一句话,AI 在真机上把活干完">
+<meta property="og:description" content="自然语言下达任务,AI 自己看屏、点按、填字。多设备群控、流程可存、MCP 一行接入。">
+<meta property="og:url" content="https://frpc.api-y.cn/">
+<meta property="og:image" content="https://frpc.api-y.cn/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="description" content="AutoAgent:自然语言指挥真机自动化。多设备群控、实时投屏、AI 对话执行、MCP 一行接入。">
 <style>
   :root{
     --bg:#0a0e14; --bg2:#0d1219; --card:#0f151e; --card2:#121a24;
@@ -131,10 +140,43 @@
   .dcard{border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#0c1119;transition:.15s}
   .dcard:hover{border-color:var(--acc);transform:translateY(-2px)}
   .dscreen{aspect-ratio:9/17;position:relative}
-  .dscreen.xhs{background:linear-gradient(160deg,#ff2d55,#ff6b8a 60%,#ffd0dc)}
-  .dscreen.vid{background:linear-gradient(160deg,#1a1f2b,#2b3242)}
-  .dscreen.home{background:linear-gradient(160deg,#132a1c,#0c1119)}
-  .dbadge{position:absolute;top:6px;left:6px;font-size:9.5px;padding:2px 6px;border-radius:5px;font-weight:600;
+  /* 设备缩略图：用分层渐变画出「状态栏 + 应用标题栏 + 内容网格」。
+     读起来是一块真实屏幕，而不是一块纯色占位。纯 CSS，零图片、零请求。 */
+  .dscreen{background-color:#0f1319;
+    background-image:
+      linear-gradient(180deg,rgba(255,255,255,.08) 0 10px,transparent 10px),
+      linear-gradient(180deg,transparent 10px,rgba(255,255,255,.05) 10px 26px,transparent 26px),
+      repeating-linear-gradient(0deg,transparent 0 24.3%,rgba(11,16,22,.95) 24.3% 25.6%),
+      repeating-linear-gradient(90deg,transparent 0 32.3%,rgba(11,16,22,.95) 32.3% 33.6%),
+      radial-gradient(130% 80% at 72% 6%,#3a475a,#161d26 68%)}
+  /* 应用标题栏文字：用 ::after 画，避免给 8 张卡片各加一段标记 */
+  .dscreen::after{position:absolute;top:11px;left:0;right:0;height:15px;line-height:15px;
+    padding:0 6px;font-size:8.5px;font-weight:600;letter-spacing:.2px;color:#b9c6d4;
+    white-space:nowrap;overflow:hidden}
+  .dscreen.xhs{background-color:#101419;
+    background-image:
+      linear-gradient(180deg,rgba(255,255,255,.08) 0 10px,transparent 10px),
+      linear-gradient(180deg,transparent 10px,rgba(255,45,85,.20) 10px 26px,transparent 26px),
+      repeating-linear-gradient(0deg,transparent 0 24.3%,rgba(11,16,22,.95) 24.3% 25.6%),
+      repeating-linear-gradient(90deg,transparent 0 32.3%,rgba(11,16,22,.95) 32.3% 33.6%),
+      radial-gradient(130% 80% at 70% 8%,#423742,#171b22 70%)}
+  .dscreen.vid{background-color:#0d1117;
+    background-image:
+      linear-gradient(180deg,rgba(255,255,255,.08) 0 10px,transparent 10px),
+      linear-gradient(180deg,transparent 10px,rgba(34,211,238,.10) 10px 26px,transparent 26px),
+      repeating-linear-gradient(0deg,transparent 0 49.2%,rgba(11,16,22,.95) 49.2% 51.2%),
+      radial-gradient(120% 65% at 50% 28%,#2a3a4d,#10151c 74%)}
+  .dscreen.home{background-color:#0e1318;
+    background-image:
+      linear-gradient(180deg,rgba(255,255,255,.08) 0 10px,transparent 10px),
+      repeating-linear-gradient(0deg,transparent 0 19.4%,rgba(12,17,23,.95) 19.4% 20.8%),
+      repeating-linear-gradient(90deg,transparent 0 24.2%,rgba(12,17,23,.95) 24.2% 25.6%),
+      radial-gradient(140% 80% at 50% 0,#25343f,#111820 74%)}
+  .dscreen.xhs::after{content:"小红书 · 发布"}
+  .dscreen.vid::after{content:"抖音 · 播放"}
+  .dscreen.home::after{content:"桌面"}
+  /* 状态角标挪到右上，给标题栏文字让位 */
+  .dbadge{position:absolute;top:6px;right:5px;font-size:9.5px;padding:2px 6px;border-radius:5px;font-weight:600;
     background:rgba(0,0,0,.5);color:var(--acc)}
   .dbadge::before{content:"● ";animation:pulse 1.4s infinite}
   .dmeta{display:flex;align-items:center;gap:5px;padding:7px 8px;font-size:10.5px;color:var(--mut);white-space:nowrap;overflow:hidden}
@@ -175,13 +217,18 @@
     box-shadow:0 30px 70px -30px rgba(0,0,0,.8);aspect-ratio:9/19;position:relative}
   .phone .notch{position:absolute;top:0;left:50%;transform:translateX(-50%);width:120px;height:22px;
     background:#161d28;border-radius:0 0 14px 14px;z-index:3}
-  .phone .screen{height:100%;background:linear-gradient(160deg,#ff2d55,#ff6b8a 55%,#ffd6e0);position:relative}
-  .phone .app{position:absolute;inset:0;padding:34px 14px 14px;color:#fff;font-size:12px}
+  .phone .screen{height:100%;position:relative;
+    background-image:
+      linear-gradient(180deg,rgba(255,255,255,.06) 0 26px,transparent 26px),
+      linear-gradient(180deg,transparent 26px,rgba(255,255,255,.04) 26px 58px,transparent 58px),
+      radial-gradient(120% 70% at 70% 6%,#242e3b,#0f141b 68%);
+    background-color:#0f141b}
+  .phone .app{position:absolute;inset:0;padding:34px 14px 14px;color:#e6edf5;font-size:12px}
   .phone .app .t{font-weight:700;font-size:15px;margin-bottom:4px}
   .phone .app .imgs{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:44px}
-  .phone .app .imgs div{aspect-ratio:1;border-radius:8px;background:rgba(255,255,255,.28)}
-  .phone .app .imgs div:first-child{outline:2px solid #fff}
-  .phone .tap{position:absolute;width:30px;height:30px;border-radius:50%;border:2px solid #fff;
+  .phone .app .imgs div{aspect-ratio:1;border-radius:8px;background:linear-gradient(150deg,#243040,#1a2330);border:1px solid rgba(255,255,255,.06)}
+  .phone .app .imgs div:first-child{outline:2px solid var(--acc);outline-offset:1px}
+  .phone .tap{position:absolute;width:30px;height:30px;border-radius:50%;border:2px solid var(--acc);
     left:32%;top:58%;animation:tap 2.4s ease-in-out infinite}
   @keyframes tap{0%,100%{transform:scale(.5);opacity:0}40%{transform:scale(1);opacity:.9}70%{opacity:0}}
   .chatbox{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px;
@@ -212,6 +259,8 @@
   .dl-head{display:flex;justify-content:space-between;align-items:flex-end;gap:24px;flex-wrap:wrap}
   .dl-head .lead{margin-top:14px}
   /* 卡片网格:一项也不空、以后加项自动多卡换行(以前是一张多列表格 + 分类 tab,只剩一项会显空) */
+  .dl-hint{color:var(--mut);font-size:13.5px;margin-top:10px;line-height:1.7}
+  .dl-hint b{color:var(--tx)}
   .dl-cards{display:grid;gap:18px;margin-top:26px;justify-content:start;
     grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),360px))}
   .dl-card{border:1px solid var(--line);border-radius:16px;background:var(--card);
@@ -312,6 +361,47 @@
     .metrics{gap:24px}
     section{padding:72px 0}
   }
+  /* ---- 移动端 ---- */
+  .burger{display:none;margin-left:auto;background:transparent;border:1px solid var(--line2);
+    color:var(--tx);font-size:18px;line-height:1;padding:7px 11px;border-radius:9px;cursor:pointer}
+  .mnav{display:none;flex-direction:column;background:#0a0f16;border-bottom:1px solid var(--line);
+    padding:6px 16px 12px}
+  .mnav a{padding:11px 4px;color:var(--mut);font-size:15px;border-bottom:1px solid rgba(255,255,255,.04)}
+  .mnav a:last-child{border-bottom:0}
+  .mnav.open{display:flex}
+
+  @media(max-width:720px){
+    html,body{overflow-x:hidden}
+    .wrap{padding:0 16px}
+    .nav{height:58px;gap:10px}
+    .nav .links{display:none}
+    .burger{display:block}
+    /* 顶栏右侧只留主 CTA：三个按钮挤在一起会把「立即体验」挤出屏幕（原来就是这样） */
+    .nav .right .ghostbtn{display:none}
+    .nav .right .btn{padding:9px 14px;font-size:13.5px}
+    h1{font-size:31px;letter-spacing:-.6px;line-height:1.14}
+    h2{font-size:26px;letter-spacing:-.4px}
+    .hero p.sub{font-size:15.5px;margin:16px 0 24px}
+    .cta-row{flex-wrap:wrap;gap:10px}
+    .cta-row .btn{flex:1 1 46%;justify-content:center}
+    .metrics{gap:18px;flex-wrap:wrap}
+    .metrics .m b{font-size:24px}
+    .agent{padding:12px 12px 14px}
+    .agent .feed{max-height:320px}
+    .console{margin-top:28px}
+    .capp{grid-template-columns:1fr;min-height:0}
+    .cgrid{grid-template-columns:repeat(3,1fr);gap:8px;padding:12px}
+    .dmeta{font-size:9.5px}
+    .cbottom{flex-wrap:wrap}
+    .cards,.steps,.dl-cards{gap:12px}
+    .card{padding:20px}
+    .pv-grid{gap:24px}
+    .phone{max-width:260px;margin:0 auto}
+    .code{font-size:11.5px}
+    section{padding:56px 0}
+    .foot{flex-direction:column;align-items:flex-start;gap:14px}
+    .foot .fl{gap:14px;flex-wrap:wrap}
+  }
 </style>
 </head>
 <body>
@@ -329,6 +419,7 @@
       <a href="#faq">常见问题</a>
       <a href="/mcp.html">MCP 文档</a>
     </nav>
+    <button class="burger" id="burger" aria-label="打开菜单" aria-expanded="false">☰</button>
     <div class="right">
       <!-- 文档站是独立部署的 VuePress(GitHub Pages),所以是外链而不是本站路由。
            target=_blank:开发者查 API 时通常和产品页对照着看,别把人从官网带走。 -->
@@ -338,6 +429,19 @@
     </div>
   </div>
 </header>
+
+<!-- 移动端菜单：只在 ≤880px 显示。和桌面导航共用同一批锚点，不额外维护一份文案。 -->
+<div class="mnav" id="mnav">
+  <a href="#cap">核心能力</a>
+  <a href="#how">工作原理</a>
+  <a href="#dev">开发者</a>
+  <a href="#sdk">Go SDK</a>
+  <a href="#download">下载</a>
+  <a href="#faq">常见问题</a>
+  <a href="/mcp.html">MCP 文档</a>
+  <a href="https://tucoke.github.io/Gomaton/" target="_blank" rel="noopener">开发文档 ↗</a>
+  <a href="/console">登录后台</a>
+</div>
 
 <!-- ============ Hero ============ -->
 <section class="hero">
@@ -619,6 +723,7 @@
         <div class="kicker">下载中心</div>
         <h2>下载安装包</h2>
         <p class="lead">选择你需要的端,直接下载安装。</p>
+        <p class="dl-hint">不确定下哪个?<b>电脑端</b>装「云控台」；<b>安卓手机</b>装「被控端」；只想单机试用装「Gomaton 联机版」。</p>
       </div>
     </div>
 
@@ -745,6 +850,25 @@ function render(){
   })();
 }
 render();
+
+// 移动端汉堡菜单：点开/收起；点任意链接后自动收起（否则跳转后菜单还盖在内容上）。
+(function(){
+  var b = document.getElementById('burger');
+  var m = document.getElementById('mnav');
+  if (!b || !m) return;
+  b.addEventListener('click', function(){
+    var open = m.classList.toggle('open');
+    b.setAttribute('aria-expanded', open ? 'true' : 'false');
+    b.textContent = open ? '✕' : '☰';
+  });
+  m.addEventListener('click', function(e){
+    if (e.target.tagName === 'A') {
+      m.classList.remove('open');
+      b.textContent = '☰';
+      b.setAttribute('aria-expanded', 'false');
+    }
+  });
+})();
 
 // 最小 QR 码生成器(Model 2 / byte 模式 / 纠错级别 M / 版本 1-6)。
 //
