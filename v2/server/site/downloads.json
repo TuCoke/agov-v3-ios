@@ -6,7 +6,7 @@
     "size 必须是压缩包实际体积,不是目录体积(.so 是未压缩 ELF,压缩率很高)。build-portable.ps1 -Zip 会自动写回这个值。",
     "只列真实存在的产物。macOS 控制台 / 免APK精简模式 / Magisk 模块目前都没有可分发包,故不在此列。"
   ],
-  "updatedAt": "2026-11-15T00:20:57+08:00",
+  "updatedAt": "2026-11-15T00:49:34+08:00",
   "items": [
     {
       "id": "win-console",
@@ -21,6 +21,20 @@
       "pwd": "",
       "state": "ready",
       "updatedAt": "2026-11-15T00:09:40+08:00"
+    },
+    {
+      "id": "win-installer",
+      "cat": "m",
+      "icon": "🧩",
+      "name": "Windows 安装版",
+      "ver": "v0.1.5",
+      "desc": "Win10 / 11 (x64) · 标准安装向导：开始菜单 + 桌面快捷方式 + 卸载项，逐用户安装不弹 UAC。装进去的内容与便携版完全一致（内置 payload：app.apk + 双架构内核 + adb），装完即可用。",
+      "fmt": ".exe",
+      "size": "172.7 MB",
+      "url": "/exeApk/AutoAgent云控台-安装版-0.1.5-win-x64.exe",
+      "pwd": "",
+      "state": "ready",
+      "updatedAt": "2026-11-15T00:49:34+08:00"
     },
     {
       "id": "gomaton-local",
