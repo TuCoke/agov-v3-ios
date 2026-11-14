@@ -6,7 +6,7 @@
     "size 必须是压缩包实际体积,不是目录体积(.so 是未压缩 ELF,压缩率很高)。build-portable.ps1 -Zip 会自动写回这个值。",
     "只列真实存在的产物。macOS 控制台 / 免APK精简模式 / Magisk 模块目前都没有可分发包,故不在此列。"
   ],
-  "updatedAt": "2026-11-13",
+  "updatedAt": "2026-11-15T00:09:40+08:00",
   "items": [
     {
       "id": "win-console",
@@ -16,7 +16,7 @@
       "ver": "v0.1.5",
       "desc": "Win10 / 11 (x64) · 完整群控 + 装机功能。下载的是压缩包，请【整个文件夹解压】后双击里面的 exe —— 只拷 exe 会提示「安装包不完整」。本版内置手机端 payload(app.apk + 内核 + adb)，装机不再依赖外部文件。",
       "fmt": ".zip",
-      "size": "94.7 MB",
+      "size": "195.2 MB",
       "url": "/exeApk/AutoAgent云控台-便携版-0.1.5-win-x64.zip",
       "pwd": "",
       "state": "ready"
