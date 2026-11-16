@@ -23,7 +23,7 @@ func TestEmbeddedTemplatesOnlyKeepLatestVersion(t *testing.T) {
 		{"device-check", "1.0.0"},
 		{"weather-search", "1.0.0"},
 		{"douyin-daily-browse", "1.1.0"},
-		{"xianyu-daily-research", "1.0.3"},
+		{"xianyu-daily-research", "1.0.4"},
 		{"xhs-daily-nurture", "1.0.0"},
 		{"xhs-publish-images", "1.0.0"},
 	} {
@@ -35,6 +35,7 @@ func TestEmbeddedTemplatesOnlyKeepLatestVersion(t *testing.T) {
 		{"douyin-daily-browse", "1.0.0"},
 		{"xianyu-daily-research", "1.0.1"},
 		{"xianyu-daily-research", "1.0.2"},
+		{"xianyu-daily-research", "1.0.3"},
 	} {
 		if _, ok := catalog.Lookup(gone.id, gone.version); ok {
 			t.Fatalf("旧版本仍在：%s@%s，应只保留最新版", gone.id, gone.version)

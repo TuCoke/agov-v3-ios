@@ -42,7 +42,7 @@ function phone({ empty = false, fewer = false, inputFails = false, changed = fal
     n('', '', keyword, 0.49, 0.068), n('', '', '搜索', 0.892, 0.129),
     ...(hasHistory || fakeInputSuccess ? [n('', '', '历史搜索', 0.1, 0.18),
       n('', '', hasHistory ? '机械键盘' : '机械键盘其他词', 0.2, 0.23), n('', '', '猜你可能在找', 0.2, 0.28)] : []),
-  ] : page === 'results' ? empty ? [n('', '暂无相关商品', '', 0.5, 0.4)] : flatResults ? [
+  ] : page === 'results' ? empty ? [n('keyword_text', keyword, '', .22,.068), n('', '暂无相关商品', '', 0.5, 0.4)] : flatResults ? [
     n('search_bar_back', '', '返回', 0.06, 0.068), n('keyword_text', keyword, '', 0.22, 0.068), ...cardNodes(fewer ? 1 : 5),
   ] : [
     n('keyword_text', keyword, '', 0.22, 0.068), n('nested_recycler_view', '', '', 0.5, 0.5), ...cardNodes(fewer ? 1 : 5),
@@ -283,7 +283,7 @@ test('完整任务遇到搜索推荐词轮播仍用节点执行，不额外调�
   const f=phone({rotatingSearch:true});f.params.useAI=false;
   const result=await run(f);
   assert.equal(result.data.recordedCount,3);
-  assert.equal(result.data.templateVersion,'1.0.3');
+  assert.equal(result.data.templateVersion,'1.0.4');
   assert.equal(f.calls.filter(c=>c.name==='ai.task').length,0);
 });
 
@@ -647,4 +647,69 @@ test('不连续的详情失败不能累积为连续三次',async()=>{
  const f=phone({badDetails:[1,3,5]});f.params.useAI=false;
  const result=await run(f);assert.equal(result.data.recordedCount,2);
  assert.notEqual(result.data.stopReason,'detail_unmatched');
+});
+
+// 复现线上：搜索回读成功，提交后只有五个搜索栏节点，始终没有商品列表。
+function sparseSearchPhone(allowAIRecovery) {
+ const f=phone(); f.params.useAI=false; f.params.allowAIRecovery=allowAIRecovery;
+ const original=f.tools.call; let recovered=false;
+ f.tools.call=async(name,input)=>{
+  const result=await original(name,input);
+  if(name==='ai.task'&&input.prompt.includes('只完成搜索'))recovered=true;
+  if(name==='device.ui_dump'&&f.calls.at(-1).page==='results'&&!recovered){
+   return {OK:true,Data:[n('search_bar_back','','返回',.06,.07),n('keyword_container','','',.4,.07),
+    n('keyword_text','机械键盘','',.4,.07),n('keyword_delete','','清除',.8,.07),n('photo_search','','拍照',.9,.07)]};
+  }
+  return result;
+ };
+ return f;
+}
+test('提交搜索后五节点停滞会进入AI恢复并核对商品卡片',async()=>{
+ const f=sparseSearchPhone(true);const result=await run(f);
+ assert.equal(result.data.recordedCount,3);
+ assert.equal(result.data.aiAssists.length,1);
+ assert.equal(result.data.aiAssists[0].verified,true);
+ assert.equal(f.calls.filter(c=>c.name==='ai.task').length,1);
+});
+test('关闭AI恢复时五节点不能被当作商品结果页',async()=>{
+ const f=sparseSearchPhone(false);
+ await assert.rejects(()=>run(f),/等待商品搜索结果超时/);
+ assert.equal(f.calls.filter(c=>c.name==='ai.task').length,0);
+});
+
+// 真机服务页：资料统计在商品标题之前，不能误写进正文。
+test('服务商品正文未可见时留空，不使用服务经验标签代替',()=>{
+ const card={key:'service',fullTitle:'测试手机自动化服务 测试手机自动化服务 详细介绍',title:'测试手机自动化服务',askingPriceText:'¥2'};
+ const nodes=[n('detail_parent_recycler_view','','',.5,.5),n('back_appbar','','返回',.06,.06),
+  n('tv_price','2','',.1,.2),n('skill_title_tv','测试手机自动化服务','',.5,.5),
+  n('','服务经验(年)','',.5,.4),n('','1年以内','',.5,.35),n('','已服务(次)','',.3,.4)];
+ const first=readDetail(nodes,card);assert.ok(first);assert.equal(first.sellerDescription,null);
+ const full=readDetail([...nodes,n('','提供手机自动化测试与详细服务说明','',.5,.7)],card);
+ assert.equal(full.sellerDescription,'提供手机自动化测试与详细服务说明');
+});
+
+// 一帧里出现列表不能作为稳定结果；后续若退回输入壳，必须继续等待并恢复。
+test('搜索结果只出现一帧时不得点击商品，恢复后必须重新连续核对',async()=>{
+ const f=sparseSearchPhone(true);const original=f.tools.call;let frames=0,assisted=false;
+ f.tools.call=async(name,input)=>{
+  const out=await original(name,input);
+  if(name==='ai.task')assisted=true;
+  if(name==='device.ui_dump'&&f.calls.at(-1).page==='results'&&!assisted&&++frames===1){
+   return {OK:true,Data:[n('keyword_text','机械键盘','',.2,.07),n('nested_recycler_view','','',.5,.5),...cardNodes(3)]};
+  }
+  return out;
+ };
+ const result=await run(f);assert.equal(result.data.recordedCount,3);assert.equal(result.data.aiAssists.length,1);
+ const recoveryIndex=f.calls.findIndex(c=>c.name==='ai.task');
+ assert.equal(f.calls.slice(0,recoveryIndex).some(c=>c.name==='device.tap'&&c.page==='results'),false);
+});
+test('其他关键词的空结果不能作为本次查询的空结果',async()=>{
+ const f=phone({empty:true});f.params.useAI=false;const original=f.tools.call;
+ f.tools.call=async(name,input)=>{
+  const out=await original(name,input);
+  if(name==='device.ui_dump'&&f.calls.at(-1).page==='results')return {OK:true,Data:[n('keyword_text','其他关键词','',.2,.07),n('','暂无相关商品','',.5,.4)]};
+  return out;
+ };
+ await assert.rejects(()=>run(f),/等待商品搜索结果超时/);
+ assert.equal(f.calls.some(c=>c.name==='ai.task'),false);
 });
