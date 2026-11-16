@@ -259,7 +259,23 @@ func (p *Plugin) execute(ctx context.Context, principal operation.Principal, raw
 	if err != nil {
 		return outcome, err
 	}
-	outcome.StopReason = "script_returned"
-	outcome.Output = output
+	return scriptOutcome(output, gate)
+}
+
+// scriptOutcome 保留固定模板明确上报的部分成果，同时保持任务失败语义。
+// 这不是独立业务验证；模板不得凭返回资料把未完成任务标为成功。
+func scriptOutcome(output json.RawMessage, gate flows.Gate) (execution.Outcome, error) {
+	outcome := execution.Outcome{StopReason: "script_returned", SuccessBy: "none", Output: output}
+	var report struct {
+		Execution struct {
+			State  string `json:"state"`
+			Reason string `json:"reason"`
+		} `json:"execution"`
+	}
+	if json.Unmarshal(output, &report) == nil && report.Execution.State == "failed" {
+		outcome.StopReason = "script_partial_failed"
+		outcome.SuccessBy = "script"
+		return outcome, fmt.Errorf("%w: 脚本部分完成，具体原因见保留的成果报告", operation.ErrExecutionFailed)
+	}
 	return outcome, gate(1, 1)
 }

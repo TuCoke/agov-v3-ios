@@ -32,7 +32,7 @@ const detail = (index, longText = false) => [
 
 function phone({ empty = false, fewer = false, inputFails = false, changed = false, aiFails = false, longText = false,
   targetChanged = false, canceled = false, fakeInputSuccess = false, hasHistory = false,
-  initialPage = 'home', navigationStuck = false, rotatingSearch = false, aiWrongResults = false, loginWall = false, flatResults = false, backToInput = false,
+  badDetails = [], initialPage = 'home', navigationStuck = false, rotatingSearch = false, aiWrongResults = false, loginWall = false, flatResults = false, backToInput = false,
   badDetail = false } = {}) {
   let page = initialPage, keyword = '', focused = false, selected = initialPage === 'detail' ? 1 : 0, imeActive = false;
   const calls = [];
@@ -46,7 +46,7 @@ function phone({ empty = false, fewer = false, inputFails = false, changed = fal
     n('search_bar_back', '', '返回', 0.06, 0.068), n('keyword_text', keyword, '', 0.22, 0.068), ...cardNodes(fewer ? 1 : 5),
   ] : [
     n('keyword_text', keyword, '', 0.22, 0.068), n('nested_recycler_view', '', '', 0.5, 0.5), ...cardNodes(fewer ? 1 : 5),
-  ] : page === 'detail' ? (badDetail ? [n('', '该内容无法展示', '', 0.5, 0.4)] : detail(selected, longText)) : [n('', '其他应用', '', 0.5, 0.5)];
+  ] : page === 'detail' ? ((badDetail || badDetails.includes(selected)) ? [n('', '该内容无法展示', '', 0.5, 0.4)] : detail(selected, longText)) : [n('', '其他应用', '', 0.5, 0.5)];
   // 【为什么按"累计停留时间"而不是按某一次 sleep 的毫秒数触发】
   // 脚本在详情页是一秒一步推进的（为了把下滑均匀插进停留时间里），
   // 原来写 `ms === 3000` 就再也触发不到 —— 表现为"页面变了却没人发现"。
@@ -283,7 +283,7 @@ test('完整任务遇到搜索推荐词轮播仍用节点执行，不额外调�
   const f=phone({rotatingSearch:true});f.params.useAI=false;
   const result=await run(f);
   assert.equal(result.data.recordedCount,3);
-  assert.equal(result.data.templateVersion,'1.0.2');
+  assert.equal(result.data.templateVersion,'1.0.3');
   assert.equal(f.calls.filter(c=>c.name==='ai.task').length,0);
 });
 
@@ -606,4 +606,45 @@ test('消息：参数校验（模式/上限/间隔/演练开关）', () => {
   assert.throws(() => makePlan({ ...base, replyMax: 0 }), /无效/);
   assert.throws(() => makePlan({ ...base, replyIntervalSec: 1 }), /无效/);
   assert.throws(() => makePlan({ ...base, replyDryRun: 'yes' }), /无效/);
+});
+
+
+test('营销和圈子文案不能作为商品标题', () => {
+ const bad = [n('', '100%买过的都说好', '', .75,.45),n('', '', '49元', .59,.49)];
+ assert.equal(readCards(bad).length,0);
+ assert.ok(readCards(cardNodes(1)).length>0);
+});
+
+function breakResultsOnce(allowAIRecovery) {
+ const f=phone({fewer:true});f.params.useAI=false;f.params.allowAIRecovery=allowAIRecovery;
+ const original=f.tools.call;let broken=false,injected=false;
+ f.tools.call=async(name,input)=>{
+  const result=await original(name,input);
+  const last=f.calls.at(-1);
+  if(name==='device.swipe'&&last.page==='results'&&!injected){broken=true;injected=true;}
+  if(name==='ai.task'&&input.prompt.includes('只完成搜索'))broken=false;
+  if(name==='device.ui_dump'&&last.page==='results'&&broken)return {OK:true,Data:[]};
+  return result;
+ };
+ return f;
+}
+test('列表滑动后识别超时进入有界AI恢复并重新核对',async()=>{
+ const f=breakResultsOnce(true);const result=await run(f);
+ assert.equal(result.data.recordedCount,1);
+ assert.equal(result.data.aiAssists.length,1);
+ assert.equal(result.data.aiAssists[0].verified,true);
+ assert.equal(f.calls.filter(c=>c.name==='ai.task').length,1);
+});
+test('恢复关闭时保留部分资料并明确失败，不伪装完成',async()=>{
+ const f=breakResultsOnce(false);const result=await run(f);
+ assert.equal(result.execution.state,'failed');assert.match(result.execution.reason,/列表保持当前关键词/);
+ assert.equal(result.data.recordedCount,1);assert.equal(result.data.records.length,1);
+ assert.equal(result.data.completion,'partial');assert.equal(result.data.independentlyVerified,false);
+ assert.equal(f.calls.filter(c=>c.name==='ai.task').length,0);
+ assert.ok(Buffer.byteLength(JSON.stringify(result))<=16384);
+});
+test('不连续的详情失败不能累积为连续三次',async()=>{
+ const f=phone({badDetails:[1,3,5]});f.params.useAI=false;
+ const result=await run(f);assert.equal(result.data.recordedCount,2);
+ assert.notEqual(result.data.stopReason,'detail_unmatched');
 });
