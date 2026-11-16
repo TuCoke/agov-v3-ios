@@ -151,7 +151,7 @@ func (m *Manager) executeTask(ctx context.Context, task *runningTask, deviceID, 
 	}
 	defer release()
 	defer bridge.Close()
-	model := NewOpenAIClient(cfg.BaseURL, cfg.APIKey, cfg.Model)
+	model := executionModel(cfg, bridge)
 	b := New(cfg, model, bridge, log)
 	b.MaxSteps = pickSteps(opts, cfg)
 	_ = b.RunControlled(executionCtx, Task{Goal: goal, DeviceID: deviceID}, opts,
@@ -265,7 +265,7 @@ func RunOnceResult(ctx context.Context, cfg Config, token, deviceID, goal string
 	}
 	defer release()
 	defer bridge.Close()
-	model := NewOpenAIClient(cfg.BaseURL, cfg.APIKey, cfg.Model)
+	model := executionModel(cfg, bridge)
 	b := New(cfg, model, bridge, log)
 	b.MaxSteps = pickSteps(opts, cfg)
 	_ = b.RunControlled(executionCtx, Task{Goal: goal, DeviceID: deviceID}, opts, nil)

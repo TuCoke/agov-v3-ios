@@ -2,6 +2,7 @@
 package commands
 
 import (
+	"autogov1/v2/agent/inference"
 	"autogov1/v2/agent/ios/runtime"
 	"autogov1/v2/sdk/ios/types"
 	"context"
@@ -15,10 +16,13 @@ type Backend interface {
 	Screenshot(context.Context) ([]byte, error)
 	OpenVideo(context.Context, runtime.VideoOptions) (runtime.VideoSource, error)
 }
-type Driver struct{ Backend }
+type Driver struct {
+	Backend
+	inference *inference.Engine
+}
 
 func New(b Backend) *Driver {
-	return &Driver{Backend: &serialized{Backend: b, gate: make(chan struct{}, 1)}}
+	return &Driver{Backend: &serialized{Backend: b, gate: make(chan struct{}, 1)}, inference: inference.New()}
 }
 func (d *Driver) Commands() []string     { return append([]string(nil), commands...) }
 func (d *Driver) Unknown(err error) bool { return errors.Is(err, types.ErrUnknown) }

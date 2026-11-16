@@ -98,6 +98,8 @@ func IsControlSignal(command string) bool {
 // IsObservation 的命令只读取现场，允许与动作队列并行；带点击标记的识别不在此列。
 func IsObservation(c Cmd) bool {
 	switch c.Cmd {
+	case DeviceInferenceCommand:
+		return true
 	case "screen_state", "ui_dump", "observe", "ocr", "yolo", "cmp_color", "pixel", "color_count", "app_list", "app_info", "current_app", "device_info", "notifications", "proc_info", "cpu_usage", "kernel_info", "file_list", "file_info", "file_read", "view_file", "kv_get", "kv_list", "get_clipboard", "get_ime_list", "ui_wait", "input_info":
 		return true
 	case "findtap", "find_text", "find_color", "find_multi_colors":
@@ -108,6 +110,15 @@ func IsObservation(c Cmd) bool {
 
 // ValidateCommand 在云端和设备端共用，拒绝会造成越界或无界执行的参数。
 func ValidateCommand(c Cmd) error {
+	if c.Cmd == DeviceInferenceCommand {
+		if c.ID == "" || c.SessionID == "" || len(c.ID) > 128 || len(c.SessionID) > 128 {
+			return fmt.Errorf("模型请求需要请求标识及连接代次")
+		}
+		return ValidateInference(c.Inference)
+	}
+	if c.Inference != nil {
+		return fmt.Errorf("设备动作不接受模型凭据")
+	}
 	if len(c.SDP) > 128<<10 || len(c.ICE) > 32<<10 {
 		return fmt.Errorf("媒体协商内容超过限制")
 	}

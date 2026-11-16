@@ -10,12 +10,17 @@ import (
 )
 
 // 只声明真正实现的命令，安卓专有能力不会在 iOS 上被静默接受。
-var commands = []string{"prepare_task", "touch", "tap", "swipe", "longpress", "long_press", "wake", "sleep", "text", "key", "open_app", "open_url", "current_app", "device_info", "ui_dump", "observe", "app_list", "get_clipboard", "set_clipboard", "set_brightness", "screen_on", "screen_off", "ime_on", "ime_off", "input_info", "screen_state", "app_info", "app_stop", "pinch", "gesture", "input_reset", "set_screen", "ui_click", "ui_wait", "cpu_usage"}
+var commands = []string{protocol.DeviceInferenceCommand, "prepare_task", "touch", "tap", "swipe", "longpress", "long_press", "wake", "sleep", "text", "key", "open_app", "open_url", "current_app", "device_info", "ui_dump", "observe", "app_list", "get_clipboard", "set_clipboard", "set_brightness", "screen_on", "screen_off", "ime_on", "ime_off", "input_info", "screen_state", "app_info", "app_stop", "pinch", "gesture", "input_reset", "set_screen", "ui_click", "ui_wait", "cpu_usage"}
 
 func (c *Driver) Execute(ctx context.Context, cmd protocol.Cmd) (any, error) {
 	method := ""
 	args := map[string]any{}
 	switch cmd.Cmd {
+	case protocol.DeviceInferenceCommand:
+		return c.inference.Run(ctx, cmd.ID, cmd.Inference, c.Backend.Screenshot)
+	case "ai_model_cancel":
+		c.inference.Cancel(cmd.RequestID)
+		return nil, nil
 	case "prepare_task":
 		return c.prepareTask(ctx)
 	case "touch":

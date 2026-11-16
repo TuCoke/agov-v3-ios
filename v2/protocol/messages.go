@@ -62,13 +62,14 @@ type AgentMsg struct {
 
 // Cmd 是下发给 Agent 的命令,也是 Client 发起命令时携带的载荷。
 type Cmd struct {
-	Frames     []gesture.Frame `json:"frames,omitempty"`     // gesture: 有界多指轨迹，空帧表示全部抬起
-	Fence      int64           `json:"fence,omitempty"`      // 服务端持久预约产生的设备写入栅栏，客户端不能指定
-	Type       string          `json:"type"`                 // 恒为 "cmd"
-	ID         string          `json:"id,omitempty"`         // 请求-响应配对用
-	SessionID  string          `json:"sessionId,omitempty"`  // 设备生成的连接代次，阻止旧连接命令进入新会话
-	DeadlineAt int64           `json:"deadlineAt,omitempty"` // 执行开始的最晚时间，Unix 毫秒
-	RequestID  string          `json:"requestId,omitempty"`  // 取消及结果查询所指向的原请求
+	Inference  *InferenceRequest `json:"inference,omitempty"`  // 内存专用，不进入持久执行日志。
+	Frames     []gesture.Frame   `json:"frames,omitempty"`     // gesture: 有界多指轨迹，空帧表示全部抬起
+	Fence      int64             `json:"fence,omitempty"`      // 服务端持久预约产生的设备写入栅栏，客户端不能指定
+	Type       string            `json:"type"`                 // 恒为 "cmd"
+	ID         string            `json:"id,omitempty"`         // 请求-响应配对用
+	SessionID  string            `json:"sessionId,omitempty"`  // 设备生成的连接代次，阻止旧连接命令进入新会话
+	DeadlineAt int64             `json:"deadlineAt,omitempty"` // 执行开始的最晚时间，Unix 毫秒
+	RequestID  string            `json:"requestId,omitempty"`  // 取消及结果查询所指向的原请求
 
 	Cmd string `json:"cmd"` // touch|tap|swipe|text|key|video_start|video_stop|screenshot|findtap|open_app|yolo|ui_click|ui_dump
 

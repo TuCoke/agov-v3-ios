@@ -189,6 +189,18 @@ func (b *Brain) RunControlled(ctx context.Context, task Task, opts RunOptions, p
 			}
 			continue
 		}
+		if ctx.Err() != nil {
+			tag(OutcomeCanceled)
+			return ctx.Err()
+		}
+		// 人工暂停期间返回的模型动作已失去观察时效；恢复后重新感知，不执行旧动作。
+		if paused != nil && paused() {
+			if e := waitIfPaused(ctx, paused, b.Log); e != nil {
+				tag(OutcomeCanceled)
+				return e
+			}
+			continue
+		}
 		if act.Done {
 			finalMessage = act.FinalMessage
 			b.Log("done", "任务判定完成: "+act.Reason)

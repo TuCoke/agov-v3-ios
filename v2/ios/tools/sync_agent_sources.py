@@ -7,7 +7,7 @@ parser.add_argument('--check',action='store_true')
 a=parser.parse_args();source=a.source.resolve();target=Path(__file__).resolve().parents[1]
 if source==target or not (source/'agent/ios/runtime/session.go').is_file():
  raise SystemExit('请用 --source 指定主项目 v2 目录；构建镜像不能反向覆盖主项目')
-directories=['agent/ios','agent/kernel','agent/transport','protocol','core/gesture','sdk/ios/runtime']
+directories=['agent/inference','agent/ios','agent/kernel','agent/transport','protocol','core/gesture','sdk/ios/runtime']
 manifest={};mismatch=[]
 for directory in directories:
  for p in sorted((source/directory).rglob('*.go')):

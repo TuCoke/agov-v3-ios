@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"autogov1/v2/adapters/agentws"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -30,7 +31,25 @@ func LocateTarget(ctx context.Context, jpeg []byte, target string) (bool, float6
 
 // visionAsk 发一次「截图 + 系统提示 + 用户文本」给 OpenAI 兼容多模态模型(如 qwen3-vl),
 // 返回原始 content。定位 / 弹窗判断都复用它,HTTP 组装只写一遍。
-func visionAsk(ctx context.Context, jpeg []byte, sys, user string) (string, error) {
+// DeviceVisionAsk 在服务端启动时装配；传入设备 ID，不把图片带回服务器。
+var DeviceVisionAsk func(context.Context, string, string, string) (string, error)
+
+func visionScreenshot(ctx context.Context, h *hub.Hub, id string) ([]byte, error) {
+	if DeviceVisionAsk != nil {
+		return nil, nil
+	}
+	return h.CaptureScreenshot(id, 8*time.Second)
+}
+func LocateDeviceTarget(ctx context.Context, device, target string) (bool, float64, float64, error) {
+	if DeviceVisionAsk == nil {
+		return false, 0, 0, fmt.Errorf("手机模型通道未装配")
+	}
+	return visionLocate(ctx, nil, target, device)
+}
+func visionAsk(ctx context.Context, jpeg []byte, sys, user string, device ...string) (string, error) {
+	if len(device) > 0 && DeviceVisionAsk != nil {
+		return DeviceVisionAsk(ctx, device[0], sys, user)
+	}
 	var base, key, model string
 	if ResolveVisionContext != nil {
 		var ok bool
@@ -98,7 +117,7 @@ func visionAsk(ctx context.Context, jpeg []byte, sys, user string) (string, erro
 
 // visionLocate 在截图里定位 target,返回归一化坐标(0..1)。
 // found=false 表示模型认为屏幕上没有该目标。
-func visionLocate(ctx context.Context, jpeg []byte, target string) (found bool, x, y float64, err error) {
+func visionLocate(ctx context.Context, jpeg []byte, target string, device ...string) (found bool, x, y float64, err error) {
 	// 【为什么允许它先说话】原本写的是"不要输出任何多余内容",模型不听 ——
 	// 真机上它回"我需要先关闭这个弹窗…我应该点击「暂不升级」",判断完全正确,
 	// 却一个 JSON 都没有,兜底当场失效。这类模型(GLM 系尤其)天生要先解释再给答案,
@@ -111,7 +130,7 @@ func visionLocate(ctx context.Context, jpeg []byte, target string) (found bool, 
 {"found":false}                    ← 截图里确实没有这个目标
 
 最后一行只放 JSON 本身,不要加反引号、不要加解释。`
-	content, err := visionAsk(ctx, jpeg, sys, "目标:"+target)
+	content, err := visionAsk(ctx, jpeg, sys, "目标:"+target, device...)
 	if err != nil {
 		return false, 0, 0, err
 	}
@@ -125,7 +144,7 @@ func visionLocate(ctx context.Context, jpeg []byte, target string) (found bool, 
 // 底部弹层、给相册授权)有的是"确定/允许"这类前进按钮,不该被当弹窗关掉;
 // 提示词只让它找「稍后再说/以后再说/取消/关闭/我知道了/跳过/×」这类【放弃】按钮,
 // 天然避开了任务对话框。
-func visionBlocker(ctx context.Context, jpeg []byte, goal string) (found bool, x, y float64, err error) {
+func visionBlocker(ctx context.Context, jpeg []byte, goal string, device ...string) (found bool, x, y float64, err error) {
 	const sys = `你是手机自动化的"弹窗守卫"。看这张截图,判断有没有【与当前任务无关的】东西挡住了操作 ——
 比如:版本更新提示、广告/活动插屏、评分引导、"开启通知"引导、与任务无关的推广浮层等。
 判定只认这一类【可以直接放弃掉】的干扰,它们通常带这样的按钮:
@@ -138,7 +157,7 @@ func visionBlocker(ctx context.Context, jpeg []byte, goal string) (found bool, x
                                       即使我要找的目标此刻不在,也算"没有无关弹窗")
 
 最后一行只放 JSON 本身,不要加反引号、不要加解释。`
-	content, err := visionAsk(ctx, jpeg, sys, "当前任务:"+goal)
+	content, err := visionAsk(ctx, jpeg, sys, "当前任务:"+goal, device...)
 	if err != nil {
 		return false, 0, 0, err
 	}

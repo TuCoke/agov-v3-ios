@@ -21,8 +21,9 @@ import (
 
 // Device 代表一台已连接的 Agent(手机)。
 type Device struct {
-	ConnectedAt time.Time
-	Kernel      *protocol.KernelIdentity
+	InferenceSecure bool // 仅内部用于判断是否允许传递模型凭据，不对外广播。
+	ConnectedAt     time.Time
+	Kernel          *protocol.KernelIdentity
 	// opClosed 由 opMu 保护，阻止断线清理之后新增等待者。
 	opClosed bool
 	// AuthTenant 在认证注册时绑定，连接存活期间不可更改。
@@ -873,4 +874,23 @@ func (h *Hub) DevicePlatform(id string) string {
 		return d.Platform
 	}
 	return ""
+}
+
+// DeviceInferenceReady 只读取已鉴权连接的能力；调用方仍须持有授权设备 Session。
+func (h *Hub) DeviceInferenceReady(id string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	d := h.devices[id]
+	if d == nil {
+		return false
+	}
+	if !d.InferenceSecure {
+		return false
+	}
+	for _, cmd := range d.Commands {
+		if cmd == protocol.DeviceInferenceCommand {
+			return true
+		}
+	}
+	return false
 }

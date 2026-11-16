@@ -41,12 +41,12 @@ func (f *FlowAssist) RecoverContext(parent context.Context, deviceID, goal strin
 	if err := check(); err != nil {
 		return "", err
 	}
-	jpeg, err := f.h.CaptureScreenshot(deviceID, 8*time.Second)
+	jpeg, err := visionScreenshot(ctx, f.h, deviceID)
 	if err != nil {
 		return "", err
 	}
 	// ① 有无关弹窗挡路?点它的关闭按钮(关掉后让上层重试老办法,目标可能就在底下)
-	found, x, y, berr := visionBlocker(ctx, jpeg, goal)
+	found, x, y, berr := visionBlocker(ctx, jpeg, goal, deviceID)
 	if berr == nil && found {
 		if err := check(); err != nil {
 			return "", err
@@ -61,7 +61,7 @@ func (f *FlowAssist) RecoverContext(parent context.Context, deviceID, goal strin
 		return "dismiss", nil
 	}
 	// ② 没弹窗 → 按语义找目标控件并点(应对改版挪位/改名)
-	found, x, y, lerr := visionLocate(ctx, jpeg, goal)
+	found, x, y, lerr := visionLocate(ctx, jpeg, goal, deviceID)
 	if lerr == nil && found {
 		if err := check(); err != nil {
 			return "", err

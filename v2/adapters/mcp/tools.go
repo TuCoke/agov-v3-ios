@@ -591,11 +591,11 @@ func registerTools(register func(mcp.Tool, mcpserver.ToolHandlerFunc), h *hub.Hu
 			return mcp.NewToolResultError(e.Error()), nil
 		}
 		target, _ := r.RequireString("target")
-		img, err := h.CaptureScreenshot(id, 8*time.Second)
+		img, err := visionScreenshot(ctx, h, id)
 		if err != nil {
 			return mcp.NewToolResultErrorFromErr("截图失败", err), nil
 		}
-		found, x, y, err := visionLocate(ctx, img, target)
+		found, x, y, err := visionLocate(ctx, img, target, id)
 		if err != nil {
 			return mcp.NewToolResultErrorFromErr("视觉定位失败", err), nil
 		}

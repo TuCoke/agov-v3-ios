@@ -109,3 +109,13 @@ type missingModel struct{}
 func (missingModel) Chat(context.Context, []Msg, []ToolDef, ...ChatOpts) (Msg, error) {
 	return Msg{}, fmt.Errorf("模型协议适配器尚未装配")
 }
+
+// ExecutionModelProvider 由云端桥装配设备直连模型；CLI 保留其独立模型客户端。
+type ExecutionModelProvider interface{ ExecutionModel(Config) ModelClient }
+
+func executionModel(cfg Config, bridge ToolBridge) ModelClient {
+	if remote, ok := bridge.(ExecutionModelProvider); ok {
+		return remote.ExecutionModel(cfg)
+	}
+	return NewOpenAIClient(cfg.BaseURL, cfg.APIKey, cfg.Model)
+}

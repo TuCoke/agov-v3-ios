@@ -7,6 +7,7 @@ on:
     paths:
       - 'v2/sdk/ios/**'
       - 'v2/agent/ios/**'
+      - 'v2/agent/inference/**'
       - 'v2/agent/kernel/**'
       - 'v2/agent/transport/**'
       - 'v2/protocol/**'
@@ -16,6 +17,7 @@ on:
     paths:
       - 'v2/sdk/ios/**'
       - 'v2/agent/ios/**'
+      - 'v2/agent/inference/**'
       - 'v2/agent/kernel/**'
       - 'v2/agent/transport/**'
       - 'v2/protocol/**'
@@ -99,7 +101,7 @@ jobs:
           set -euo pipefail
           go build ./sdk/ios/...
           go test ./sdk/ios/...
-          go test ./agent/ios/... ./agent/kernel ./agent/transport ./protocol
+          go test ./agent/inference ./agent/ios/... ./agent/kernel ./agent/transport ./protocol
 
       - name: GOOS=ios + cgo 编 Go 包（关键一步）
         working-directory: v2

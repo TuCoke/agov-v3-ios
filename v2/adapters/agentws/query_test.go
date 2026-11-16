@@ -190,3 +190,58 @@ func TestQueryCancellationAndDisconnect(t *testing.T) {
 		})
 	}
 }
+
+// 模型凭据只能进入安全连接，且必须属于当前设备会话；不能登记持久写入。
+func TestDeviceInferencePrivateSession(t *testing.T) {
+	peers := make(chan *websocket.Conn, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peer, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err == nil {
+			peers <- peer
+		}
+	}))
+	defer srv.Close()
+	wire, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wire.Close()
+	peer := <-peers
+	defer peer.Close()
+	h := New()
+	d := &Device{ID: "phone", SessionID: "model-session", conn: NewSafeConn(peer), Commands: []string{protocol.DeviceInferenceCommand}}
+	h.devices[d.ID] = d
+	cmd := &protocol.Cmd{Cmd: protocol.DeviceInferenceCommand, Inference: &protocol.InferenceRequest{
+		BaseURL: "https://model.example.invalid/v1", APIKey: "test-secret", Model: "phone", Messages: []byte(`[{"role":"user","content":"test"}]`),
+	}}
+	if _, err := h.QueryContext(context.Background(), d.ID, cmd, time.Second); err == nil {
+		t.Fatal("明文连接不应收到凭据")
+	}
+	d.InferenceSecure = true
+	if _, err := h.QueryContext(context.Background(), d.ID, cmd, time.Second); err == nil {
+		t.Fatal("无设备会话不应调用模型")
+	}
+	ctx, release, err := h.Controls.Acquire(context.Background(), d.ID, "tenant", "test", "ai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	h.BeginDeviceWrite = func(context.Context, string, string) (devices.WriteReservation, error) {
+		t.Error("模型凭据不能进入持久写入预约")
+		return devices.WriteReservation{}, errors.New("unexpected")
+	}
+	done := make(chan error, 1)
+	go func() { _, err := h.QueryContext(ctx, d.ID, cmd, time.Second); done <- err }()
+	_ = wire.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var request protocol.Cmd
+	if err := wire.ReadJSON(&request); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(request.ID, "model") || request.Inference == nil || request.Fence != 0 {
+		t.Fatal("模型信封不正确")
+	}
+	h.OnOpResult(d.ID, request.ID, true, "", []byte(`{"content":"done"}`))
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

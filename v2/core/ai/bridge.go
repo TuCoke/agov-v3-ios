@@ -27,8 +27,9 @@ type ToolBridge interface {
 
 // mcpBridge 用 mcp-go client 连我们自己的 MCP server 实现 ToolBridge。
 type mcpBridge struct {
-	cli    *client.Client
-	invoke func(context.Context, string, map[string]any) (*mcp.CallToolResult, error)
+	textOnly bool
+	cli      *client.Client
+	invoke   func(context.Context, string, map[string]any) (*mcp.CallToolResult, error)
 }
 
 type LocalToolInvoker interface {
@@ -133,7 +134,7 @@ func authHint(err error, token string) error {
 
 func (b *mcpBridge) Perceive(ctx context.Context, deviceID string) (Observation, error) {
 	obs := Observation{}
-	if res, err := b.call(ctx, "screenshot", map[string]any{"device_id": deviceID}); err == nil {
+	if res, err := b.screenshot(ctx, deviceID); err == nil {
 		for _, c := range res.Content {
 			if img, ok := c.(mcp.ImageContent); ok {
 				if raw, e := base64.StdEncoding.DecodeString(img.Data); e == nil {
@@ -223,4 +224,17 @@ func resultText(res *mcp.CallToolResult) string {
 // jpegDataURL 把 JPEG 转成 data: URL,喂给多模态模型。
 func jpegDataURL(jpeg []byte) string {
 	return fmt.Sprintf("data:image/jpeg;base64,%s", base64.StdEncoding.EncodeToString(jpeg))
+}
+
+// NewTextOnlyLocalBridge 用于手机直传模型；禁止服务器请求或缓存 AI 截图。
+func NewTextOnlyLocalBridge(base context.Context, invoker LocalToolInvoker) ToolBridge {
+	b := NewLocalBridge(base, invoker).(*mcpBridge)
+	b.textOnly = true
+	return b
+}
+func (b *mcpBridge) screenshot(ctx context.Context, id string) (*mcp.CallToolResult, error) {
+	if b.textOnly {
+		return nil, fmt.Errorf("AI 截图只在手机端使用")
+	}
+	return b.call(ctx, "screenshot", map[string]any{"device_id": id})
 }

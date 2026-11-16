@@ -1193,6 +1193,10 @@ func handleAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	dev := hub.NewDevice(reg, conn)
+	// 只有 TLS 或可信回环反代连接才允许发放模型凭据；公网明文不可借转发头伪装。
+	peerHost, _, _ := net.SplitHostPort(r.RemoteAddr)
+	peerIP := net.ParseIP(peerHost)
+	dev.InferenceSecure = r.TLS != nil || (peerIP != nil && peerIP.IsLoopback() && (r.Header.Get("X-Forwarded-Proto") == "" || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")))
 	dev.AuthTenant = tenantOf(r.Context())
 	dev.AuthIdentity = identityOf(r.Context())
 	// 经反向代理(nginx/frp)转发时,WS 远端地址是回环(127.0.0.1)→ 会被误判成 adb。

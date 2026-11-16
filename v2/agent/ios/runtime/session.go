@@ -120,7 +120,26 @@ func (s *Session) Run(ctx context.Context) error {
 	actions := make(chan protocol.Cmd, 64)
 	observations := make(chan protocol.Cmd, 8)
 	media := make(chan protocol.Cmd, 8)
+	models := make(chan protocol.Cmd, 1)
 	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for c := range models {
+			budget, valid := s.clock.budget(c.DeadlineAt)
+			if run.Err() != nil || !valid {
+				reply(c, "rejected", false, "模型请求已取消或期限已过", nil)
+				continue
+			}
+			if c.DeadlineAt == 0 || budget > 120*time.Second {
+				budget = 120 * time.Second
+			}
+			task, done := context.WithTimeout(run, budget)
+			data, err := s.phone.Execute(task, c)
+			done()
+			reply(c, "returned", err == nil, message(err), data)
+		}
+	}()
 	// 所有写动作单路有界执行；原生调用取消后必须真实返回，才允许下一动作。
 	wg.Add(1)
 	go func() {
@@ -269,6 +288,7 @@ func (s *Session) Run(ctx context.Context) error {
 	defer func() {
 		cancel()
 		conn.Close()
+		close(models)
 		close(actions)
 		close(observations)
 		close(media)
@@ -321,6 +341,11 @@ func (s *Session) Run(ctx context.Context) error {
 				reply(c, "rejected", false, "缺少连接代次", nil)
 				continue
 			}
+			if c.Cmd == "command_cancel" && strings.HasPrefix(c.RequestID, "model") {
+				_, err := s.phone.Execute(run, protocol.Cmd{Cmd: "ai_model_cancel", RequestID: c.RequestID})
+				reply(c, "returned", err == nil, "", nil)
+				continue
+			}
 			var r protocol.CommandReceipt
 			var err error
 			if c.Cmd == "command_result" {
@@ -343,6 +368,8 @@ func (s *Session) Run(ctx context.Context) error {
 		}
 		var lane chan protocol.Cmd
 		switch c.Cmd {
+		case protocol.DeviceInferenceCommand:
+			lane = models
 		case "video_start", "video_stop", "video_key", "video_cfg":
 			lane = media
 		case "screenshot", "snap":

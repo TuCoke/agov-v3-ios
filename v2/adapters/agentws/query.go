@@ -41,6 +41,15 @@ func (h *Hub) QueryContext(ctx context.Context, deviceID string, cmd *proto.Cmd,
 	if !h.CurrentDevice(d) {
 		return OpReply{}, fmt.Errorf("设备不在线或连接归属已失效: %s", deviceID)
 	}
+	// 每次请求都核对当前连接，防止重连后把模型凭据送到明文或旧能力连接。
+	if cmd.Cmd == protocol.DeviceInferenceCommand {
+		if !d.InferenceSecure || !slices.Contains(d.Commands, protocol.DeviceInferenceCommand) {
+			return OpReply{}, fmt.Errorf("设备缺少安全模型通道，请升级内核并使用 WSS")
+		}
+		if h.Controls == nil || !h.Controls.Owns(ctx, deviceID) {
+			return OpReply{}, fmt.Errorf("手机模型请求需要有效设备会话")
+		}
+	}
 	if protocol.RequiresActionAcknowledgment(cmd.Cmd) && !slices.Contains(d.Features, protocol.ActionAcknowledgmentV1) {
 		return OpReply{}, ErrAcknowledgmentUnsupported
 	}
@@ -49,7 +58,10 @@ func (h *Hub) QueryContext(ctx context.Context, deviceID string, cmd *proto.Cmd,
 	}
 	// 随机 ID 避免服务重启后与旧连接或迟到回执重复配对。
 	id := "q" + rand.Text()
-	if record, ok := operation.RecordFromContext(ctx); ok && record.Target.Kind == "device" && record.Target.ID == deviceID {
+	if cmd.Cmd == protocol.DeviceInferenceCommand {
+		id = "model" + rand.Text()
+	}
+	if record, ok := operation.RecordFromContext(ctx); cmd.Cmd != protocol.DeviceInferenceCommand && ok && record.Target.Kind == "device" && record.Target.ID == deviceID {
 		id = record.ID
 	}
 	ch := make(chan OpReply, 1)
@@ -87,7 +99,7 @@ func (h *Hub) QueryContext(ctx context.Context, deviceID string, cmd *proto.Cmd,
 	// 实测:一次 AI 任务就能把设备锁死,连内核热更新都被挡在队列里。
 	sessionCmd := (cmd.Cmd == "ime_on" || cmd.Cmd == "ime_off") && devices.IsCleanup(ctx, deviceID)
 	cleanup := sessionCmd
-	metadata := cmd.Cmd == "command_result" || cmd.Cmd == "command_cancel"
+	metadata := cmd.Cmd == "command_result" || cmd.Cmd == "command_cancel" || cmd.Cmd == protocol.DeviceInferenceCommand
 	// 内核升级同样修改设备程序，必须复用持久写入预约并携带栅栏。
 	if permission, known := perm.DeviceCommand[cmd.Cmd]; (!known || permission != perm.DeviceView) && h.BeginDeviceWrite != nil && !metadata {
 		if !slices.Contains(d.Features, protocol.CommandFenceV1) {

@@ -96,11 +96,7 @@ func (r *Router) startLegacyVision(c *hub.Client, m *proto.ClientMsg) {
 		if err := gate(0, 1); err != nil {
 			return outcome, err
 		}
-		jpeg, err := r.h.CaptureScreenshot(device, 8*time.Second)
-		if err != nil {
-			return outcome, err
-		}
-		found, px, py, err := mcpgateway.LocateTarget(ctx, jpeg, instruction)
+		found, px, py, err := mcpgateway.LocateDeviceTarget(ctx, device, instruction)
 		if err != nil {
 			return outcome, err
 		}

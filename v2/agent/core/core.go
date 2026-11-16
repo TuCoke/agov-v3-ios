@@ -15,10 +15,11 @@ import (
 	"sync"
 	"time"
 
+	"autogov1/v2/agent/inference"
 	"autogov1/v2/agent/transport"
+	"autogov1/v2/protocol"
 	"autogov1/v2/sdk/capture"
 	"autogov1/v2/sdk/device"
-	"autogov1/v2/protocol"
 )
 
 // Publisher 是 WebRTC 发布端的最小接口(实体在 agent/webrtc)。
@@ -34,13 +35,14 @@ type Publisher interface {
 
 // Ctx 是命令执行上下文:handler 通过它访问连接、设备信息、视频流。
 type Ctx struct {
-	Context  context.Context
-	complete func(string, bool, string, any)
-	workers  *sync.WaitGroup
-	Conn     *transport.Conn
-	ID       string
-	W, H     int
-	Video    capture.VideoSource
+	Inference *inference.Engine
+	Context   context.Context
+	complete  func(string, bool, string, any)
+	workers   *sync.WaitGroup
+	Conn      *transport.Conn
+	ID        string
+	W, H      int
+	Video     capture.VideoSource
 	// Pub 当前 WebRTC 发布端(video_start mode=webrtc 时建;WS 模式为 nil)。
 	// 仅媒体通道访问；业务和观察使用各自 Ctx，不能并发替换发布端。
 	Pub Publisher
@@ -316,7 +318,7 @@ func (s *Session) Run() error {
 	go s.heartbeat(conn, stop)
 	go s.thumbnail(conn, stop)
 
-	ctx := &Ctx{Context: sessionCtx, Conn: conn, ID: s.ID, W: s.W, H: s.H, Video: s.video}
+	ctx := &Ctx{Inference: inference.New(), Context: sessionCtx, Conn: conn, ID: s.ID, W: s.W, H: s.H, Video: s.video}
 	mediaCtx := *ctx
 	expired := func(c Cmd) {
 		if c.ID != "" {
@@ -331,6 +333,14 @@ func (s *Session) Run() error {
 		local.Context = queryCtx
 		executeAuxiliary(&local, c)
 	}, expired)
+	modelLane := newCommandLane(sessionCtx, 1, 5*time.Second, func(c Cmd) {
+		local := *ctx
+		task, done := context.WithTimeout(sessionCtx, 120*time.Second)
+		defer done()
+		local.Context = task
+		executeAuxiliary(&local, c)
+	}, expired)
+	defer func() { cancelSession(); <-modelLane.done }()
 	pressed := false
 	input := newCommandLane(sessionCtx, 64, 500*time.Millisecond, func(c Cmd) {
 		// 旧原生动作尚未结束时不能与它重叠，也不能等待后再补发过期触摸。
@@ -413,6 +423,11 @@ func (s *Session) Run() error {
 				writeReceipt(ctx, protocol.CommandReceipt{ID: c.ID, State: "rejected", Msg: "缺少当前连接代次"})
 				continue
 			}
+			if c.Cmd == "command_cancel" && strings.HasPrefix(c.RequestID, "model") {
+				ctx.Inference.Cancel(c.RequestID)
+				writeReceipt(ctx, protocol.CommandReceipt{ID: c.ID, State: "returned", OK: true})
+				continue
+			}
 			var receipt protocol.CommandReceipt
 			if c.Cmd == "command_cancel" {
 				receipt, err = journal.Cancel(c.RequestID)
@@ -423,6 +438,12 @@ func (s *Session) Run() error {
 				writeReceipt(ctx, protocol.CommandReceipt{ID: c.ID, State: "rejected", Msg: "原请求不存在或记录不可读"})
 			} else {
 				writeReceipt(ctx, protocol.CommandReceipt{ID: c.ID, State: "returned", OK: true, Data: receipt})
+			}
+			continue
+		}
+		if c.Cmd == protocol.DeviceInferenceCommand {
+			if !modelLane.offer(c) {
+				expired(c)
 			}
 			continue
 		}

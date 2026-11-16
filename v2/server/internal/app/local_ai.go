@@ -17,6 +17,40 @@ import (
 
 // installLocalAIBridge 使内部 AI 在整趟运行内持有设备控制权，并与外部 MCP 共享执行策略。
 func installLocalAIBridge() {
+	mcp.DeviceVisionAsk = func(ctx context.Context, device, sys, user string) (string, error) {
+		if flows.AuthorizeRun == nil {
+			return "", operation.ErrDenied
+		}
+		if err := flows.AuthorizeRun(ctx, device); err != nil {
+			return "", err
+		}
+		principal, ok := operation.PrincipalFromContext(ctx)
+		if !ok {
+			return "", operation.ErrDenied
+		}
+		if !h.DeviceInferenceReady(device) {
+			return "", fmt.Errorf("设备未支持安全的手机模型通道，请升级内核并使用 WSS")
+		}
+		controlled, release, err := h.Controls.AcquireWithin(ctx, device, principal.TenantID, "vision:"+rand.Text(), "ai", 5*time.Second)
+		if err != nil {
+			return "", err
+		}
+		defer release()
+		if mcp.ResolveVisionContext == nil {
+			return "", fmt.Errorf("租户模型配置未装配")
+		}
+		base, key, model, ok := mcp.ResolveVisionContext(controlled)
+		if !ok {
+			return "", fmt.Errorf("当前身份没有可用模型")
+		}
+		client := &deviceModelClient{base: controlled, device: device, cfg: brain.Config{BaseURL: base, APIKey: key, Model: model}}
+		reply, err := client.Chat(controlled, []brain.Msg{{Role: "system", Content: sys}, {Role: "user", Content: user}}, nil, brain.ChatOpts{MaxTokens: 2000, Temperature: 0})
+		if err != nil {
+			return "", err
+		}
+		text, _ := reply.Content.(string)
+		return text, nil
+	}
 	invoker := mcp.NewLocalInvoker(h, "agent")
 	brain.LocalBridgeFactory = func(ctx context.Context, device string) (context.Context, brain.ToolBridge, func(), error) {
 		principal, ok := operation.PrincipalFromContext(ctx)
@@ -42,6 +76,10 @@ func installLocalAIBridge() {
 			return ctx, nil, nil, err
 		}
 		controlled = context.WithValue(controlled, ctxTenant, actor)
+		if !h.DeviceInferenceReady(device) {
+			release()
+			return ctx, nil, nil, fmt.Errorf("设备未支持安全的手机直连模型，请升级内核并使用 WSS 接入；不会回退服务端传图")
+		}
 		// 先持有本次控制会话，再准备屏幕，避免排队期间提前唤醒或抢占其他任务。
 		for _, target := range h.Snapshot(principal.TenantID) {
 			if target.ID == device && target.Platform == "ios" {
@@ -58,6 +96,6 @@ func installLocalAIBridge() {
 				break
 			}
 		}
-		return controlled, brain.NewLocalBridge(controlled, invoker), release, nil
+		return controlled, &deviceModelBridge{ToolBridge: brain.NewTextOnlyLocalBridge(controlled, invoker), base: controlled, device: device}, release, nil
 	}
 }
