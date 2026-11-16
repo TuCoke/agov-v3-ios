@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -11,10 +12,10 @@ import (
 	"autogov1/v2/agent/core"
 	"autogov1/v2/agent/selfupdate"
 	"autogov1/v2/sdk/files"
-	"autogov1/v2/sdk/storages"
-	"autogov1/v2/sdk/media"
 	"autogov1/v2/sdk/https"
+	"autogov1/v2/sdk/media"
 	"autogov1/v2/sdk/shell"
+	"autogov1/v2/sdk/storages"
 )
 
 // 文件 / KV存储 / HTTP —— 对标 AutoGo files/storages/https 包。均查询类(回 op_result),纯 Go。
@@ -248,6 +249,10 @@ func selfUpdate(ctx *core.Ctx, c core.Cmd) {
 		return
 	}
 	ver, err := selfupdate.ApplyContext(ctx.Context, selfupdate.Pkg{Arch: runtime.GOARCH, URL: c.Val, SHA256: c.Text, Version: c.Path})
+	if errors.Is(err, selfupdate.ErrAlreadyCurrent) {
+		opResult(ctx, c.ID, true, "已是目标版本，跳过更新", map[string]any{"version": ver, "skipped": true, "restarting": false})
+		return
+	}
 	if err != nil {
 		opResult(ctx, c.ID, false, "更新失败: "+err.Error(), nil)
 		return

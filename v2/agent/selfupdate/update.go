@@ -16,6 +16,9 @@ import (
 	"time"
 )
 
+// ErrAlreadyCurrent 表示已运行目标版本；调用方应回报跳过，不能重启。
+var ErrAlreadyCurrent = errors.New("已是目标版本，跳过更新")
+
 // Pkg 是一次更新的输入。热更包就是一个裸 agent.bin(不是 tar,不含 .so)。
 type Pkg struct {
 	Arch    string // 实际设备执行器指定的架构，不能来自未经验证的下载包
@@ -30,10 +33,6 @@ type Pkg struct {
 func Apply(p Pkg) (string, error) { return ApplyContext(context.Background(), p) }
 
 func ApplyContext(ctx context.Context, p Pkg) (string, error) {
-	// 【双槽布局:写备槽 + 改 active】App 壳(设备真正的启动者)就用这套,全局只认这一种(见 layout.go)。
-	if slot, ok := InSlotLayout(); ok {
-		return applyToSlot(ctx, p, slot)
-	}
 
 	if p.URL == "" {
 		return "", fmt.Errorf("更新包地址为空")
@@ -61,11 +60,18 @@ func ApplyContext(ctx context.Context, p Pkg) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if compared <= 0 {
-			return "", fmt.Errorf("目标版本不高于当前版本，拒绝安装")
+		if compared == 0 {
+			return p.Version, ErrAlreadyCurrent
+		}
+		if compared < 0 {
+			return "", fmt.Errorf("目标版本低于当前版本，拒绝降级")
 		}
 	}
 
+	// 两种布局共享版本准入，跳过时不能创建备槽或改动 active。
+	if slot, ok := InSlotLayout(); ok {
+		return applyToSlot(ctx, p, slot)
+	}
 	bin := BinPath()
 	stage := stagePath()
 	defer os.Remove(stage)

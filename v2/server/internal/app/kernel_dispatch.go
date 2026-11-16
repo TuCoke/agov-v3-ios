@@ -15,6 +15,7 @@ import (
 	"autogov1/v2/core/identity/access"
 	"autogov1/v2/core/operation"
 	"autogov1/v2/core/workflow/engine"
+	"autogov1/v2/protocol"
 	"autogov1/v2/protocol/compat"
 	"autogov1/v2/server/internal/release"
 )
@@ -95,6 +96,21 @@ func registerKernelWork() error {
 		if !online {
 			return outcome, fmt.Errorf("设备没有可核对的 V2 连接代次，请重新接入")
 		}
+		// 以当前连接的运行身份确认重复更新，避免给旧内核下发无意义的安装命令。
+		if _, identity, _, known := h.KernelConnection(p.TenantID, input.Device); known && identity.Version == input.Version {
+			if identity.Arch != input.Arch || identity.SHA256 != input.SHA256 {
+				return outcome, fmt.Errorf("同版本内核的架构或摘要不同，请使用新版本号发布")
+			}
+			if err := gate(1, 1); err != nil {
+				return outcome, err
+			}
+			success := true
+			outcome.Success = &success
+			outcome.StopReason = "kernel_already_current"
+			outcome.SuccessBy = "current_session_runtime_sha256"
+			h.Logf(input.Device, "info", "已是目标内核版本 %s，跳过更新（不重启）", input.Version)
+			return outcome, nil
+		}
 		run, ok := execution.RunFromContext(ctx)
 		if !ok || run.TenantID != p.TenantID {
 			return outcome, fmt.Errorf("升级缺少持久运行标识")
@@ -134,7 +150,21 @@ func registerKernelWork() error {
 		if err := db.FinishKernelUpdate(ctx, p.TenantID, run.RunID, "acknowledged", ""); err != nil {
 			return outcome, err
 		}
-		session, err := waitKernelRuntime(ctx, record)
+		var skipped struct {
+			Skipped bool `json:"skipped"`
+		}
+		_ = json.Unmarshal(reply.Data, &skipped)
+		var session string
+		if skipped.Skipped {
+			var known bool
+			var identity protocol.KernelIdentity
+			session, identity, _, known = h.KernelConnection(p.TenantID, input.Device)
+			if !known || identity.Version != input.Version || identity.Arch != input.Arch || identity.SHA256 != input.SHA256 {
+				return outcome, fmt.Errorf("设备跳过更新但运行身份不匹配，需核对")
+			}
+		} else {
+			session, err = waitKernelRuntime(ctx, record)
+		}
 		if err != nil {
 			return outcome, fmt.Errorf("内核重连核对未完成: %w", hub.ErrExecutionUnknown)
 		}
@@ -146,6 +176,11 @@ func registerKernelWork() error {
 		outcome.Success = &success
 		outcome.StopReason = "kernel_runtime_verified"
 		outcome.SuccessBy = "new_session_runtime_sha256"
+		if skipped.Skipped {
+			outcome.StopReason = "kernel_already_current"
+			outcome.SuccessBy = "current_session_runtime_sha256"
+			h.Logf(input.Device, "info", "已是目标内核版本 %s，跳过更新（不重启）", input.Version)
+		}
 		if err := gate(1, 1); err != nil {
 			return outcome, err
 		}

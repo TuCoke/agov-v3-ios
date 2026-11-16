@@ -3,10 +3,12 @@ package selfupdate
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -81,7 +83,7 @@ func TestApplyRequiresChecksum(t *testing.T) {
 	}
 }
 
-// 拒绝降级(anti-rollback):目标版本不高于当前的一律不装 —— 防被塞旧的有问题版本、也防空跑。
+// 拒绝降级(anti-rollback):目标版本低于当前的不装 —— 防被塞旧的有问题版本、也防空跑。
 func TestApplyRejectsDowngrade(t *testing.T) {
 	bin := useBin(t)
 	if err := os.WriteFile(versionPath(), []byte("202602020000"), 0644); err != nil {
@@ -164,5 +166,27 @@ func TestNoPendingNoRollback(t *testing.T) {
 	}
 	if err := Confirm(); err != nil {
 		t.Errorf("没有 pending 时 Confirm 不该报错: %v", err)
+	}
+}
+
+// 重复更新只返回跳过，不下载、不写回滚标记、不替换正在使用的文件。
+func TestApplySameVersionSkipsWithoutDownload(t *testing.T) {
+	bin := useBin(t)
+	if err := os.WriteFile(versionPath(), []byte("20261116070256"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("同版本不应下载") }))
+	defer srv.Close()
+	ver, err := Apply(Pkg{URL: srv.URL, SHA256: strings.Repeat("a", 64), Version: "20261116070256"})
+	if !errors.Is(err, ErrAlreadyCurrent) || ver != "20261116070256" {
+		t.Fatalf("应返回跳过，得到 %q %v", ver, err)
+	}
+	if got, _ := os.ReadFile(bin); string(got) != "OLD-AGENT-BIN" {
+		t.Fatal("跳过却替换内核")
+	}
+	for _, path := range []string{pendingPath(), bakPath(), stagePath()} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("跳过却留下状态 %s", path)
+		}
 	}
 }
