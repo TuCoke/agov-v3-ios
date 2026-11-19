@@ -45,6 +45,7 @@
 - [用户可编程层待定](user-programmability.md) — 对标AutoGo双轨:Go SDK(开发者写Go+编译,我们agent包已是现成SDK,门槛NDK)+ JS脚本(用户不编译);记录待定
 - [空壳SDK闭源分发模型](closed-sdk-stub-model.md) — 开发者Go SDK定案+落地:sdk纯Go壳子(用户)/binding cgo(我们,gen生成)/sokernel c-shared libagov.so(复用agent零改);**2026-08-30 P1真机通:13包148API、C边界只3函数全JSON、tools/gen从壳子生成binding+核对内核注册表、agov-build.ps1换身编译推送运行、testdemoSDK照AutoGo布局**;**v5已落地**:删v4双运行时(sokernel/binding/libagov.so/gen),sdk改真身直调agent+stubgen剥空壳+agov-build两行replace;真机换身编出单二进制(DT_NEEDED=opencv/yolo/ppocr无libagov)证实单运行时,真机实跑差设备重连;方案见docs/sdk-v5-design.md、对标autogo-gap.md
 - [SDK源码不暴露的选项与定案](sdk-source-hiding-options.md) — Go SDK编.so给用户链接=安卓办不到(三buildmode全堵);值钱算法早已进cgo .so零泄露,只剩薄Go胶水;藏它三选一(AOT+embed障眼法/云编译真藏/yaegi真藏但砍泛型);"100%真Go+真藏"只云编译;AutoGo=yaegi+libgoeval.so+Symbols+AOT兜底;用户倾向直接AOT暂不折腾
+- [SDK断点调试(openidea/Delve)](sdk-debug-openidea.md) — 问的是SDK不是服务端:Go段可断(Delve/DAP,GoLand与openidea同源)、cgo段(images/motion/ppocr/yolo)要-g库+源码、真机要dlv android/arm64+root+adb forward;空壳分发模型与"能单步进SDK"物理互斥;内部两层调试(桌面stub+真机dlv);openidea=crates/ide-dap+官方go.mdx+.openidea预置可"打开即调"
 - [非root agent被LMK杀](nonroot-agent-lmk-oom.md) — 重App前台+反复OCR内存峰值→非root agent静默被杀(无panic);已修:releaseFind FreeOSMemory压RSS+看护重启;构建补-lppocr;重起带-id phone
 - [录制器/回放](flow-record-replay.md) — biz已实现录制→flow.json→无LLM确定性免费回放(LLM当编译器);人话方法自录、随机滑回放重随机;盲操作免OCR顺带躲OOM;key在gitignored llm.env
 - [后台管理3期规划](admin-console-plan.md) — 运营层四块(设备/脚本/内容/任务);①批量动作条+②脚本管理(server/flows+回放引擎+变量槽)已建验证;authoring=录制/LLM生成(Qwen-VL眼睛+DeepSeek大脑,DeepSeek无API视觉)/拖拽三合一到同一flow.json;多租户先自用预留
