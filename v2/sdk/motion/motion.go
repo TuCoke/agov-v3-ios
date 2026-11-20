@@ -594,6 +594,53 @@ const (
 	maxSwipeMs = 600
 )
 
+// 【抬手前的减速只给"拖拽"】甩动(翻页)必须保留抬手瞬间的末速度:
+// VelocityTracker 用最后约 100ms 的位移算速度, 一减速就判不出 fling
+// (见 curve.Fling 的注释)。所以按【线速度】区分两种意图:
+//
+//	快 → 甩动,末段保持速度;  慢 → 拖拽,末段减速再停顿一下。
+const (
+	swipeTailFrames       = 2    // 拖拽收尾时用于减速的帧数
+	swipeFlingMinPxPerSec = 1500 // 低于这个线速度按拖拽处理(甩动目标是 2500)
+)
+
+// swipeIsDrag 按真实像素线速度判断这次滑动是不是"拖到指定位置"。
+func swipeIsDrag(x1, y1, x2, y2 float64, durMs int) bool {
+	if durMs <= 0 {
+		return false
+	}
+	w, h := screen()
+	dist := math.Hypot((x2-x1)*float64(w), (y2-y1)*float64(h))
+	return dist/(float64(durMs)/1000) < swipeFlingMinPxPerSec
+}
+
+// swipeTailPauseMs 减速后、抬手前的停顿:10~20ms。
+// 真人到点后会"稳住"一下再抬手,这段零位移是拖拽里很稳定的真人特征。
+func swipeTailPauseMs() int { return 10 + rndRange(0, 11) }
+
+// decelerateTail 把最后 n 帧的位移逐帧收窄,模拟人手到点前的减速。
+//
+// 只收窄"接近终点的那几步",末帧仍然落在终点 —— 业务语义(滑到哪)不变。
+// 步长比例取 0.72 → 0.90 → 1.0:先大步逼近、再小步对齐,视觉上是减速,
+// 而不是匀速走到头。
+func decelerateTail(points [][2]float64, n int) [][2]float64 {
+	if n <= 0 || len(points) <= n+1 {
+		return points
+	}
+	start := len(points) - n
+	from := points[start-1]
+	to := points[len(points)-1]
+	profile := [3]float64{0.72, 0.90, 1.0}
+	for i := 0; i < n; i++ {
+		f := profile[min(i, len(profile)-1)]
+		points[start+i] = [2]float64{
+			from[0] + (to[0]-from[0])*f,
+			from[1] + (to[1]-from[1])*f,
+		}
+	}
+	return points
+}
+
 // Swipe 归一化滑动(整段原子)。
 //
 // durMs<=0 时按 flingTargetPxPerSec 和【设备真实分辨率】自己算 —— 上层
@@ -618,6 +665,13 @@ func SwipeChecked(x1, y1, x2, y2 float64, durMs int) error {
 	if Humanize {
 		durMs = jitterDurMs(durMs) // 时长 ±8%,别每次都分毫不差
 	}
+	// 【起点也要抖】点击早就用 jitterPoint 抖了,滑动原来没有 —— 每次都从
+	// 同一个像素起手,是最容易抓的自动化特征之一。这里按同样的 0.5dp 抖起点;
+	// 终点不动,避免影响"滑到哪"的业务语义。
+	sx, sy := x1, y1
+	if Humanize {
+		sx, sy = jitterPoint(x1, y1)
+	}
 	steps, minimum := durMs/16, 2
 	if Humanize {
 		steps, minimum = durMs/gesture.FrameMs(), 6
@@ -625,17 +679,22 @@ func SwipeChecked(x1, y1, x2, y2 float64, durMs int) error {
 	steps = max(steps, minimum)
 	points := make([][2]float64, steps)
 	if Humanize {
-		points = humanPath(x1, y1, x2, y2, steps, durMs)
+		points = humanPath(sx, sy, x2, y2, steps, durMs)
 	} else {
 		for i := range points {
 			t := float64(i+1) / float64(steps)
-			points[i] = [2]float64{x1 + (x2-x1)*t, y1 + (y2-y1)*t}
+			points[i] = [2]float64{sx + (x2-sx)*t, sy + (y2-sy)*t}
 		}
 	}
-	ax, ay := px(x1, y1)
+	tailPause := 0
+	if Humanize && swipeIsDrag(sx, sy, x2, y2, durMs) {
+		points = decelerateTail(points, swipeTailFrames)
+		tailPause = swipeTailPauseMs()
+	}
+	ax, ay := px(sx, sy)
 	bx, by := px(x2, y2)
 	preTouchDelay()
-	return runTouch("swipe", 1, x1, y1, "input swipe "+itoa(ax, ay, bx, by, durMs), func(g *touchGesture) error {
+	return runTouch("swipe", 1, sx, sy, "input swipe "+itoa(ax, ay, bx, by, durMs), func(g *touchGesture) error {
 		if traceOn {
 			log.Printf("[motion] trace %v", points)
 		}
@@ -657,6 +716,10 @@ func SwipeChecked(x1, y1, x2, y2 float64, durMs int) error {
 				delay = stepDelay(durMs / steps)
 			}
 			time.Sleep(delay)
+		}
+		if tailPause > 0 {
+			// 停在终点再抬手:真人到点后有几毫秒到二十几毫秒的"稳住"过程。
+			time.Sleep(time.Duration(tailPause) * time.Millisecond)
 		}
 		return nil
 	})
@@ -784,6 +847,14 @@ func PinchChecked(cnx, cny, fromR, toR float64, durMs int) error {
 	steps := max(4, durMs/16)
 	return runTouch("pinch", 2, cnx-fromR, cny, "", func(g *touchGesture) error {
 		g.points[1] = [2]float64{cnx + fromR, cny}
+		// 【两指错峰落下】第一根手指已经由 beginTouch 按下,这里等 1~3 帧
+		// (默认 8ms/帧 → 8~24ms)再落第二根。真人两指不会在同一毫秒触屏,
+		// 同帧落下是双指手势里最容易识别的机器特征之一。
+		if Humanize {
+			for k, n := 0, 1+rndRange(0, 3); k < n; k++ {
+				time.Sleep(time.Duration(gesture.FrameMs()) * time.Millisecond)
+			}
+		}
 		if err := g.frame(3, g.points); err != nil {
 			return err
 		}
