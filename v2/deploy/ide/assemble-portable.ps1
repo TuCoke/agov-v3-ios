@@ -5,7 +5,7 @@
 #   -Out          zip 输出（默认 E:\Code\dist\ide\AutoAgentIDE-portable-<version>.zip）
 param(
     [string]$IdeRoot = 'E:\Code\AutoAgentIDE-portable',
-    [string]$Exe = 'E:\Code\autoagent-ide\src-tauri\target\release\AutoAgentIDE.exe',
+    [string]$Exe = 'E:\Code\autoagent-ide\target\release\openidea.exe',
     [string]$Out,
     [switch]$NoZip
 )
@@ -15,9 +15,13 @@ $env:PSModulePath = "C:\Windows\System32\WindowsPowerShell\v1.0\Modules;$env:PSM
 
 if (-not (Test-Path $Exe)) { throw "找不到 exe: $Exe（先跑 npx tauri build --no-bundle）" }
 
-# 1) 复制 exe
-Copy-Item $Exe (Join-Path $IdeRoot 'AutoAgentIDE.exe') -Force
-"exe -> " + (Join-Path $IdeRoot 'AutoAgentIDE.exe') + "  " + [math]::Round((Get-Item $Exe).Length / 1MB, 1) + " MB"
+# 1) 复制 exe（源与目标相同则跳过）
+$target = Join-Path $IdeRoot 'AutoAgentIDE.exe'
+$srcFull = (Resolve-Path $Exe).Path
+if ($srcFull -ne (Join-Path (Resolve-Path $IdeRoot).Path 'AutoAgentIDE.exe')) {
+    Copy-Item $Exe $target -Force
+}
+"exe -> $target  " + [math]::Round((Get-Item $target).Length / 1MB, 1) + " MB"
 
 # 2) 校验工具链
 & (Join-Path $PSScriptRoot 'verify-toolchain.ps1') -Root $IdeRoot

@@ -158,3 +158,27 @@ GOMODCACHE=<ide>/cache/gomod
 ```
 
 已验证：清空 GOMODCACHE 后，仅靠该代理 `go mod download` + `go build` 通过（产出 1.77 MB exe）。
+
+## 8. 便携启动器（start-autoagent.cmd）
+
+放一份在便携根目录，双击即启动 IDE，并注入：
+
+```
+PATH      内置 Go / adb / agov 优先
+GOROOT    <root>\toolchains\go
+GOPATH    <root>\data\gopath          GOMODCACHE <root>\cache\gomod
+GOCACHE   <root>\data\gocache         GOPROXY    file:///<root>/cache/goproxy,off
+GOSUMDB=off  GOFLAGS=-mod=mod  GOWORK=off
+NDK/JDK   ANDROID_NDK_HOME / ANDROID_HOME / JAVA_HOME
+IDE 数据  OPENIDEA_CONFIG_DIR / DATA_DIR / LOCAL_DATA_DIR / LOG_DIR → <root>\data\{config,user,local,logs}
+```
+
+**注意**：`.cmd` 文件必须 **ASCII + CRLF**，否则 cmd 会把行拆坏（UTF-8/LF 都会出问题，实测报 '内置' is not recognized）。
+
+## 9. 构建产物位置（openidea 0.1.49 实测）
+
+```
+cargo 包名还是 openidea → 产物是 <repo>\target\release\openidea.exe（不是 src-tauri\target）
+assemble-portable.ps1 把它复制成 <便携目录>\AutoAgentIDE.exe
+exe 的版本资源已经是 AutoAgentIDE / 0.1.0（productName + version 生效）
+```
