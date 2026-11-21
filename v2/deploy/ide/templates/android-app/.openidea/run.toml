@@ -6,7 +6,7 @@ id = "user:agov-deploy-arm64"
 name = "AutoAgent: 构建到设备（arm64）"
 kind = "agov-deploy"
 command = "cmd.exe"
-args = ["/c", "agov build -project . -abi arm64-v8a && agov run -bin bin/app-arm64-v8a"]
+args = ["/c", "agov build -project . -abi arm64-v8a && agov run -project . -abi arm64-v8a -bin bin/app-arm64-v8a"]
 params = { abi = "arm64-v8a" }
 is-test = false
 

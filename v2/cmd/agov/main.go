@@ -440,6 +440,8 @@ func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	serial := fs.String("serial", "", "设备序列号（空=唯一在线设备）")
 	bin := fs.String("bin", "", "本地可执行文件")
+	project := fs.String("project", ".", "项目目录（用于找 resources/libs/<abi>）")
+	abi := fs.String("abi", "arm64-v8a", "目标 ABI（决定推哪套 .so）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -469,17 +471,49 @@ func cmdRun(args []string) error {
 		return append(base, extra...)
 	}
 	remote := "/data/local/tmp/agov-app"
-	steps := [][]string{
-		args2("push", p, remote),
-		args2("shell", "chmod", "755", remote),
-		args2("shell", remote),
+	remoteLibs := "/data/local/tmp/agov-app-libs"
+
+	// 1) 推二进制
+	if err := adbRun(adbExe, args2("push", p, remote)); err != nil {
+		return err
 	}
-	for _, s := range steps {
-		c := exec.Command(adbExe, s...)
-		c.Stdout, c.Stderr = os.Stdout, os.Stderr
-		if err := c.Run(); err != nil {
-			return fmt.Errorf("adb %v: %w", s, err)
+	if err := adbRun(adbExe, args2("shell", "chmod", "755", remote)); err != nil {
+		return err
+	}
+
+	// 2) 推原生库（cgo 产物依赖 libc++_shared / libagovkit 等）
+	libDir := filepath.Join(abs(*project), "resources", "libs", *abi)
+	if st, err := os.Stat(libDir); err == nil && st.IsDir() {
+		if err := adbRun(adbExe, args2("shell", "mkdir", "-p", remoteLibs)); err != nil {
+			return err
 		}
+		entries, _ := os.ReadDir(libDir)
+		n := 0
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".so") {
+				continue
+			}
+			if err := adbRun(adbExe, args2("push", filepath.Join(libDir, e.Name()),
+				remoteLibs+"/"+e.Name())); err != nil {
+				return err
+			}
+			n++
+		}
+		fmt.Printf("已推送 %d 个 .so → %s\n", n, remoteLibs)
+	} else {
+		fmt.Println("提示：没找到", libDir, "，跳过 .so 推送（cgo 产物可能起不来）")
+	}
+
+	// 3) 带 LD_LIBRARY_PATH 执行
+	return adbRun(adbExe, args2("shell", "LD_LIBRARY_PATH="+remoteLibs, remote))
+}
+
+// adbRun 跑一条 adb 命令，输出直通。
+func adbRun(adbExe string, argv []string) error {
+	c := exec.Command(adbExe, argv...)
+	c.Stdout, c.Stderr = os.Stdout, os.Stderr
+	if err := c.Run(); err != nil {
+		return fmt.Errorf("adb %v: %w", argv, err)
 	}
 	return nil
 }

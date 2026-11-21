@@ -17,9 +17,12 @@ $objdump = Join-Path $IdeRoot 'toolchains\android\ndk\toolchains\llvm\prebuilt\w
 if (-not (Test-Path $agov)) { throw "找不到 $agov" }
 
 # 1) 设备
-$list = & $adb devices | Select-Object -Skip 1 | Where-Object { $_ -match '\sdevice$' }
-if (-not $list) { throw '没有在线设备：请连接手机并开启 USB 调试（adb devices 应看到 device）' }
-$serial = if ($Serial) { $Serial } else { ($list[0] -split '\s+')[0] }
+$list = @()
+foreach ($line in (& $adb devices)) {
+    if ($line -match '^(\S+)\s+device$') { $list += $Matches[1] }
+}
+if ($list.Count -eq 0) { throw '没有在线设备：请连接手机并开启 USB 调试（adb devices 应看到 device）' }
+$serial = if ($Serial) { $Serial } else { $list[0] }
 "设备: $serial"
 
 # 2) 生成项目 + 构建
@@ -61,7 +64,14 @@ $remote = "/data/local/tmp/agov-app"
 & $adb -s $serial push $bin $remote | Select-Object -Last 1
 & $adb -s $serial shell "chmod 755 $remote"
 "执行: $remote"
-$out = & $adb -s $serial shell $remote 2>&1 | Out-String
+# 原生程序的 stderr 会被 PowerShell 当成错误，运行期间放宽，避免误判失败
+$ErrorActionPreference = 'Continue'
+try {
+    $out = (& $agov run -serial $serial -project $proj -abi $Abi -bin $bin 2>&1 | Out-String)
+}
+finally {
+    $ErrorActionPreference = 'Stop'
+}
 ($out -split "`n") | Where-Object { $_.Trim() } | Select-Object -First 20 | ForEach-Object { "  | " + $_.TrimEnd() }
 
 # 5) 判定
