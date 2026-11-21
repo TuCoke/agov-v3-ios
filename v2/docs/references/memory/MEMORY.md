@@ -47,6 +47,7 @@
 - [SDK源码不暴露的选项与定案](sdk-source-hiding-options.md) — Go SDK编.so给用户链接=安卓办不到(三buildmode全堵);值钱算法早已进cgo .so零泄露,只剩薄Go胶水;藏它三选一(AOT+embed障眼法/云编译真藏/yaegi真藏但砍泛型);"100%真Go+真藏"只云编译;AutoGo=yaegi+libgoeval.so+Symbols+AOT兜底;用户倾向直接AOT暂不折腾
 - [SDK断点调试(openidea/Delve)](sdk-debug-openidea.md) — 问的是SDK不是服务端:Go段可断(Delve/DAP,GoLand与openidea同源)、cgo段(images/motion/ppocr/yolo)要-g库+源码、真机要dlv android/arm64+root+adb forward;空壳分发模型与"能单步进SDK"物理互斥;内部两层调试(桌面stub+真机dlv);openidea=crates/ide-dap+官方go.mdx+.openidea预置可"打开即调"
 - [安卓 SDK 编辑器(基于 openidea)](ide-android-studio.md) — 用 openidea 做"内置我们安卓 SDK"的 IDE：stub+gopls 补全、agov-build 一键部署、MCP 设备面板、DAP 调试；**工具链内置**（Go/NDK r27c/adb/opencv/ncnn，~2.6GB，NDK 必须锁版本）；两种落地：官方+插件(2周) / fork 品牌版(6-8周)
+- [内置Go只打一个补丁](go-toolchain-patch-and-garble.md) — 从AutoGo反推:Go源码层仅改 `vdsoFindVersion` 一行(`|| GOOS=="android"`),绕开厂商内核vDSO版本段不规范导致的启动崩溃;garble/gopls 只是重编(trimpath/buildvcs=false/-s -w/prebuilt-only/不依赖git);规范在 deploy/toolchain/README.md + android-vdso-guard.patch
 - [非root agent被LMK杀](nonroot-agent-lmk-oom.md) — 重App前台+反复OCR内存峰值→非root agent静默被杀(无panic);已修:releaseFind FreeOSMemory压RSS+看护重启;构建补-lppocr;重起带-id phone
 - [录制器/回放](flow-record-replay.md) — biz已实现录制→flow.json→无LLM确定性免费回放(LLM当编译器);人话方法自录、随机滑回放重随机;盲操作免OCR顺带躲OOM;key在gitignored llm.env
 - [后台管理3期规划](admin-console-plan.md) — 运营层四块(设备/脚本/内容/任务);①批量动作条+②脚本管理(server/flows+回放引擎+变量槽)已建验证;authoring=录制/LLM生成(Qwen-VL眼睛+DeepSeek大脑,DeepSeek无API视觉)/拖拽三合一到同一flow.json;多租户先自用预留

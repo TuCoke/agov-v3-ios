@@ -1,0 +1,13 @@
+diff --git a/src/runtime/vdso_linux.go b/src/runtime/vdso_linux.go
+index c068eed..46e00d9 100644
+--- a/src/runtime/vdso_linux.go
++++ b/src/runtime/vdso_linux.go
+@@ -186,7 +186,7 @@ func vdsoInitFromSysinfoEhdr(info *vdsoInfo, hdr *elfEhdr) {
+ }
+ 
+ func vdsoFindVersion(info *vdsoInfo, ver *vdsoVersionKey) int32 {
+-	if !info.valid {
++	if !info.valid || GOOS == "android" {
+ 		return 0
+ 	}
+ 
