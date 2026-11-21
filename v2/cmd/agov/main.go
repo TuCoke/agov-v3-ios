@@ -1,0 +1,435 @@
+// agov —— AutoAgent 构建器（最小可用版）。
+//
+// 子命令：
+//
+//	agov init  [-dir .]            从内置模板生成一个安卓项目
+//	agov build [-project .] [-abi arm64-v8a] [-out bin/app] [-real <真身SDK目录>] [-ndk <NDK目录>]
+//	agov run   [-serial <设备>] [-bin bin/app]
+//
+// 设计要点：
+//   - 公开壳（github.com/TuCoke/agov-sdk）只用于编译期检查；
+//     build 时把真身复制到临时目录、把真身的 module 行改成项目 require 的路径，
+//     再用 -modfile 注入 replace，不修改用户项目里的任何文件。
+//   - 依赖内置工具链：NDK clang（<exe>/../toolchains/android/ndk）。
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+const sdkModule = "github.com/TuCoke/agov-sdk"
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+	var err error
+	switch os.Args[1] {
+	case "init":
+		err = cmdInit(os.Args[2:])
+	case "build":
+		err = cmdBuild(os.Args[2:])
+	case "run":
+		err = cmdRun(os.Args[2:])
+	case "-h", "--help", "help":
+		usage()
+		return
+	default:
+		err = fmt.Errorf("未知子命令 %q", os.Args[1])
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "agov:", err)
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Print(`agov —— AutoAgent 构建器
+
+  agov init  [-dir .]                 生成安卓项目（模板来自 <exe>/../templates/android-app）
+  agov build [-project .] [-abi arm64-v8a] [-out bin/app] [-real SDK] [-ndk NDK]
+  agov run   [-serial SERIAL] [-bin bin/app]
+`)
+}
+
+// exeDir 返回 agov.exe 所在目录（便携布局的根）。
+func exeDir() string {
+	p, err := os.Executable()
+	if err != nil {
+		wd, _ := os.Getwd()
+		return wd
+	}
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		p = r
+	}
+	return filepath.Dir(p)
+}
+
+// resolveToolchain 在若干候选位置里找目录。
+func resolveToolchain(flagVal string, rel ...string) (string, error) {
+	if flagVal != "" {
+		if st, err := os.Stat(flagVal); err == nil && st.IsDir() {
+			return flagVal, nil
+		}
+		return "", fmt.Errorf("目录不存在: %s", flagVal)
+	}
+	root := exeDir()
+	for _, r := range rel {
+		p := filepath.Join(root, r)
+		if st, err := os.Stat(p); err == nil && st.IsDir() {
+			return p, nil
+		}
+		// 再往上一层找（agov.exe 在 toolchains/agov 下时）
+		p2 := filepath.Join(root, "..", "..", r)
+		if st, err := os.Stat(p2); err == nil && st.IsDir() {
+			abs, _ := filepath.Abs(p2)
+			return abs, nil
+		}
+	}
+	return "", fmt.Errorf("找不到工具链目录（相对 %s / ../../ 下的 %v）", root, rel)
+}
+
+// ---------- init ----------
+
+func cmdInit(args []string) error {
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	dir := fs.String("dir", ".", "目标目录")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	tpl, err := resolveToolchain("", "templates/android-app")
+	if err != nil {
+		return fmt.Errorf("找不到模板: %w", err)
+	}
+	if err := os.MkdirAll(*dir, 0o755); err != nil {
+		return err
+	}
+	n := 0
+	err = filepath.Walk(tpl, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(tpl, p)
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(*dir, rel)
+		if info.IsDir() {
+			return os.MkdirAll(dst, 0o755)
+		}
+		if err := copyFile(p, dst); err != nil {
+			return err
+		}
+		n++
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("已生成项目: %s（%d 个文件）\n", abs(*dir), n)
+	fmt.Println("下一步: agov build -project", *dir)
+	return nil
+}
+
+// ---------- build ----------
+
+type abiInfo struct {
+	goarch string
+	triple string
+}
+
+var abis = map[string]abiInfo{
+	"arm64-v8a": {"arm64", "aarch64-linux-android21"},
+	"x86_64":    {"amd64", "x86_64-linux-android21"},
+	"x86":       {"386", "i686-linux-android21"},
+}
+
+func cmdBuild(args []string) error {
+	fs := flag.NewFlagSet("build", flag.ContinueOnError)
+	project := fs.String("project", ".", "项目目录")
+	abi := fs.String("abi", "arm64-v8a", "目标 ABI: arm64-v8a / x86_64 / x86")
+	out := fs.String("out", "", "输出文件（默认 bin/app-<abi>）")
+	real := fs.String("real", "", "真身 SDK 目录（默认 <exe>/../toolchains/agov/real）")
+	ndk := fs.String("ndk", "", "NDK 目录（默认 <exe>/../toolchains/android/ndk）")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	ai, ok := abis[*abi]
+	if !ok {
+		return fmt.Errorf("不支持的 ABI %q", *abi)
+	}
+	proj := abs(*project)
+	if _, err := os.Stat(filepath.Join(proj, "go.mod")); err != nil {
+		return fmt.Errorf("%s 里没有 go.mod", proj)
+	}
+
+	sdk, err := resolveToolchain(*real, "toolchains/agov/real")
+	if err != nil {
+		return fmt.Errorf("找不到真身 SDK: %w", err)
+	}
+	ndkDir, err := resolveToolchain(*ndk, "toolchains/android/ndk")
+	if err != nil {
+		return fmt.Errorf("找不到 NDK: %w", err)
+	}
+	tc := filepath.Join(ndkDir, "toolchains", "llvm", "prebuilt", "windows-x86_64", "bin")
+	cc := filepath.Join(tc, ai.triple+"-clang.cmd")
+	cxx := filepath.Join(tc, ai.triple+"-clang++.cmd")
+	if runtime.GOOS != "windows" {
+		cc = filepath.Join(tc, ai.triple+"-clang")
+		cxx = filepath.Join(tc, ai.triple+"-clang++")
+	}
+	if _, err := os.Stat(cc); err != nil {
+		return fmt.Errorf("找不到编译器 %s", cc)
+	}
+
+	// 1) 真身复制到临时目录，并把 module 行改成项目 require 的路径
+	stage, err := os.MkdirTemp("", "agov-real-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	realCopy := filepath.Join(stage, "sdk")
+	if err := copyTree(sdk, realCopy); err != nil {
+		return fmt.Errorf("复制真身失败: %w", err)
+	}
+	reqPath, err := requiredSDKPath(proj)
+	if err != nil {
+		return err
+	}
+	if err := rewriteModule(realCopy, reqPath); err != nil {
+		return err
+	}
+
+	// 2) 生成临时 modfile（不动用户项目）
+	modPath := filepath.Join(stage, "agov.build.mod")
+	sumPath := filepath.Join(stage, "agov.build.sum")
+	if err := os.WriteFile(modPath, buildModFile(filepath.Join(proj, "go.mod"), reqPath, realCopy), 0o644); err != nil {
+		return err
+	}
+	if b, err := os.ReadFile(filepath.Join(proj, "go.sum")); err == nil {
+		_ = os.WriteFile(sumPath, b, 0o644)
+	}
+
+	// 3) 输出路径
+	bin := *out
+	if bin == "" {
+		bin = filepath.Join(proj, "bin", "app-"+*abi)
+	}
+	if !filepath.IsAbs(bin) {
+		bin = filepath.Join(proj, bin)
+	}
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		return err
+	}
+
+	// 4) 原生库目录
+	libDir := filepath.Join(proj, "resources", "libs", *abi)
+
+	cmd := exec.Command(goBin(), "build", "-modfile="+modPath, "-trimpath",
+		"-ldflags", "-s -w -checklinkname=0", "-o", bin, ".")
+	cmd.Dir = proj
+	cmd.Env = append(os.Environ(),
+		"CGO_ENABLED=1",
+		"GOOS=android",
+		"GOARCH="+ai.goarch,
+		"CC="+cc,
+		"CXX="+cxx,
+		"CGO_CFLAGS=",
+		"CGO_LDFLAGS=-L"+libDir+" -lagovkit -lopencv_java4 -lyolo -lppocr -llog",
+		"GOFLAGS=",
+	)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	fmt.Printf("构建 %s（%s）…\n", filepath.Base(bin), *abi)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("go build 失败: %w", err)
+	}
+	st, _ := os.Stat(bin)
+	if st != nil {
+		fmt.Printf("完成: %s（%.1f MB）\n", bin, float64(st.Size())/1048576)
+	}
+	return nil
+}
+
+// goBin 优先用内置 Go，其次系统 Go。
+func goBin() string {
+	name := "go"
+	if runtime.GOOS == "windows" {
+		name = "go.exe"
+	}
+	for _, p := range []string{
+		filepath.Join(exeDir(), "..", "..", "toolchains", "go", "bin", name),
+		filepath.Join(exeDir(), "toolchains", "go", "bin", name),
+	} {
+		if _, err := os.Stat(p); err == nil {
+			a, _ := filepath.Abs(p)
+			return a
+		}
+	}
+	return "go"
+}
+
+// requiredSDKPath 从项目 go.mod 里找 require 的 SDK 路径。
+func requiredSDKPath(proj string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(proj, "go.mod"))
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		f := strings.Fields(strings.TrimSpace(line))
+		if len(f) >= 1 && (f[0] == sdkModule || strings.HasSuffix(f[0], "/agov-sdk")) {
+			return f[0], nil
+		}
+	}
+	return "", fmt.Errorf("go.mod 里没有 require %s", sdkModule)
+}
+
+// rewriteModule 把真身 go.mod 的 module 行改成目标路径。
+func rewriteModule(dir, module string) error {
+	p := filepath.Join(dir, "go.mod")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(string(b), "\n")
+	done := false
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "module ") {
+			lines[i] = "module " + module
+			done = true
+			break
+		}
+	}
+	if !done {
+		lines = append([]string{"module " + module + "", ""}, lines...)
+	}
+	return os.WriteFile(p, []byte(strings.Join(lines, "\n")), 0o644)
+}
+
+// buildModFile 生成临时 modfile：用户 go.mod + replace 到真身。
+func buildModFile(userMod, reqPath, realDir string) []byte {
+	b, err := os.ReadFile(userMod)
+	if err != nil {
+		return []byte("module app\n\ngo 1.22\n")
+	}
+	txt := string(b)
+	realSlash := filepath.ToSlash(realDir)
+	lines := strings.Split(txt, "\n")
+	var kept []string
+	for _, line := range lines {
+		if strings.Contains(line, "replace") && strings.Contains(line, reqPath) {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return []byte(strings.Join(kept, "\n") + "\n\nreplace " + reqPath + " => " + realSlash + "\n")
+}
+
+// ---------- run ----------
+
+func cmdRun(args []string) error {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	serial := fs.String("serial", "", "设备序列号（空=唯一在线设备）")
+	bin := fs.String("bin", "", "本地可执行文件")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *bin == "" {
+		return errors.New("需要 -bin <可执行文件>")
+	}
+	p, err := filepath.Abs(*bin)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(p); err != nil {
+		return fmt.Errorf("找不到 %s", p)
+	}
+	adb, err := resolveToolchain("", "toolchains/android/platform-tools")
+	if err != nil {
+		return err
+	}
+	adbExe := filepath.Join(adb, "adb.exe")
+	if runtime.GOOS != "windows" {
+		adbExe = filepath.Join(adb, "adb")
+	}
+	args2 := func(extra ...string) []string {
+		base := []string{}
+		if *serial != "" {
+			base = append(base, "-s", *serial)
+		}
+		return append(base, extra...)
+	}
+	remote := "/data/local/tmp/agov-app"
+	steps := [][]string{
+		args2("push", p, remote),
+		args2("shell", "chmod", "755", remote),
+		args2("shell", remote),
+	}
+	for _, s := range steps {
+		c := exec.Command(adbExe, s...)
+		c.Stdout, c.Stderr = os.Stdout, os.Stderr
+		if err := c.Run(); err != nil {
+			return fmt.Errorf("adb %v: %w", s, err)
+		}
+	}
+	return nil
+}
+
+// ---------- 工具 ----------
+
+func abs(p string) string {
+	a, err := filepath.Abs(p)
+	if err != nil {
+		return p
+	}
+	return a
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+func copyTree(src, dst string) error {
+	return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if info.IsDir() {
+			if info.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return os.MkdirAll(target, 0o755)
+		}
+		return copyFile(p, target)
+	})
+}

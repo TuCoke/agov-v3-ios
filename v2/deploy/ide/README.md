@@ -114,3 +114,47 @@ iOS 工具链在 IDE 里标为**可选**（`toolchains.json` 的 optional），�
 ④ 点了运行 → 手机执行 → IDE 看到日志
 ⑤ 删目录 = 卸载干净
 ```
+
+## 6. agov 构建器（最小可用版）
+
+源码：`v2/cmd/agov`（纯标准库，~2 MB 单文件）
+
+```bash
+agov init  -dir .                  # 从 <exe>/../templates/android-app 生成项目
+agov build -project . -abi arm64-v8a
+agov run   -serial <设备号> -bin bin/app-arm64-v8a
+```
+
+`build` 做的事（不改用户项目文件）：
+
+```
+① 真身目录复制到临时目录（默认 <exe>/../toolchains/agov/real）
+② 把真身 go.mod 的 module 行改成项目 require 的路径
+   （公开壳路径与真身路径不一致，构建期对齐）
+③ 生成临时 modfile（agov.build.mod）注入 replace，用 -modfile 编译
+④ 环境：GOOS=android、CGO_ENABLED=1、CC=<NDK>/<triple>-clang.cmd
+        CGO_LDFLAGS=-L<项目>/resources/libs/<abi> -lagovkit -lopencv_java4 -lyolo -lppocr -llog
+⑤ go build -trimpath -ldflags "-s -w -checklinkname=0" -o bin/app-<abi>
+```
+
+## 7. 离线模块代理
+
+`make-goproxy.py` 生成符合 Go module proxy 协议的 `file://` 代理，
+把 `agov-sdk` 放进去后，便携 IDE 断网也能 `go get`：
+
+```bash
+python make-goproxy.py --sdk E:\Code\agov-sdk \
+  --out E:\Code\AutoAgentIDE-portable\cache\goproxy \
+  --module github.com/TuCoke/agov-sdk --version v0.1.0
+```
+
+IDE 注入的环境：
+
+```
+GOPROXY=file:///<out>,off
+GOSUMDB=off
+GOFLAGS=-mod=mod
+GOMODCACHE=<ide>/cache/gomod
+```
+
+已验证：清空 GOMODCACHE 后，仅靠该代理 `go mod download` + `go build` 通过（产出 1.77 MB exe）。

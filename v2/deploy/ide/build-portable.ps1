@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Root,
     [Parameter(Mandatory = $true)][string]$Out,
-    [string]$ExeName = 'autoagent-ide.exe'
+    [string]$ExeName = 'AutoAgentIDE.exe'
 )
 
 $ErrorActionPreference = 'Stop'
