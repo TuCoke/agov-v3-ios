@@ -182,3 +182,18 @@ cargo 包名还是 openidea → 产物是 <repo>\target\release\openidea.exe（�
 assemble-portable.ps1 把它复制成 <便携目录>\AutoAgentIDE.exe
 exe 的版本资源已经是 AutoAgentIDE / 0.1.0（productName + version 生效）
 ```
+
+## 10. 当前交付物（2026-11-21）
+
+```
+E:\Code\dist\ide\AutoAgentIDE-portable-0.1.0.zip   473.1 MB
+SHA256 2443A125E3539CA5E1BCCFBF1123B71AC5D73C3873F6C59D50E28CCBB597A9B2
+解压后 1306 MB（不含 iOS 工具链）
+```
+
+验收记录：
+- 全新目录解压 → start-autoagent.cmd → 标题 "AutoAgent IDE"，数据全在 <目录>\data
+- 内置 gopls 离线解析 github.com/TuCoke/agov-sdk@v0.1.0（gopls check 无报错）
+- agov init+build → bin/app-arm64-v8a 2.44 MB，ELF aarch64 64-bit
+- dlv 1.27.2 已内置（toolchains\bin），Go 语言定义里的 DAP 可用
+- 真机部署（agov run）待设备接入后验证
