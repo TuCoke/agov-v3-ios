@@ -122,3 +122,34 @@ error while running OpenIDEA: PluginInitialization("updater",
 对策：**连注册一起删**。`commands::window` 里所有更新命令都先过
 `updates_configured()`（读 `plugins.updater.endpoints` 或 `OPENIDEA_UPDATE_ENDPOINT`），
 未配置时返回 `updates are not configured`，不会碰插件状态。
+
+## 9. 部署链路打通（2026-11-22，模拟器验证）
+
+没有真机时用 AVD 顶上：本机 AVD `agov27`（x86_64，Android 8.1）。
+系统镜像缺失时直接从 Google 仓库补：
+
+```
+curl -L -o x86_64-27_r01.zip https://dl.google.com/android/repository/sys-img/android/x86_64-27_r01.zip
+7z x x86_64-27_r01.zip -o"D:\Program Files\AS_SDK\system-images\android-27\default\x86_64"
+# 注意：压缩包里还有一层 x86_64/，要展平
+emulator -avd agov27 -no-window -no-audio -no-snapshot -gpu swiftshader_indirect
+```
+
+**踩坑：cgo 产物在设备上 `CANNOT LINK EXECUTABLE ... libc++_shared.so not found`**
+→ `agov run` 必须把 `resources/libs/<abi>` 下的 `.so` 一起推到
+`/data/local/tmp/agov-app-libs`，再用 `LD_LIBRARY_PATH` 执行（已实现）。
+
+`verify-deploy.ps1` 两个坑：
+· `adb devices` 的序列号要用正则 `^(\S+)\s+device$` 取，别按空白切（会取到 "e"）
+· 原生程序往 stderr 写日志会被 PowerShell 当错误 → 运行期间放宽 ErrorActionPreference
+
+实测输出（x86_64 模拟器）：
+
+```
+agov build -abi x86_64   → bin/app-x86_64 2.55 MB（ELF x86_64）
+agov run                 → 推 5 个 .so
+AutoAgent 启动
+屏幕: 1080 x 1920        ← SDK 截屏（shell screencap 回退路径）可用
+结束
+RESULT: PASS
+```
