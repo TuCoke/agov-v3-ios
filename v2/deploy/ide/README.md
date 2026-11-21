@@ -242,3 +242,18 @@ src/features/sdk-docs/{SdkDocsView.tsx,index.ts,data.json}
 
 验证：`dist/assets/workbenchBoot-*.js` 含「AutoAgent 文档」；`cargo test -p ide-scaffold --lib` 24 项全过；
 `scaffold_smoke` 的 `agov_android` / `agov_ios` 用例真跑 agov init + git 均通过。
+
+## 13. 运行配置（修 "Nothing to run here"）
+
+Go 语言定义只带调试器（dlv），没有运行配置，所以直接点 Run 会提示无可运行项。
+新增 `src/features/agov-run/index.ts`，注册两个运行配置类型（Run → Edit Configurations → **AutoAgent** 分组）：
+
+```
+AutoAgent: 构建并部署到设备
+  cmd.exe /c "agov build -project . -abi <abi> && agov run [-serial X] -bin bin/app-<abi>"
+AutoAgent: 仅构建
+  agov build -project . -abi <abi>
+```
+
+字段：目标 ABI（arm64-v8a / x86_64）、设备序列号（可留空 = 唯一在线设备）。
+输出进 Run 工具窗口；`agov` 由启动器放进 PATH。
