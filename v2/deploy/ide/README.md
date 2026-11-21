@@ -278,3 +278,20 @@ params = { abi = "arm64-v8a" }
 模板版本化：`deploy/ide/templates/android-app/`（只放文本；原生库不进 git）。
 打包前用 `sync-template-libs.ps1` 从 Android payload 拷 `.so` 进便携模板
 （实测 arm64-v8a / x86_64 各 5 个）。
+
+## 15. ADB 设备面板（右侧工具窗口，仿 AutoGo）
+
+`src/features/agov-devices/`（原生实现）：
+
+```
+registerToolWindow({ id: "agov-devices", title: "ADB 设备", anchor: "right" })
+  网络 ADB：输入 192.168.1.20:5555 → 连接（新命令 android_connect）
+  默认操作设备：显示已选 serial（localStorage 记住）
+  设备列表：androidDevices() 读取，显示 型号 / serial / 在线，可「使用」/刷新
+```
+
+Rust 侧新增 `commands::android::android_connect`（`adb connect <addr>`，走 ide_android 的
+adb 发现逻辑；启动器已设 `OPENIDEA_ADB` 指向内置 adb）。
+
+验证：Find Action（Ctrl+Shift+A）里能看到「ADB 设备」条目；dist 里含面板文案。
+```
