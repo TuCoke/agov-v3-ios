@@ -218,3 +218,27 @@ v2\deploy\ide\plugins\agov-docs\
   这解决 "Nothing to run here"
 
 待确认：IDE 里 View → Tool Windows → AutoAgent 文档 是否出现该视图。
+
+## 12. 新建项目与右侧文档面板（0.1.0 起）
+
+**新建项目**（File › New Project…）左侧出现 `AutoAgent` 分组：
+
+```
+AutoAgent Android Project   用内置模板初始化（ABI 选择 + agov init + 创建 Git 仓库）
+AutoAgent iOS Project       骨架（go.mod/main.go/README；iOS 运行时接入中）
+```
+
+生成器定义：`generators/agov-android.toml`、`generators/agov-ios.toml`（IDE 仓库里；
+catalog 在 `crates/ide-scaffold/src/catalog.rs` 注册），中文文案在
+`src/platform/locales/text/zh.json`。
+
+**右侧文档面板**（原生实现，不依赖插件）：
+
+```
+src/features/sdk-docs/{SdkDocsView.tsx,index.ts,data.json}
+  registerToolWindow({ id: "agov-docs", title: "AutoAgent 文档", anchor: "right" })
+数据：v2/deploy/ide/gen-sdk-docs.py 从公开壳生成（14 包 / 173 方法，含中文说明）
+```
+
+验证：`dist/assets/workbenchBoot-*.js` 含「AutoAgent 文档」；`cargo test -p ide-scaffold --lib` 24 项全过；
+`scaffold_smoke` 的 `agov_android` / `agov_ios` 用例真跑 agov init + git 均通过。

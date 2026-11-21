@@ -1,0 +1,21 @@
+[package]
+name = "agov-docs-plugin"
+version = "0.1.1"
+edition = "2024"
+publish = false
+
+# 独立 crate：不在 IDE workspace 里（目标是 wasm）
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+openidea-plugin = { path = "E:/Code/autoagent-ide/sdk/rust/openidea-plugin" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"

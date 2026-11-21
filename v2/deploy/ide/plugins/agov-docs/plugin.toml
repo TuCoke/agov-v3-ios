@@ -5,6 +5,8 @@ description = "浏览 agov-sdk 的包与方法（中文说明），支持搜索�
 authors = ["AutoAgent"]
 license = "Apache-2.0"
 engines.openidea = "^1.4"
+wasm = "dist/plugin.wasm"
+activation = ["on-view:agov-docs"]
 
 [capabilities]
 required = ["process:agov"]
