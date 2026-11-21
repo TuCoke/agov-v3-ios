@@ -1,0 +1,23 @@
+id = "agov.sdk-docs"
+name = "AutoAgent SDK 文档"
+version = "0.1.1"
+description = "浏览 agov-sdk 的包与方法（中文说明），支持搜索；并给 go.mod 项目加一个「构建到设备」的运行项。"
+authors = ["AutoAgent"]
+license = "Apache-2.0"
+engines.openidea = "^1.4"
+
+[capabilities]
+required = ["process:agov"]
+
+[[contributes.views]]
+id = "agov-docs"
+title = "AutoAgent 文档"
+location = "right"
+web = "web/index.html"
+
+[[contributes.runDetectors]]
+id = "agov-build"
+name = "AutoAgent: 构建到设备"
+files = ["go.mod"]
+command = "agov"
+args = ["build", "-project", ".", "-abi", "arm64-v8a"]

@@ -197,3 +197,24 @@ SHA256 2443A125E3539CA5E1BCCFBF1123B71AC5D73C3873F6C59D50E28CCBB597A9B2
 - agov init+build → bin/app-arm64-v8a 2.44 MB，ELF aarch64 64-bit
 - dlv 1.27.2 已内置（toolchains\bin），Go 语言定义里的 DAP 可用
 - 真机部署（agov run）待设备接入后验证
+
+## 11. SDK 文档侧边栏插件（agov-docs）
+
+参考 AutoGo IDE 右侧「AutoGo 文档」面板做的等价物：
+
+```
+v2\deploy\ide\plugins\agov-docs\
+├─ plugin.toml       数据型插件（无 wasm）：右侧视图 + runDetectors
+└─ web\              搜索框 + 包/方法列表 + 详情（HTML/CSS/JS）
+    └─ data.json     由 gen-sdk-docs.py 从公开壳生成（14 包 / 173 方法）
+```
+
+- 数据生成：`python gen-sdk-docs.py --sdk E:\Code\agov-sdk --out <plugin>\web\data.json`
+- 安装：便携启动器每次启动写 `data\user\com.tucoke.autoagentide\plugins\links.json`
+  指向 `<根>\plugins-dev\agov-docs`（相对 exe，可在任意目录运行）
+- 页面渲染已用 Edge headless 验证：14 个包（app…yolo）、包目录、方法列表都渲染出来
+- runDetectors：`go.mod` 项目会多一个「AutoAgent: 构建到设备」运行项，
+  执行 `agov build -project . -abi arm64-v8a`（需要 `process:agov` 授权）——
+  这解决 "Nothing to run here"
+
+待确认：IDE 里 View → Tool Windows → AutoAgent 文档 是否出现该视图。

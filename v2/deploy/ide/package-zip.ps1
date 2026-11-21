@@ -25,7 +25,7 @@ try {
     # 2) 目录（robocopy 跟随 junction，把真实内容拷进来）
     $dirs = @('toolchains\go', 'toolchains\java', 'toolchains\android\ndk',
         'toolchains\android\platform-tools', 'toolchains\android\apktool',
-        'toolchains\android\signing', 'toolchains\agov', 'toolchains\bin', 'templates', 'cache\goproxy', 'cache\gomod')
+        'toolchains\android\signing', 'toolchains\agov', 'toolchains\bin', 'templates', 'cache\goproxy', 'cache\gomod', 'plugins-dev')
     if ($IncludeIos) { $dirs += 'toolchains\ios' }
 
     foreach ($d in $dirs) {
