@@ -109,3 +109,16 @@ opencv/yolo/ppocr/libc++_shared 从 payload 拷入模板 `resources/libs/<abi>`�
 
 **真机验收脚本**：`verify-deploy.ps1`（无设备时明确报错；有设备时 init→build→读 ELF 头判 aarch64→adb push→执行）。
 裁剪版 NDK **没有 llvm-objdump**，所以架构判断改成读 ELF 头（e_machine 0xB7=AArch64，0x3E=x86_64）。
+
+**坑 4（致命）**：只删 `plugins.updater` 配置、但保留
+`.plugin(tauri_plugin_updater::Builder::new().build())` 注册 → 启动即 panic：
+
+```
+ERROR panic: thread 'main' panicked at src-tauri/src/lib.rs:327:
+error while running OpenIDEA: PluginInitialization("updater",
+  "Error deserializing 'plugins.updater' ... invalid type: null, expected struct Config")
+```
+
+对策：**连注册一起删**。`commands::window` 里所有更新命令都先过
+`updates_configured()`（读 `plugins.updater.endpoints` 或 `OPENIDEA_UPDATE_ENDPOINT`），
+未配置时返回 `updates are not configured`，不会碰插件状态。
