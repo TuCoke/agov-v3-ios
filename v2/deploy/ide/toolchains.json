@@ -13,7 +13,10 @@
     "iosSdk": "26.2",
     "iosMinVersion": "13.0"
   },
-  "abis": ["arm64-v8a", "x86_64"],
+  "abis": [
+    "arm64-v8a",
+    "x86_64"
+  ],
   "paths": {
     "go": "toolchains/go",
     "goBin": "toolchains/go/bin/go.exe",
@@ -32,7 +35,8 @@
     "iosSdk": "toolchains/ios/sdk/iPhoneOS.sdk",
     "templates": "templates",
     "goproxy": "cache/goproxy",
-    "gomodcache": "cache/gomod"
+    "gomodcache": "cache/gomod",
+    "dlv": "toolchains/bin/dlv.exe"
   },
   "required": [
     "goBin",
@@ -49,7 +53,8 @@
   "optional": [
     "ios",
     "iosLld",
-    "iosSdk"
+    "iosSdk",
+    "dlv"
   ],
   "notes": [
     "paths 一律相对【exe 所在目录】，保证便携。",
