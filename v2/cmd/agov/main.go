@@ -41,6 +41,8 @@ func main() {
 		err = cmdBuild(os.Args[2:])
 	case "run":
 		err = cmdRun(os.Args[2:])
+	case "devices":
+		err = cmdDevices(os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 		return
@@ -59,7 +61,7 @@ func usage() {
   agov init  [-dir .]                 生成安卓项目（模板来自 <exe>/../templates/android-app）
   agov build [-project .] [-abi arm64-v8a] [-out bin/app] [-real SDK] [-ndk NDK]
   agov run   [-serial SERIAL] [-bin bin/app]
-`)
+  agov devices                        列出 adb 设备`)
 }
 
 // exeDir 返回 agov.exe 所在目录（便携布局的根）。
@@ -396,6 +398,40 @@ func buildModFile(userMod, reqPath, realDir string) []byte {
 		kept = append(kept, line)
 	}
 	return []byte(strings.Join(kept, "\n") + "\n\nreplace " + reqPath + " => " + realSlash + "\n")
+}
+
+// ---------- devices ----------
+
+func cmdDevices(args []string) error {
+	adb, err := resolveToolchain("", "toolchains/android/platform-tools")
+	if err != nil {
+		return err
+	}
+	adbExe := filepath.Join(adb, "adb.exe")
+	if runtime.GOOS != "windows" {
+		adbExe = filepath.Join(adb, "adb")
+	}
+	out, err := exec.Command(adbExe, "devices").Output()
+	if err != nil {
+		return fmt.Errorf("adb devices: %w", err)
+	}
+	lines := strings.Split(string(out), "\n")
+	n := 0
+	for _, line := range lines[1:] {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) >= 2 && f[1] == "device" {
+			fmt.Println(f[0])
+			n++
+		}
+	}
+	if n == 0 {
+		fmt.Println("（没有在线设备）")
+	}
+	return nil
 }
 
 // ---------- run ----------
