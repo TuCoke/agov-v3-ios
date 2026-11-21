@@ -311,3 +311,36 @@ RESULT: PASS
 
 同一链路此前在 Android 8.1 x86_64 模拟器上也通过（屏幕 1080x1920）。
 至此「写 Go 调 SDK → 构建 → 部署到安卓真机」闭环完成。
+
+## 17. 对照 AutoGo IDE 的「节点助手 / 图色助手」
+
+AutoGo IDE（openidea fork）右侧有三个自研工具，我们用原生工具窗口对齐：
+
+| AutoGo | 我们 | 状态 |
+|---|---|---|
+| ADB 设备（网络 ADB/默认设备/列表） | `agov-devices` | ✅ 已实现 |
+| 节点助手（控件树） | `agov-nodes`「节点树」 | ✅ 本轮 |
+| 图色助手（截图取色） | `agov-color`「图色助手」 | ✅ 本轮 |
+| AutoGo 文档 | `sdk-docs`「AutoAgent 文档」 | ✅ 已实现（14 包/173 方法） |
+
+**节点树** `src/features/agov-nodes/`
+```
+Rust: android_ui_dump(serial) → adb shell uiautomator dump + cat
+前端: 设备下拉 →「抓取节点」→ 扁平树（缩进）→ 搜索 text/id/desc
+     点节点 → 生成 uiacc 选择器代码（.Id/.Text/.Desc + Find）→「复制代码」
+```
+
+**图色助手** `src/features/agov-color/`
+```
+Rust: android_screenshot(serial) → adb exec-out screencap -p → base64
+前端: 截图 / 旋转 90° / 保存图片；图上点击取色（像素坐标 + RRGGBB）
+      单点 / 点阵；偏色（如 101010）；相似度；生成 FindColor / FindMultiColors 代码
+```
+
+验证：
+- `uiautomator dump` 真机可行（小米14：79 KB XML / 231 个 node）
+- `exec-out screencap -p` 可用（模拟器：66 KB，PNG 头 89 50 4E 47）
+- vitest：节点解析/选择器 2 项 + 设备面板 4 项全过
+
+**还没对齐的**（AutoGo 图色助手有、我们没有）：
+载入图片、保存图片到资源、裁剪选区、字库制作、坐标范围；以及「库源代码（只读）」标记。
