@@ -87,3 +87,25 @@ opencv/yolo/ppocr/libc++_shared 从 payload 拷入模板 `resources/libs/<abi>`�
 
 `deploy/ide/make-goproxy.py` 生成 file:// 代理（agov-sdk@v0.1.0，35KB）。
 清空 GOMODCACHE 后 `go mod download` + `go build` 通过 —— 便携 IDE 断网可 go get。
+
+## 8. 追加（同日晚）
+
+**调试器**：openidea 的 Go 语言定义（`languages/go.toml`）用 `gopls` 与 `dlv`（DAP：`dlv dap --listen 127.0.0.1:<port>`），
+都从 PATH 找。内置 Go 自带 gopls 但没有 dlv → 用
+`GOBIN=<tmp> go install github.com/go-delve/delve/cmd/dlv@latest`（走 goproxy.cn）
+再拷到 `toolchains/bin/dlv.exe`（22 MB），启动器 PATH 加 `toolchains\bin`。
+
+**注意**：`toolchains/go` 是 junction（指向 Program Files），直接 `go install` 写入会
+`Access is denied` → 必须先装到临时 GOBIN 再复制。
+
+**updater**：默认配置会联网查 `github.com/l0ng-ai/openidea/releases/latest`（日志可见 403/超时）。
+离线产品要删掉 `plugins.updater` 配置块（`src/commands/window.rs` 里没 endpoints 时
+直接返回 `updates are not configured`，不会再联网），并去掉菜单里的 Check for Updates…，
+`bundle.createUpdaterArtifacts` 置 false。改完需重建（app crate ~33 分钟）。
+
+**打包**：`package-zip.ps1` 用 robocopy 实体化 junction（排除 iOS 工具链、data），
+7z `-mx=3 -mmt=8` 压成 zip，再解压校验 exe/toolchains.json/launcher/go.exe/agov.exe 是否都在。
+1.28 GB → 473 MB。
+
+**真机验收脚本**：`verify-deploy.ps1`（无设备时明确报错；有设备时 init→build→读 ELF 头判 aarch64→adb push→执行）。
+裁剪版 NDK **没有 llvm-objdump**，所以架构判断改成读 ELF 头（e_machine 0xB7=AArch64，0x3E=x86_64）。
