@@ -257,3 +257,24 @@ AutoAgent: 仅构建
 
 字段：目标 ABI（arm64-v8a / x86_64）、设备序列号（可留空 = 唯一在线设备）。
 输出进 Run 工具窗口；`agov` 由启动器放进 PATH。
+
+## 14. 项目模板里预置运行配置（Run 按钮开箱可用）
+
+`templates/android-app/.openidea/run.toml` 随 `agov init` 写进新项目，
+里面预置两条使用我们运行配置类型的条目：
+
+```toml
+[[configurations]]
+id = "user:agov-deploy-arm64"
+name = "AutoAgent: 构建到设备（arm64）"
+kind = "agov-deploy"          # 对应 src/features/agov-run 注册的类型
+command = "cmd.exe"
+args = ["/c", "agov build -project . -abi arm64-v8a && agov run -bin bin/app-arm64-v8a"]
+params = { abi = "arm64-v8a" }
+```
+
+于是新建项目后**直接点 ▶** 就能编译并部署，不需要先手动加配置。
+
+模板版本化：`deploy/ide/templates/android-app/`（只放文本；原生库不进 git）。
+打包前用 `sync-template-libs.ps1` 从 Android payload 拷 `.so` 进便携模板
+（实测 arm64-v8a / x86_64 各 5 个）。

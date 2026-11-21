@@ -1,0 +1,10 @@
+# 构建产物
+bin/
+build/
+*.exe
+
+# 构建器临时
+.agov/
+
+# IDE 本地运行配置（"Store as project file" 关闭时）
+.openidea/run.local.toml

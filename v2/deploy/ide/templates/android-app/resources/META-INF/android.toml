@@ -1,0 +1,15 @@
+#APP包名
+appPackage = "com.tucoke.autoapp"
+
+#APP名称
+appName = "AutoAgent App"
+
+#是否自动运行脚本
+autoRun = false
+
+#是否显示悬浮球
+showFloatingBall = true
+
+[build]
+abis = ["arm64-v8a", "x86_64"]
+target = "apk"
