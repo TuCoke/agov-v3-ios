@@ -1,0 +1,116 @@
+# AutoAgent IDE：目录规范与实施方案
+
+> 目标：**解压即用**的 SDK 开发环境（写 `github.com/TuCoke/agov-sdk` → 补全 → 构建 → 部署）。
+> 底座：fork [openidea](https://github.com/l0ng-ai/openidea)（Apache-2.0），只改品牌 + 加模板/构建调用。
+
+## 1. 目录规范（便携布局）
+
+```
+AutoAgentIDE/
+├─ autoagent-ide.exe            主程序（Tauri）
+├─ portable                     标记文件：存在=便携模式（数据写 ./data）
+├─ toolchains.json              清单：版本 + 相对路径 + 必需/可选
+├─ toolchains/                  ← 比 AutoGo 多一层，根目录干净
+│   ├─ go/                      go.exe / gopls.exe / garble.exe + src(打 vDSO 补丁)
+│   ├─ android/
+│   │   ├─ ndk/                 裁剪：只留 toolchains/llvm（约 500MB）
+│   │   ├─ platform-tools/      adb.exe + 2 dll
+│   │   ├─ apktool/apktool.jar
+│   │   ├─ signing/apksigner.jar（key.jks 不内置）
+│   │   └─ bin/                 apktool.cmd / apksigner.cmd（指向内置 JRE）
+│   ├─ java/                    Temurin JRE 21
+│   ├─ agov/agov.exe            我们的构建器
+│   └─ ios/                     （可选）llvm/ld64.lld + sdk/iPhoneOS.sdk
+├─ templates/android-app/       新建项目模板
+├─ cache/
+│   ├─ goproxy/                 离线 go get（file:// 代理，含 agov-sdk）
+│   └─ gomod/
+└─ data/                        配置/日志/项目缓存（便携模式）
+```
+
+`toolchains.json` 里所有路径**相对 exe 目录**，所以整个文件夹可以搬走/U 盘带走。
+
+## 2. 脚本
+
+| 脚本 | 用途 |
+|---|---|
+| `verify-toolchain.ps1 -Root <安装目录>` | 按清单检查必需/可选组件，缺失即报 |
+| `build-portable.ps1 -Root <目录> -Out <zip>` | 校验 → 加 portable 标记 → 压缩 → 展开校验 → 输出 SHA256 |
+
+## 3. 两个硬问题的方案
+
+### 3.1 Windows 构建慢
+
+**慢在哪**（实测先量，别猜）：
+
+```
+① 首次冷构建：Go std + cgo 依赖全部要编（60–120s）
+② cgo 链接：opencv/ppocr/yolo 静态库大，external link 慢
+③ 杀软实时扫描：构建目录被反复扫（可能占一半时间）
+④ Rust（IDE 本体）：首次 5–15 分钟
+```
+
+**对策**（按收益排序）：
+
+| 措施 | 预期 |
+|---|---|
+| **固定 GOCACHE 到 `data/gocache`**，不随项目/不清空 | 增量从 60s → 5–15s |
+| **原生库预编译成 .a/.so**（我们已有），用户代码不触发 C++ 编译 | 省掉最慢的一段 |
+| 首次 init 后跑一次**空构建预热**（std + cgo 依赖进缓存） | 第二次起快 |
+| 杀软排除构建目录（`data/`、`cache/`） | 视环境，常省 20–50% |
+| `go build -p <核数>`（默认已并行）；**不要加 `-a`** | 避免全量重编 |
+| release 才 `-ldflags="-s -w"`，debug 不带 | 调试构建更快 |
+| Rust 侧：CI/本地共享 `CARGO_TARGET_DIR`，增量 | 二次 1–2 分钟 |
+
+**验收**：改一个 .go 文件 → 增量构建 ≤ 15s。
+
+### 3.2 Windows 上编 iOS
+
+**已实测可行**（我编出过 `mach-o arm64` 的 dylib）：
+
+```
+clang      → 我们 NDK 自带（支持 -target arm64-apple-ios）
+链接器     → ld64.lld（LLVM 官方，Apache-2.0）
+SDK        → iPhoneOS.sdk（Apple 专有，唯一灰色点）
+签名       → ldid（开源，ad-hoc）
+```
+
+一条命令：
+
+```powershell
+clang -target arm64-apple-ios15.0 -fuse-ld=lld -B <含 ld64.lld 的目录> `
+      -dynamiclib -isysroot <iPhoneOS.sdk> -o libagovios.dylib *.o
+```
+
+**能做 / 不能做**：
+
+| 产物 | Windows 本地 | 说明 |
+|---|---|---|
+| dylib（libimgui / libagovios） | ✅ | 已验证 |
+| Go+cgo 静态可执行 | ✅ | CGO_ENABLED=1 GOOS=ios |
+| 完整 .app / IPA（可安装） | ❌ | 需要 ibtool/actool/codesign → macOS |
+| 未签名 IPA（越狱/自签） | 🟡 | ldid 假签名可打 zip，但宿主工程仍需 Xcode 结构 |
+
+**建议**：Windows 出 dylib + 逻辑二进制；宿主 App/IPA 保留 macOS CI（已有 GitHub Actions macos-15）。
+iOS 工具链在 IDE 里标为**可选**（`toolchains.json` 的 optional），没有不影响 Android。
+
+## 4. 里程碑
+
+| 阶段 | 内容 | 工期 |
+|---|---|---|
+| M0 | 骨架 + 清单 + 校验/打包脚本（本次已完成） | ✅ |
+| M1 | 填工具链（Go 打补丁 / NDK 裁剪 / JRE / apktool+apksigner / adb） | 2–3 天 |
+| M2 | openidea 构建 + branding（productName/identifier/icon） | 3–5 天 |
+| M3 | 模板（go.mod + main.go + resources + 本地 goproxy 兜底） | 3–5 天 |
+| M4 | agov build 接入（释放真身 → replace → NDK 编译 → 输出） | 1–2 周 |
+| M5 | 部署运行 + 日志 + 首启向导 + 便携 zip | 1–2 周 |
+
+## 5. 验收
+
+```
+① 拷到另一台机器/U 盘 → 双击启动
+② verify-toolchain.ps1 → PASS
+③ 新建项目 → motion. 有补全 → go build 通过（壳）
+④ 点了运行 → 手机执行 → IDE 看到日志
+⑤ 删目录 = 卸载干净
+```
