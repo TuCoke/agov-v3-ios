@@ -295,3 +295,19 @@ adb 发现逻辑；启动器已设 `OPENIDEA_ADB` 指向内置 adb）。
 
 验证：Find Action（Ctrl+Shift+A）里能看到「ADB 设备」条目；dist 里含面板文案。
 ```
+
+## 16. 真机验收通过（2026-11-22）
+
+设备：小米 14（`6301f9c4`，2211133C，Android 14，arm64-v8a）
+
+```
+agov build -project . -abi arm64-v8a   → bin/app-arm64-v8a 2.44 MB（ELF aarch64）
+agov run  -serial 6301f9c4 ...        → 推 5 个 .so → 设备执行
+  AutoAgent 启动
+  屏幕: 1080 x 2400          ← SDK 截屏可用
+  结束
+RESULT: PASS
+```
+
+同一链路此前在 Android 8.1 x86_64 模拟器上也通过（屏幕 1080x1920）。
+至此「写 Go 调 SDK → 构建 → 部署到安卓真机」闭环完成。
