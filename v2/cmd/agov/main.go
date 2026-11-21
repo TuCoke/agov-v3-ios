@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 )
 
@@ -144,13 +145,52 @@ func cmdInit(args []string) error {
 
 type abiInfo struct {
 	goarch string
-	triple string
+	arch   string // NDK 包装脚本前缀：aarch64 / x86_64 / i686
 }
 
 var abis = map[string]abiInfo{
-	"arm64-v8a": {"arm64", "aarch64-linux-android21"},
-	"x86_64":    {"amd64", "x86_64-linux-android21"},
-	"x86":       {"386", "i686-linux-android21"},
+	"arm64-v8a": {"arm64", "aarch64"},
+	"x86_64":    {"amd64", "x86_64"},
+	"x86":       {"386", "i686"},
+}
+
+// findClang 在 NDK bin 里找目标架构的 clang 包装脚本。
+// 裁剪版 NDK 只保留某个 API 级别（例如 android24），所以按通配符找、取最小 API。
+func findClang(tc, arch string, plus bool) (string, error) {
+	suffix := "-clang"
+	if plus {
+		suffix = "-clang++"
+	}
+	if runtime.GOOS == "windows" {
+		suffix += ".cmd"
+	}
+	pattern := filepath.Join(tc, arch+"-linux-android*"+suffix)
+	matches, _ := filepath.Glob(pattern)
+	if len(matches) == 0 {
+		return "", fmt.Errorf("NDK 里找不到 %s 的 clang（查找 %s）", arch, pattern)
+	}
+	sort.Slice(matches, func(i, j int) bool { return apiOf(matches[i]) < apiOf(matches[j]) })
+	return matches[0], nil
+}
+
+// apiOf 从文件名里取 API 级别（aarch64-linux-android24-clang.cmd → 24）。
+func apiOf(p string) int {
+	base := filepath.Base(p)
+	i := strings.Index(base, "-linux-android")
+	if i < 0 {
+		return 1 << 30
+	}
+	n := 0
+	for _, r := range base[i+len("-linux-android"):] {
+		if r < '0' || r > '9' {
+			break
+		}
+		n = n*10 + int(r-'0')
+	}
+	if n == 0 {
+		return 1 << 30
+	}
+	return n
 }
 
 func cmdBuild(args []string) error {
@@ -182,14 +222,13 @@ func cmdBuild(args []string) error {
 		return fmt.Errorf("找不到 NDK: %w", err)
 	}
 	tc := filepath.Join(ndkDir, "toolchains", "llvm", "prebuilt", "windows-x86_64", "bin")
-	cc := filepath.Join(tc, ai.triple+"-clang.cmd")
-	cxx := filepath.Join(tc, ai.triple+"-clang++.cmd")
-	if runtime.GOOS != "windows" {
-		cc = filepath.Join(tc, ai.triple+"-clang")
-		cxx = filepath.Join(tc, ai.triple+"-clang++")
+	cc, err := findClang(tc, ai.arch, false)
+	if err != nil {
+		return err
 	}
-	if _, err := os.Stat(cc); err != nil {
-		return fmt.Errorf("找不到编译器 %s", cc)
+	cxx, err := findClang(tc, ai.arch, true)
+	if err != nil {
+		return err
 	}
 
 	// 1) 真身复制到临时目录，并把 module 行改成项目 require 的路径
@@ -209,16 +248,21 @@ func cmdBuild(args []string) error {
 	if err := rewriteModule(realCopy, reqPath); err != nil {
 		return err
 	}
+	if err := rewriteImports(realCopy, "gomaton.dev/sdk", reqPath); err != nil {
+		return err
+	}
 
 	// 2) 生成临时 modfile（不动用户项目）
-	modPath := filepath.Join(stage, "agov.build.mod")
-	sumPath := filepath.Join(stage, "agov.build.sum")
+	modPath := filepath.Join(proj, "agov.build.mod")
+	sumPath := filepath.Join(proj, "agov.build.sum")
 	if err := os.WriteFile(modPath, buildModFile(filepath.Join(proj, "go.mod"), reqPath, realCopy), 0o644); err != nil {
 		return err
 	}
 	if b, err := os.ReadFile(filepath.Join(proj, "go.sum")); err == nil {
 		_ = os.WriteFile(sumPath, b, 0o644)
 	}
+	defer os.Remove(modPath)
+	defer os.Remove(sumPath)
 
 	// 3) 输出路径
 	bin := *out
@@ -235,7 +279,7 @@ func cmdBuild(args []string) error {
 	// 4) 原生库目录
 	libDir := filepath.Join(proj, "resources", "libs", *abi)
 
-	cmd := exec.Command(goBin(), "build", "-modfile="+modPath, "-trimpath",
+	cmd := exec.Command(goBin(), "build", "-modfile="+modPath, "-mod=mod", "-trimpath",
 		"-ldflags", "-s -w -checklinkname=0", "-o", bin, ".")
 	cmd.Dir = proj
 	cmd.Env = append(os.Environ(),
@@ -285,9 +329,10 @@ func requiredSDKPath(proj string) (string, error) {
 		return "", err
 	}
 	for _, line := range strings.Split(string(b), "\n") {
-		f := strings.Fields(strings.TrimSpace(line))
-		if len(f) >= 1 && (f[0] == sdkModule || strings.HasSuffix(f[0], "/agov-sdk")) {
-			return f[0], nil
+		for _, f := range strings.Fields(strings.TrimSpace(line)) {
+			if f == sdkModule || strings.HasSuffix(f, "/agov-sdk") {
+				return f, nil
+			}
 		}
 	}
 	return "", fmt.Errorf("go.mod 里没有 require %s", sdkModule)
@@ -315,6 +360,25 @@ func rewriteModule(dir, module string) error {
 	return os.WriteFile(p, []byte(strings.Join(lines, "\n")), 0o644)
 }
 
+// rewriteImports 把真身里的内部 import 前缀改成目标模块路径。
+// 真身内部用 gomaton.dev/sdk/internal/...，公开壳路径不同，必须一起改。
+func rewriteImports(dir, from, to string) error {
+	return filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() || !strings.HasSuffix(p, ".go") {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		s := string(b)
+		if !strings.Contains(s, from+"/") {
+			return nil
+		}
+		s = strings.ReplaceAll(s, `"`+from+"/", `"`+to+"/")
+		return os.WriteFile(p, []byte(s), 0o644)
+	})
+}
 // buildModFile 生成临时 modfile：用户 go.mod + replace 到真身。
 func buildModFile(userMod, reqPath, realDir string) []byte {
 	b, err := os.ReadFile(userMod)
