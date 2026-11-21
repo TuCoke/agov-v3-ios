@@ -17,7 +17,7 @@ $staging = Join-Path $env:TEMP ('aipkg-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $staging | Out-Null
 try {
     # 1) 根文件
-    foreach ($f in @('AutoAgentIDE.exe', 'toolchains.json', 'portable', 'README.md', 'start-autoagent.cmd')) {
+    foreach ($f in @('AutoAgentIDE.exe', 'toolchains.json', 'portable', 'README.md', 'QUICKSTART.md', 'start-autoagent.cmd')) {
         $src = Join-Path $IdeRoot $f
         if (Test-Path $src) { Copy-Item $src $staging -Force }
     }
