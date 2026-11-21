@@ -1,0 +1,89 @@
+---
+name: ide-openidea-build
+description: 基于 openidea 构建 AutoAgent IDE 的实际步骤与踩坑（构建、品牌、便携工具链、agov 集成）
+metadata:
+  node_type: memory
+  type: project
+  originSessionId: ide-openidea-build
+  modified: 2026-11-21T19:40:00.000Z
+---
+
+2026-11-21 实做记录：基于 openidea 0.1.49 fork 出 AutoAgent IDE，便携工具链 + agov 构建器。
+
+## 1. 仓库与产物
+
+```
+E:\Code\autoagent-ide\         fork（git，upstream=github.com/l0ng-ai/openidea）
+  产物：<repo>\target\release\openidea.exe（cargo 包名还是 openidea，不是 src-tauri/target）
+  便携：E:\Code\AutoAgentIDE-portable\AutoAgentIDE.exe（assemble-portable.ps1 复制并改名）
+
+v2\cmd\agov\                   构建器（init/build/devices/run）
+v2\deploy\ide\                 toolchains.json / verify / build-portable / assemble / make-goproxy
+```
+
+## 2. 构建命令（Windows）
+
+```powershell
+pnpm install                      # 用 npmmirror 源；装 pnpm 用 npm i -g pnpm
+npx vite build                    # 前端；跳过 pnpm build（见坑 1）
+npx tauri build --no-bundle --config tauri.build-override.json
+# 冷构建 42 分钟，改前端/品牌后的增量重建 ~33 分钟（app crate 很大）
+```
+
+**坑 1**：`pnpm build` 里的 `node scripts/check-webkit.ts` 在 Node 22 直接跑 .ts 报
+`ERR_UNKNOWN_FILE_EXTENSION`。对策：单独 `npx vite build`，再用
+`tauri.build-override.json`（`{"build":{"beforeBuildCommand":""}}`）关掉钩子。
+
+**坑 2**：`--config '{"...":""}'` 在 cmd 里会被吞引号 → 必须用配置文件传入。
+
+## 3. 品牌改动点（少而准）
+
+| 文件 | 改动 |
+|---|---|
+| `src-tauri/tauri.conf.json` | productName→AutoAgentIDE、identifier→com.tucoke.autoagentide、version→0.1.0、window.title |
+| `index.html` | `<title>AutoAgent IDE</title>` |
+| `src-tauri/src/lib.rs` / `windows_webview_recovery.rs` | `.title("AutoAgent IDE")` |
+| `src-tauri/src/menu.rs` | 应用名 + `About AutoAgent IDE` |
+| `src/platform/locales/*.json` | `"app.title.default": "AutoAgent IDE"`（否则窗口标题仍是 OpenIDEA） |
+| `src/workbench/TitleBar.tsx` | 兜底 `name ?? "AutoAgent IDE"` |
+| `src-tauri/icons/*` | `npx tauri icon <1024.png>` 生成全套 |
+
+内部标识（`openidea` 前缀、CSS 类名、MCP name）**不动**，只改用户可见文案。
+
+## 4. 便携工具链
+
+```
+toolchains/{go,android/{ndk,platform-tools,apktool,signing},java,agov,ios}
+```
+
+开发期用 `mklink /J` 指向 AutoGo 的 IDE 目录（省 1.4GB 复制），**发布前必须换成真实文件**。
+`verify-toolchain.ps1` 按 `toolchains.json` 检查必需/可选（ios 为可选）。
+
+## 5. 便携启动器（关键）
+
+`start-autoagent.cmd` 注入 GOROOT/GOPATH/GOMODCACHE/GOPROXY(file://)/NDK/JDK，以及
+`OPENIDEA_CONFIG_DIR` / `OPENIDEA_DATA_DIR` / `OPENIDEA_LOCAL_DATA_DIR` / `OPENIDEA_LOG_DIR`
+把 IDE 自身的数据也留在便携目录（实测日志：
+`data_dir="<root>\data\user\com.tucoke.autoagentide"`）。
+
+**坑 3**：`.cmd` 必须 **ASCII + CRLF**。UTF-8 中文注释或 LF 换行会让 cmd 逐字拆行，
+报 `'内置' is not recognized`、`'C:\Program' is not recognized`。
+
+## 6. agov 构建器（端到端已验证）
+
+```
+agov init -dir X                 → 15 个文件（模板含 resources/libs 原生库）
+agov build -project X -abi arm64-v8a
+   → 真身复制临时目录 → module 行与内部 import 前缀改写成项目 require 的路径
+   → -modfile 放项目目录 + -mod=mod → NDK clang 编译（自动选 android24 包装）
+   → 产物 bin/app-arm64-v8a（2.44 MB），构建后清理临时 modfile
+agov devices                     → adb 设备列表
+```
+
+前置：`apps/sdk/go/native/build-kit.ps1 -All` 生成 libagovkit.so（40KB/abi）；
+opencv/yolo/ppocr/libc++_shared 从 payload 拷入模板 `resources/libs/<abi>`。
+
+## 7. 离线模块代理
+
+`deploy/ide/make-goproxy.py` 生成 file:// 代理（agov-sdk@v0.1.0，35KB）。
+清空 GOMODCACHE 后 `go mod download` + `go build` 通过 —— 便携 IDE 断网可 go get。

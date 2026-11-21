@@ -48,6 +48,7 @@
 - [SDK断点调试(openidea/Delve)](sdk-debug-openidea.md) — 问的是SDK不是服务端:Go段可断(Delve/DAP,GoLand与openidea同源)、cgo段(images/motion/ppocr/yolo)要-g库+源码、真机要dlv android/arm64+root+adb forward;空壳分发模型与"能单步进SDK"物理互斥;内部两层调试(桌面stub+真机dlv);openidea=crates/ide-dap+官方go.mdx+.openidea预置可"打开即调"
 - [安卓 SDK 编辑器(基于 openidea)](ide-android-studio.md) — 用 openidea 做"内置我们安卓 SDK"的 IDE：stub+gopls 补全、agov-build 一键部署、MCP 设备面板、DAP 调试；**工具链内置**（Go/NDK r27c/adb/opencv/ncnn，~2.6GB，NDK 必须锁版本）；两种落地：官方+插件(2周) / fork 品牌版(6-8周)
 - [内置Go只打一个补丁](go-toolchain-patch-and-garble.md) — 从AutoGo反推:Go源码层仅改 `vdsoFindVersion` 一行(`|| GOOS=="android"`),绕开厂商内核vDSO版本段不规范导致的启动崩溃;garble/gopls 只是重编(trimpath/buildvcs=false/-s -w/prebuilt-only/不依赖git);规范在 deploy/toolchain/README.md + android-vdso-guard.patch
+- [openidea 构建实录](ide-openidea-build.md) — fork openidea 出 AutoAgent IDE 的实际步骤与踩坑：构建命令（vite 单独跑 + override 配置）、品牌改动 7 处、便携工具链 junction、start-autoagent.cmd 环境注入（ASCII+CRLF 否则 cmd 拆行）、agov 端到端 2.44MB、file:// 离线代理
 - [非root agent被LMK杀](nonroot-agent-lmk-oom.md) — 重App前台+反复OCR内存峰值→非root agent静默被杀(无panic);已修:releaseFind FreeOSMemory压RSS+看护重启;构建补-lppocr;重起带-id phone
 - [录制器/回放](flow-record-replay.md) — biz已实现录制→flow.json→无LLM确定性免费回放(LLM当编译器);人话方法自录、随机滑回放重随机;盲操作免OCR顺带躲OOM;key在gitignored llm.env
 - [后台管理3期规划](admin-console-plan.md) — 运营层四块(设备/脚本/内容/任务);①批量动作条+②脚本管理(server/flows+回放引擎+变量槽)已建验证;authoring=录制/LLM生成(Qwen-VL眼睛+DeepSeek大脑,DeepSeek无API视觉)/拖拽三合一到同一flow.json;多租户先自用预留
