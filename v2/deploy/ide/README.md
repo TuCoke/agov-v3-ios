@@ -413,3 +413,24 @@ agov（embed_real.go / embed.go）
 ✅ 载荷文件开头是随机 nonce（不是 PK），无法当 zip 解开
 ✅ 2.46 MB（加密后仅比之前 +0.18 MB）
 ```
+
+## 21. 运行配置改成自动检测（全局生效）
+
+之前靠模板写 `.openidea/run.toml`，每个新项目一份，改起来烦。现在改成 **IDE 自动检测**：
+
+```
+crates/ide-run/src/detect.rs → is_agov_project()
+  判定：项目有 resources/META-INF/android.toml，或 go.mod 依赖 agov-sdk
+  生成（detected=true，每个 AutoAgent 项目都有）：
+    AutoAgent: 构建到设备（arm64）   kind=agov-deploy
+    AutoAgent: 仅构建（arm64）       kind=agov-build
+    AutoAgent: 构建到设备（x86_64）  kind=agov-deploy
+    AutoAgent: 仅构建（x86_64）      kind=agov-build
+    AutoAgent: 只同步资源（不重启）   kind=shell → agov deploy
+```
+
+- 模板里的 `run.toml` 只剩注释（想加自定义配置仍可写，会与检测结果并列）
+- 老项目不用改：删掉自己的 `run.toml` 也照样有这几条；留着会多一份同名用户配置
+- 测试：`crates/ide-run/tests/agov_detect.rs`
+  · AutoAgent 项目（无 run.toml）→ 检测出 deploy/build/sync ✅
+  · 普通 Go 项目 → 不出现任何 `agov:` 配置 ✅

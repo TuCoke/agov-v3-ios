@@ -1,28 +1,15 @@
-# AutoAgent 运行配置（IDE 的 Run 按钮直接可用）
-# 由 agov init 写入；改 ABI 或加配置请用 Run → Edit Configurations
-
-[[configurations]]
-id = "user:agov-deploy-arm64"
-name = "AutoAgent: 构建到设备（arm64）"
-kind = "agov-deploy"
-command = "cmd.exe"
-args = ["/c", "agov build -project . -abi arm64-v8a && agov run -project . -abi arm64-v8a -bin bin/app-arm64-v8a"]
-params = { abi = "arm64-v8a" }
-is-test = false
-
-[[configurations]]
-id = "user:agov-build-arm64"
-name = "AutoAgent: 仅构建（arm64）"
-kind = "agov-build"
-command = "agov"
-args = ["build", "-project", ".", "-abi", "arm64-v8a"]
-params = { abi = "arm64-v8a" }
-is-test = false
-
-[[configurations]]
-id = "user:agov-sync-arm64"
-name = "AutoAgent: 只同步资源（不重启）"
-kind = "shell"
-command = "cmd.exe"
-args = ["/c", "agov deploy -project . -abi arm64-v8a"]
-is-test = false
+# 自定义运行配置写这里（可选）。
+#
+# AutoAgent 的「构建到设备 / 仅构建 / 只同步资源」由 IDE 自动检测生成
+# （项目里有 resources/META-INF/android.toml 或 go.mod 依赖 agov-sdk 就会出现），
+# 不需要在每个项目里重复配置。
+#
+# 想改默认参数时，用 Run → Edit Configurations 复制一份，或在此追加：
+#
+# [[configurations]]
+# id = "user:my-agov-deploy"
+# name = "我的部署配置"
+# kind = "shell"
+# command = "cmd.exe"
+# args = ["/c", "agov build -project . -abi arm64-v8a && agov run -project . -abi arm64-v8a -bin bin/app-arm64-v8a"]
+# is-test = false
