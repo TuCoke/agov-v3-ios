@@ -95,6 +95,7 @@ func main() {
 | 构建报找不到编译器 | 用 `start-autoagent.cmd` 启动（内置 NDK 才在 PATH） |
 | 补全不生效 | 确认项目里有 `sdk/` 且 `go.mod` 有 `replace`；或用 `go mod tidy` 重新解析 |
 | 端口/权限 | 小米需要在「开发者选项」里另开「USB 调试（安全设置）」 |
+| motion.Home()/Back()/Tap 没反应 | ① 先开「USB 调试（安全设置）」（小米/红米必须，否则 shell 没有注入按键的权限）；② 屏幕本来就是桌面时 Home 看不出变化，先打开设置再试；③ 看 Run 窗口有没有 motion.Key(...) 失败: ... 一行，它会把 adb 的真实报错打出来 |
 
 ## 7. 目录说明
 

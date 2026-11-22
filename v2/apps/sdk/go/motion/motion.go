@@ -6,6 +6,7 @@ package motion
 import (
 	"encoding/base64"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -89,7 +90,10 @@ func Key(code int) {
 	if _, ok := bridge.Exec(fmt.Sprintf("k %d", code)); ok {
 		return
 	}
-	_ = dev.Run(fmt.Sprintf("input keyevent %d", code))
+	if err := dev.Run(fmt.Sprintf("input keyevent %d", code)); err != nil {
+		// 安卓上常见原因：小米/红米没开「USB 调试（安全设置）」→ shell 没有 INJECT_EVENTS 权限
+		fmt.Fprintf(os.Stderr, "motion.Key(%d) 失败: %v\n", code, err)
+	}
 }
 
 // Text 往当前焦点输入框输入文字(中文可用)。须先点中输入框;失败返回 false。
