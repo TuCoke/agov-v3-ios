@@ -25,7 +25,14 @@ try {
     # 2) 目录（robocopy 跟随 junction，把真实内容拷进来）
     $dirs = @('toolchains\go', 'toolchains\java', 'toolchains\android\ndk',
         'toolchains\android\platform-tools', 'toolchains\android\apktool',
-        'toolchains\android\signing', 'toolchains\agov', 'toolchains\bin', 'templates', 'cache\goproxy', 'cache\gomod', 'plugins-dev')
+        'toolchains\android\signing', 'toolchains\bin', 'templates', 'cache\goproxy', 'cache\gomod', 'plugins-dev')
+    # agov.exe 里内嵌了真身 SDK；安装目录只放 exe，不放 real/ 源码
+    $agovDir = Join-Path $IdeRoot 'toolchains\agov'
+    if (Test-Path (Join-Path $agovDir 'agov.exe')) {
+        $dstAgov = Join-Path $staging 'toolchains\agov'
+        New-Item -ItemType Directory -Force -Path $dstAgov | Out-Null
+        Copy-Item (Join-Path $agovDir 'agov.exe') $dstAgov -Force
+    }
     if ($IncludeIos) { $dirs += 'toolchains\ios' }
 
     foreach ($d in $dirs) {

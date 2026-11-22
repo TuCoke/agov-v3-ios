@@ -215,9 +215,25 @@ func cmdBuild(args []string) error {
 		return fmt.Errorf("%s 里没有 go.mod", proj)
 	}
 
-	sdk, err := resolveToolchain(*real, "toolchains/agov/real")
-	if err != nil {
-		return fmt.Errorf("找不到真身 SDK: %w", err)
+	// 真身 SDK：优先 -real，其次内嵌（agov.exe 里），最后 toolchains/agov/real 目录。
+	var err error
+	var sdk string
+	if *real != "" {
+		sdk, err = resolveToolchain(*real, "toolchains/agov/real")
+		if err != nil {
+			return fmt.Errorf("找不到真身 SDK: %w", err)
+		}
+	} else if embedded, cleanup, e := unpackEmbeddedSDK(); e != nil {
+		return fmt.Errorf("解出内嵌 SDK 失败: %w", e)
+	} else if embedded != "" {
+		defer cleanup()
+		sdk = embedded
+		fmt.Println("使用内嵌 SDK（不落盘到安装目录）")
+	} else {
+		sdk, err = resolveToolchain("", "toolchains/agov/real")
+		if err != nil {
+			return fmt.Errorf("找不到真身 SDK（也没有内嵌）: %w", err)
+		}
 	}
 	ndkDir, err := resolveToolchain(*ndk, "toolchains/android/ndk")
 	if err != nil {

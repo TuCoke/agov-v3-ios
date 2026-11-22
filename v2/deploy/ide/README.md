@@ -344,3 +344,28 @@ Rust: android_screenshot(serial) → adb exec-out screencap -p → base64
 
 **还没对齐的**（AutoGo 图色助手有、我们没有）：
 载入图片、保存图片到资源、裁剪选区、字库制作、坐标范围；以及「库源代码（只读）」标记。
+
+## 18. 真身 SDK 内嵌进 agov.exe（安装目录不再放源码）
+
+之前 `toolchains/agov/real/` 是明文 Go 源码（37 个文件 / 145.9 KB），随包发出去等于把 SDK 实现公开了。
+现在改成 AutoGo 同款做法——**真身压缩后嵌进 exe**：
+
+```
+deploy/ide/build-agov.ps1
+  1) 把 apps/sdk/go 压成 cmd/agov/assets/sdk.zip（65.6 KB）
+  2) go build -tags embedded → agov.exe（2.28 MB，含 sdk.zip）
+  3) 自检：二进制里不得出现 "package motion" 等明文片段
+运行时
+  agov build → 解到 %TEMP%\agov-sdk-xxxx → 编译 → defer 删除
+  日志会打印「使用内嵌 SDK（不落盘到安装目录）」
+  优先级：-real 参数 > 内嵌 > toolchains/agov/real
+```
+
+验证：
+- 全新解压包（`toolchains\agov` 里只有 agov.exe，`real` 不存在）→
+  `agov init` + `agov build -abi arm64-v8a` → 2.44 MB，输出「使用内嵌 SDK」✅
+- 明文检查：我们的 agov.exe 里 `package motion` / `func Tap` 均不可见（zip 压缩），
+  和 AutoGo 的 autogo.exe 表现一致
+- 临时目录 `%TEMP%\agov-sdk-*` 编译后无残留
+
+后续可加强：把 sdk.zip 换成 AES 加密（密钥编译期生成），或对整个 exe 跑 garble。
