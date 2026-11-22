@@ -4,8 +4,9 @@ package main
 
 import _ "embed"
 
-// sdkZip 是真身 SDK 的压缩包（构建时由 deploy/ide/build-agov.ps1 生成并嵌入）。
-// 只在 -tags embedded 构建时存在；普通 go build 走 embed_stub.go。
+// sdkPayload 是 AES-256-GCM 加密后的真身 SDK（nonce || ciphertext，
+// 明文是 zip）。由 deploy/ide/build-agov.ps1 调 cmd/sdkpack 生成；
+// 密钥在同一次构建生成的 sdkkey_gen.go 里。
 //
-//go:embed assets/sdk.zip
-var sdkZip []byte
+//go:embed assets/sdk.bin
+var sdkPayload []byte

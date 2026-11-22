@@ -369,3 +369,47 @@ deploy/ide/build-agov.ps1
 - 临时目录 `%TEMP%\agov-sdk-*` 编译后无残留
 
 后续可加强：把 sdk.zip 换成 AES 加密（密钥编译期生成），或对整个 exe 跑 garble。
+
+## 19. AutoGo 到底怎么藏的（实测过程）
+
+没有源码也能测出来：`autogo.exe` 编译时会**把真身解到临时构建目录**，编完删掉。
+
+实测步骤：
+```
+autogo env            → workspace = %LOCALAPPDATA%\ai.l0ng.openidea\autogo\workspace
+autogo init -t android → 生成公开壳 AutoGo/（就是 GitHub 上那份，空实现）
+清 build-cache 后 autogo build -t arm64-v8a
+  同时起一个 40ms 轮询，盯 workspace\projects\build-*
+  → 抓到 build-<rand>\ ：.autogo-workdir、go.mod、main.go、AutoGo\（真身）、resources\
+    真身对比公开壳：app.go 14.5KB vs 4.6KB；core.go 95.9KB（cgo 桥）vs 0KB
+  再查 Go 构建缓存里的源码路径，确认就是 workspace\projects\build-*\
+build 结束 → 该目录被删除（只剩 build-cache 产物 + project-backups）
+```
+
+结论：**AutoGo 的"藏源码" = 加密内嵌 + 构建期解到临时目录 + 编完删除**，
+和我们做的是同一件事；它把临时目录放在持久 workspace 下，所以能抓到一次。
+抓到的源码已删除，未复制进我们仓库（避免版权问题）。
+
+## 20. 升级：AES-256-GCM 加密内嵌
+
+之前只是 zip 压缩（`PK` 头可直接抠出来解），现在换成加密：
+
+```
+cmd/sdkpack（新）
+  apps/sdk/go → zip → AES-256-GCM（每次构建随机 32 字节密钥）
+  → cmd/agov/assets/sdk.bin（nonce||ciphertext）+ cmd/agov/sdkkey_gen.go
+agov（embed_real.go / embed.go）
+  //go:embed assets/sdk.bin → 运行时内存解密 → 解 zip 到 %TEMP% → 编译 → 删除
+构建脚本 build-agov.ps1
+  1) go run ./cmd/sdkpack …   2) go build -tags embedded
+  3) 自检：无 "package motion" 等明文；载荷不是 zip
+  4) 删掉 sdk.bin / sdkkey_gen.go（不留密钥在仓库）
+```
+
+验证：
+```
+✅ 全新解压包（只有 agov.exe）→ agov build → 2.44 MB，输出「使用内嵌 SDK」
+✅ exe 里 package motion / func Tap / motion/motion.go 全部不可见
+✅ 载荷文件开头是随机 nonce（不是 PK），无法当 zip 解开
+✅ 2.46 MB（加密后仅比之前 +0.18 MB）
+```
