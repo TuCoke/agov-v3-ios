@@ -18,3 +18,11 @@ command = "agov"
 args = ["build", "-project", ".", "-abi", "arm64-v8a"]
 params = { abi = "arm64-v8a" }
 is-test = false
+
+[[configurations]]
+id = "user:agov-sync-arm64"
+name = "AutoAgent: 只同步资源（不重启）"
+kind = "shell"
+command = "cmd.exe"
+args = ["/c", "agov deploy -project . -abi arm64-v8a"]
+is-test = false

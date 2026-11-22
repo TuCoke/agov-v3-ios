@@ -41,6 +41,8 @@ func main() {
 		err = cmdBuild(os.Args[2:])
 	case "run":
 		err = cmdRun(os.Args[2:])
+	case "deploy":
+		err = cmdDeploy(os.Args[2:])
 	case "devices":
 		err = cmdDevices(os.Args[2:])
 	case "-h", "--help", "help":
@@ -61,6 +63,9 @@ func usage() {
   agov init  [-dir .]                 生成安卓项目（模板来自 <exe>/../templates/android-app）
   agov build [-project .] [-abi arm64-v8a] [-out bin/app] [-real SDK] [-ndk NDK]
   agov run   [-serial SERIAL] [-bin bin/app]
+                                        推二进制 + .so + 全量 resources 后启动（设 AGOV_RES）
+  agov deploy [-serial SERIAL] [-project .] [-abi arm64-v8a]
+                                        只同步 resources 与 .so（不重启程序）
   agov devices                        列出 adb 设备`)
 }
 
@@ -520,8 +525,57 @@ func cmdRun(args []string) error {
 		fmt.Println("提示：没找到", libDir, "，跳过 .so 推送（cgo 产物可能起不来）")
 	}
 
-	// 3) 带 LD_LIBRARY_PATH 执行
-	return adbRun(adbExe, args2("shell", "LD_LIBRARY_PATH="+remoteLibs, remote))
+	// 3) 同步全量资源（resources/ 里除 libs 外的所有东西：assets、ui、META-INF、models…）
+	remoteRes := "/data/local/tmp/agov-app-res"
+	if err := syncResources(adbExe, args2, filepath.Join(abs(*project), "resources"), remoteRes); err != nil {
+		return err
+	}
+
+	// 4) 带 LD_LIBRARY_PATH + AGOV_RES 执行
+	return adbRun(adbExe, args2("shell", "LD_LIBRARY_PATH="+remoteLibs, "AGOV_RES="+remoteRes, remote))
+}
+
+// syncResources 把项目 resources/ 同步到设备（跳过 libs/：.so 由 run 按 ABI 单独推送）。
+func syncResources(adbExe string, args2 func(...string) []string, resDir, remoteRes string) error {
+	st, err := os.Stat(resDir)
+	if err != nil || !st.IsDir() {
+		fmt.Println("提示：没有 resources/，跳过资源同步")
+		return nil
+	}
+	entries, err := os.ReadDir(resDir)
+	if err != nil {
+		return err
+	}
+	// 清空旧目录，避免删掉的文件在设备上残留
+	if err := adbRun(adbExe, args2("shell", "rm", "-rf", remoteRes)); err != nil {
+		return err
+	}
+	if err := adbRun(adbExe, args2("shell", "mkdir", "-p", remoteRes)); err != nil {
+		return err
+	}
+	n := 0
+	for _, e := range entries {
+		if e.Name() == "libs" {
+			continue
+		}
+		local := filepath.Join(resDir, e.Name())
+		remote := remoteRes + "/" + e.Name()
+		if e.IsDir() {
+			if err := adbRun(adbExe, args2("shell", "mkdir", "-p", remote)); err != nil {
+				return err
+			}
+			if err := adbRun(adbExe, args2("push", local+string(os.PathSeparator)+".", remote+"/")); err != nil {
+				return err
+			}
+		} else {
+			if err := adbRun(adbExe, args2("push", local, remote)); err != nil {
+				return err
+			}
+		}
+		n++
+	}
+	fmt.Printf("已同步资源 %d 项 → %s（AGOV_RES）\n", n, remoteRes)
+	return nil
 }
 
 // adbRun 跑一条 adb 命令，输出直通。
@@ -582,4 +636,50 @@ func copyTree(src, dst string) error {
 		}
 		return copyFile(p, target)
 	})
+}
+
+// cmdDeploy 只同步资源与 .so（不推二进制、不启动），用于改了资源想快速生效。
+func cmdDeploy(args []string) error {
+	fs := flag.NewFlagSet("deploy", flag.ContinueOnError)
+	serial := fs.String("serial", "", "设备序列号（空=唯一在线设备）")
+	project := fs.String("project", ".", "项目目录")
+	abi := fs.String("abi", "arm64-v8a", "目标 ABI（决定推哪套 .so）")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	adb, err := resolveToolchain("", "toolchains/android/platform-tools")
+	if err != nil {
+		return err
+	}
+	adbExe := filepath.Join(adb, "adb.exe")
+	if runtime.GOOS != "windows" {
+		adbExe = filepath.Join(adb, "adb")
+	}
+	args2 := func(extra ...string) []string {
+		base := []string{}
+		if *serial != "" {
+			base = append(base, "-s", *serial)
+		}
+		return append(base, extra...)
+	}
+	remoteLibs := "/data/local/tmp/agov-app-libs"
+	libDir := filepath.Join(abs(*project), "resources", "libs", *abi)
+	if st, err := os.Stat(libDir); err == nil && st.IsDir() {
+		if err := adbRun(adbExe, args2("shell", "mkdir", "-p", remoteLibs)); err != nil {
+			return err
+		}
+		entries, _ := os.ReadDir(libDir)
+		n := 0
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".so") {
+				continue
+			}
+			if err := adbRun(adbExe, args2("push", filepath.Join(libDir, e.Name()), remoteLibs+"/"+e.Name())); err != nil {
+				return err
+			}
+			n++
+		}
+		fmt.Printf("已推送 %d 个 .so → %s\n", n, remoteLibs)
+	}
+	return syncResources(adbExe, args2, filepath.Join(abs(*project), "resources"), "/data/local/tmp/agov-app-res")
 }
