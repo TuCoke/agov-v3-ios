@@ -69,18 +69,6 @@ func usage() {
   agov devices                        列出 adb 设备`)
 }
 
-// realPath 把路径解析成真实路径，并去掉 Windows 的 \\?\ 前缀。
-// 便携包里的 toolchains 常常是 junction；把 junction 路径交给 go.exe 会让它
-// 在 GOROOT 内部用 \\?\ 形式做工作目录，cmd.exe 不认（UNC 不受支持）。
-func realPath(p string) string {
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		p = r
-	}
-	if strings.HasPrefix(p, `\\?\`) {
-		p = p[4:]
-	}
-	return p
-}
 // exeDir 返回 agov.exe 所在目录（便携布局的根）。
 func exeDir() string {
 	p, err := os.Executable()
@@ -317,24 +305,18 @@ func cmdBuild(args []string) error {
 	cmd := exec.Command(goBin(), "build", "-modfile="+modPath, "-mod=mod", "-trimpath",
 		"-ldflags", "-s -w -checklinkname=0", "-o", bin, ".")
 	cmd.Dir = proj
-	// GOROOT 必须用真实路径：启动器里是 junction 时，go.exe 会在 GOROOT 内部
-	// 用 \\?\ 形式当工作目录，cmd.exe 直接报 "UNC paths are not supported"。
-	goPath := goBin()
-	goRoot := ""
-	if filepath.IsAbs(goPath) {
-		goRoot = realPath(filepath.Dir(filepath.Dir(goPath)))
-	}
+	// GOROOT 交给 go.exe 自己推断：启动器把它设成 junction（…\toolchains\go）时，
+	// go 会在 GOROOT 内部用 \\?\ 形式当工作目录（cmd 报 UNC），或换成 Program Files
+	// 真实路径后带空格（cgo 的 .cmd 包装器报 "path not found"）。两种都会挂，索性不传。
 	env := []string{}
 	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "GOROOT=") || strings.HasPrefix(kv, "GOCACHE=") || strings.HasPrefix(kv, "GOMODCACHE=") {
-			if strings.Contains(kv, `\\?\`) {
-				continue
-			}
+		if strings.HasPrefix(kv, "GOROOT=") {
+			continue
+		}
+		if strings.Contains(kv, `\\?\`) {
+			continue
 		}
 		env = append(env, kv)
-	}
-	if goRoot != "" {
-		env = append(env, "GOROOT="+goRoot)
 	}
 	cmd.Env = append(env,
 		"CGO_ENABLED=1",

@@ -434,3 +434,31 @@ crates/ide-run/src/detect.rs → is_agov_project()
 - 测试：`crates/ide-run/tests/agov_detect.rs`
   · AutoAgent 项目（无 run.toml）→ 检测出 deploy/build/sync ✅
   · 普通 Go 项目 → 不出现任何 `agov:` 配置 ✅
+
+## 22. 便携目录里 toolchains 不能是 junction（UNC / 路径报错）
+
+症状（只在 toolchains 是指向 `Program Files` 的 junction 时出现）：
+
+```
+# runtime/cgo
+\\?\E:\...\toolchains\go\src\runtime\cgo
+CMD.EXE was started with the above path as the current directory. UNC paths are not supported.
+或
+# runtime/cgo
+The system cannot find the path specified.
+```
+
+原因：
+1. `GOROOT` 指向 junction → go 在 GOROOT 内部用 `\\?\` 长路径当工作目录，cmd 不认；
+2. 改成 Program Files 真实路径后路径带空格 → cgo 的 `.cmd` 包装器报 "path not found"。
+
+修法：
+- `agov build` **不再传 GOROOT**，让 go.exe 自己推断（`cmd.Env` 里过滤掉继承的 `GOROOT=` 和任何含 `\\?\` 的变量）；
+- 开发用便携目录把 `toolchains/{go,java,android/ndk,android/platform-tools,android/apktool}`
+  从 junction 实体化成真目录（发布 zip 本来就是真目录，`robocopy /E` 会展开 junction）。
+
+验证：
+```
+GOROOT=…\toolchains\go（junction 场景）→ agov build −abi x86_64 → 2.6 MB ✅
+实体化后：agov build、agov run（推 .so + 同步资源 + 启动）全部通过 ✅
+```
