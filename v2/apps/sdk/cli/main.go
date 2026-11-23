@@ -52,7 +52,7 @@ func main() {
 	// 否则若某条 adb 命令顺手 fork 出 server,server 会继承 agov 的 stdout/stderr 管道句柄赖着不放,
 	// 导致 IDE 工具窗/被管道接的终端一直等不到 EOF,agov 明明退出了却像卡死。
 	switch os.Args[1] {
-	case "run", "debug", "deploy", "stop", "devices", "nodes":
+	case "run", "debug", "deploy", "sync-resources", "stop", "devices", "nodes":
 		// 新电脑零配置:adb 没找到就自动下载(会打印进度到控制台),再拉起常驻服务。
 		// doctor 只报告不下载,故不在此列。
 		_ = ensureADB(&e)
@@ -70,6 +70,8 @@ func main() {
 		err = cmdDebug(e, os.Args[2:])
 	case "stop":
 		err = cmdStop(e, os.Args[2:])
+	case "sync-resources":
+		err = cmdSyncResources(e, os.Args[2:])
 	case "deploy":
 		err = cmdDeploy(e, os.Args[2:])
 	case "devices":
@@ -104,6 +106,7 @@ func usage() {
   agov debug [-s dev]           编译 + 部署 + 启动 ARM64 Delve 调试会话
   agov stop  [-s dev]           停止
   agov deploy [-t abi] [-s dev] 部署
+  agov sync-resources [-s dev] 只同步项目 resources
   agov devices                  列设备
   agov setup                    准备环境(检查并自动下载缺失的 go/ndk/adb)
   agov nodes  [-s dev]          节点助手(浏览器里看控件树+截图,点击定位)

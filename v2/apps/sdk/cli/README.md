@@ -9,6 +9,7 @@ IDE 插件是零逻辑壳,所有编译/部署/运行都调这个可执行文件�
 | `agov run [-t abi] [-s dev]` | build + deploy + 起进程 + 跟日志(= IDE 的 F7) |
 | `agov debug [-s dev]` | 编译并部署 ARM64 调试产物，启动设备端 Delve，再用 ADB 转发 DAP 会话 |
 | `agov stop [-s dev]` | 按名停止设备上的进程(= F8) |
+| `agov sync-resources [-s dev]` | 只同步当前项目的 resources，不构建、替换可执行文件或重启脚本 |
 | `agov deploy [-t abi] [-s dev]` | 推 libs + resources + utils.dex + 二进制到 /data/local/tmp/<name>/ |
 | `agov devices` | 列设备 |
 | `agov doctor [-t abi]` | 自检 Go、ADB、SDK 和原生库，并用指定 ABI 实际编译、链接 C 和 C++ 探针（默认 ARM64） |
