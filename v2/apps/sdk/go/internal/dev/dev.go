@@ -80,8 +80,10 @@ func parseWxH(s string) (int, int, bool) {
 
 // ScreencapRGB 执行 raw screencap,解析头,返回紧凑 RGB(w*h*3)、宽、高。免 root。
 func ScreencapRGB() (rgb []byte, w, h int, err error) {
-	raw, err := exec.Command("/system/bin/screencap").Output()
-	if err != nil || len(raw) < 16 {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	raw, err := exec.CommandContext(ctx, "/system/bin/screencap").Output()
+	if err != nil || len(raw) < 12 {
 		return nil, 0, 0, fmt.Errorf("screencap 失败: %v", err)
 	}
 	le := func(b []byte) int { return int(b[0]) | int(b[1])<<8 | int(b[2])<<16 | int(b[3])<<24 }

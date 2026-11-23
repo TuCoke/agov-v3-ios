@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,6 +10,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
+	"time"
 )
 
 // 新电脑零依赖:缺 NDK/Go 时自动下载到 ~/.autogov(照 AutoGo 的 ag 下 NDK 的路子)。
@@ -45,20 +49,52 @@ func ndkHost() string {
 	}
 }
 
-// ndkClang 返回 NDK 里的 aarch64 clang 路径(存在即代表该 NDK 可用),否则 ""。
-func ndkClang(ndk string) string {
-	if ndk == "" {
-		return ""
+type ndkCompiler struct {
+	cc, cxx, target string
+}
+
+func (c ndkCompiler) cgoCommand(compiler string) string {
+	return strconv.Quote(filepath.ToSlash(compiler)) + " --target=" + c.target
+}
+
+// Probe the same drivers and target cgo will use, including the target linker and sysroot.
+func probeNDK(ndk, abi string) (ndkCompiler, error) {
+	_, triple, err := triple(abi)
+	if err != nil {
+		return ndkCompiler{}, err
 	}
-	name := "aarch64-linux-android21-clang"
-	if runtime.GOOS == "windows" {
-		name += ".cmd"
+	dir := filepath.Join(ndk, "toolchains", "llvm", "prebuilt", ndkHost(), "bin")
+	cc := filepath.Join(dir, "clang"+exeSuffix())
+	cxx := filepath.Join(dir, "clang++"+exeSuffix())
+	if ndk == "" || !fileExists(cc) || !fileExists(cxx) {
+		return ndkCompiler{}, fmt.Errorf("找不到 NDK clang 和 clang++: %s", dir)
 	}
-	p := filepath.Join(ndk, "toolchains", "llvm", "prebuilt", ndkHost(), "bin", name)
-	if fileExists(p) {
-		return p
+	tmp, err := os.MkdirTemp("", "agov-ndk-probe-")
+	if err != nil {
+		return ndkCompiler{}, err
 	}
-	return ""
+	defer os.RemoveAll(tmp)
+	var failures []string
+	for _, target := range []string{triple, strings.TrimSuffix(triple, "21") + "24"} {
+		c := ndkCompiler{cc: cc, cxx: cxx, target: target}
+		err = nil
+		for _, driver := range []struct{ path, language string }{{cc, "c"}, {cxx, "c++"}} {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			cmd := exec.CommandContext(ctx, driver.path, "--target="+target, "-x", driver.language, "-", "-o", filepath.Join(tmp, "probe"))
+			cmd.Stdin = strings.NewReader("int main(void) { return 0; }\n")
+			output, probeErr := cmd.CombinedOutput()
+			cancel()
+			if probeErr != nil {
+				err = fmt.Errorf("%s: %w: %s", driver.language, probeErr, strings.TrimSpace(string(output)))
+				break
+			}
+		}
+		if err == nil {
+			return c, nil
+		}
+		failures = append(failures, target+": "+err.Error())
+	}
+	return ndkCompiler{}, fmt.Errorf("NDK 编译/链接探测失败: %s", strings.Join(failures, "; "))
 }
 
 func ndkURL() string {
@@ -71,36 +107,45 @@ func ndkURL() string {
 	return "" // darwin 是 dmg,自动下载暂不支持
 }
 
-// ensureNDK 保证有可用 NDK:已配好则用;否则用 ~/.autogov/ndk 下已下的;再否则自动下载解压。
 func ensureNDK(e *env) error {
-	if ndkClang(e.ndk) != "" {
-		return nil
+	_, err := ensureNDKFor(e, "arm64-v8a")
+	return err
+}
+
+func ensureNDKFor(e *env, abi string) (ndkCompiler, error) {
+	c, configuredErr := probeNDK(e.ndk, abi)
+	if configuredErr == nil {
+		return c, nil
+	}
+	if os.Getenv("AGOV_NDK") != "" {
+		return ndkCompiler{}, fmt.Errorf("AGOV_NDK=%s: %w", e.ndk, configuredErr)
 	}
 	dst := filepath.Join(autogovDir(), "ndk", ndkVer)
-	if ndkClang(dst) != "" {
+	if c, err := probeNDK(dst, abi); err == nil {
 		e.ndk = dst
-		return nil
+		return c, nil
 	}
 	url := ndkURL()
 	if url == "" {
-		return fmt.Errorf("本平台需手动安装 %s 并设 AGOV_NDK", ndkVer)
+		return ndkCompiler{}, fmt.Errorf("本平台需手动安装 %s 并设 AGOV_NDK: %w", ndkVer, configuredErr)
 	}
-	fmt.Printf("== 未找到 NDK,自动下载 %s(约 700MB,仅首次)…\n", ndkVer)
+	fmt.Printf("== 未找到可用 NDK,自动下载 %s(约 700MB,仅首次)…\n", ndkVer)
 	zipPath := filepath.Join(autogovDir(), "ndk", ndkVer+".zip")
 	if err := download(url, zipPath); err != nil {
-		return fmt.Errorf("下载 NDK 失败: %w", err)
+		return ndkCompiler{}, fmt.Errorf("下载 NDK 失败: %w", err)
 	}
 	fmt.Println("== 解压 NDK(几分钟)…")
 	if err := unzip(zipPath, filepath.Join(autogovDir(), "ndk")); err != nil {
-		return fmt.Errorf("解压 NDK 失败: %w", err)
+		return ndkCompiler{}, fmt.Errorf("解压 NDK 失败: %w", err)
 	}
 	_ = os.Remove(zipPath)
-	if ndkClang(dst) == "" {
-		return fmt.Errorf("NDK 解压后仍不可用: %s", dst)
+	c, err := probeNDK(dst, abi)
+	if err != nil {
+		return ndkCompiler{}, fmt.Errorf("NDK 解压后仍不可用: %w", err)
 	}
 	e.ndk = dst
 	fmt.Println("== NDK 就绪:", dst)
-	return nil
+	return c, nil
 }
 
 func goURL() string {
@@ -142,14 +187,6 @@ func ensureGo(e *env) error {
 	e.goBin = dst
 	fmt.Println("== Go 就绪:", dst)
 	return nil
-}
-
-// ensureToolchain 编译前保证 go + ndk 就位(新电脑自动补齐)。
-func ensureToolchain(e *env) error {
-	if err := ensureGo(e); err != nil {
-		return err
-	}
-	return ensureNDK(e)
 }
 
 func adbURL() string {

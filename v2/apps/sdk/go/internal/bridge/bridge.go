@@ -138,15 +138,23 @@ func GrabFrame() (rgba []byte, w, h int, ok bool) {
 	if !ensure() {
 		return nil, 0, 0, false
 	}
+	if err := conn.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		_ = conn.Close()
+		conn, state = nil, 0
+		return nil, 0, 0, false
+	}
 	if err := writeFrame([]byte("cap.grab")); err != nil {
+		_ = conn.Close()
 		conn, state = nil, 0
 		return nil, 0, 0, false
 	}
 	b, err := readFrame()
 	if err != nil {
+		_ = conn.Close()
 		conn, state = nil, 0
 		return nil, 0, 0, false
 	}
+	_ = conn.SetDeadline(time.Time{})
 	if len(b) < 8 {
 		return nil, 0, 0, false
 	}

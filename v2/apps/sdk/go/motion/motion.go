@@ -6,6 +6,7 @@ package motion
 import (
 	"encoding/base64"
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -87,6 +88,20 @@ func Pinch(cx, cy, fromR, toR, durMs int) bool {
 
 // Key 发送按键(Android KeyEvent 键码,见 Key* 常量)。
 func Key(code int) {
+	if code == KeyHome {
+		// Showing the launcher is an activity launch. Some devices allow it
+		// while rejecting cross-app key injection from the shell UID.
+		home, err := dev.ShellTimeout("exec am start -W -a android.intent.action.MAIN -c android.intent.category.HOME", 5*time.Second)
+		if err == nil && strings.Contains(home, "Status: ok") {
+			return
+		}
+		fallback, keyErr := dev.ShellTimeout("exec input keyevent 3", 5*time.Second)
+		if keyErr != nil {
+			log.Printf("motion.Home: launcher failed (%v): %s; keyevent failed (%v): %s",
+				err, strings.TrimSpace(home), keyErr, strings.TrimSpace(fallback))
+		}
+		return
+	}
 	if _, ok := bridge.Exec(fmt.Sprintf("k %d", code)); ok {
 		return
 	}

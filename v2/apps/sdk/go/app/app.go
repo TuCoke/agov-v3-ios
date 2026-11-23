@@ -11,6 +11,7 @@ package app
 
 import (
 	"strings"
+	"time"
 
 	"gomaton.dev/sdk/internal/dev"
 )
@@ -34,10 +35,21 @@ func CurrentPackage() string {
 
 // CurrentActivity 当前前台 "pkg/Activity"。
 func CurrentActivity() string {
-	out, _ := dev.Shell("dumpsys window | grep -m1 mCurrentFocus")
-	f := strings.Fields(strings.TrimRight(out, "}\r\n"))
-	if len(f) > 0 {
-		return f[len(f)-1]
+	out, err := dev.ShellTimeout("exec dumpsys window", 4*time.Second)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(out, "\n") {
+		focus, matched := strings.CutPrefix(strings.TrimSpace(line), "mCurrentFocus=")
+		if !matched {
+			continue
+		}
+		for _, field := range strings.Fields(focus) {
+			component := strings.TrimRight(field, "}")
+			if pkg, activity, ok := strings.Cut(component, "/"); ok && pkg != "" && activity != "" {
+				return component
+			}
+		}
 	}
 	return ""
 }
