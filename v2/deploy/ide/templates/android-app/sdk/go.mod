@@ -1,3 +1,3 @@
-module github.com/TuCoke/agov-sdk
+module gomaton.dev/sdk
 
 go 1.22
