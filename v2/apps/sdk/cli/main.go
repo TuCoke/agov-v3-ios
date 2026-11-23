@@ -7,7 +7,7 @@
 //	agov build [-t abi] [-g]      换身(replace→自包含 sdk 真身)+ NDK 交叉编译 → build/<abi>/<name>
 //	agov run   [-t abi] [-s dev]  build + deploy + 起进程 + 跟日志(= IDE 的 F7)
 //	agov stop  [-s dev]           按名停止设备上的进程(= F8)
-//	agov deploy [-t abi] [-s dev] 推 libs + resources + utils.dex + 二进制到 /data/local/tmp/<name>/
+//	agov deploy [-fresh] [-t abi] [-s dev] 推 libs + resources + utils.dex + 二进制到 /data/local/tmp/<name>/
 //	agov devices                  列设备(adb devices)
 //	agov doctor                   自检 go / NDK / adb / sdk / libagovkit
 //	agov version
@@ -105,7 +105,7 @@ func usage() {
   agov run   [-t abi] [-s dev]  编译 + 部署 + 运行(跟日志)
   agov debug [-s dev]           编译 + 部署 + 启动 ARM64 Delve 调试会话
   agov stop  [-s dev]           停止
-  agov deploy [-t abi] [-s dev] 部署
+  agov deploy [-fresh] [-t abi] [-s dev] 部署
   agov sync-resources [-s dev] 只同步项目 resources
   agov devices                  列设备
   agov setup                    准备环境(检查并自动下载缺失的 go/ndk/adb)
@@ -481,6 +481,7 @@ type buildOpts struct {
 	abi    string
 	garble bool
 	debug  bool
+	fresh  bool
 	serial string
 	proj   string
 }
@@ -501,6 +502,8 @@ func parseOpts(args []string) buildOpts {
 			}
 		case "-g":
 			o.garble = true
+		case "-fresh":
+			o.fresh = true
 		case "-debug":
 			o.debug = true
 		default:
@@ -850,13 +853,24 @@ func cmdDeploy(e env, args []string) error {
 		return err
 	}
 	resolveSerial(e, &o) // 锁定唯一在线设备,后续 adb 命令统一带 -s
-	resolveAbi(e, &o)
+	if o.fresh && o.abi == "" {
+		o.abi = detectAbi(e, o.serial)
+		if o.abi == "" {
+			return fmt.Errorf("无法确认目标设备的 Android ABI")
+		}
+		fmt.Println("== 自动选用设备 ABI:", o.abi)
+	} else {
+		resolveAbi(e, &o)
+	}
 	outDir := filepath.Join(o.proj, "build", o.abi)
 	if o.debug {
 		outDir = filepath.Join(outDir, "debug")
 	}
 	bin := filepath.Join(outDir, filepath.Base(o.proj))
-	if !fileExists(bin) {
+	if o.fresh {
+		fmt.Println("== 本机 SDK:", e.sdkReal)
+	}
+	if o.fresh || !fileExists(bin) {
 		var err error
 		if bin, err = buildWith(e, o); err != nil {
 			return err
@@ -894,37 +908,59 @@ func deploy(e env, o buildOpts, bin string) error {
 	if err != nil {
 		return err
 	}
+	libraryFiles := make([]resourceFile, 0, len(libs))
 	for _, lib := range libs {
-		if err := push("推送原生库", lib, dev+"/libs/"+filepath.Base(lib)); err != nil {
-			return err
-		}
+		libraryFiles = append(libraryFiles, resourceFile{lib, filepath.Base(lib)})
+	}
+	if err := syncResources(libraryFiles, dev+"/libs", func(args ...string) error {
+		return adbStep("同步原生库", args...)
+	}); err != nil {
+		return err
 	}
 	if dirExists(res) {
-		entries, err := os.ReadDir(res)
+		files, err := resourceFiles(res)
 		if err != nil {
-			return err
+			return fmt.Errorf("读取项目资源：%w", err)
 		}
-		for _, entry := range entries {
-			if entry.Name() == "libs" || entry.Name() == "models" {
+		projectFiles := files[:0]
+		for _, file := range files {
+			if strings.HasPrefix(file.relative, "libs/") || strings.HasPrefix(file.relative, "models/") {
 				continue
 			}
-			if err := push("推送资源", filepath.Join(res, entry.Name()), dev+"/resources/"); err != nil {
-				return err
-			}
+			projectFiles = append(projectFiles, file)
+		}
+		if err := syncResources(projectFiles, dev+"/resources", func(args ...string) error {
+			return adbStep("同步项目资源", args...)
+		}); err != nil {
+			return err
 		}
 	}
 	if base := resolveModelsBase(e); base != "" {
-		if err := push("推送默认模型", base, dev+"/resources/"); err != nil {
+		files, err := resourceFiles(base)
+		if err != nil {
+			return fmt.Errorf("读取默认模型：%w", err)
+		}
+		if err := syncResources(files, dev+"/resources/models", func(args ...string) error {
+			return adbStep("同步默认模型", args...)
+		}); err != nil {
 			return err
 		}
 	}
 	if models := filepath.Join(res, "models"); dirExists(models) {
-		if err := push("推送项目模型", models, dev+"/resources/"); err != nil {
+		files, err := resourceFiles(models)
+		if err != nil {
+			return fmt.Errorf("读取项目模型：%w", err)
+		}
+		if err := syncResources(files, dev+"/resources/models", func(args ...string) error {
+			return adbStep("同步项目模型", args...)
+		}); err != nil {
 			return err
 		}
 	}
 	if dex := filepath.Join(e.sdkReal, "internal", "bridge", "utils.dex"); fileExists(dex) {
-		if err := push("推送运行时桥接", dex, "/data/local/tmp/utils.dex"); err != nil {
+		if err := syncResources([]resourceFile{{dex, "utils.dex"}}, "/data/local/tmp", func(args ...string) error {
+			return adbStep("同步运行时桥接", args...)
+		}); err != nil {
 			return err
 		}
 	}

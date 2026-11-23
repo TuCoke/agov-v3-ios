@@ -45,3 +45,26 @@ func TestResourceSyncStagesFilesBeforeReplacement(t *testing.T) {
 		t.Fatalf("failed push was not cleaned up: %v, %v", ops, err)
 	}
 }
+
+func TestResourceFilesSkipGitMetadata(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "nested", ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, relative := range []string{"nested/.git/config", ".gitmodules", "nested/keep.png"} {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(relative)), []byte("fixture"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := resourceFiles(root)
+	if err != nil || len(files) != 1 || files[0].relative != "nested/keep.png" {
+		t.Fatalf("%+v, %v", files, err)
+	}
+}
+
+func TestParseFreshDeploy(t *testing.T) {
+	options := parseOpts([]string{"-fresh", "-s", "fixture"})
+	if !options.fresh || options.serial != "fixture" {
+		t.Fatalf("unexpected options: %+v", options)
+	}
+}

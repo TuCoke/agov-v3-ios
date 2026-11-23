@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -25,6 +26,13 @@ func resourceFiles(root string) ([]resourceFile, error) {
 	err = filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		switch strings.ToLower(entry.Name()) {
+		case ".git", ".gitconfig", ".git-credentials", ".gitmodules", ".gitignore", ".gitattributes":
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if entry.IsDir() {
 			return nil

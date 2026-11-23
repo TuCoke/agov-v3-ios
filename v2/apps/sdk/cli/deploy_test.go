@@ -62,7 +62,7 @@ func TestDeployStopsOnFailedPush(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(contents), "\n") != 2 || strings.Contains(string(contents), "mv -f") {
+	if strings.Count(string(contents), "push ") != 1 || !strings.Contains(string(contents), "rm -f") || strings.Contains(string(contents), "mv -f") || strings.Contains(string(contents), "pkill") {
 		t.Fatalf("unexpected commands after failed push:\n%s", contents)
 	}
 }
