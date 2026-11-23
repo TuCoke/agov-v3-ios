@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -52,18 +51,18 @@ func serveDeviceDebug(e env, o buildOpts, dlv string) error {
 	cleanup := func(args ...string) {
 		stopCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
-		if err := exec.CommandContext(stopCtx, e.adb, o.adbArgs(args...)...).Run(); err != nil {
+		if err := backgroundCommandContext(stopCtx, e.adb, o.adbArgs(args...)...).Run(); err != nil {
 			fmt.Fprintln(os.Stderr, "agov: 调试清理失败:", err)
 		}
 	}
 	defer cleanup("shell", "rm -f "+shellQuote(remote))
-	if err := stream(exec.CommandContext(ctx, e.adb, o.adbArgs("push", dlv, remote)...)); err != nil {
+	if err := stream(backgroundCommandContext(ctx, e.adb, o.adbArgs("push", dlv, remote)...)); err != nil {
 		return fmt.Errorf("推送设备端 Delve: %w", err)
 	}
 	line := "chmod 755 " + shellQuote(remote) + " && cd " + shellQuote(dev) +
 		" && LD_LIBRARY_PATH=" + shellQuote(dev+"/libs") + " AGOV_RES=" + shellQuote(dev+"/resources") +
 		" exec " + shellQuote(remote) + " exec --headless --listen=127.0.0.1:0 --only-same-user=false " + shellQuote("./"+name)
-	cmd := exec.CommandContext(ctx, e.adb, o.adbArgs("shell", "-T", line)...)
+	cmd := backgroundCommandContext(ctx, e.adb, o.adbArgs("shell", "-T", line)...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -105,7 +104,7 @@ func serveDeviceDebug(e env, o buildOpts, dlv string) error {
 		return ctx.Err()
 	}
 	forwardCtx, stop := context.WithTimeout(ctx, 10*time.Second)
-	output, err := exec.CommandContext(forwardCtx, e.adb, o.adbArgs("forward", "tcp:0", "tcp:"+remotePort)...).CombinedOutput()
+	output, err := backgroundCommandContext(forwardCtx, e.adb, o.adbArgs("forward", "tcp:0", "tcp:"+remotePort)...).CombinedOutput()
 	stop()
 	localPort := strings.TrimSpace(string(output))
 	if err != nil || !validDebugPort(localPort) {

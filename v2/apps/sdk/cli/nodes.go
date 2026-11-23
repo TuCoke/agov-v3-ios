@@ -102,7 +102,7 @@ func adbBytes(adb, serial string, args ...string) ([]byte, error) {
 	if serial != "" {
 		full = append([]string{"-s", serial}, args...)
 	}
-	cmd := exec.Command(adb, full...)
+	cmd := backgroundCommand(adb, full...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
@@ -159,7 +159,7 @@ func openBrowser(url string) {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		cmd = exec.Command("cmd", "/c", "start", "", url)
+		cmd = backgroundCommand("cmd", "/c", "start", "", url)
 	case "darwin":
 		cmd = exec.Command("open", url)
 	default:

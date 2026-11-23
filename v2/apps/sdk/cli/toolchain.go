@@ -80,7 +80,7 @@ func probeNDK(ndk, abi string) (ndkCompiler, error) {
 		err = nil
 		for _, driver := range []struct{ path, language string }{{cc, "c"}, {cxx, "c++"}} {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			cmd := exec.CommandContext(ctx, driver.path, "--target="+target, "-x", driver.language, "-", "-o", filepath.Join(tmp, "probe"))
+			cmd := backgroundCommandContext(ctx, driver.path, "--target="+target, "-x", driver.language, "-", "-o", filepath.Join(tmp, "probe"))
 			cmd.Stdin = strings.NewReader("int main(void) { return 0; }\n")
 			output, probeErr := cmd.CombinedOutput()
 			cancel()
@@ -252,7 +252,7 @@ func ensureGarble(e env) (string, error) {
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		return "", err
 	}
-	cmd := exec.Command(e.goBin, "install", "mvdan.cc/garble@"+garbleVer)
+	cmd := backgroundCommand(e.goBin, "install", "mvdan.cc/garble@"+garbleVer)
 	cmd.Dir = os.TempDir() // 避开当前 module,确保 install pkg@latest 走全局模式
 	cmd.Env = append(os.Environ(),
 		"GOBIN="+binDir,

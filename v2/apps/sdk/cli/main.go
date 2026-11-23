@@ -73,7 +73,7 @@ func main() {
 	case "deploy":
 		err = cmdDeploy(e, os.Args[2:])
 	case "devices":
-		err = stream(exec.Command(e.adb, "devices", "-l"))
+		err = stream(backgroundCommand(e.adb, "devices", "-l"))
 	case "setup":
 		err = cmdSetup(&e)
 	case "nodes":
@@ -570,7 +570,7 @@ func detectAbi(e env, serial string) string {
 		a = append(a, "-s", serial)
 	}
 	a = append(a, "shell", "getprop ro.product.cpu.abi")
-	out, err := exec.Command(e.adb, a...).Output()
+	out, err := backgroundCommand(e.adb, a...).Output()
 	if err != nil {
 		return ""
 	}
@@ -584,7 +584,7 @@ func detectAbi(e env, serial string) string {
 
 // deviceOnline 是否有一台在线设备(serial 为空=任意一台;否则匹配序列号)。
 func deviceOnline(e env, serial string) bool {
-	out, _ := exec.Command(e.adb, "devices").Output()
+	out, _ := backgroundCommand(e.adb, "devices").Output()
 	for _, ln := range strings.Split(string(out), "\n") {
 		ln = strings.TrimSpace(ln)
 		if ln == "" || strings.HasPrefix(ln, "List of devices") {
@@ -613,7 +613,7 @@ type deviceEntry struct{ serial, state string }
 
 // listDevices 解析 `adb devices` 的所有条目。
 func listDevices(e env) []deviceEntry {
-	out, _ := exec.Command(e.adb, "devices").Output()
+	out, _ := backgroundCommand(e.adb, "devices").Output()
 	var ds []deviceEntry
 	for _, ln := range strings.Split(string(out), "\n") {
 		ln = strings.TrimSpace(ln)
@@ -643,7 +643,7 @@ func onlineSerials(e env) []string {
 func pruneGhosts(e env) {
 	for _, d := range listDevices(e) {
 		if d.state != "device" && strings.Contains(d.serial, ":") {
-			run(exec.Command(e.adb, "disconnect", d.serial))
+			run(backgroundCommand(e.adb, "disconnect", d.serial))
 		}
 	}
 }
@@ -678,25 +678,25 @@ func ensureDevice(e env, serial string) error {
 		return nil
 	}
 	fmt.Println("== 设备离线,自动恢复 adb …")
-	run(exec.Command(e.adb, "reconnect", "offline"))
+	run(backgroundCommand(e.adb, "reconnect", "offline"))
 	if waitOnline(e, serial, 3) {
 		pruneGhosts(e)
 		return nil
 	}
 	// 只有【完全没有在线设备】时才重启 server + 连模拟器端口;否则会给已连设备造 offline 幽灵。
 	if len(onlineSerials(e)) == 0 {
-		run(exec.Command(e.adb, "kill-server"))
-		run(exec.Command(e.adb, "start-server"))
+		run(backgroundCommand(e.adb, "kill-server"))
+		run(backgroundCommand(e.adb, "start-server"))
 		for _, p := range []string{
 			"127.0.0.1:62001", "127.0.0.1:62025", "127.0.0.1:62026", "127.0.0.1:62027", // Nox
 			"127.0.0.1:5555", "127.0.0.1:5557", "127.0.0.1:21503", "127.0.0.1:7555", // 雷电/MuMu/通用
 		} {
-			run(exec.Command(e.adb, "connect", p))
+			run(backgroundCommand(e.adb, "connect", p))
 		}
 	}
 	// 显式给了 TCP 序列号(ip:port)才主动 connect;USB 序列号 connect 无意义
 	if serial != "" && strings.Contains(serial, ":") {
-		run(exec.Command(e.adb, "connect", serial))
+		run(backgroundCommand(e.adb, "connect", serial))
 	}
 	ok := waitOnline(e, serial, 6)
 	pruneGhosts(e) // 连端口可能又造了幽灵,收尾再清一次
@@ -786,16 +786,16 @@ func buildWith(e env, o buildOpts) (string, error) {
 	libSl := filepath.ToSlash(projLibs)
 	var cmd *exec.Cmd
 	if o.debug {
-		cmd = exec.Command(e.goBin, "build", "-modfile", gomod, "-gcflags=all=-N -l", "-o", bin, ".")
+		cmd = backgroundCommand(e.goBin, "build", "-modfile", gomod, "-gcflags=all=-N -l", "-o", bin, ".")
 	} else if o.garble {
 		gb, gerr := ensureGarble(e)
 		if gerr != nil {
 			return "", gerr
 		}
 		// garble 作为 go 的替身:混淆标识符 + 字符串字面量(-literals),自带 trimpath。
-		cmd = exec.Command(gb, "-literals", "build", "-ldflags", "-s -w", "-o", bin, ".")
+		cmd = backgroundCommand(gb, "-literals", "build", "-ldflags", "-s -w", "-o", bin, ".")
 	} else {
-		cmd = exec.Command(e.goBin, "build", "-trimpath", "-ldflags", "-s -w", "-o", bin, ".")
+		cmd = backgroundCommand(e.goBin, "build", "-trimpath", "-ldflags", "-s -w", "-o", bin, ".")
 	}
 	cmd.Dir = tmp
 	if o.debug {
@@ -875,7 +875,7 @@ func deploy(e env, o buildOpts, bin string) error {
 		return err
 	}
 	adbStep := func(stage string, args ...string) error {
-		if err := stream(exec.Command(e.adb, o.adbArgs(args...)...)); err != nil {
+		if err := stream(backgroundCommand(e.adb, o.adbArgs(args...)...)); err != nil {
 			return fmt.Errorf("%s: %w", stage, err)
 		}
 		return nil
@@ -979,7 +979,7 @@ func cmdRun(e env, args []string) error {
 	fmt.Println("== run", dev+"/"+name)
 	line := "cd " + shellQuote(dev) + " && LD_LIBRARY_PATH=" + shellQuote(dev+"/libs") +
 		" AGOV_RES=" + shellQuote(dev+"/resources") + " exec " + shellQuote("./"+name)
-	return runDeviceProcess(exec.Command(e.adb, o.adbArgs("shell", "-T", line)...))
+	return runDeviceProcess(backgroundCommand(e.adb, o.adbArgs("shell", "-T", line)...))
 }
 
 func cmdStop(e env, args []string) error {
@@ -988,7 +988,7 @@ func cmdStop(e env, args []string) error {
 	resolveSerial(e, &o) // 多设备/幽灵时也能精确停到目标设备
 	name := filepath.Base(o.proj)
 	fmt.Println("== stop", name)
-	return stream(exec.Command(e.adb, o.adbArgs("shell", stopCommand(name))...))
+	return stream(backgroundCommand(e.adb, o.adbArgs("shell", stopCommand(name))...))
 }
 
 // ---- 工具 ----
@@ -1023,7 +1023,7 @@ func startAdbDetached(adb string) {
 		return
 	}
 	defer devnull.Close()
-	cmd := exec.Command(adb, "start-server")
+	cmd := backgroundCommand(adb, "start-server")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = devnull, devnull, devnull
 	_ = cmd.Run()
 }
