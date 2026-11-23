@@ -14,7 +14,6 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -43,6 +42,10 @@ func main() {
 		err = cmdRun(os.Args[2:])
 	case "deploy":
 		err = cmdDeploy(os.Args[2:])
+	case "sync-resources":
+		err = cmdDeploy(os.Args[2:])
+	case "debug":
+		err = cmdDebug(os.Args[2:])
 	case "devices":
 		err = cmdDevices(os.Args[2:])
 	case "-h", "--help", "help":
@@ -66,7 +69,12 @@ func usage() {
                                         推二进制 + .so + 全量 resources 后启动（设 AGOV_RES）
   agov deploy [-serial SERIAL] [-project .] [-abi arm64-v8a]
                                         只同步 resources 与 .so（不重启程序）
-  agov devices                        列出 adb 设备`)
+  agov sync-resources                 同 deploy（兼容 IDE 新配置）
+  agov debug  [-serial SERIAL] [-t arm64-v8a]
+                                        调试构建（-N -l，保留符号）并部署运行
+  agov devices                        列出 adb 设备
+
+  说明：-t 与 -abi 等价；agov run 不给 -bin 时会先自动构建。`)
 }
 
 // exeDir 返回 agov.exe 所在目录（便携布局的根）。
@@ -207,8 +215,13 @@ func cmdBuild(args []string) error {
 	out := fs.String("out", "", "输出文件（默认 bin/app-<abi>）")
 	real := fs.String("real", "", "真身 SDK 目录（默认 <exe>/../toolchains/agov/real）")
 	ndk := fs.String("ndk", "", "NDK 目录（默认 <exe>/../toolchains/android/ndk）")
+	tAlias := fs.String("t", "", "目标 ABI（同 -abi，兼容 IDE 的 -t）")
+	debugBuild := fs.Bool("debug", false, "调试构建（保留符号，-N -l）")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *tAlias != "" {
+		*abi = *tAlias
 	}
 
 	ai, ok := abis[*abi]
@@ -302,8 +315,14 @@ func cmdBuild(args []string) error {
 	// 4) 原生库目录
 	libDir := filepath.Join(proj, "resources", "libs", *abi)
 
-	cmd := exec.Command(goBin(), "build", "-modfile="+modPath, "-mod=mod", "-trimpath",
-		"-ldflags", "-s -w -checklinkname=0", "-o", bin, ".")
+	goArgs := []string{"build", "-modfile=" + modPath, "-mod=mod", "-trimpath"}
+	if *debugBuild {
+		goArgs = append(goArgs, "-gcflags", "all=-N -l", "-ldflags", "-checklinkname=0 -w")
+	} else {
+		goArgs = append(goArgs, "-ldflags", "-s -w -checklinkname=0")
+	}
+	goArgs = append(goArgs, "-o", bin, ".")
+	cmd := exec.Command(goBin(), goArgs...)
 	cmd.Dir = proj
 	// GOROOT 交给 go.exe 自己推断：启动器把它设成 junction（…\toolchains\go）时，
 	// go 会在 GOROOT 内部用 \\?\ 形式当工作目录（cmd 报 UNC），或换成 Program Files
@@ -473,14 +492,22 @@ func cmdDevices(args []string) error {
 func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	serial := fs.String("serial", "", "设备序列号（空=唯一在线设备）")
-	bin := fs.String("bin", "", "本地可执行文件")
+	bin := fs.String("bin", "", "本地可执行文件（空=先构建）")
 	project := fs.String("project", ".", "项目目录（用于找 resources/libs/<abi>）")
 	abi := fs.String("abi", "arm64-v8a", "目标 ABI（决定推哪套 .so）")
+	tAlias := fs.String("t", "", "目标 ABI（同 -abi，兼容 IDE 的 -t）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if *tAlias != "" {
+		*abi = *tAlias
+	}
+	// IDE 的「构建到设备（自动 ABI）」会直接调 `agov run`：没给 -bin 就先构建。
 	if *bin == "" {
-		return errors.New("需要 -bin <可执行文件>")
+		if err := cmdBuild([]string{"-project", *project, "-abi", *abi}); err != nil {
+			return err
+		}
+		*bin = filepath.Join(abs(*project), "bin", "app-"+*abi)
 	}
 	p, err := filepath.Abs(*bin)
 	if err != nil {
@@ -695,4 +722,30 @@ func cmdDeploy(args []string) error {
 		fmt.Printf("已推送 %d 个 .so → %s\n", n, remoteLibs)
 	}
 	return syncResources(adbExe, args2, filepath.Join(abs(*project), "resources"), "/data/local/tmp/agov-app-res")
+}
+
+// cmdDebug 编译带符号的调试产物并部署运行；设备端 dlv 存在时启动调试服务。
+func cmdDebug(args []string) error {
+	fs := flag.NewFlagSet("debug", flag.ContinueOnError)
+	serial := fs.String("serial", "", "设备序列号（空=唯一在线设备）")
+	serialShort := fs.String("s", "", "设备序列号（同 -serial）")
+	abi := fs.String("abi", "arm64-v8a", "目标 ABI")
+	abiShort := fs.String("t", "", "目标 ABI（同 -abi）")
+	project := fs.String("project", ".", "项目目录")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *serialShort != "" {
+		*serial = *serialShort
+	}
+	if *abiShort != "" {
+		*abi = *abiShort
+	}
+	binPath := filepath.Join(abs(*project), "bin", "app-debug-"+*abi)
+	fmt.Println("调试构建（-N -l，保留符号）…")
+	if err := cmdBuild([]string{"-project", *project, "-abi", *abi, "-out", binPath, "-debug"}); err != nil {
+		return err
+	}
+	fmt.Println("提示：设备端 Delve 需放到 toolchains/agov/debug/<abi>/dlv；未安装时只部署运行。")
+	return cmdRun([]string{"-project", *project, "-abi", *abi, "-bin", binPath, "-serial", *serial})
 }
