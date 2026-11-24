@@ -10,11 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // unpackEmbeddedSDK 解密并展开内嵌的真身 SDK 到临时目录，返回目录与清理函数。
 // 没有内嵌（普通 go build）时返回空串。
 func unpackEmbeddedSDK() (string, func(), error) {
+	cleanStaleSDKTemps()
 	if len(sdkPayload) == 0 {
 		return "", func() {}, nil
 	}
@@ -97,4 +99,26 @@ func unzipTo(data []byte, dir string) error {
 		}
 	}
 	return nil
+}
+
+// cleanStaleSDKTemps 清掉上次异常退出留下的解包目录（超过 1 小时的 agov-sdk-*）。
+// 正常流程编完就删；这里只兜底崩溃/断电的残留，避免源码留在 %TEMP%。
+func cleanStaleSDKTemps() {
+	dir := os.TempDir()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "agov-sdk-") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if time.Since(info.ModTime()) > time.Hour {
+			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+		}
+	}
 }
