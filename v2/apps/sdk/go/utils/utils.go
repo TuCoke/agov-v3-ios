@@ -8,7 +8,10 @@ import (
 	"log"
 	"math/rand"
 	"os"
+	"runtime"
+	"runtime/debug"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -27,13 +30,42 @@ func Random(min, max int) int {
 }
 
 // Log 打一行日志(agov run 会实时显示)。
-func Log(format string, a ...any) { log.Printf(format, a...) }
+func Log(format string, a ...any) { sourceLog(log.Default(), fmt.Sprintf(format, a...)) }
 
 // LogI 打一行带标签的信息日志:[label] message。
-func LogI(label, message string) { log.Printf("[%s] %s", label, message) }
+func LogI(label, message string) { sourceLog(log.Default(), fmt.Sprintf("[%s] %s", label, message)) }
 
 // LogE 打一行带标签的错误日志:[label] ERROR message。
-func LogE(label, message string) { log.Printf("[%s] ERROR %s", label, message) }
+func LogE(label, message string) {
+	sourceLog(log.Default(), fmt.Sprintf("[%s] ERROR %s", label, message))
+}
+
+// Printf prints to standard output with a clickable source location in the IDE.
+func Printf(format string, a ...any) { sourceLog(stdoutLog, fmt.Sprintf(format, a...)) }
+
+// Println prints to standard output with a clickable source location in the IDE.
+func Println(a ...any) { sourceLog(stdoutLog, fmt.Sprintln(a...)) }
+
+var stdoutLog = log.New(os.Stdout, "", log.LstdFlags)
+
+var projectModule = func() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		return info.Main.Path
+	}
+	return ""
+}()
+
+func sourceLog(logger *log.Logger, message string) {
+	if _, file, line, ok := runtime.Caller(2); ok {
+		file = strings.ReplaceAll(file, "\\", "/")
+		if projectModule != "" {
+			file = strings.TrimPrefix(file, projectModule+"/")
+		}
+		prefix := fmt.Sprintf("[AGOV %s:%d] ", file, line)
+		message = prefix + strings.ReplaceAll(strings.TrimSuffix(message, "\n"), "\n", "\n"+prefix)
+	}
+	_ = logger.Output(3, message)
+}
 
 // Exit 结束脚本。
 func Exit(code int) { os.Exit(code) }
