@@ -1,6 +1,13 @@
 # SDK 整体自测（真机/模拟器）
 
-把 `main.go.txt` 复制到你项目的 `main.go`，然后：
+推荐用法（不动项目根的 main.go）：把 `main.go.txt` 复制到项目的 `tests/e2e/main.go`，然后：
+
+```bat
+agov run -t arm64-v8a -pkg ./tests/e2e
+agov run -s emulator-5554 -t x86_64 -pkg ./tests/e2e
+```
+
+如果想像普通脚本一样跑，再把它复制成项目根的 `main.go`：
 
 ```bat
 agov run -t arm64-v8a              :: 真机

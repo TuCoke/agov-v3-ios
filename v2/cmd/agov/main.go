@@ -219,6 +219,7 @@ func cmdBuild(args []string) error {
 	ndk := fs.String("ndk", "", "NDK 目录（默认 <exe>/../toolchains/android/ndk）")
 	tAlias := fs.String("t", "", "目标 ABI（同 -abi，兼容 IDE 的 -t）")
 	debugBuild := fs.Bool("debug", false, "调试构建（保留符号，-N -l）")
+	pkg := fs.String("pkg", ".", "要构建的包（默认当前目录，如 ./tests/e2e）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -323,7 +324,7 @@ func cmdBuild(args []string) error {
 	} else {
 		goArgs = append(goArgs, "-ldflags", "-s -w -checklinkname=0")
 	}
-	goArgs = append(goArgs, "-o", bin, ".")
+	goArgs = append(goArgs, "-o", bin, *pkg)
 	cmd := exec.Command(goBin(), goArgs...)
 	cmd.Dir = proj
 	// GOROOT 交给 go.exe 自己推断：启动器把它设成 junction（…\toolchains\go）时，
@@ -500,6 +501,7 @@ func cmdRun(args []string) error {
 	project := fs.String("project", ".", "项目目录（用于找 resources/libs/<abi>）")
 	abi := fs.String("abi", "arm64-v8a", "目标 ABI（决定推哪套 .so）")
 	tAlias := fs.String("t", "", "目标 ABI（同 -abi，兼容 IDE 的 -t）")
+	pkg := fs.String("pkg", ".", "要构建的包（默认当前目录，如 ./tests/e2e）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -508,7 +510,7 @@ func cmdRun(args []string) error {
 	}
 	// IDE 的「构建到设备（自动 ABI）」会直接调 `agov run`：没给 -bin 就先构建。
 	if *bin == "" {
-		if err := cmdBuild([]string{"-project", *project, "-abi", *abi}); err != nil {
+		if err := cmdBuild([]string{"-project", *project, "-abi", *abi, "-pkg", *pkg}); err != nil {
 			return err
 		}
 		*bin = filepath.Join(abs(*project), "bin", "app-"+*abi)
