@@ -6,6 +6,7 @@ package bridge
 import (
 	_ "embed"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -28,7 +29,11 @@ var (
 	mu    sync.Mutex
 	conn  net.Conn
 	state int // 0 未初始化 1 就绪 2 不可用
+	fails int // 连续失败次数：够 maxFails 次才彻底停用（之前每次都允许重试）
 )
+
+// maxFails 连续失败到这个次数才把桥判死；之前每次调用都会重连重试。
+const maxFails = 2
 
 // ensure 确保桥可用:先连(agent/root 起的也能连);连不上则释放内嵌 dex + app_process 拉起再连。
 func ensure() bool {
@@ -38,13 +43,19 @@ func ensure() bool {
 	if state == 2 {
 		return false
 	}
-	if c := dial(); c != nil {
-		if handshake(c) {
-			conn, state = c, 1
-			return true
+	// 已有桥：给两次机会（应对瞬时忙/刚重启），两次都不行才去拉新的
+	for i := 0; i < 2; i++ {
+		if c := dial(); c != nil {
+			if handshake(c) {
+				conn, state, fails = c, 1, 0
+				return true
+			}
+			// 连上了但不像本 SDK 的桥（别人的/上一轮残留的进程）→ 断开，继续
+			_ = c.Close()
 		}
-		// 连上了但不像本 SDK 的桥（别人的/上一轮残留的进程）→ 断开，继续拉起自己的
-		_ = c.Close()
+		if i == 0 {
+			time.Sleep(150 * time.Millisecond) // 只在两次之间等，首轮不浪费时间
+		}
 	}
 	// 释放 dex(缺失才写)
 	if _, err := os.Stat(dexPath); err != nil {
@@ -60,7 +71,7 @@ func ensure() bool {
 	for i := 0; i < 100; i++ {
 		if c := dial(); c != nil {
 			if handshake(c) {
-				conn, state = c, 1
+				conn, state, fails = c, 1, 0
 				return true
 			}
 			_ = c.Close()
@@ -215,4 +226,34 @@ func readFrameFrom(c net.Conn) ([]byte, error) {
 	buf := make([]byte, n)
 	_, err := io.ReadFull(c, buf)
 	return buf, err
+}
+
+// bumpFail 记录一次桥失败；到 maxFails 才彻底停用（本进程内不再试）。
+func bumpFail() {
+	fails++
+	if fails >= maxFails {
+		state = 2
+	}
+}
+
+// Reset 清掉"桥不可用"的判断，下次调用重新探测（agov bridge reset 会用它）。
+func Reset() {
+	mu.Lock()
+	defer mu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
+	conn, state, fails = nil, 0, 0
+}
+
+// Probe 主动探测一次：返回 (可用, 握手耗时, 错误)。
+func Probe() (bool, time.Duration, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	start := time.Now()
+	Reset()
+	if ensure() {
+		return true, time.Since(start), nil
+	}
+	return false, time.Since(start), errors.New("框架桥不可用（已回退 input 命令）")
 }
