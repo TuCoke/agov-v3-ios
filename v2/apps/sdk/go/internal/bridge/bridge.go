@@ -19,8 +19,8 @@ import (
 var utilsDex []byte
 
 const (
-	sockName = "@autogov-bridge"
-	dexPath  = "/data/local/tmp/utils.dex"
+	sockName = "@agov-sdk-bridge"
+	dexPath  = "/data/local/tmp/agov-sdk-bridge.dex"
 	maxFrame = 32 * 1024 * 1024
 )
 
@@ -39,8 +39,12 @@ func ensure() bool {
 		return false
 	}
 	if c := dial(); c != nil {
-		conn, state = c, 1
-		return true
+		if handshake(c) {
+			conn, state = c, 1
+			return true
+		}
+		// 连上了但不像本 SDK 的桥（别人的/上一轮残留的进程）→ 断开，继续拉起自己的
+		_ = c.Close()
 	}
 	// 释放 dex(缺失才写)
 	if _, err := os.Stat(dexPath); err != nil {
@@ -55,8 +59,11 @@ func ensure() bool {
 	}
 	for i := 0; i < 100; i++ {
 		if c := dial(); c != nil {
-			conn, state = c, 1
-			return true
+			if handshake(c) {
+				conn, state = c, 1
+				return true
+			}
+			_ = c.Close()
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -170,4 +177,42 @@ func GrabFrame() (rgba []byte, w, h int, ok bool) {
 		return nil, 0, 0, false
 	}
 	return b[8:], w, h, true
+}
+
+// handshake 用 ping 验证对端确实是本 SDK 的桥（避免连到别人的/残留进程后卡死）。
+func handshake(c net.Conn) bool {
+	_ = c.SetDeadline(time.Now().Add(800 * time.Millisecond))
+	defer c.SetDeadline(time.Time{})
+	if err := writeFrameTo(c, []byte("ping")); err != nil {
+		return false
+	}
+	reply, err := readFrameFrom(c)
+	if err != nil {
+		return false
+	}
+	return strings.HasPrefix(string(reply), "ok")
+}
+
+func writeFrameTo(c net.Conn, b []byte) error {
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(b)))
+	if _, err := c.Write(hdr[:]); err != nil {
+		return err
+	}
+	_, err := c.Write(b)
+	return err
+}
+
+func readFrameFrom(c net.Conn) ([]byte, error) {
+	var hdr [4]byte
+	if _, err := io.ReadFull(c, hdr[:]); err != nil {
+		return nil, err
+	}
+	n := binary.BigEndian.Uint32(hdr[:])
+	if n > maxFrame {
+		return nil, io.ErrUnexpectedEOF
+	}
+	buf := make([]byte, n)
+	_, err := io.ReadFull(c, buf)
+	return buf, err
 }

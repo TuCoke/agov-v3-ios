@@ -95,18 +95,21 @@ public final class Utils {
         try {
             initInjector();
         } catch (Throwable e) {
-            return; // 注入器起不来:直接退,agent 连不上会回退 input/dev-input
+            // 注入器起不来（典型：MIUI 缺 com.miui.autoui stub）也要把 socket 起起来：
+            // 否则客户端可能连到上一轮残留的进程，表现为"连上但永远不回帧"。
+            System.err.println("agov-sdk-bridge: injector unavailable: " + e);
+            injectMethod = null;
         }
         LocalServerSocket server;
         try {
-            server = new LocalServerSocket("autogov-bridge");
+            server = new LocalServerSocket("agov-sdk-bridge");
         } catch (Throwable e) {
             return;
         }
         try {
             // 三条桥接通道各自串行：慢查询与媒体生命周期不占输入锁。
-            startAuxiliary("autogov-input", true);
-            startAuxiliary("autogov-media-control", false);
+            startAuxiliary("agov-sdk-input", true);
+            startAuxiliary("agov-sdk-media", false);
             LocalSocket client = server.accept();
             serve(client);
         } catch (Throwable ignored) {
@@ -451,6 +454,7 @@ public final class Utils {
                 0, 0, 1f, 1f, touchDeviceId, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
     }
     private static boolean inject(InputEvent ev) {
+        if (injectMethod == null) return false; // 注入器不可用（见 main 的注释）
         try {
             Object r = injectMethod.invoke(imInstance, ev, MODE_ASYNC);
             return !(r instanceof Boolean) || (Boolean) r;
