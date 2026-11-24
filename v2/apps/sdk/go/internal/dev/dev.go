@@ -35,7 +35,12 @@ func ShellTimeout(cmd string, timeout time.Duration) (string, error) {
 }
 
 // Run 执行,忽略输出。
-func Run(cmd string) error { return exec.Command("sh", "-c", cmd).Run() }
+func Run(cmd string) error {
+	// 设备上个别 ROM 的 input/am 会卡住；给上限，超时按失败返回。
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "sh", "-c", cmd).Run()
+}
 
 var (
 	szOnce sync.Once

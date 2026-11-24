@@ -47,7 +47,7 @@ func ensure() bool {
 		_ = os.WriteFile(dexPath, utilsDex, 0o644)
 	}
 	// 拉起桥;剔除 LD_LIBRARY_PATH,免污染 app_process(SDK 二进制常带 LD_LIBRARY_PATH=libs)
-	cmd := exec.Command("sh", "-c", "app_process -Djava.class.path="+dexPath+" / com.autogov.utils.Utils >/dev/null 2>&1")
+	cmd := exec.Command("sh", "-c", "app_process -Djava.class.path="+dexPath+" / com.autogov.utils.Utils >/dev/null 2>&1 </dev/null")
 	cmd.Env = cleanEnv()
 	if err := cmd.Start(); err != nil {
 		state = 2
@@ -117,15 +117,21 @@ func Exec(line string) (string, bool) {
 	if !ensure() {
 		return "", false
 	}
+	// 桥可能连上但迟迟不回帧（某些 ROM 的框架会挂）；给个上限，超时就断开并回退。
+	_ = conn.SetDeadline(time.Now().Add(1500 * time.Millisecond))
 	if err := writeFrame([]byte(line)); err != nil {
+		_ = conn.Close()
 		conn, state = nil, 0
 		return "", false
 	}
 	reply, err := readFrame()
 	if err != nil {
-		conn, state = nil, 0
+		// 连上但不回帧：这个 ROM 的桥基本用不了，本进程内别再试，直接走 input 回退。
+		_ = conn.Close()
+		conn, state = nil, 2
 		return "", false
 	}
+	_ = conn.SetDeadline(time.Time{})
 	s := string(reply)
 	return s, strings.HasPrefix(s, "ok")
 }
