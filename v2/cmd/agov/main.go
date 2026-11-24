@@ -434,6 +434,7 @@ func rewriteImports(dir, from, to string) error {
 		return os.WriteFile(p, []byte(s), 0o644)
 	})
 }
+
 // buildModFile 生成临时 modfile：用户 go.mod + replace 到真身。
 func buildModFile(userMod, reqPath, realDir string) []byte {
 	b, err := os.ReadFile(userMod)
@@ -492,6 +493,7 @@ func cmdDevices(args []string) error {
 func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	serial := fs.String("serial", "", "设备序列号（空=唯一在线设备）")
+	fs.StringVar(serial, "s", "", "设备序列号（同 -serial）")
 	bin := fs.String("bin", "", "本地可执行文件（空=先构建）")
 	project := fs.String("project", ".", "项目目录（用于找 resources/libs/<abi>）")
 	abi := fs.String("abi", "arm64-v8a", "目标 ABI（决定推哪套 .so）")
