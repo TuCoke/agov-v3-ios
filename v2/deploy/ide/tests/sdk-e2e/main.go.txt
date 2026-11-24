@@ -1,0 +1,380 @@
+// AutoAgent SDK 整体自测（在真机上跑）
+//
+// 覆盖：设备信息 / 截屏 / 颜色 / 找图 / OCR / 控件树 / 触控 / 按键 / 剪贴板 /
+//       应用管理 / 文件 / 存储 / Shell / 日志
+//
+// 用法：点 IDE 的 ▶「构建到设备（自动 ABI）」，或在项目目录执行
+//
+//	agov run -t arm64-v8a
+//
+// 输出：每个用例一行 PASS/FAIL/SOFT，末尾汇总；有硬失败时进程退出码为 1。
+
+package main
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"time"
+	"github.com/TuCoke/agov-sdk/app"
+	"github.com/TuCoke/agov-sdk/device"
+	"github.com/TuCoke/agov-sdk/files"
+	"github.com/TuCoke/agov-sdk/images"
+	"github.com/TuCoke/agov-sdk/ime"
+	"github.com/TuCoke/agov-sdk/motion"
+	"github.com/TuCoke/agov-sdk/ocr"
+	"github.com/TuCoke/agov-sdk/storages"
+	"github.com/TuCoke/agov-sdk/system"
+	"github.com/TuCoke/agov-sdk/uiacc"
+	"github.com/TuCoke/agov-sdk/utils"
+)
+
+type result struct {
+	name string
+	ok   bool
+	soft bool
+	took time.Duration
+	note string
+}
+
+var results []result
+
+// check 跑一个用例：err != nil 记为失败；soft=true 时失败只警告不影响退出码。
+func check(name string, soft bool, fn func() (string, error)) {
+	start := time.Now()
+	note, err := fn()
+	took := time.Since(start)
+	r := result{name: name, ok: err == nil, soft: soft, took: took, note: note}
+	if err != nil {
+		r.note = err.Error()
+		if note != "" {
+			r.note = note + " | " + r.note
+		}
+	}
+	results = append(results, r)
+	status := "PASS"
+	if !r.ok {
+		if soft {
+			status = "SOFT"
+		} else {
+			status = "FAIL"
+		}
+	}
+	fmt.Printf("[%s] %-22s %6dms  %s\n", status, name, took.Milliseconds(), r.note)
+}
+
+func need(cond bool, format string, a ...any) error {
+	if !cond {
+		return fmt.Errorf(format, a...)
+	}
+	return nil
+}
+
+func main() {
+	start := time.Now()
+	fmt.Println("================ AutoAgent IDE 整体自测 ================")
+	fmt.Println("设备:", device.Model(), " Android", device.AndroidVersion(), " 分辨率", fmt.Sprint(device.CurrentSize()))
+
+	// ---------- 1. 设备 ----------
+	check("device.size", false, func() (string, error) {
+		w, h := device.Size()
+		cw, ch := device.CurrentSize()
+		return fmt.Sprintf("%dx%d (当前 %dx%d) 密度 %d", w, h, cw, ch, device.Density()),
+			need(w > 0 && h > 0, "尺寸为 0")
+	})
+	check("device.battery", true, func() (string, error) {
+		return fmt.Sprintf("%d%%", device.Battery()), nil
+	})
+
+	// ---------- 2. 截屏 ----------
+
+	check("images.capture", false, func() (string, error) {
+		img := images.Capture(0, 0, 0, 0)
+		if img == nil {
+			return "", fmt.Errorf("截屏返回 nil")
+		}
+		b := img.Bounds()
+		if b.Dx() < 100 || b.Dy() < 100 {
+			return "", fmt.Errorf("截屏尺寸异常 %dx%d", b.Dx(), b.Dy())
+		}
+		// 存一份到应用资源目录，顺便验证写文件
+		p := filesPath("e2e-shot.jpg")
+		if err := images.Save(img, p, 80); err != nil {
+			return fmt.Sprintf("%dx%d", b.Dx(), b.Dy()), fmt.Errorf("保存截图失败: %w", err)
+		}
+		return fmt.Sprintf("%dx%d → %s", b.Dx(), b.Dy(), p), nil
+	})
+
+	// ---------- 3. 颜色 ----------
+	check("images.pixel", false, func() (string, error) {
+		w, h := device.CurrentSize()
+		c := images.Pixel(w/2, h/2)
+		return c, need(len(c) == 6, "颜色格式不是 RRGGBB: %q", c)
+	})
+	check("images.cmpColor", false, func() (string, error) {
+		w, h := device.CurrentSize()
+		c := images.Pixel(w/2, h/2)
+		return c, need(images.CmpColor(w/2, h/2, c, 0.9), "同一像素自比不相等")
+	})
+	check("images.findColor", false, func() (string, error) {
+		w, h := device.CurrentSize()
+		c := images.Pixel(w/2, h/2)
+		x, y := images.FindColor(0, 0, 0, 0, c, 0.98)
+		return fmt.Sprintf("%s @(%d,%d)", c, x, y), need(x >= 0 && y >= 0, "找不到刚取到的颜色")
+	})
+	check("images.countColor", false, func() (string, error) {
+		w, h := device.CurrentSize()
+		c := images.Pixel(w/2, h/2)
+		n := images.CountColor(0, 0, w, h, c, 0.98)
+		return fmt.Sprintf("%s x%d", c, n), need(n > 0, "数量为 0")
+	})
+
+	// ---------- 4. 找图（用截屏自己裁一块当模板） ----------
+	check("images.findImage", false, func() (string, error) {
+		img := images.Capture(0, 0, 0, 0)
+		if img == nil {
+			return "", fmt.Errorf("截屏失败")
+		}
+		b := img.Bounds()
+		// 取屏幕中间一块 200x120 当模板
+		x1, y1 := b.Dx()/2, b.Dy()/2
+		tpl := images.Clip(img, x1, y1, x1+200, y1+120)
+		if tpl == nil {
+			return "", fmt.Errorf("裁剪失败")
+		}
+		data := images.Encode(tpl, "png", 100)
+		m := images.FindImage(data, 0.9)
+		return fmt.Sprintf("found=%v @(%d,%d) score=%.3f", m.Found, m.X, m.Y, m.Score),
+			need(m.Found, "自己裁的模板都找不到")
+	})
+	check("images.findImageScaled", true, func() (string, error) {
+		img := images.Capture(0, 0, 0, 0)
+		if img == nil {
+			return "", fmt.Errorf("截屏失败")
+		}
+		b := img.Bounds()
+		tpl := images.Clip(img, b.Dx()/3, b.Dy()/3, b.Dx()/3+160, b.Dy()/3+100)
+		data := images.Encode(tpl, "png", 100)
+		m := images.FindImageScaled(data, 0.8)
+		return fmt.Sprintf("found=%v score=%.3f", m.Found, m.Score), nil
+	})
+
+	// ---------- 5. OCR ----------
+	check("ocr.load", true, func() (string, error) {
+		if ocr.Loaded() {
+			return "已加载", nil
+		}
+		// 模板项目默认不带 OCR 模型：没有就跳过，避免刷一堆 NCNN 报错
+		det := filesPath("models/ocr/det.param")
+		if !files.Exists(det) {
+			return "跳过（resources/models/ocr 下没有模型）", nil
+		}
+		if err := ocr.Load(""); err != nil {
+			return "", err
+		}
+		return "加载成功", nil
+	})
+	check("ocr.screen", true, func() (string, error) {
+		if !ocr.Loaded() {
+			return "跳过（模型未加载）", nil
+		}
+		rs := ocr.Screen()
+		if len(rs) == 0 {
+			return "", fmt.Errorf("没识别出任何文字")
+		}
+		preview := rs[0].Text
+		if len(preview) > 20 {
+			preview = preview[:20] + "…"
+		}
+		return fmt.Sprintf("%d 段，首段 %q", len(rs), preview), nil
+	})
+
+	// ---------- 6. 控件树 ----------
+	check("uiacc.dump", false, func() (string, error) {
+		nodes := uiacc.Dump()
+		if len(nodes) == 0 {
+			return "", fmt.Errorf("节点树为空")
+		}
+		clickable := 0
+		for _, n := range nodes {
+			if n.Clickable {
+				clickable++
+			}
+		}
+		return fmt.Sprintf("%d 个节点，%d 个可点", len(nodes), clickable), nil
+	})
+	check("uiacc.find", true, func() (string, error) {
+		nodes := uiacc.Dump()
+		if len(nodes) == 0 {
+			return "", fmt.Errorf("节点树为空")
+		}
+		// 用当前前台包名找节点（一定存在）
+		pkg := device.Foreground()
+		if !strings.Contains(pkg, "/") {
+			pkg = app.CurrentPackage()
+		}
+		if i := strings.Index(pkg, "/"); i > 0 {
+			pkg = pkg[:i]
+		}
+		if pkg == "" {
+			return "跳过（拿不到包名）", nil
+		}
+		o := uiacc.New().PackageName(pkg).FindOnce()
+		return fmt.Sprintf("pkg=%s 命中=%v", pkg, o != nil), nil
+	})
+
+	// ---------- 7. 触控 / 按键 ----------
+	check("motion.init", false, func() (string, error) {
+		ok := motion.Init()
+		return fmt.Sprintf("桥=%v", ok), nil
+	})
+	check("motion.tap", false, func() (string, error) {
+		w, h := device.CurrentSize()
+		motion.Tap(w/2, h/2)
+		return fmt.Sprintf("(%d,%d)", w/2, h/2), nil
+	})
+	check("motion.swipe", false, func() (string, error) {
+		w, h := device.CurrentSize()
+		motion.Swipe(w/2, h*3/4, w/2, h/2, 300)
+		return "上滑 300ms", nil
+	})
+	check("motion.longPress", true, func() (string, error) {
+		w, h := device.CurrentSize()
+		motion.LongPress(w/2, h/2, 600)
+		return "600ms", nil
+	})
+	check("motion.home", false, func() (string, error) {
+		motion.Home()
+		utils.Sleep(800)
+		fg := device.Foreground()
+		return fg, need(strings.Contains(strings.ToLower(fg), "launcher") || strings.Contains(fg, "home"), "Home 后前台不是桌面: %s", fg)
+	})
+	check("motion.back", false, func() (string, error) {
+		motion.Back()
+		utils.Sleep(500)
+		return "ok", nil
+	})
+
+	// ---------- 8. 剪贴板 ----------
+	check("ime.clipboard", false, func() (string, error) {
+		const want = "agov-e2e-clip"
+		if !ime.SetClipText(want) {
+			return "", fmt.Errorf("设置剪贴板失败（桥不可用）")
+		}
+		utils.Sleep(300)
+		got := ime.GetClipText()
+		return got, need(got == want, "读回不一致: %q", got)
+	})
+
+	// ---------- 9. 应用管理 ----------
+	check("app.installed", false, func() (string, error) {
+		ok := app.Installed("com.android.settings")
+		return fmt.Sprintf("settings=%v", ok), need(ok, "系统设置都查不到")
+	})
+	check("app.launch", false, func() (string, error) {
+		if !app.Launch("com.android.settings") {
+			return "", fmt.Errorf("启动设置失败")
+		}
+		utils.Sleep(1500)
+		fg := device.Foreground()
+		return fg, need(strings.Contains(fg, "settings"), "前台不是设置: %s", fg)
+	})
+	check("app.currentPackage", false, func() (string, error) {
+		pkg := app.CurrentPackage()
+		return pkg, need(pkg != "", "包名为空")
+	})
+	check("app.forceStop", true, func() (string, error) {
+		if err := app.ForceStop("com.android.settings"); err != nil {
+			return "", err
+		}
+		motion.Home()
+		return "已停止设置", nil
+	})
+
+	// ---------- 10. 文件 ----------
+	check("files.roundTrip", false, func() (string, error) {
+		p := filesPath("e2e.txt")
+		text := "agov-e2e-" + utils.I2s(int(time.Now().Unix()))
+		if err := files.Write(p, text); err != nil {
+			return "", err
+		}
+		defer files.Remove(p)
+		got, err := files.Read(p)
+		if err != nil {
+			return "", err
+		}
+		if got != text {
+			return "", fmt.Errorf("读回不一致: %q != %q", got, text)
+		}
+		md5, _ := files.GetMd5(p)
+		return fmt.Sprintf("%s md5=%s", p, md5), need(len(md5) == 32, "md5 异常: %q", md5)
+	})
+	check("files.listDir", false, func() (string, error) {
+		entries, err := files.ListDir("/data/local/tmp")
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%d 项", len(entries)), need(len(entries) > 0, "目录为空")
+	})
+
+	// ---------- 11. 存储 ----------
+	check("storages.roundTrip", false, func() (string, error) {
+		const table, key, val = "e2e", "k1", "v1"
+		if err := storages.Put(table, key, val); err != nil {
+			return "", err
+		}
+		defer storages.Remove(table, key)
+		got := storages.Get(table, key)
+		if got != val {
+			return "", fmt.Errorf("读回不一致: %q", got)
+		}
+		return fmt.Sprintf("contains=%v", storages.Contains(table, key)),
+			need(storages.Contains(table, key), "Contains 为 false")
+	})
+
+	// ---------- 12. Shell ----------
+	check("system.shell", false, func() (string, error) {
+		out := system.Shell("echo agov-e2e")
+		return out, need(strings.Contains(out, "agov-e2e"), "输出不含标记: %q", out)
+	})
+	check("system.shellTimeout", true, func() (string, error) {
+		out, err := system.ShellTimeout("echo ok", 2000)
+		return strings.TrimSpace(out), err
+	})
+
+	// ---------- 汇总 ----------
+	fmt.Println("------------------------------------------------------")
+	var hardFail, softFail int
+	for _, r := range results {
+		if r.ok {
+			continue
+		}
+		if r.soft {
+			softFail++
+		} else {
+			hardFail++
+		}
+	}
+	fmt.Printf("共 %d 项：通过 %d，硬失败 %d，软失败 %d，总耗时 %dms\n",
+		len(results), len(results)-hardFail-softFail, hardFail, softFail, time.Since(start).Milliseconds())
+	if hardFail > 0 {
+		fmt.Println("硬失败项：")
+		for _, r := range results {
+			if !r.ok && !r.soft {
+				fmt.Println("  -", r.name, ":", r.note)
+			}
+		}
+		fmt.Println("RESULT: FAIL")
+		os.Exit(1)
+	}
+	fmt.Println("RESULT: PASS")
+}
+
+// filesPath 把名字放到应用的 resources 目录下（agov run 会推过去，AGOV_RES 指到它）。
+func filesPath(name string) string {
+	res := os.Getenv("AGOV_RES")
+	if res == "" {
+		res = "."
+	}
+	return res + "/" + name
+}

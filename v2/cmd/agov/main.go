@@ -22,7 +22,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 )
 
 const sdkModule = "github.com/TuCoke/agov-sdk"
@@ -537,7 +539,7 @@ func cmdRun(args []string) error {
 	remoteLibs := "/data/local/tmp/agov-app-libs"
 
 	// 1) 推二进制
-	if err := adbRun(adbExe, args2("push", p, remote)); err != nil {
+	if err := adbRunRetry(adbExe, args2("push", p, remote)); err != nil {
 		return err
 	}
 	if err := adbRun(adbExe, args2("shell", "chmod", "755", remote)); err != nil {
@@ -550,17 +552,9 @@ func cmdRun(args []string) error {
 		if err := adbRun(adbExe, args2("shell", "mkdir", "-p", remoteLibs)); err != nil {
 			return err
 		}
-		entries, _ := os.ReadDir(libDir)
-		n := 0
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".so") {
-				continue
-			}
-			if err := adbRun(adbExe, args2("push", filepath.Join(libDir, e.Name()),
-				remoteLibs+"/"+e.Name())); err != nil {
-				return err
-			}
-			n++
+		n, err := pushLibs(adbExe, args2, libDir, remoteLibs)
+		if err != nil {
+			return err
 		}
 		fmt.Printf("已推送 %d 个 .so → %s\n", n, remoteLibs)
 	} else {
@@ -606,11 +600,11 @@ func syncResources(adbExe string, args2 func(...string) []string, resDir, remote
 			if err := adbRun(adbExe, args2("shell", "mkdir", "-p", remote)); err != nil {
 				return err
 			}
-			if err := adbRun(adbExe, args2("push", local+string(os.PathSeparator)+".", remote+"/")); err != nil {
+			if err := adbRunRetry(adbExe, args2("push", local+string(os.PathSeparator)+".", remote+"/")); err != nil {
 				return err
 			}
 		} else {
-			if err := adbRun(adbExe, args2("push", local, remote)); err != nil {
+			if err := adbRunRetry(adbExe, args2("push", local, remote)); err != nil {
 				return err
 			}
 		}
@@ -618,6 +612,36 @@ func syncResources(adbExe string, args2 func(...string) []string, resDir, remote
 	}
 	fmt.Printf("已同步资源 %d 项 → %s（AGOV_RES）\n", n, remoteRes)
 	return nil
+}
+
+// adbRunRetry 跑 adb 推送这类幂等操作：失败最多重试 3 次（USB 抖动/大文件很常见）。
+func adbRunRetry(adbExe string, argv []string) error {
+	var err error
+	for i, wait := range []time.Duration{0, 400 * time.Millisecond, 1200 * time.Millisecond} {
+		if wait > 0 {
+			time.Sleep(wait)
+		}
+		if err = adbRun(adbExe, argv); err == nil {
+			return nil
+		}
+		if i < 2 {
+			fmt.Fprintf(os.Stderr, "推送失败，重试（%d/3）: %v\n", i+1, err)
+		}
+	}
+	return err
+}
+
+// remoteSize 返回设备上文件大小（不存在返回 -1）。
+func remoteSize(adbExe string, args2 func(...string) []string, path string) int64 {
+	out, err := exec.Command(adbExe, args2("shell", "stat", "-c", "%s", path)...).Output()
+	if err != nil {
+		return -1
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	if err != nil {
+		return -1
+	}
+	return n
 }
 
 // adbRun 跑一条 adb 命令，输出直通。
@@ -710,16 +734,9 @@ func cmdDeploy(args []string) error {
 		if err := adbRun(adbExe, args2("shell", "mkdir", "-p", remoteLibs)); err != nil {
 			return err
 		}
-		entries, _ := os.ReadDir(libDir)
-		n := 0
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".so") {
-				continue
-			}
-			if err := adbRun(adbExe, args2("push", filepath.Join(libDir, e.Name()), remoteLibs+"/"+e.Name())); err != nil {
-				return err
-			}
-			n++
+		n, err := pushLibs(adbExe, args2, libDir, remoteLibs)
+		if err != nil {
+			return err
 		}
 		fmt.Printf("已推送 %d 个 .so → %s\n", n, remoteLibs)
 	}
@@ -750,4 +767,26 @@ func cmdDebug(args []string) error {
 	}
 	fmt.Println("提示：设备端 Delve 需放到 toolchains/agov/debug/<abi>/dlv；未安装时只部署运行。")
 	return cmdRun([]string{"-project", *project, "-abi", *abi, "-bin", binPath, "-serial", *serial})
+}
+
+// pushLibs 把某个 ABI 的 .so 推到设备；已存在且大小相同就跳过，失败自动重试。
+func pushLibs(adbExe string, args2 func(...string) []string, libDir, remoteLibs string) (int, error) {
+	entries, _ := os.ReadDir(libDir)
+	n := 0
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".so") {
+			continue
+		}
+		local := filepath.Join(libDir, e.Name())
+		if st, err := os.Stat(local); err == nil {
+			if remoteSize(adbExe, args2, remoteLibs+"/"+e.Name()) == st.Size() {
+				continue
+			}
+		}
+		if err := adbRunRetry(adbExe, args2("push", local, remoteLibs+"/"+e.Name())); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
 }
