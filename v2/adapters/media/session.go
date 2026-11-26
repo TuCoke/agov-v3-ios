@@ -56,6 +56,7 @@ func (g *Gateway) HandleAgentOffer(deviceID, sdp string, current func() bool) er
 				return
 			}
 			if werr := ds.forward.WriteRTP(pkt); werr != nil {
+				g.bridge.Logf(deviceID, "warn", "SFU 视频转发失败（已转发 %d 包）: %v", n, werr)
 				return
 			}
 			ds.mu.Lock()
@@ -91,6 +92,25 @@ func (g *Gateway) HandleAgentOffer(deviceID, sdp string, current func() bool) er
 	// HasViewers 重新 StartPublish,新发布端接上同一条转发 track,观众无感恢复(短暂冻结→关键帧)。
 	pc.OnConnectionStateChange(func(st pion.PeerConnectionState) {
 		g.bridge.Logf(deviceID, "info", "WebRTC 发布连接状态: %s", st.String())
+		if st == pion.PeerConnectionStateConnected {
+			ds.mu.Lock()
+			active := !ds.retired && ds.pubPC == pc && len(ds.subs) > 0
+			baseline := ds.framesSent
+			ds.mu.Unlock()
+			if active && current() {
+				// 观看端可能先连上，首次催帧可能早于发布链路就绪。
+				g.requestKeyFrame(ds)
+				time.AfterFunc(3*time.Second, func() {
+					ds.mu.Lock()
+					waiting := !ds.retired && ds.pubPC == pc && len(ds.subs) > 0 && ds.framesSent == baseline
+					ds.mu.Unlock()
+					if waiting && pc.ConnectionState() == pion.PeerConnectionStateConnected && current() {
+						g.bridge.Logf(deviceID, "warn", "安卓发布已连接但 3 秒未转发视频包，再次请求关键帧")
+						g.requestKeyFrame(ds)
+					}
+				})
+			}
+		}
 		if st == pion.PeerConnectionStateFailed || st == pion.PeerConnectionStateClosed {
 			g.onPublisherGone(deviceID, pc)
 		}

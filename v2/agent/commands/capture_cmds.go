@@ -13,6 +13,15 @@ import (
 
 func init() {
 	core.Register("video_start", func(ctx *core.Ctx, c core.Cmd) {
+		if c.ID != "" {
+			defer func() {
+				if ctx.Video.Running() {
+					opResult(ctx, c.ID, true, "投屏采集已启动，等待视频首帧", nil)
+				} else {
+					opResult(ctx, c.ID, false, "投屏采集未启动，请检查设备桥接和编码器日志", nil)
+				}
+			}()
+		}
 		// 实时读屏幕尺寸,不用 ctx.W/H —— 那是 agent【启动那一刻】的快照,永不更新。
 		//
 		// 屏幕转了它不会跟着转:竖屏启动(1440×3200)后打开强制横屏的 App,
@@ -91,6 +100,10 @@ func init() {
 			}
 			ctx.Pub = pub
 			ctx.Video.Start(spec, br, pub.WriteSample)
+			if !ctx.Video.Running() {
+				pub.Close()
+				ctx.Pub = nil
+			}
 			return
 		}
 		// WS 模式不需要 PTS(GOP 缓存那套按到达顺序处理),忽略即可。

@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ const maxFrameBytes = 32 * 1024 * 1024
 // bridgeSocket 桥的抽象命名空间 socket 名(对标 AutoGo 的 @ags.socket)。
 // Java 侧 LocalServerSocket("autogov-bridge") 监听,Go 侧 DialUnix("@autogov-bridge") 连。
 const bridgeSocket = "@autogov-bridge"
+const bridgeRetryDelay = 10 * time.Second
 
 // utils 框架桥:agent(shell 身份)用 app_process 拉起 utils.dex(com.autogov.utils.Utils),
 // 该进程 LocalServerSocket 监听 @autogov-bridge;agent 连上后经 socket 发命令、读回执。
@@ -45,16 +47,23 @@ var (
 	uMu              sync.Mutex
 	uConn            net.Conn // 到桥的 socket 连接
 	uProc            *exec.Cmd
-	uState           int           // 0=未初始化 1=就绪 2=不可用(不再重试)
+	uDone            chan error
+	uRetryAfter      time.Time
 	bridgeGeneration atomic.Uint64 // 辅助连接必须绑定当前桥进程，不能复用旧进程的 socket。
 )
 
 // utilsStart 确保 utils.dex 助手在跑且已连上(懒启动)。返回是否可用。调用方须持 uMu。
 func utilsStart() bool {
-	if uState == 1 {
-		return true
+	if uConn != nil {
+		select {
+		case err := <-uDone:
+			log.Printf("[utils] 框架桥已退出: %v", err)
+			utilsDropLocked()
+		default:
+			return true
+		}
 	}
-	if uState == 2 {
+	if time.Now().Before(uRetryAfter) {
 		return false
 	}
 	// 先杀旧桥,防孤儿占着 UiAutomation 连接(对标 AutoGo 启动时 pkill com.ags.Main)。
@@ -67,14 +76,18 @@ func utilsStart() bool {
 	if killed := reclaimUiAutomationLocked("", true); len(killed) > 0 {
 		log.Printf("[uislot] 起桥前清掉占着 UiAutomation 的残留:%s", strings.Join(killed, "、"))
 	}
-	// 拉起桥进程(它自己 LocalServerSocket 监听);stdio 丢弃,通信全走 socket。
-	cmd := exec.Command("sh", "-c", "app_process -Djava.class.path="+UtilsDexPath+" / com.autogov.utils.Utils >/dev/null 2>&1")
+	// 通信走 socket，启动错误保留在 Agent 日志中。
+	cmd := exec.Command("/system/bin/app_process", "-Djava.class.path="+UtilsDexPath, "/", "com.autogov.utils.Utils")
+	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
-		uState = 2
+		uRetryAfter = time.Now().Add(bridgeRetryDelay)
 		log.Printf("[utils] 框架桥起不来: %v,回退 input/dev-input", err)
 		return false
 	}
 	uProc = cmd
+	done := make(chan error, 1)
+	uDone = done
+	go func() { done <- cmd.Wait() }()
 	// 连它监听的抽象 socket;桥 initInjector + bind 需要点时间,重试最多 ~5s。
 	addr := &net.UnixAddr{Name: bridgeSocket, Net: "unix"}
 	var conn net.Conn
@@ -84,17 +97,23 @@ func utilsStart() bool {
 			conn = c
 			break
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case err := <-done:
+			utilsDropLocked()
+			uRetryAfter = time.Now().Add(bridgeRetryDelay)
+			log.Printf("[utils] 框架桥监听前退出: %v", err)
+			return false
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 	if conn == nil {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		uProc, uState = nil, 2
+		utilsDropLocked()
+		uRetryAfter = time.Now().Add(bridgeRetryDelay)
 		log.Printf("[utils] 框架桥 socket 连不上,回退 input/dev-input")
 		return false
 	}
-	uConn, uState = conn, 1
+	uConn = conn
+	uRetryAfter = time.Time{}
 	bridgeGeneration.Add(1)
 	log.Printf("[utils] 框架桥就绪(socket %s)", bridgeSocket)
 	return true
@@ -121,7 +140,7 @@ func utilsExec(line string) (string, bool) {
 	// 【桥进程在我们不知情的时候没了 → 重连重试一次】
 	//
 	// 这是"设备闲久了第一次操作必然失败"的根因:桥被系统干掉(内存压力 LMK、
-	// doze/App Standby 冻结、或者被别的东西 pkill)之后,agent 这边 uState 还是"就绪"、
+	// doze/App Standby 冻结、或者被别的东西 pkill)之后,agent 可能还持有
 	// 手里是个废连接。于是【下一条命令必然失败一次】,失败时才把状态清掉,
 	// 再下一条才会重新拉起桥 —— 表现就是"闲了很久,第一次粘贴报错,重试一下又好了",
 	// 而且事后完全复现不了(桥已经被重新拉起来了)。
@@ -150,7 +169,7 @@ func utilsExec(line string) (string, bool) {
 //	ackNotSent   请求【没发出去】(桥进程已经不在了,写 socket 直接 EPIPE)→ 重试是安全的
 //	ackLost      请求【已经发出去】但回执没收到 → 那条命令可能已经执行了一半,
 //	             绝不能重试:粘贴会粘两次、点击会点两次,而且看不出来
-//	ackNoBridge  桥根本起不起来 → 重试没有意义
+//	ackNoBridge  桥启动失败或处于重试冷却期
 const (
 	ackNotSent  = ""
 	ackLost     = "err bridge_lost"
@@ -218,7 +237,7 @@ func UtilsGrabFrame() (rgba []byte, w, h int, ok bool) {
 	// 只在桥【已经连着】时才走 pull;没连就别为一帧去启动它 —— 启动+连接最多 5s,
 	// 在 A14 等机型上桥可能慢/挂,会把每次找图找色/OCR 拖到超时。直接返回 false 让上层回退 screencap
 	// (现代机 screencap ~200-300ms,够快)。桥由注入/控件树按需启动;起来了 pull 自然启用。
-	if uState != 1 {
+	if uConn == nil {
 		return nil, 0, 0, false
 	}
 	_ = uConn.SetDeadline(time.Now().Add(6 * time.Second))
@@ -256,7 +275,7 @@ func UtilsGrabFrame() (rgba []byte, w, h int, ok bool) {
 	return buf[8:], fw, fh, true
 }
 
-// utilsDropLocked 运行中出错:关连接、杀桥、置未初始化(下次调用会尝试重启一次;失败则永久回退)。
+// utilsDropLocked 关闭当前桥。下次调用可以重新初始化。
 func utilsDropLocked() {
 	bridgeGeneration.Add(1)
 	if uConn != nil {
@@ -267,7 +286,7 @@ func utilsDropLocked() {
 		_ = uProc.Process.Kill()
 	}
 	uProc = nil
-	uState = 0
+	uDone = nil
 }
 
 // UtilsAvailable 探测桥是否可用(可用于诊断/日志)。

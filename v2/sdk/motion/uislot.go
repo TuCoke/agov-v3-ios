@@ -72,17 +72,16 @@ func reclaimUiAutomationLocked(ack string, force bool) []string {
 	}
 	lastReclaim = time.Now()
 
-	// 我们自己这条桥:uProc 是 `sh -c app_process ...` 那一层,app_process 是它的子进程。
-	// 两层都要排除 —— 杀了自己等于把注入和控件树一起弄断。
-	selfSh := -1
+	// 排除自己的 app_process 及其子进程。
+	selfBridge := -1
 	if uProc != nil && uProc.Process != nil {
-		selfSh = uProc.Process.Pid
+		selfBridge = uProc.Process.Pid
 	}
 	me := os.Getpid()
 
 	var killed []string
 	for _, p := range listProcs() {
-		if p.pid == me || p.pid == selfSh || p.ppid == selfSh {
+		if p.pid == me || p.pid == selfBridge || p.ppid == selfBridge {
 			continue
 		}
 		name := matchSquatter(p.cmdline)
