@@ -32,7 +32,7 @@ func (h *Hub) CaptureUITree(deviceID string, timeout time.Duration) (json.RawMes
 	d.uiWaiters[id] = ch
 	d.uiMu.Unlock()
 
-	if err := d.conn.WriteJSONTimeout(proto.Cmd{Type: "cmd", Cmd: "ui_dump", ID: id}, deviceWriteTimeout); err != nil {
+	if err := writeDeviceCmd(d.conn, d.SessionID, proto.Cmd{Cmd: "ui_dump", ID: id}); err != nil {
 		d.conn.Close()
 	}
 

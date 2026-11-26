@@ -30,7 +30,7 @@ func (h *Hub) captureShot(deviceID string, cmd proto.Cmd, timeout time.Duration)
 	d.shotWaiters = append(d.shotWaiters, ch)
 	d.shotMu.Unlock()
 
-	if err := d.conn.WriteJSONTimeout(cmd, deviceWriteTimeout); err != nil {
+	if err := writeDeviceCmd(d.conn, d.SessionID, cmd); err != nil {
 		d.conn.Close() // 写超时=连接已废,关掉让设备重连
 	}
 

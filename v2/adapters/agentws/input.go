@@ -98,7 +98,7 @@ func (h *Hub) ReleaseInputs(deviceID string) {
 	d.pressed = nil
 	d.inputMu.Unlock()
 	for range pending {
-		_ = d.conn.WriteJSONTimeout(proto.Cmd{Cmd: "touch", Type: "cmd", SessionID: d.SessionID, Action: 1}, inputWriteTimeout)
+		_ = writeDeviceCmd(d.conn, d.SessionID, proto.Cmd{Cmd: "touch", Action: 1})
 	}
 }
 
