@@ -3,6 +3,7 @@ package hub
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"autogov1/v2/adapters/media"
 	"autogov1/v2/protocol/compat"
@@ -30,7 +31,7 @@ func (h *Hub) ToAgent(deviceID string, cmd proto.Cmd) {
 	}
 	h.mu.RUnlock()
 	if conn != nil && h.CurrentDevice(d) {
-		_ = writeDeviceCmd(conn, d.SessionID, cmd)
+		_ = conn.WriteJSONTimeout(cmd, deviceWriteTimeout)
 	}
 }
 
@@ -69,8 +70,8 @@ func (h *Hub) StartPublish(deviceID string) {
 	if conn != nil {
 		// 先点亮屏幕再开编码：熄屏时采集端拿不到帧，画面全黑、统计 0 fps，
 		// 而信令早已 connected —— 看起来像连接问题，实际是设备息屏（真机复现过）。
-		h.wakeForViewing(conn, d.SessionID)
-		_ = writeDeviceCmd(conn, d.SessionID, cmd)
+		h.wakeForViewing(deviceID, conn)
+		_ = h.internalCmd(deviceID, 5*time.Second, cmd)
 	}
 	h.Logf(deviceID, "info", "开始投屏(WebRTC)")
 }

@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"autogov1/v2/protocol/compat"
 )
@@ -86,9 +87,9 @@ const defaultFPS = 30
 // 真机复现：内核热更新后设备自动息屏，客户打开设备只看到黑屏 + 0 fps。
 //
 // 唤醒是幂等的(醒来再点一次只是亮一下)，失败也不影响投屏本身，所以只发不管回执。
-func (h *Hub) wakeForViewing(conn *SafeConn, sessionID string) {
-	// 唤醒也必须带请求标识+连接代次：裸发会被内核 rejected，屏幕不亮 → 采集黑屏。
-	_ = writeDeviceCmd(conn, sessionID, proto.Cmd{Cmd: "wake"})
+func (h *Hub) wakeForViewing(deviceID string, conn *SafeConn) {
+	// 唤醒也必须带请求标识+连接代次+写入栅栏：裸发会被内核 rejected，屏幕不亮 → 采集黑屏。
+	_ = h.internalCmd(deviceID, 3*time.Second, proto.Cmd{Cmd: "wake"})
 }
 
 // Subscribe 客户端订阅某设备视频流。首个观看者触发 Agent 开始编码;
@@ -118,8 +119,8 @@ func (h *Hub) Subscribe(c *Client, deviceID string) {
 
 	if wasEmpty {
 		h.Logf(deviceID, "info", "开始投屏")
-		h.wakeForViewing(conn, d.SessionID)
-		if err := writeDeviceCmd(conn, d.SessionID, startCmd); err != nil {
+		h.wakeForViewing(deviceID, conn)
+		if err := h.internalCmd(deviceID, 5*time.Second, startCmd); err != nil {
 			conn.Close()
 		}
 		return
@@ -131,7 +132,7 @@ func (h *Hub) Subscribe(c *Client, deviceID string) {
 	// 但那一组可能是被截断的(gopCut);而静止画面下编码器压根不出新帧,
 	// 缓存也可能是空的。主动催一帧把这两种情况都兜住。
 	// 桥编码器支持;screenrecord 会回"不支持",fire-and-forget 无害。
-	_ = writeDeviceCmd(conn, d.SessionID, proto.Cmd{Cmd: "video_key"})
+	_ = h.internalCmd(deviceID, 3*time.Second, proto.Cmd{Cmd: "video_key"})
 
 	// 已经有人在看:把当前这一组 GOP 整个补给新观众。
 	// 只发孤立的 SPS+IDR 是不够的 —— 那样他解完 IDR 接到的是当前时刻的 P 帧,
@@ -226,7 +227,6 @@ func (h *Hub) SetVideoCfg(deviceID string, bitrate, width int) bool {
 	}
 	h.videoCfg[deviceID] = cur
 	watching := len(d.subscribers) > 0
-	conn := d.conn
 	startCmd := h.videoStartCmd(deviceID)
 	h.mu.Unlock()
 
@@ -237,14 +237,14 @@ func (h *Hub) SetVideoCfg(deviceID string, bitrate, width int) bool {
 	if sizeChanged {
 		// 分辨率改动只能重开流:虚拟屏的尺寸在建流时就定死了。
 		h.Logf(deviceID, "info", "投屏分辨率改为宽 %d,重开流(画面会断一下)", width)
-		_ = writeDeviceCmd(conn, d.SessionID, proto.Cmd{Cmd: "video_stop"})
-		return writeDeviceCmd(conn, d.SessionID, startCmd) == nil
+		_ = h.internalCmd(deviceID, 3*time.Second, proto.Cmd{Cmd: "video_stop"})
+		return h.internalCmd(deviceID, 5*time.Second, startCmd) == nil
 	}
 	if bitrate <= 0 {
 		return true // 只带了宽度而且没变,不用发任何东西
 	}
 	h.Logf(deviceID, "info", "投屏码率改为 %d bps(不断流)", bitrate)
-	return writeDeviceCmd(conn, d.SessionID, proto.Cmd{Cmd: "video_cfg", Bitrate: bitrate}) == nil
+	return h.internalCmd(deviceID, 3*time.Second, proto.Cmd{Cmd: "video_cfg", Bitrate: bitrate}) == nil
 }
 
 // VideoCfg 读回这台设备当前的投屏参数,给控制台回显(0 = agent 默认值)。
@@ -272,7 +272,7 @@ func (h *Hub) Unsubscribe(c *Client, deviceID string) {
 
 	if nowEmpty {
 		h.Logf(deviceID, "info", "停止投屏")
-		if err := writeDeviceCmd(conn, d.SessionID, proto.Cmd{Cmd: "video_stop"}); err != nil {
+		if err := h.internalCmd(deviceID, 3*time.Second, proto.Cmd{Cmd: "video_stop"}); err != nil {
 			conn.Close()
 		}
 		d.vidMu.Lock()

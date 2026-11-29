@@ -1,9 +1,11 @@
 package hub
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"time"
 
 	proto "autogov1/v2/protocol"
 )
@@ -35,4 +37,17 @@ func writeDeviceCmd(conn *SafeConn, sessionID string, cmd proto.Cmd) error {
 		cmd.SessionID = sessionID
 	}
 	return conn.WriteJSONTimeout(&cmd, deviceWriteTimeout)
+}
+
+// internalCmd 下发一条"内部"设备命令（投屏/唤醒这类），走正常命令通道：
+// 它会补请求标识、连接代次，并为写命令预约持久栅栏 —— 设备内核要求写命令必须带 Fence，
+// 裸发会被 rejected（"设备写命令缺少持久栅栏"），表现就是投屏信令 connected 但黑屏。
+func (h *Hub) internalCmd(deviceID string, timeout time.Duration, cmd proto.Cmd) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if _, err := h.CommandContext(ctx, deviceID, &cmd, timeout); err != nil {
+		h.Logf(deviceID, "warn", "内部命令 %s 失败: %v", cmd.Cmd, err)
+		return err
+	}
+	return nil
 }
