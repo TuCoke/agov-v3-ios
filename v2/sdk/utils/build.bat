@@ -28,7 +28,7 @@ REM javac does NOT expand wildcards on Windows (cmd does not either, for quoted 
 REM so feed it an @argfile listing the sources. Adding a .java file needs no edit here.
 pushd "%HERE%"
 dir /b *.java > sources.txt
-"%JDK%\bin\javac.exe" -source 8 -target 8 -nowarn -classpath "%AJAR%" -d "%HERE%\classes" @sources.txt
+"%JDK%\bin\javac.exe" -source 8 -target 8 -nowarn -classpath "%AJAR%;%HERE%\rhino.jar" -d "%HERE%\classes" @sources.txt
 set "JRC=%errorlevel%"
 del sources.txt 2>nul
 popd
@@ -36,9 +36,9 @@ if not "%JRC%"=="0" ( echo [X] javac failed & exit /b 1 )
 if errorlevel 1 ( echo [X] javac failed & exit /b 1 )
 
 echo [2/3] jar + d8 -> classes.dex (jar covers inner classes)...
-"%JDK%\bin\jar.exe" cf "%HERE%\utils_classes.jar" -C "%HERE%\classes" .
+  "%JDK%\bin\jar.exe" cf "%HERE%\utils_classes.jar" -C "%HERE%\classes" .
 if errorlevel 1 ( echo [X] jar failed & exit /b 1 )
-call "%D8%" --min-api 24 --lib "%AJAR%" --output "%HERE%" "%HERE%\utils_classes.jar"
+call "%D8%" --min-api 24 --lib "%AJAR%" --output "%HERE%" "%HERE%\utils_classes.jar" "%HERE%\rhino.jar"
 if errorlevel 1 ( echo [X] d8 failed & exit /b 1 )
 
 echo [3/3] place as agent\resources\utils.dex...

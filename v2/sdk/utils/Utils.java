@@ -84,6 +84,25 @@ public final class Utils {
     private static final java.util.Random rng = new java.util.Random();
 
     private static UiAutomation ua; // 懒连接
+    // 节点句柄缓存（对标 AutoGo 2.x 的 uiacc）：find 一次拿句柄，之后按句柄 performAction，
+    // 不再每次全量 walk；窗口状态/内容/滚动变化时整体失效。
+    private static final java.util.LinkedHashMap<Long, AccessibilityNodeInfo> nodeCache =
+            new java.util.LinkedHashMap<Long, AccessibilityNodeInfo>(256, 0.75f, false) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<Long, AccessibilityNodeInfo> e) {
+                    return size() > 512;
+                }
+            };
+    private static long nextNodeHandle = 0;
+    // 1px 悬浮窗保活（对标 AutoGo 的 autoRefresh.js）
+    private static android.view.View kaView;
+    private static android.view.WindowManager kaWm;
+    private static boolean kaSmall;
+    private static String kaErr = "";
+    // ---- Rhino JS 引擎（对标 AutoGo：SDK 逻辑可用 JS 热更）----
+    private static org.mozilla.javascript.Context jsCx;
+    private static org.mozilla.javascript.Scriptable jsScope;
+    private static String jsErr = "";
     private static HandlerThread uaThread; // 连接失效/重建时必须退出旧处理线程。
     private static String uaErr = ""; // ua() 失败原因(随错误回执带出,见 ua())
 
@@ -264,6 +283,15 @@ public final class Utils {
                     + " size=" + hasSizeAxis + "[" + sizeMin + ".." + sizeMax + "]";
             // 控件树
             case "ui.dump":    return uiDump();
+            case "ui.find":       return uiFind(p[1], d64(p[2]));
+            case "ui.clickh":     return b(uiHandleAct(lng(p[1]), AccessibilityNodeInfo.ACTION_CLICK, null));
+            case "ui.longclickh": return b(uiHandleAct(lng(p[1]), AccessibilityNodeInfo.ACTION_LONG_CLICK, null));
+            case "ui.settexth":   return b(uiHandleAct(lng(p[1]), AccessibilityNodeInfo.ACTION_SET_TEXT, d64(p[2])));
+            case "ui.invalidate": clearNodeCache(); return "ok";
+            case "toast": return b(toast(d64(p[1])));
+            case "js.eval": return "ok " + jsEval(d64(p[1]));
+            case "keepalive.start": return b(keepAlive(true)) + (kaErr.isEmpty() ? "" : " " + kaErr);
+            case "keepalive.stop":  return b(keepAlive(false));
             case "ui.click":   return b(uiAct(p[1], d64(p[2]), null));
             case "ui.settext": return b(uiAct(p[1], d64(p[2]), d64(p[3])));
             case "ui.input":   return b(uiInput(d64(p[1]))); // 往当前焦点输入框写(支持中文)
@@ -491,6 +519,19 @@ public final class Utils {
             ua = u;
             uaThread = ht;
             uaErr = "";
+            try {
+                u.setOnAccessibilityEventListener(new UiAutomation.OnAccessibilityEventListener() {
+                    @Override public void onAccessibilityEvent(android.view.accessibility.AccessibilityEvent ev) {
+                        if (ev == null) return;
+                        int ty = ev.getEventType();
+                        if (ty == android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                                || ty == android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                                || ty == android.view.accessibility.AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+                            clearNodeCache();
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
             return ua;
         } catch (Throwable e) {
             if (ht != null) ht.quitSafely();
@@ -541,6 +582,165 @@ public final class Utils {
         }
     }
 
+    // ---- 节点句柄（对标 AutoGo 2.x uiacc：find 一次拿句柄，之后按句柄 performAction）----
+    // 主线程 Toast（对标 AutoGo utils.Toast）
+    private static boolean toast(final String msg) {
+        try {
+            final Context c = ctx();
+            if (c == null) return false;
+            android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+            h.post(new Runnable() {
+                @Override public void run() {
+                    try {
+                        android.widget.Toast.makeText(c, msg == null ? "" : msg,
+                                android.widget.Toast.LENGTH_SHORT).show();
+                    } catch (Throwable ignored) {}
+                }
+            });
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+    // ---- Rhino JS 引擎 ----
+    private static synchronized void jsInit() {
+        if (jsScope != null) return;
+        org.mozilla.javascript.Context cx = org.mozilla.javascript.Context.enter();
+        try {
+            cx.setOptimizationLevel(-1);   // Android 上不能生成字节码，走解释模式
+            cx.setLanguageVersion(org.mozilla.javascript.Context.VERSION_ES6);
+            // Rhino shell 的标准建法：new Global → newObject(global) → setPrototype
+            // 不能把 global 再传给 initStandardObjects（会二次激活原型表，抛 IllegalStateException）
+            org.mozilla.javascript.tools.shell.Global global =
+                    new org.mozilla.javascript.tools.shell.Global(cx);
+            org.mozilla.javascript.Scriptable scope = cx.newObject(global);
+            scope.setPrototype(global);
+            scope.setParentScope(null);
+            org.mozilla.javascript.ScriptableObject.putProperty(scope, "context",
+                    org.mozilla.javascript.Context.javaToJS(ctx(), scope));
+            jsScope = scope;
+        } catch (Throwable e) {
+            StringBuilder sb = new StringBuilder("" + e);
+            StackTraceElement[] st = e.getStackTrace();
+            for (int i = 0; i < st.length && i < 3; i++) sb.append(" | ").append(st[i].toString());
+            jsErr = sb.toString();
+        } finally {
+            org.mozilla.javascript.Context.exit();
+        }
+    }
+
+    private static String jsEval(String src) {
+        jsInit();
+        if (jsScope == null) return "err " + jsErr;
+        org.mozilla.javascript.Context cx = org.mozilla.javascript.Context.enter();
+        try {
+            cx.setOptimizationLevel(-1);
+            Object r = cx.evaluateString(jsScope, src, "agov-js", 1, null);
+            return org.mozilla.javascript.Context.toString(r);
+        } catch (Throwable e) {
+            StringBuilder sb = new StringBuilder("err " + e);
+            StackTraceElement[] st = e.getStackTrace();
+            for (int i = 0; i < st.length && i < 3; i++) sb.append(" | ").append(st[i].toString());
+            return sb.toString();
+        } finally {
+            org.mozilla.javascript.Context.exit();
+        }
+    }
+    // ---- 1px 悬浮窗保活（对标 AutoGo 的 autoRefresh.js）----
+    private static boolean keepAlive(boolean on) {
+        Context c = ctx();
+        if (c == null) { kaErr = "no_context"; return false; }
+        if (!on) {
+            try { if (kaWm != null && kaView != null) kaWm.removeView(kaView); } catch (Throwable ignored) {}
+            kaWm = null; kaView = null; return true;
+        }
+        try {
+            if (kaView != null) return true;
+            final android.view.WindowManager wm =
+                    (android.view.WindowManager) c.getSystemService(Context.WINDOW_SERVICE);
+            if (wm == null) { kaErr = "no_window_manager"; return false; }
+            final android.view.View v = new android.view.View(c);
+            final android.view.WindowManager.LayoutParams p = new android.view.WindowManager.LayoutParams();
+            p.width = 1; p.height = 1;
+            try { p.type = android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY; }
+            catch (Throwable e) { p.type = android.view.WindowManager.LayoutParams.TYPE_SYSTEM_ALERT; }
+            p.flags = android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            p.format = android.graphics.PixelFormat.TRANSLUCENT;
+            p.gravity = android.view.Gravity.TOP | android.view.Gravity.START;
+            p.x = 0; p.y = 200;
+            wm.addView(v, p);
+            kaWm = wm; kaView = v;
+            final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+            h.postDelayed(new Runnable() {
+                @Override public void run() {
+                    try {
+                        int s = kaSmall ? 2 : 1;
+                        p.width = s; p.height = s; kaSmall = !kaSmall;
+                        wm.updateViewLayout(v, p);
+                    } catch (Throwable ignored) {}
+                    h.postDelayed(this, 500);
+                }
+            }, 500);
+            return true;
+        } catch (Throwable e) {
+            kaErr = e.getClass().getSimpleName() + ": " + e.getMessage();
+            return false;
+        }
+    }
+
+    private static void clearNodeCache() {
+        synchronized (nodeCache) { nodeCache.clear(); }
+    }
+
+    private static long rememberNode(AccessibilityNodeInfo n) {
+        if (n == null) return 0;
+        synchronized (nodeCache) {
+            long h = ++nextNodeHandle;
+            if (h <= 0) { nextNodeHandle = 1; h = 1; }
+            nodeCache.put(h, n);
+            return h;
+        }
+    }
+
+    private static AccessibilityNodeInfo nodeOf(long h) {
+        synchronized (nodeCache) { return nodeCache.get(h); }
+    }
+
+    private static long lng(String s) {
+        try { return Long.parseLong(s.trim()); } catch (Throwable e) { return -1; }
+    }
+
+    /** ui.find：找首个匹配控件，缓存并返回 句柄 + 中心/矩形。 */
+    private static String uiFind(String by, String val) {
+        UiAutomation u = ua();
+        if (u == null) return "err no_uiautomation " + uaErr;
+        try { u.waitForIdle(200, 1500); } catch (Throwable ignored) {}
+        AccessibilityNodeInfo root = rootWithRetry(u);
+        if (root == null) return "err no_window " + screenHint();
+        AccessibilityNodeInfo hit = find(root, by, val);
+        if (hit == null) return "err not_found";
+        long h = rememberNode(hit);
+        Rect r = new Rect();
+        hit.getBoundsInScreen(r);
+        return "ok " + h + " " + r.centerX() + " " + r.centerY() + " "
+                + r.left + " " + r.top + " " + r.right + " " + r.bottom;
+    }
+
+    /** 按句柄执行 action（CLICK/LONG_CLICK/SET_TEXT…）；不可用时向上找支持该 action 的祖先。 */
+    private static boolean uiHandleAct(long h, int action, String text) {
+        AccessibilityNodeInfo n = nodeOf(h);
+        if (n == null) return false;
+        if (action == AccessibilityNodeInfo.ACTION_SET_TEXT && text != null) {
+            Bundle args = new Bundle();
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+            return n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+        }
+        AccessibilityNodeInfo t = n;
+        while (t != null && (t.getActions() & action) == 0) t = t.getParent();
+        if (t == null) t = n;
+        return t.performAction(action);
+    }
     private static String uiDump() {
         UiAutomation u = ua();
         // 【区分"槽位被占"和"这一帧没树"】。前者要 Go 侧去抢槽位(见 motion 的 reclaim),
