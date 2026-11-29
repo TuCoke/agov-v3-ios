@@ -57,7 +57,7 @@ $bin = Join-Path $outDir $name
 $env:CGO_ENABLED = "1"; $env:GOOS = "android"; $env:GOARCH = $goarch
 $env:CC = "$TC\$triple-clang.cmd"; $env:CXX = "$TC\$triple-clang++.cmd"
 $env:CGO_CFLAGS = ""
-$env:CGO_LDFLAGS = "-L$libSl -lagovkit -lopencv_java4 -lyolo -lppocr -llog"
+$env:CGO_LDFLAGS = "-L$libSl -lopencv_java4 -lyolo -lppocr -llog"
 Write-Host "== build $name [$Abi]  (自包含 sdk: $realSl)"
 Push-Location $tmp
 try {

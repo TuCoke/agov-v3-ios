@@ -3,7 +3,10 @@
 param(
     [string]$IdeRoot = 'E:\Code\AutoAgentIDE-portable',
     [string]$Out = 'E:\Code\dist\ide\AutoAgentIDE-portable-0.1.0.zip',
-    [switch]$IncludeIos
+    [switch]$IncludeIos,
+    # 只要解压好的目录、不要 zip：指定 -NoZip 并用 -OutDir 给出目录
+    [switch]$NoZip,
+    [string]$OutDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,6 +52,21 @@ try {
 
     $sizeMB = [math]::Round(((Get-ChildItem $staging -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)
     "staging: $staging  ($sizeMB MB)"
+
+    # 4a) 只要目录：把 staging 挪到目标目录后结束
+    if ($NoZip) {
+        if (-not $OutDir) { $OutDir = 'E:\Code\dist\ide\AutoAgentIDE-portable-0.1.1' }
+        $parent = Split-Path -Parent $OutDir
+        if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+        if (Test-Path $OutDir) { Remove-Item $OutDir -Recurse -Force }
+        Move-Item -LiteralPath $staging -Destination $OutDir
+        "folder: $OutDir  ($sizeMB MB)"
+        foreach ($f in @('AutoAgentIDE.exe', 'toolchains.json', 'start-autoagent.cmd', 'toolchains\go\bin\go.exe', 'toolchains\agov\agov.exe')) {
+            if (-not (Test-Path (Join-Path $OutDir $f))) { throw "目录里缺 $f" }
+        }
+        "OK  $OutDir（已解压，无 zip）"
+        return
+    }
 
     # 4) 压缩
     $outDir = Split-Path -Parent $Out

@@ -533,7 +533,7 @@ func triple(abi string) (goarch, tri string, err error) {
 
 // resolveLibs 原生库目录:项目 resources/libs/<abi> 优先(含 libagovkit.so),否则回退内嵌 home/libs/<abi>。
 // 这样 agov init 出来的空项目也能直接编译运行——库由内嵌 home 提供,用户只写代码。
-var requiredNativeLibraries = []string{"libagovkit.so", "libopencv_java4.so", "libyolo.so", "libppocr.so"}
+var requiredNativeLibraries = []string{"libyolo.so", "libppocr.so"}
 
 func resolveLibs(e env, proj, abi string) (string, error) {
 	var failures []string
@@ -813,7 +813,7 @@ func buildWith(e env, o buildOpts) (string, error) {
 		"CC="+compiler.cgoCommand(compiler.cc),
 		"CXX="+compiler.cgoCommand(compiler.cxx),
 		"GOWORK=off",
-		"CGO_LDFLAGS="+strconv.Quote("-L"+libSl)+" -lagovkit -lopencv_java4 -lyolo -lppocr -llog",
+		"CGO_LDFLAGS="+strconv.Quote("-L"+libSl)+" -llog",
 		// garble 要调用 go 工具链;自动下载的 go 不在 PATH 上,补进去
 		"PATH="+filepath.Dir(e.goBin)+string(os.PathListSeparator)+os.Getenv("PATH"),
 	)

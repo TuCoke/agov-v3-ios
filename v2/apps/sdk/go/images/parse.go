@@ -4,30 +4,29 @@ import (
 	"strconv"
 	"strings"
 
-	"gomaton.dev/sdk/internal/kit"
 )
 
-// 颜色串解析(胶水,非算法):"RRGGBB" / "RRGGBB-偏色" / "A|B" 多选 → []kit.Spec。
+// 颜色串解析(胶水,非算法):"RRGGBB" / "RRGGBB-偏色" / "A|B" 多选 → []spec。
 func hex2(s string) int { v, _ := strconv.ParseInt(s, 16, 32); return int(v) }
 
-func parseSpec(s string) (kit.Spec, bool) {
+func parseSpec(s string) (spec, bool) {
 	s = strings.TrimPrefix(strings.TrimSpace(s), "#")
 	base, off := s, ""
 	if i := strings.IndexByte(s, '-'); i >= 0 {
 		base, off = s[:i], s[i+1:]
 	}
 	if len(base) != 6 {
-		return kit.Spec{}, false
+		return spec{}, false
 	}
-	sp := kit.Spec{R: hex2(base[0:2]), G: hex2(base[2:4]), B: hex2(base[4:6])}
+	sp := spec{R: hex2(base[0:2]), G: hex2(base[2:4]), B: hex2(base[4:6])}
 	if len(off) == 6 {
 		sp.Dr, sp.Dg, sp.Db = hex2(off[0:2]), hex2(off[2:4]), hex2(off[4:6])
 	}
 	return sp, true
 }
 
-func parseList(s string) []kit.Spec {
-	var out []kit.Spec
+func parseList(s string) []spec {
+	var out []spec
 	for _, part := range strings.Split(s, "|") {
 		if strings.TrimSpace(part) == "" {
 			continue
@@ -55,7 +54,7 @@ func simBase(sim float64) int {
 }
 
 // parseAbsMulti "x,y,color,..." → 绝对点(DetectsMultiColors 用)。
-func parseAbsMulti(s string) (xs, ys []int, specs [][]kit.Spec) {
+func parseAbsMulti(s string) (xs, ys []int, specs [][]spec) {
 	t := strings.Split(s, ",")
 	for i := 0; i+2 < len(t); i += 3 {
 		x, _ := strconv.Atoi(strings.TrimSpace(t[i]))
@@ -70,18 +69,18 @@ func parseAbsMulti(s string) (xs, ys []int, specs [][]kit.Spec) {
 }
 
 // parseRelMulti "anchorColor,dx,dy,color,..." → 锚点候选 + 相对点。
-func parseRelMulti(s string) ([]kit.Spec, []kit.RelPt) {
+func parseRelMulti(s string) ([]spec, []relPt) {
 	t := strings.Split(s, ",")
 	if len(t) < 1 {
 		return nil, nil
 	}
 	anchor := parseList(strings.TrimSpace(t[0]))
-	var rel []kit.RelPt
+	var rel []relPt
 	for i := 1; i+2 < len(t)+1 && i+2 < len(t); i += 3 {
 		dx, _ := strconv.Atoi(strings.TrimSpace(t[i]))
 		dy, _ := strconv.Atoi(strings.TrimSpace(t[i+1]))
 		sp := parseList(strings.TrimSpace(t[i+2]))
-		rel = append(rel, kit.RelPt{Dx: dx, Dy: dy, Specs: sp})
+		rel = append(rel, relPt{Dx: dx, Dy: dy, Specs: sp})
 	}
 	return anchor, rel
 }

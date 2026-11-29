@@ -5,6 +5,7 @@ package yolo
 
 /*
 #include <stdlib.h>
+#cgo LDFLAGS: -lyolo
 typedef struct { int x, y, w, h, cls; float score; } YoloBox;
 int  yolo_load(const char* paramPath, const char* binPath, int targetSize);
 int  yolo_detect(const unsigned char* rgb, int width, int height, float prob_thr, float nms_thr, YoloBox* out, int maxOut);

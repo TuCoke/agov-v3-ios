@@ -4,6 +4,7 @@ package ocr
 
 /*
 #include <stdlib.h>
+#cgo LDFLAGS: -lppocr
 int   ppocr_load(const char* detParam, const char* detBin, const char* recParam, const char* recBin, int targetSize);
 char* ppocr_detect(const unsigned char* rgb, int width, int height);
 void  ppocr_free(char* p);

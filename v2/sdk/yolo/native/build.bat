@@ -1,5 +1,5 @@
 @echo off
-REM ===== Build our own libyolo.so (ncnn statically bundled) for all Android ABIs =====
+REM ===== Build our own libyolo.so (ncnn linked dynamically: ship libncnn.so separately) =====
 REM Output -> agent\resources\libs\<abi>\libyolo.so  (runtime .so, mirrors AutoGo layout)
 REM Needs: Android NDK (clang++), and ncnn prebuilt under native\ncnn\<abi>\ (headers + libncnn.a)
 setlocal enableextensions
@@ -24,8 +24,8 @@ exit /b 0
 set "ABI=%~1"
 set "CXX=%BIN%\%~2"
 set "NCNN=%HERE%\ncnn\%ABI%"
-if not exist "%NCNN%\lib\libncnn.a" ( echo    [skip] %ABI%: no ncnn\%ABI%\lib\libncnn.a & exit /b 0 )
+if not exist "%NCNN%\lib\libncnn.so" ( echo    [skip] %ABI%: no ncnn\%ABI%\lib\libncnn.so & exit /b 0 )
 echo    building libyolo.so for %ABI% ...
-call "%CXX%" -shared -fPIC -O2 -std=c++11 -fopenmp -static-openmp "%HERE%\yolo.cpp" -I"%NCNN%\include\ncnn" -I"%NCNN%\include" -Wl,--whole-archive "%NCNN%\lib\libncnn.a" -Wl,--no-whole-archive -llog -lm -landroid -ljnigraphics -o "%OUT%\%ABI%\libyolo.so"
+call "%CXX%" -shared -fPIC -O2 -std=c++11 "%HERE%\yolo.cpp" -I"%NCNN%\include\ncnn" -I"%NCNN%\include" -L"%NCNN%\lib" -lncnn -llog -lm -landroid -ljnigraphics -o "%OUT%\%ABI%\libyolo.so"
 if errorlevel 1 ( echo    [X] %ABI% build failed ) else ( echo    [OK] %ABI% -^> resources\libs\%ABI%\libyolo.so )
 exit /b

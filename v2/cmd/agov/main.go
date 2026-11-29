@@ -347,7 +347,7 @@ func cmdBuild(args []string) error {
 		"CC="+cc,
 		"CXX="+cxx,
 		"CGO_CFLAGS=",
-		"CGO_LDFLAGS=-L"+libDir+" -lagovkit -lopencv_java4 -lyolo -lppocr -llog",
+		"CGO_LDFLAGS=-L"+libDir+" -llog",
 		"GOFLAGS=",
 	)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr

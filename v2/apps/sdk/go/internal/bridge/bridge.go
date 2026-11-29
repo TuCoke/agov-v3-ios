@@ -57,9 +57,17 @@ func ensure() bool {
 			time.Sleep(150 * time.Millisecond) // 只在两次之间等，首轮不浪费时间
 		}
 	}
-	// 释放 dex(缺失才写)
-	if _, err := os.Stat(dexPath); err != nil {
+	// 释放 dex：缺失或大小变化都要重写（否则设备上残留旧 dex，新命令永远不可用）
+	rewrote := false
+	if st, err := os.Stat(dexPath); err != nil || st.Size() != int64(len(utilsDex)) {
+		_ = os.Remove(dexPath)
 		_ = os.WriteFile(dexPath, utilsDex, 0o644)
+		rewrote = true
+	}
+	if rewrote {
+		// 旧桥进程还持有旧 dex：先杀掉，否则新命令永远不可用
+		_ = exec.Command("sh", "-c", "pkill -f agov-sdk-bridge.dex 2>/dev/null; true").Run()
+		time.Sleep(120 * time.Millisecond)
 	}
 	// 拉起桥;剔除 LD_LIBRARY_PATH,免污染 app_process(SDK 二进制常带 LD_LIBRARY_PATH=libs)
 	cmd := exec.Command("sh", "-c", "app_process -Djava.class.path="+dexPath+" / com.autogov.utils.Utils >/dev/null 2>&1 </dev/null")
