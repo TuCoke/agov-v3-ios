@@ -3,7 +3,7 @@ package ppocr
 /*
 #include "ppocr.h"
 #include <stdlib.h>
-#cgo LDFLAGS: -L../../resources/libs/ios -lopencv_core -lopencv_imgproc -lppocr -lncnn
+#cgo LDFLAGS: -L../../resources/libs/ios -lppocr -lncnn
 */
 import "C"
 import (

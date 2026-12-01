@@ -1,18 +1,21 @@
-#ifndef DOTOCR_H
-#define DOTOCR_H
+#ifndef AUTOGO_DOTOCR_H
+#define AUTOGO_DOTOCR_H
+#include <stddef.h>
+#include <stdint.h>
 
-#ifdef __cplusplus
-extern "C" {
+typedef struct {
+    int w, h, area, offset, id;
+} DotGlyph;
+typedef struct {
+    uint8_t lr, lg, lb, hr, hg, hb;
+} DotColor;
+typedef struct {
+    int x, y, id;
+    float sim;
+} DotHit;
+
+/* All input buffers are borrowed only for the duration of this call. The caller frees hits. */
+DotHit *dot_scan(const uint8_t *rgba, int w, int h, size_t stride, const DotColor *colors,
+                 int ncolors, int automatic, float sim, const DotGlyph *gs, int ng,
+                 const uint64_t *bits, size_t *count);
 #endif
-
-void dotocr_setDict(const char* name, const char* dictStr);
-
-char* dotocr_detect(const unsigned char* bitmapData,int width, int height,const char* threshold, float sim, int mode,const char* dictName,int startX, int startY);
-
-void dotocr_findStr(const unsigned char* bitmapData, int width, int height,const char* threshold, float sim, const char* dictName,const char* targetStr, int startX, int startY,int* x, int* y);
-
-#ifdef __cplusplus
-}
-#endif
-
-#endif // DOTOCR_H

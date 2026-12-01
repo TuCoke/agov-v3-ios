@@ -14,7 +14,6 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -405,16 +404,13 @@ func MotionTouchDown(x, y, fingerID, displayId int) {
 	if displayId == 0 {
 		if !motionIsInit {
 			motionIsInit = true
-			if SdkInt >= 26 && runtime.GOARCH == "arm64" && checkResolutionRatio(Shell("wm size")) && (fileexists("/dev/uinput") || fileexists("/dev/misc/uinput")) {
-				model := Shell("getprop ro.product.model")
-				if !strings.Contains(model, "SC-54B") && !strings.Contains(model, "SM-F711") && !strings.Contains(model, "SM-F721") && !strings.Contains(model, "SM-F731") && !strings.Contains(model, "SM-F916") && !strings.Contains(model, "SM-F926") && !strings.Contains(model, "SM-F936") {
-					if Shell("getprop ro.groupcontrol.version") == "" {
-						w, h, _, d := DeviceGetDisplayInfo(0)
-						if d == 0 {
-							touchInit = int(C.touch_init(C.int(w), C.int(h))) == 0
-						} else {
-							touchInit = int(C.touch_init(C.int(h), C.int(w))) == 0
-						}
+			if SdkInt >= 26 && runtime.GOARCH == "arm64" && (fileexists("/dev/uinput") || fileexists("/dev/misc/uinput")) {
+				if Shell("getprop ro.groupcontrol.version") == "" {
+					w, h, _, d := DeviceGetDisplayInfo(0)
+					if d == 0 {
+						touchInit = int(C.touch_init(C.int(w), C.int(h))) == 0
+					} else {
+						touchInit = int(C.touch_init(C.int(h), C.int(w))) == 0
 					}
 				}
 			}
@@ -680,65 +676,6 @@ func AppGetList(includeSystemApps bool) []AppInfo {
 	}
 
 	return result
-}
-
-func checkResolutionRatio(shellOutput string) bool {
-	// 1. 正则匹配所有 "数字x数字" 格式的分辨率
-	reg := regexp.MustCompile(`(\d+)x(\d+)`)
-	matches := reg.FindAllStringSubmatch(shellOutput, -1)
-
-	// 提取到0组分辨率 → 返回false
-	if len(matches) == 0 {
-		return false
-	}
-
-	// 定义解析分辨率的内部函数（失败返回false）
-	parseRes := func(match []string) (int, int, bool) {
-		width, err := strconv.Atoi(match[1])
-		if err != nil {
-			return 0, 0, false
-		}
-		height, err := strconv.Atoi(match[2])
-		if err != nil {
-			return 0, 0, false
-		}
-		return width, height, true
-	}
-
-	// 2. 提取第一组分辨率（解析失败直接返回false）
-	w1, h1, ok := parseRes(matches[0])
-	if !ok {
-		return false
-	}
-
-	// 3. 只有1组分辨率 → 默认一致，返回true
-	if len(matches) == 1 {
-		return true
-	}
-
-	// 4. 提取第二组分辨率（解析失败返回false）
-	w2, h2, ok := parseRes(matches[1])
-	if !ok {
-		return false
-	}
-
-	// 5. 计算两组分辨率的最简比例并对比
-	getRatio := func(w, h int) (int, int) {
-		// 计算最大公约数
-		gcd := func(a, b int) int {
-			for b != 0 {
-				a, b = b, a%b
-			}
-			return a
-		}(w, h)
-		return w / gcd, h / gcd
-	}
-
-	r1w, r1h := getRatio(w1, h1)
-	r2w, r2h := getRatio(w2, h2)
-
-	// 比例一致返回true，否则false
-	return r1w == r2w && r1h == r2h
 }
 
 func fileexists(path string) bool {

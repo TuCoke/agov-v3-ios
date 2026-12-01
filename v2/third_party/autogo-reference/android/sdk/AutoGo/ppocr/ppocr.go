@@ -3,9 +3,9 @@ package ppocr
 /*
 #include "ppocr.h"
 #include <stdlib.h>
-#cgo arm64 LDFLAGS: -L../../resources/libs/arm64-v8a -lopencv_core -lopencv_imgproc -lppocr -lncnn
-#cgo amd64 LDFLAGS: -L../../resources/libs/x86_64 -lopencv_core -lopencv_imgproc -lppocr -lncnn
-#cgo 386 LDFLAGS: -L../../resources/libs/x86 -lopencv_core -lopencv_imgproc -lppocr -lncnn
+#cgo arm64 LDFLAGS: -L../../resources/libs/arm64-v8a -lppocr -lncnn
+#cgo amd64 LDFLAGS: -L../../resources/libs/x86_64 -lppocr -lncnn
+#cgo 386 LDFLAGS: -L../../resources/libs/x86 -lppocr -lncnn
 */
 import "C"
 import (

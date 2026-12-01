@@ -3577,8 +3577,8 @@
     <public type="id" name="ratio" id="0x7f08018a" />
     <public type="id" name="record_log_switch" id="0x7f08018b" />
     <public type="id" name="rectangles" id="0x7f08018c" />
-    <public type="id" name="remote_debug_loading" id="0x7f08018d" />
-    <public type="id" name="remote_debug_pairing_code" id="0x7f08018e" />
+    <public type="id" name="remote_debug_connection_status" id="0x7f08018d" />
+    <public type="id" name="remote_debug_loading" id="0x7f08018e" />
     <public type="id" name="remote_debug_status" id="0x7f08018f" />
     <public type="id" name="remote_debug_switch" id="0x7f080190" />
     <public type="id" name="report_drawn" id="0x7f080191" />

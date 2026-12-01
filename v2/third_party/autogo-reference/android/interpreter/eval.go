@@ -24,7 +24,7 @@ import (
 	"app/yaegi/stdlib"
 )
 
-const version = "2.0.0"
+const version = "2.0.3"
 
 func main() {
 	if len(os.Args) > 0 && os.Args[0] != "" {

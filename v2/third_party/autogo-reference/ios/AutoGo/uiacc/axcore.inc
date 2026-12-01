@@ -38,6 +38,17 @@ static void ax_load_frameworks(void) {
     });
 }
 
+static void ax_initialize_node_services(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        ax_load_frameworks();
+        void *accessibility = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW);
+        if (!accessibility) return;
+        void (*enableAutomation)(Boolean) = dlsym(accessibility, "_AXSSetAutomationEnabled");
+        if (enableAutomation) enableAutomation(true);
+    });
+}
+
 static CGSize ax_display_point_size(id screen) {
     if (!screen) return CGSizeZero;
 

@@ -32,6 +32,7 @@ static NSDictionary *ag_ax_read_cache(id ui, NSArray *wanted) {
 }
 
 static NSDictionary *ag_ax_primary_snapshot(void) {
+    ax_initialize_node_services();
     Class cls = NSClassFromString(@"AXElement");
     id root = ag_ax_object(cls, sel_registerName("primaryApp"));
     id ui = ag_ax_object(root, sel_registerName("uiElement"));

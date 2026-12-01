@@ -196,7 +196,7 @@ static void ax_append_rows(NSDictionary *snapshot, CGRect parentFrame, int sibli
 int AXBootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        ax_load_frameworks();
+        ax_initialize_node_services();
         ax_probe_screen();
     });
     return NSClassFromString(@"AXElement") ? 0 : -1;

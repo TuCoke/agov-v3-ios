@@ -212,8 +212,8 @@
     <item type="id" name="progress_horizontal" />
     <item type="id" name="radio" />
     <item type="id" name="record_log_switch" />
+    <item type="id" name="remote_debug_connection_status" />
     <item type="id" name="remote_debug_loading" />
-    <item type="id" name="remote_debug_pairing_code" />
     <item type="id" name="remote_debug_status" />
     <item type="id" name="remote_debug_switch" />
     <item type="id" name="report_drawn" />

@@ -305,7 +305,7 @@ func (dbg *Debugger) exitCall(nFunc, nCall *node, f *frame) {
 func (dbg *Debugger) exec(n *node, f *frame) (stop bool) {
 	f.debug.node = n
 
-	if n != nil && n.pos == token.NoPos {
+	if n == nil || n.pos == token.NoPos {
 		return false
 	}
 
@@ -334,6 +334,15 @@ func (dbg *Debugger) exec(n *node, f *frame) (stop bool) {
 			return false
 		}
 	}
+	if e.reason != DebugBreak {
+		switch g.mode {
+		case DebugStepInto, DebugStepOver, DebugStepOut:
+			// Step user statements, not the selector/call/writeback nodes inside them.
+			if !n.isDebugStepPoint() && !(g.fDepth < g.fStep && n.action != aNop) {
+				return false
+			}
+		}
+	}
 	g.running = false
 	dbg.events(e)
 	select {
@@ -342,6 +351,26 @@ func (dbg *Debugger) exec(n *node, f *frame) (stop bool) {
 	case <-dbg.context.Done():
 		return true
 	}
+}
+
+// isDebugStepPoint recognizes CFG entries of source statements. Keeping node
+// identity (rather than comparing line numbers) preserves loops and same-line statements.
+func (n *node) isDebugStepPoint() bool {
+	for statement := n; statement != nil; statement = statement.anc {
+		switch statement.kind {
+		case assignStmt, assignXStmt, defineStmt, defineXStmt, exprStmt, declStmt,
+			incDecStmt, returnStmt, sendStmt, deferStmt, goStmt, branchStmt,
+			breakStmt, continueStmt, gotoStmt, fallthroughtStmt,
+			forStmt0, forStmt1, forStmt2, forStmt3, forStmt4, forStmt5, forStmt6, forStmt7,
+			forRangeStmt, rangeStmt, ifStmt0, ifStmt1, ifStmt2, ifStmt3,
+			switchStmt, switchIfStmt, typeSwitch, selectStmt, caseClause, commClause,
+			varDecl, valueSpec:
+			return statement.start == n
+		case funcDecl, funcLit, fileStmt:
+			return false
+		}
+	}
+	return false
 }
 
 // Continue continues execution of the specified Go routine. Continue returns
@@ -514,6 +543,14 @@ func (dbg *Debugger) SetBreakpoints(target BreakpointTarget, requests ...Breakpo
 			return true
 		}, nil)
 		root.Walk(func(n *node) bool {
+			switch n.kind {
+			case importSpec, typeSpec, typeSpecAssign, arrayType, chanType, chanTypeRecv, chanTypeSend, funcType, interfaceType, mapType, structType:
+				return false
+			case funcDecl:
+				if n.scope == nil || n.scope.def != n {
+					return false
+				}
+			}
 			// function breakpoints
 			if len(setup.funcs) > 0 && n.kind == funcDecl {
 				if i, ok := setup.funcs[n.child[1].ident]; ok && !results[i].Valid {
@@ -525,11 +562,11 @@ func (dbg *Debugger) SetBreakpoints(target BreakpointTarget, requests ...Breakpo
 			}
 
 			// line breakpoints
-			if len(setup.lines) > 0 && n.pos.IsValid() && n.action != aNop && getExec(n) != nil {
+			if len(setup.lines) > 0 && n.pos.IsValid() && n.action != aNop && (n.exec != nil || n.gen != nil) {
 				pos := dbg.interp.fset.Position(n.pos)
-				if i, ok := setup.lines[pos.Line]; ok && !results[i].Valid {
+				if i, ok := setup.lines[pos.Line]; ok && !results[i].Valid && getExec(n) != nil {
 					entry := n.start
-					if entry == nil || !entry.pos.IsValid() || getExec(entry) == nil {
+					if entry == nil || !entry.pos.IsValid() || (entry.exec == nil && entry.gen == nil) || getExec(entry) == nil {
 						entry = n
 					}
 					results[i].Valid = true
