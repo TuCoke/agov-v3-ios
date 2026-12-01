@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="material_dynamic_color_dark_error">@color/m3_sys_color_dynamic_dark_error</color>
+    <color name="material_dynamic_color_dark_error_container">@color/m3_sys_color_dynamic_dark_error_container</color>
+    <color name="material_dynamic_color_dark_on_error">@color/m3_sys_color_dynamic_dark_on_error</color>
+    <color name="material_dynamic_color_dark_on_error_container">@color/m3_sys_color_dynamic_dark_on_error_container</color>
+    <color name="material_dynamic_color_light_error">@color/m3_sys_color_dynamic_light_error</color>
+    <color name="material_dynamic_color_light_error_container">@color/m3_sys_color_dynamic_light_error_container</color>
+    <color name="material_dynamic_color_light_on_error">@color/m3_sys_color_dynamic_light_on_error</color>
+    <color name="material_dynamic_color_light_on_error_container">@color/m3_sys_color_dynamic_light_on_error_container</color>
+    <color name="m3_sys_color_dynamic_dark_error">@color/m3_sys_color_dark_error</color>
+    <color name="m3_sys_color_dynamic_dark_error_container">@color/m3_sys_color_dark_error_container</color>
+    <color name="m3_sys_color_dynamic_dark_on_error">@color/m3_sys_color_dark_on_error</color>
+    <color name="m3_sys_color_dynamic_dark_on_error_container">@color/m3_sys_color_dark_on_error_container</color>
+    <color name="m3_sys_color_dynamic_light_error">@color/m3_sys_color_light_error</color>
+    <color name="m3_sys_color_dynamic_light_error_container">@color/m3_sys_color_light_error_container</color>
+    <color name="m3_sys_color_dynamic_light_on_error">@color/m3_sys_color_light_on_error</color>
+    <color name="m3_sys_color_dynamic_light_on_error_container">@color/m3_sys_color_light_on_error_container</color>
+</resources>
