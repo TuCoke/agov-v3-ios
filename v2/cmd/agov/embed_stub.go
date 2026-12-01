@@ -6,3 +6,5 @@ package main
 var sdkPayload []byte
 
 var sdkKey []byte
+
+var stubPayload []byte

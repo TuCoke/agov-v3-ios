@@ -352,7 +352,7 @@ Rust: android_screenshot(serial) → adb exec-out screencap -p → base64
 
 ```
 deploy/ide/build-agov.ps1
-  1) 把 apps/sdk/go 压成 cmd/agov/assets/sdk.zip（65.6 KB）
+  1) 把 sdk/script 压成 cmd/agov/assets/sdk.zip（65.6 KB）
   2) go build -tags embedded → agov.exe（2.28 MB，含 sdk.zip）
   3) 自检：二进制里不得出现 "package motion" 等明文片段
 运行时
@@ -396,7 +396,7 @@ build 结束 → 该目录被删除（只剩 build-cache 产物 + project-backup
 
 ```
 cmd/sdkpack（新）
-  apps/sdk/go → zip → AES-256-GCM（每次构建随机 32 字节密钥）
+  sdk/script → zip → AES-256-GCM（每次构建随机 32 字节密钥）
   → cmd/agov/assets/sdk.bin（nonce||ciphertext）+ cmd/agov/sdkkey_gen.go
 agov（embed_real.go / embed.go）
   //go:embed assets/sdk.bin → 运行时内存解密 → 解 zip 到 %TEMP% → 编译 → 删除

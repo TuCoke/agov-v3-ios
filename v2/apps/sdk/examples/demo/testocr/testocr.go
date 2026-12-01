@@ -13,7 +13,7 @@ import (
 func Run() {
 	tk.Sec("ocr —— 端上文字识别")
 
-	app.Launch("com.android.settings")
+	app.Launch("com.android.settings", 0)
 	utils.Sleep(1500)
 
 	// 加载模型(缺省目录 resources/models/ocr)

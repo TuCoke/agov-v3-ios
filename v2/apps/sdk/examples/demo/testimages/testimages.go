@@ -22,12 +22,12 @@ func Run() {
 	tk.V("Capture 尺寸", utils.Sprintf("%dx%d", full.Bounds().Dx(), full.Bounds().Dy()))
 
 	// ---- 像素 / 颜色 ----
-	tk.V("Pixel(100,100)", images.Pixel(100, 100))
+	tk.V("Pixel(100,100)", images.Pixel(100, 100, 0))
 	tk.V("ColorOf(\"FF0000\")", images.ColorOf("FF0000"))
-	px := images.Pixel(100, 100)
-	tk.V("CmpColor(100,100,自身)", images.CmpColor(100, 100, px, 0.9))
+	px := images.Pixel(100, 100, 0)
+	tk.V("CmpColor(100,100,自身)", images.CmpColor(100, 100, px, 0.9, 0))
 	tk.V("CountColor(自身色)", images.CountColor(0, 0, 200, 200, px, 1.0))
-	fx, fy := images.FindColor(0, 0, -1, -1, px, 1.0)
+	fx, fy := images.FindColor(0, 0, -1, -1, px, 1.0, 0, 0)
 	tk.V("FindColor(自身色)", utils.Sprintf("(%d,%d)", fx, fy))
 
 	// ---- 找图闭环:截一小块 → 编码 → 回找,应命中 ----
@@ -52,5 +52,5 @@ func Run() {
 	tk.V("Grayscale", utils.Sprintf("%dx%d", gray.Bounds().Dx(), gray.Bounds().Dy()))
 
 	// ---- 存盘 ----
-	tk.A("Save(->/data/local/tmp/agov-shot.png)", images.Save(full, "/data/local/tmp/agov-shot.png", 90) == nil)
+	tk.A("Save(->/data/local/tmp/agov-shot.png)", images.SaveWithError(full, "/data/local/tmp/agov-shot.png", 90) == nil)
 }

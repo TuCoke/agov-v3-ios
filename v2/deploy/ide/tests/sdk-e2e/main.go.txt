@@ -108,23 +108,23 @@ func main() {
 	// ---------- 3. 颜色 ----------
 	check("images.pixel", false, func() (string, error) {
 		w, h := device.CurrentSize()
-		c := images.Pixel(w/2, h/2)
+		c := images.Pixel(w/2, h/2, 0)
 		return c, need(len(c) == 6, "颜色格式不是 RRGGBB: %q", c)
 	})
 	check("images.cmpColor", false, func() (string, error) {
 		w, h := device.CurrentSize()
-		c := images.Pixel(w/2, h/2)
-		return c, need(images.CmpColor(w/2, h/2, c, 0.9), "同一像素自比不相等")
+		c := images.Pixel(w/2, h/2, 0)
+		return c, need(images.CmpColor(w/2, h/2, c, 0.9, 0), "同一像素自比不相等")
 	})
 	check("images.findColor", false, func() (string, error) {
 		w, h := device.CurrentSize()
-		c := images.Pixel(w/2, h/2)
-		x, y := images.FindColor(0, 0, 0, 0, c, 0.98)
+		c := images.Pixel(w/2, h/2, 0)
+		x, y := images.FindColor(0, 0, 0, 0, c, 0.98, 0, 0)
 		return fmt.Sprintf("%s @(%d,%d)", c, x, y), need(x >= 0 && y >= 0, "找不到刚取到的颜色")
 	})
 	check("images.countColor", false, func() (string, error) {
 		w, h := device.CurrentSize()
-		c := images.Pixel(w/2, h/2)
+		c := images.Pixel(w/2, h/2, 0)
 		n := images.CountColor(0, 0, w, h, c, 0.98)
 		return fmt.Sprintf("%s x%d", c, n), need(n > 0, "数量为 0")
 	})
@@ -219,7 +219,7 @@ func main() {
 		if pkg == "" {
 			return "跳过（拿不到包名）", nil
 		}
-		o := uiacc.New().PackageName(pkg).FindOnce()
+		o := uiacc.New(0).PackageName(pkg).FindOnce()
 		return fmt.Sprintf("pkg=%s 命中=%v", pkg, o != nil), nil
 	})
 
@@ -272,7 +272,7 @@ func main() {
 		return fmt.Sprintf("settings=%v", ok), need(ok, "系统设置都查不到")
 	})
 	check("app.launch", false, func() (string, error) {
-		if !app.Launch("com.android.settings") {
+		if !app.Launch("com.android.settings", 0) {
 			return "", fmt.Errorf("启动设置失败")
 		}
 		utils.Sleep(1500)

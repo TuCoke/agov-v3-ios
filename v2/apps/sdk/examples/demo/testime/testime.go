@@ -27,7 +27,7 @@ func Run() {
 	}
 
 	// ---- 文本输入:需焦点输入框,这里只发命令看是否被接受 ----
-	tk.A("InputText(需焦点框)", ime.InputText("hello"))
+	tk.A("InputText(需焦点框)", ime.InputTextWithStatus("hello"))
 	tk.A("PasteText(需焦点框)", ime.PasteText("world"))
 	tk.N("InputText/PasteText 真实效果要有焦点输入框才可见;这里只验证命令通道")
 }

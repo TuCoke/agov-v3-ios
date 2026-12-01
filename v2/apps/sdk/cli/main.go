@@ -5,7 +5,7 @@
 //
 //	agov init <name>              新建用户项目(模板 + 释放 stub 空壳 + resources 布局)
 //	agov build [-t abi] [-g]      换身(replace→自包含 sdk 真身)+ NDK 交叉编译 → build/<abi>/<name>
-//	agov run   [-t abi] [-s dev]  build + deploy + 起进程 + 跟日志(= IDE 的 F7)
+//	agov run   [-jni] [-t abi] [-s dev]  build + deploy + 起进程 + 跟日志(= IDE 的 F7)
 //	agov stop  [-s dev]           按名停止设备上的进程(= F8)
 //	agov deploy [-fresh] [-t abi] [-s dev] 推 libs + resources + utils.dex + 二进制到 /data/local/tmp/<name>/
 //	agov devices                  列设备(adb devices)
@@ -42,10 +42,16 @@ type env struct {
 	adb     string
 }
 
+var progress io.Writer = os.Stdout
+
 func main() {
 	if len(os.Args) < 2 {
 		usage()
 		os.Exit(2)
+	}
+	if os.Args[1] == "run" {
+		fmt.Println("正在编译…")
+		progress = io.Discard
 	}
 	e := resolveEnv()
 	// 触碰 adb 的命令:先以 detached(stdio 指向 NUL)方式把 adb 常驻服务拉起来。
@@ -62,6 +68,8 @@ func main() {
 	switch os.Args[1] {
 	case "init":
 		err = cmdInit(e, os.Args[2:])
+	case "update-sdk":
+		err = cmdUpdateSDK(e, os.Args[2:])
 	case "build":
 		_, err = cmdBuild(e, os.Args[2:])
 	case "run":
@@ -101,11 +109,12 @@ func main() {
 func usage() {
 	fmt.Fprint(os.Stderr, `agov `+version+` —— autogov SDK CLI
   agov init <name>              新建项目
-  agov build [-t abi] [-g | -debug] 编译
-  agov run   [-t abi] [-s dev]  编译 + 部署 + 运行(跟日志)
+  agov build [-t abi] [-g | -debug | -jni] 编译
+  agov run   [-jni] [-t abi] [-s dev]  编译 + 部署 + 运行(跟日志)
   agov debug [-s dev]           编译 + 部署 + 启动 ARM64 Delve 调试会话
   agov stop  [-s dev]           停止
-  agov deploy [-fresh] [-t abi] [-s dev] 部署
+  agov deploy [-fresh] [-jni] [-t abi] [-s dev] 部署
+  agov update-sdk [项目目录]    刷新项目 SDK 补全桩
   agov sync-resources [-s dev] 只同步项目 resources
   agov devices                  列设备
   agov setup                    准备环境(检查并自动下载缺失的 go/ndk/adb)
@@ -121,10 +130,7 @@ func resolveEnv() env {
 	var e env
 	e.home = findHome()
 	e.repo = filepath.Dir(e.home)
-	e.sdkReal = filepath.Join(e.home, "go")
-	if !dirExists(e.sdkReal) {
-		e.sdkReal = filepath.Join(e.home, "sdk")
-	}
+	e.sdkReal = scriptModule(e.home)
 	e.stub = filepath.Join(e.home, "stub")
 	e.goBin = firstExist(os.Getenv("AGOV_GO"), portableTool("go", "bin", "go"+exeSuffix()), which("go"), `C:\Program Files\Go\bin\go.exe`, "go")
 	e.ndk = firstExist(os.Getenv("AGOV_NDK"), portableTool("android", ndkVer), `C:\Users\Public\android-ndk-r27c`)
@@ -180,6 +186,20 @@ func adbCandidates(repo string) []string {
 	return c
 }
 
+// scriptModule recognizes repository and existing portable package layouts.
+func scriptModule(home string) string {
+	if home == "" {
+		return ""
+	}
+	for _, dir := range []string{"script", "go", "sdk"} {
+		path := filepath.Join(home, dir)
+		if fileExists(filepath.Join(path, "go.mod")) {
+			return path
+		}
+	}
+	return ""
+}
+
 // findHome 找 agent-sdk 目录(含 sdk/go.mod 与 stub/go.mod):env AGOV_HOME → 可执行文件旁 → 逐级上溯 cwd。
 func findHome() string {
 	if h := os.Getenv("AGOV_HOME"); h != "" {
@@ -188,11 +208,11 @@ func findHome() string {
 	var cands []string
 	if exe, err := os.Executable(); err == nil {
 		d := filepath.Dir(exe)
-		cands = append(cands, d, filepath.Dir(d), filepath.Join(d, "apps", "sdk"))
+		cands = append(cands, d, filepath.Dir(d), filepath.Join(d, "sdk"))
 	}
 	if cwd, err := os.Getwd(); err == nil {
 		for d := cwd; ; {
-			cands = append(cands, d, filepath.Join(d, "apps", "sdk"))
+			cands = append(cands, d, filepath.Join(d, "sdk"))
 			p := filepath.Dir(d)
 			if p == d {
 				break
@@ -201,7 +221,7 @@ func findHome() string {
 		}
 	}
 	for _, c := range cands {
-		if (fileExists(filepath.Join(c, "go", "go.mod")) || fileExists(filepath.Join(c, "sdk", "go.mod"))) && fileExists(filepath.Join(c, "stub", "go.mod")) {
+		if scriptModule(c) != "" && fileExists(filepath.Join(c, "stub", "go.mod")) {
 			return c
 		}
 	}
@@ -350,7 +370,7 @@ const modelsReadme = "# 模型目录\n\n" +
 	"```\n\n" +
 	"YOLO 用法(代码里用 files.Path 取设备路径):\n\n" +
 	"```go\n" +
-	"y, err := yolo.New(\n" +
+	"y, err := yolo.NewWithError(\n" +
 	"    files.Path(\"models/yolo/best.param\"),\n" +
 	"    files.Path(\"models/yolo/best.bin\"),\n" +
 	"    files.Path(\"models/yolo/labels.txt\"), // 空则用内置 COCO80\n" +
@@ -371,7 +391,7 @@ func initProject(e env, proj string, withDemo bool) error {
 	mainGo := filepath.Join(proj, "main.go")
 	if !fileExists(mainGo) {
 		writeFile(mainGo,
-			"package main\n\nimport (\n\t\"gomaton.dev/sdk/app\"\n\t\"gomaton.dev/sdk/motion\"\n\t\"gomaton.dev/sdk/utils\"\n)\n\nfunc main() {\n\tmotion.Init()\n\t// demo/ 目录:每个能力(app/device/motion/images/uiacc/ocr/yolo…)一个用法示例,照着改。\n\t// 想一键跑全部示例:import \"<本项目>/demo/runner\",调 runner.RunAll()(或 runner.Run(\"app\",\"device\"))。\n\tapp.Launch(\"com.android.settings\")\n\tutils.Sleep(1000)\n\tmotion.Tap(540, 960)\n\tutils.Log(\"done\")\n}\n")
+			"package main\n\nimport (\n\t\"gomaton.dev/sdk/app\"\n\t\"gomaton.dev/sdk/motion\"\n\t\"gomaton.dev/sdk/utils\"\n)\n\nfunc main() {\n\tmotion.Init()\n\t// demo/ 目录:每个能力(app/device/motion/images/uiacc/ocr/yolo…)一个用法示例,照着改。\n\t// 想一键跑全部示例:import \"<本项目>/demo/runner\",调 runner.RunAll()(或 runner.Run(\"app\",\"device\"))。\n\tapp.Launch(\"com.android.settings\", 0)\n\tutils.Sleep(1000)\n\tmotion.Tap(540, 960)\n\tutils.Log(\"done\")\n}\n")
 	}
 	// ./sdk 空壳:缺才铺(补全用)
 	if !dirExists(filepath.Join(proj, "sdk")) {
@@ -481,6 +501,7 @@ type buildOpts struct {
 	abi    string
 	garble bool
 	debug  bool
+	jni    bool
 	fresh  bool
 	serial string
 	proj   string
@@ -506,6 +527,8 @@ func parseOpts(args []string) buildOpts {
 			o.fresh = true
 		case "-debug":
 			o.debug = true
+		case "-jni":
+			o.jni = true
 		default:
 			if !strings.HasPrefix(args[i], "-") && o.proj == "" {
 				o.proj = args[i]
@@ -540,6 +563,8 @@ func resolveLibs(e env, proj, abi string) (string, error) {
 	for _, d := range []string{
 		filepath.Join(proj, "resources", "libs", abi),
 		filepath.Join(e.home, "libs", abi),
+		filepath.Join(e.home, "resources", "libs", abi),
+		filepath.Join(filepath.Dir(e.home), "apps", "sdk", "examples", "resources", "libs", abi),
 	} {
 		var missing []string
 		for _, lib := range requiredNativeLibraries {
@@ -683,7 +708,7 @@ func ensureDevice(e env, serial string) error {
 	if deviceOnline(e, serial) {
 		return nil
 	}
-	fmt.Println("== 设备离线,自动恢复 adb …")
+	fmt.Fprintln(progress, "== 设备离线,自动恢复 adb …")
 	run(backgroundCommand(e.adb, "reconnect", "offline"))
 	if waitOnline(e, serial, 3) {
 		pruneGhosts(e)
@@ -719,7 +744,7 @@ func resolveAbi(e env, o *buildOpts) {
 	}
 	if d := detectAbi(e, o.serial); d != "" {
 		o.abi = d
-		fmt.Println("== 自动选用设备 ABI:", d)
+		fmt.Fprintln(progress, "== 自动选用设备 ABI:", d)
 		return
 	}
 	o.abi = "arm64-v8a"
@@ -734,6 +759,9 @@ func cmdBuild(e env, args []string) (string, error) {
 
 // buildWith 用已定好的 buildOpts 换身编译。
 func buildWith(e env, o buildOpts) (string, error) {
+	if o.jni && (o.debug || o.garble) {
+		return "", fmt.Errorf("-jni 不能和 -debug 或 -g 一起使用")
+	}
 	if o.debug && o.garble {
 		return "", fmt.Errorf("调试构建不支持混淆")
 	}
@@ -786,12 +814,41 @@ func buildWith(e env, o buildOpts) (string, error) {
 	outDir := filepath.Join(o.proj, "build", o.abi)
 	if o.debug {
 		outDir = filepath.Join(outDir, "debug")
+	} else if o.jni {
+		outDir = filepath.Join(outDir, "jni")
 	}
 	must(os.MkdirAll(outDir, 0o755))
 	bin := filepath.Join(outDir, name)
 	libSl := filepath.ToSlash(projLibs)
 	var cmd *exec.Cmd
-	if o.debug {
+	if o.jni {
+		const source = `package main
+import "C"
+import (
+    "os"
+    "unicode/utf16"
+    "unsafe"
+
+    _ "gomaton.dev/sdk/core"
+)
+
+//export AgovScriptMain
+func AgovScriptMain(resources *C.ushort, length C.int) {
+    data := unsafe.Slice((*uint16)(unsafe.Pointer(resources)), int(length))
+    if err := os.Setenv("AGOV_RES", string(utf16.Decode(data))); err != nil { panic(err) }
+    main()
+}
+`
+		entry, err := os.OpenFile(filepath.Join(tmp, "agov_internal_jni_entry.go"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			return "", fmt.Errorf("创建 JNI 入口: %w", err)
+		}
+		_, writeErr := entry.WriteString(source)
+		if err := errors.Join(writeErr, entry.Close()); err != nil {
+			return "", fmt.Errorf("写入 JNI 入口: %w", err)
+		}
+		cmd = backgroundCommand(e.goBin, "build", "-buildmode=c-shared", "-tags", "agov_jni", "-trimpath", "-ldflags", "-s -w", "-o", bin, ".")
+	} else if o.debug {
 		cmd = backgroundCommand(e.goBin, "build", "-modfile", gomod, "-gcflags=all=-N -l", "-o", bin, ".")
 	} else if o.garble {
 		gb, gerr := ensureGarble(e)
@@ -813,26 +870,35 @@ func buildWith(e env, o buildOpts) (string, error) {
 		"CC="+compiler.cgoCommand(compiler.cc),
 		"CXX="+compiler.cgoCommand(compiler.cxx),
 		"GOWORK=off",
-		"CGO_LDFLAGS="+strconv.Quote("-L"+libSl)+" -llog",
+		"CGO_LDFLAGS="+strconv.Quote("-L"+libSl)+" -llog -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384",
 		// garble 要调用 go 工具链;自动下载的 go 不在 PATH 上,补进去
 		"PATH="+filepath.Dir(e.goBin)+string(os.PathListSeparator)+os.Getenv("PATH"),
 	)
 	mode := ""
-	if o.garble {
+	if o.jni {
+		mode = " (JNI)"
+	} else if o.garble {
 		mode = " (garble 混淆)"
 	} else if o.debug {
 		mode = " (Delve 调试)"
 	}
-	fmt.Printf("== build %s [%s]%s\n", name, o.abi, mode)
+	fmt.Fprintf(progress, "== build %s [%s]%s\n", name, o.abi, mode)
 	if err := stream(cmd); err != nil {
 		return "", fmt.Errorf("编译失败: %w", err)
+	}
+	libs, err := filepath.Glob(filepath.Join(projLibs, "*.so"))
+	if err != nil {
+		return "", err
+	}
+	if err := validateAndroidELF(o.abi, bin, libs); err != nil {
+		return "", fmt.Errorf("验证构建制品: %w", err)
 	}
 	if fi, err := os.Stat(bin); err == nil {
 		tag := ""
 		if o.garble {
 			tag = ",已混淆"
 		}
-		fmt.Printf("   -> %s (%.2f MB%s)\n", bin, float64(fi.Size())/1024/1024, tag)
+		fmt.Fprintf(progress, "   -> %s (%.2f MB%s)\n", bin, float64(fi.Size())/1024/1024, tag)
 	}
 	return bin, nil
 }
@@ -849,6 +915,9 @@ func (o buildOpts) adbArgs(rest ...string) []string {
 
 func cmdDeploy(e env, args []string) error {
 	o := parseOpts(args)
+	if o.jni && (o.debug || o.garble) {
+		return fmt.Errorf("-jni 不能和 -debug 或 -g 一起使用")
+	}
 	if err := ensureDevice(e, o.serial); err != nil {
 		return err
 	}
@@ -858,17 +927,19 @@ func cmdDeploy(e env, args []string) error {
 		if o.abi == "" {
 			return fmt.Errorf("无法确认目标设备的 Android ABI")
 		}
-		fmt.Println("== 自动选用设备 ABI:", o.abi)
+		fmt.Fprintln(progress, "== 自动选用设备 ABI:", o.abi)
 	} else {
 		resolveAbi(e, &o)
 	}
 	outDir := filepath.Join(o.proj, "build", o.abi)
 	if o.debug {
 		outDir = filepath.Join(outDir, "debug")
+	} else if o.jni {
+		outDir = filepath.Join(outDir, "jni")
 	}
 	bin := filepath.Join(outDir, filepath.Base(o.proj))
 	if o.fresh {
-		fmt.Println("== 本机 SDK:", e.sdkReal)
+		fmt.Fprintln(progress, "== 本机 SDK:", e.sdkReal)
 	}
 	if o.fresh || !fileExists(bin) {
 		var err error
@@ -886,102 +957,62 @@ func shellQuote(s string) string {
 func deploy(e env, o buildOpts, bin string) error {
 	name := filepath.Base(o.proj)
 	dev := "/data/local/tmp/" + name
-	res := filepath.Join(o.proj, "resources")
 	libsDir, err := resolveLibs(e, o.proj, o.abi)
 	if err != nil {
-		return err
-	}
-	adbStep := func(stage string, args ...string) error {
-		if err := stream(backgroundCommand(e.adb, o.adbArgs(args...)...)); err != nil {
-			return fmt.Errorf("%s: %w", stage, err)
-		}
-		return nil
-	}
-	push := func(stage, src, dst string) error {
-		return adbStep(fmt.Sprintf("%s %s → %s", stage, src, dst), "push", src, dst)
-	}
-	fmt.Println("== deploy", dev)
-	if err := adbStep("创建设备目录", "shell", "mkdir -p "+shellQuote(dev+"/libs")+" "+shellQuote(dev+"/resources")); err != nil {
 		return err
 	}
 	libs, err := filepath.Glob(filepath.Join(libsDir, "*.so"))
 	if err != nil {
 		return err
 	}
-	libraryFiles := make([]resourceFile, 0, len(libs))
-	for _, lib := range libs {
-		libraryFiles = append(libraryFiles, resourceFile{lib, filepath.Base(lib)})
-	}
-	if err := syncResources(libraryFiles, dev+"/libs", func(args ...string) error {
-		return adbStep("同步原生库", args...)
-	}); err != nil {
+	if err := validateAndroidELF(o.abi, bin, libs); err != nil {
 		return err
 	}
+
+	files := []resourceFile{{bin, name}}
+	for _, lib := range libs {
+		files = append(files, resourceFile{lib, "libs/" + filepath.Base(lib)})
+	}
+	res := filepath.Join(o.proj, "resources")
 	if dirExists(res) {
-		files, err := resourceFiles(res)
+		entries, err := resourceFiles(res)
 		if err != nil {
-			return fmt.Errorf("读取项目资源：%w", err)
+			return fmt.Errorf("读取项目资源: %w", err)
 		}
-		projectFiles := files[:0]
-		for _, file := range files {
-			if strings.HasPrefix(file.relative, "libs/") || strings.HasPrefix(file.relative, "models/") {
-				continue
+		for _, f := range entries {
+			if !strings.HasPrefix(f.relative, "libs/") && !strings.HasPrefix(f.relative, "models/") {
+				files = append(files, resourceFile{f.local, "resources/" + f.relative})
 			}
-			projectFiles = append(projectFiles, file)
-		}
-		if err := syncResources(projectFiles, dev+"/resources", func(args ...string) error {
-			return adbStep("同步项目资源", args...)
-		}); err != nil {
-			return err
 		}
 	}
-	if base := resolveModelsBase(e); base != "" {
-		files, err := resourceFiles(base)
-		if err != nil {
-			return fmt.Errorf("读取默认模型：%w", err)
+	models := map[string]resourceFile{}
+	for _, dir := range []string{resolveModelsBase(e), filepath.Join(res, "models")} {
+		if dir == "" || !dirExists(dir) {
+			continue
 		}
-		if err := syncResources(files, dev+"/resources/models", func(args ...string) error {
-			return adbStep("同步默认模型", args...)
-		}); err != nil {
-			return err
+		entries, err := resourceFiles(dir)
+		if err != nil {
+			return fmt.Errorf("读取模型资源: %w", err)
+		}
+		for _, f := range entries {
+			relative := "resources/models/" + f.relative
+			models[relative] = resourceFile{f.local, relative}
 		}
 	}
-	if models := filepath.Join(res, "models"); dirExists(models) {
-		files, err := resourceFiles(models)
-		if err != nil {
-			return fmt.Errorf("读取项目模型：%w", err)
-		}
-		if err := syncResources(files, dev+"/resources/models", func(args ...string) error {
-			return adbStep("同步项目模型", args...)
-		}); err != nil {
-			return err
-		}
+	for _, f := range models {
+		files = append(files, f)
 	}
 	if dex := filepath.Join(e.sdkReal, "internal", "bridge", "utils.dex"); fileExists(dex) {
-		if err := syncResources([]resourceFile{{dex, "utils.dex"}}, "/data/local/tmp", func(args ...string) error {
-			return adbStep("同步运行时桥接", args...)
-		}); err != nil {
-			return err
-		}
+		files = append(files, resourceFile{dex, "utils.dex"})
+	} else if o.jni {
+		return fmt.Errorf("JNI 运行需要 SDK 的 utils.dex: %s", dex)
 	}
-	dest := dev + "/" + name
-	tmpBin := fmt.Sprintf("%s.new-%d-%d", dest, os.Getpid(), time.Now().UnixNano())
-	if err := push("推送可执行文件", bin, tmpBin); err != nil {
-		return err
-	}
-	if err := adbStep("替换设备可执行文件", "shell", "chmod 755 "+shellQuote(tmpBin)+" && mv -f "+shellQuote(tmpBin)+" "+shellQuote(dest)); err != nil {
-		return err
-	}
-	if err := adbStep("停止旧进程", "shell", stopCommand(name)); err != nil {
-		return err
-	}
-	fmt.Printf("== 部署完成: %s (原生库 %d 个)\n", dev, len(libs))
-	return nil
+	return deployBundle(e, o, dev, name, files)
 }
 
 func stopCommand(name string) string {
-	pattern := "^([.]/|" + regexp.QuoteMeta("/data/local/tmp/"+name+"/") + ")" + regexp.QuoteMeta(name) + "( |$)"
-	return "pkill -f -- " + shellQuote(pattern) + "; status=$?; [ \"$status\" -eq 1 ] || exit \"$status\""
+	pattern := "^(([.]/|" + regexp.QuoteMeta("/data/local/tmp/"+name+"/") + ")" + regexp.QuoteMeta(name) + "|" + regexp.QuoteMeta("agov-jni-"+name) + ")( |$)"
+	return "status=0; pkill -f -- " + shellQuote(pattern) + " || status=$?; [ \"$status\" -le 1 ] || exit \"$status\""
 }
 
 type remoteExitError struct{ code int }
@@ -1015,9 +1046,15 @@ func cmdRun(e env, args []string) error {
 	}
 	name := filepath.Base(o.proj)
 	dev := "/data/local/tmp/" + name
-	fmt.Println("== run", dev+"/"+name)
+	progress = os.Stdout // Stream the script output directly from this point.
+	command := shellQuote("./" + name)
+	if o.jni {
+		command = "/system/bin/app_process " + shellQuote("-Djava.class.path="+dev+"/utils.dex") +
+			" / " + shellQuote("--nice-name=agov-jni-"+name) +
+			" com.autogov.utils.Utils sdk-jni " + shellQuote(dev+"/"+name)
+	}
 	line := "cd " + shellQuote(dev) + " && LD_LIBRARY_PATH=" + shellQuote(dev+"/libs") +
-		" AGOV_RES=" + shellQuote(dev+"/resources") + " exec " + shellQuote("./"+name)
+		" AGOV_RES=" + shellQuote(dev+"/resources") + " exec " + command
 	return runDeviceProcess(backgroundCommand(e.adb, o.adbArgs("shell", "-T", line)...))
 }
 
@@ -1026,13 +1063,20 @@ func cmdStop(e env, args []string) error {
 	pruneGhosts(e)
 	resolveSerial(e, &o) // 多设备/幽灵时也能精确停到目标设备
 	name := filepath.Base(o.proj)
-	fmt.Println("== stop", name)
+	fmt.Fprintln(progress, "== stop", name)
 	return stream(backgroundCommand(e.adb, o.adbArgs("shell", stopCommand(name))...))
 }
 
 // ---- 工具 ----
 
 func stream(cmd *exec.Cmd) error {
+	if progress == io.Discard {
+		output, err := cmd.CombinedOutput()
+		if err != nil && len(output) != 0 {
+			return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(output)))
+		}
+		return err
+	}
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }
@@ -1095,8 +1139,13 @@ func resolveDemo(e env) string {
 	if p := filepath.Join(e.home, "demo"); dirExists(p) {
 		return p
 	}
-	if p := filepath.Join(e.home, "examples", "demo"); dirExists(p) {
-		return p
+	for _, p := range []string{
+		filepath.Join(e.home, "examples", "demo"),
+		filepath.Join(filepath.Dir(e.home), "apps", "sdk", "examples", "demo"),
+	} {
+		if dirExists(p) {
+			return p
+		}
 	}
 	return ""
 }

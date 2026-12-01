@@ -16,16 +16,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TuCoke/agov-sdk/core"
-	"github.com/TuCoke/agov-sdk/app"
-	"github.com/TuCoke/agov-sdk/device"
-	"github.com/TuCoke/agov-sdk/images"
-	"github.com/TuCoke/agov-sdk/ime"
-	"github.com/TuCoke/agov-sdk/media"
-	"github.com/TuCoke/agov-sdk/js"
-	"github.com/TuCoke/agov-sdk/resource"
-	"github.com/TuCoke/agov-sdk/uiacc"
-	"github.com/TuCoke/agov-sdk/utils"
+	"gomaton.dev/sdk/app"
+	"gomaton.dev/sdk/core"
+	"gomaton.dev/sdk/device"
+	"gomaton.dev/sdk/images"
+	"gomaton.dev/sdk/ime"
+	"gomaton.dev/sdk/js"
+	"gomaton.dev/sdk/media"
+	"gomaton.dev/sdk/resource"
+	"gomaton.dev/sdk/uiacc"
+	"gomaton.dev/sdk/utils"
 )
 
 var pass, fail int
@@ -134,11 +134,11 @@ func main() {
 		check("resource+FindImage", rm.Found, fmt.Sprintf("(%d,%d) score=%.4f", rm.X, rm.Y, rm.Score))
 	}
 	fmt.Println("== 4. 找色链路（内联 C） ==")
-	cx1, cy1 := images.FindColor(0, 0, 0, 0, "FFFFFF", 0.95)
+	cx1, cy1 := images.FindColor(0, 0, 0, 0, "FFFFFF", 0.95, 0, 0)
 	check("FindColor", cx1 >= -1 && cy1 >= -1, fmt.Sprintf("x=%d y=%d", cx1, cy1))
 	n := images.CountColor(0, 0, 0, 0, "FFFFFF", 0.95)
 	check("CountColor", n >= 0, fmt.Sprintf("count=%d", n))
-	hit := images.CmpColor(0, 0, "FFFFFF", 0.95)
+	hit := images.CmpColor(0, 0, "FFFFFF", 0.95, 0)
 	fmt.Printf("  · CmpColor(0,0,FFFFFF)=%v\n", hit)
 	fmt.Println("== 5. core 包（不经过 dex 桥） ==")
 	if w, h := core.Size(); w > 0 && h > 0 {
@@ -171,8 +171,8 @@ func main() {
 		}
 	}
 	check("Dump 含 FrameLayout", frameN > 0, fmt.Sprintf("%d 个", frameN))
-	if out, _ := core.Shell("ls -l /data/local/tmp/agov-sdk-bridge.dex"); true {
-		check("bridge dex 已更新", strings.Contains(out, "agov-sdk-bridge.dex"), strings.TrimSpace(out))
+	if out, _ := core.Shell("ls -l /data/local/tmp/agov-sdk-bridge-v2.dex"); true {
+		check("bridge dex 已更新", strings.Contains(out, "agov-sdk-bridge-v2.dex"), strings.TrimSpace(out))
 	}
 	if h, rect, ok := uiacc.Find("class", "FrameLayout"); ok {
 		check("uiacc.Find(句柄)", true, fmt.Sprintf("handle=%d rect=%d,%d-%d,%d", h, rect.Left, rect.Top, rect.Right, rect.Bottom))
@@ -202,7 +202,7 @@ func main() {
 		}
 		g := images.ApplyThreshold(img, 128, 255, "binary")
 		check("ApplyThreshold", g != nil && g.Rect.Dx() > 0, fmt.Sprintf("%dx%d", g.Rect.Dx(), g.Rect.Dy()))
-		g2 := images.ApplyAdaptiveThreshold(img, 255, "mean", 15, 5)
+		g2 := images.ApplyAdaptiveThreshold(img, 255, "MEAN_C", "BINARY", 15, 5)
 		check("ApplyAdaptiveThreshold", g2 != nil && g2.Rect.Dx() > 0, fmt.Sprintf("%dx%d", g2.Rect.Dx(), g2.Rect.Dy()))
 	} else {
 		check("Capture", false, "抓屏失败")
@@ -223,11 +223,11 @@ func main() {
 	}
 
 	fmt.Println("== 10. 能力补齐（Toast/按键/无障碍/媒体） ==")
-	check("utils.Toast", utils.Toast("sdktest"), "Toast 已弹出")
-	check("ime.KeyAction", ime.KeyAction(0, 2), "keyevent 0（无害键码）")
-	check("app.DisableAccessibility", app.DisableAccessibility(), "关闭无障碍")
-	check("app.EnableAccessibility", app.EnableAccessibility(), "重新开启无障碍")
-	check("media.PlayMP3(缺失文件)", media.PlayMP3("/sdcard/nonexistent.mp3"), "不崩溃即可")
+	check("utils.Toast", utils.ToastWithStatus("sdktest"), "Toast 已弹出")
+	check("ime.KeyAction", ime.KeyActionWithStatus(0, 2), "keyevent 0（无害键码）")
+	check("app.DisableAccessibility", app.DisableAccessibilityWithStatus(), "关闭无障碍")
+	check("app.EnableAccessibility", app.EnableAccessibilityWithStatus(), "重新开启无障碍")
+	check("media.PlayMP3(缺失文件)", media.PlayMP3("/sdcard/nonexistent.mp3") != nil, "缺失文件应返回错误")
 
 	fmt.Printf("\n结果: %d 通过 / %d 失败\n", pass, fail)
 	if fail > 0 {

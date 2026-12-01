@@ -1,78 +1,90 @@
-// Package files 文件系统操作(对标 AutoGo files 包)。agent 以 shell/root 跑,有 fs 权限;纯 Go(os/io),无 cgo。
+// Package files 设备侧文件系统(纯 Go 标准库)。路径为设备绝对路径;项目 resources 下用 Path() 取。
+//
+// 能力总览:
+//   - 判断:Exists / IsFile / IsDir。
+//   - 读写:Read / ReadBytes、Write / WriteBytes、Append 追加(均自动建父目录)。
+//   - 目录:EnsureDir、ListDir 列一级、ClearDir 清空。
+//   - 增删移:Copy / Move / Rename / Remove。
+//   - 路径与摘要:Path 取 resources 相对路径、GetName / GetNameWithoutExtension / GetExtension、GetMd5。
 package files
 
 // Exists 路径是否存在(文件或目录)。
 func Exists(path string) bool { var r0 bool; return r0 }
 
-// IsFile 是否存在且为普通文件。
+// IsFile 路径存在且是普通文件。
 func IsFile(path string) bool { var r0 bool; return r0 }
 
-// IsDir 是否存在且为目录。
+// IsDir 路径存在且是目录。
 func IsDir(path string) bool { var r0 bool; return r0 }
 
-// EnsureDir 确保目录存在(含多级父目录)。
-func EnsureDir(path string) error { var r0 error; return r0 }
+// EnsureDir 确保目录存在(递归)。
+func EnsureDirWithError(path string) error { var r0 error; return r0 }
 
-// Read 读文本。
-func Read(path string) (string, error) { var r0 string; var r1 error; return r0, r1 }
+// Read 读取整个文件为字符串。
+func ReadWithError(path string) (string, error) { var r0 string; var r1 error; return r0, r1 }
 
-// ReadBytes 读原始字节。
-func ReadBytes(path string) ([]byte, error) { var r0 []byte; var r1 error; return r0, r1 }
+// ReadBytes 读取整个文件为字节。
+func ReadBytesWithError(path string) ([]byte, error) { var r0 []byte; var r1 error; return r0, r1 }
 
-// Write 覆盖写文本(自动建父目录)。
-func Write(path, text string) error { var r0 error; return r0 }
+// Write 写入文本(覆盖;父目录不存在则自动创建)。
+func WriteWithError(path, text string) error { var r0 error; return r0 }
 
-// WriteBytes 覆盖写字节(自动建父目录)。
-func WriteBytes(path string, data []byte) error { var r0 error; return r0 }
+// WriteBytes 写入字节(覆盖;父目录不存在则自动创建)。
+func WriteBytesWithError(path string, data []byte) error { var r0 error; return r0 }
 
-// Append 追加文本(文件不存在则建)。
-func Append(path, text string) error { var r0 error; return r0 }
+// Append 追加文本(不存在则创建)。
+func AppendWithError(path, text string) error { var r0 error; return r0 }
 
-// Copy 复制文件(覆盖目标;自动建目标父目录)。
-func Copy(from, to string) error { var r0 error; return r0 }
+// Copy 复制文件内容 from → to(覆盖;to 的父目录自动创建)。
+func CopyWithError(from, to string) error { var r0 error; return r0 }
 
-// Move 移动/重命名(跨设备时退化为 复制+删源)。
-func Move(from, to string) error { var r0 error; return r0 }
+// Move 移动 from → to(to 的父目录自动创建)。
+func MoveWithError(from, to string) error { var r0 error; return r0 }
 
-// 跨挂载点 rename 失败:复制后删源
+// Rename 在原目录内把 path 改名为 newName(仅文件名,不含目录)。
+func RenameWithError(path, newName string) error { var r0 error; return r0 }
 
-// Rename 同目录改名。
-func Rename(path, newName string) error { var r0 error; return r0 }
+// Remove 删除文件或目录(递归)。
+func RemoveWithError(path string) error { var r0 error; return r0 }
 
-// Remove 删文件/空目录;目录非空用 RemoveAll。
-func Remove(path string) error { var r0 error; return r0 }
-
-// ClearDir 清空目录里的【文件】,保留目录本身、不递归、不碰子目录,返回删除数量。
-//
-// 为什么不是 RemoveAll 再 MkdirAll:目录被删掉重建后,媒体库里那个相册
-// (bucket)会跟着消失,相册下拉里就没有这一项了 —— 后面「切到 flowImage」
-// 直接失败。保留目录、只清文件,相册项就还在。
-//
-// 为什么必须有这个能力:图片是按【位置】勾选的,目录里混着上次剩下的图,
-// 位置就全错。真机上因此发出过一张陌生的截图。
+// ClearDir 清空目录内容,返回删掉的条目数。
 func ClearDir(path string) (int, error) { var r0 int; var r1 error; return r0, r1 }
 
-// 目录不存在就建一个:调用方的意图是"确保这里干净",
-// 报错反而要让上层再判一次"是不是因为不存在"。
-
-// GetName 文件名(含扩展名)。
+// GetName 取路径的文件名部分(含扩展名)。
 func GetName(path string) string { var r0 string; return r0 }
 
-// GetNameWithoutExtension 文件名(不含扩展名)。
+// GetNameWithoutExtension 取文件名并去掉扩展名。
 func GetNameWithoutExtension(path string) string { var r0 string; return r0 }
 
-// GetExtension 扩展名(不含点,小写)。
+// GetExtension 取扩展名(不含点,如 "png");无扩展名返回空串。
 func GetExtension(path string) string { var r0 string; return r0 }
 
-// GetMd5 文件内容 MD5(十六进制小写)。
-func GetMd5(path string) (string, error) { var r0 string; var r1 error; return r0, r1 }
-
-// Entry 目录项。
-type Entry struct {
-	Name  string `json:"name"`
-	IsDir bool   `json:"isDir"`
-	Size  int64  `json:"size"`
-}
+// GetMd5 文件 MD5(hex)。
+func GetMd5WithError(path string) (string, error) { var r0 string; var r1 error; return r0, r1 }
 
 // ListDir 列目录(仅一级)。
-func ListDir(path string) ([]Entry, error) { var r0 []Entry; var r1 error; return r0, r1 }
+func ListDirEntries(path string) ([]Entry, error) { var r0 []Entry; var r1 error; return r0, r1 }
+
+func Append(path, text string) {}
+
+func Copy(from, to string) bool { var r0 bool; return r0 }
+
+func EnsureDir(path string) bool { var r0 bool; return r0 }
+
+func GetMd5(path string) string { var r0 string; return r0 }
+
+func ListDir(path string) []string { var r0 []string; return r0 }
+
+func Move(from, to string) bool { var r0 bool; return r0 }
+
+func Read(path string) string { var r0 string; return r0 }
+
+func ReadBytes(path string) []byte { var r0 []byte; return r0 }
+
+func Remove(path string) bool { var r0 bool; return r0 }
+
+func Rename(path, newName string) bool { var r0 bool; return r0 }
+
+func Write(path, text string) {}
+
+func WriteBytes(path string, data []byte) {}

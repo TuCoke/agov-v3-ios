@@ -173,8 +173,8 @@ v2/
 另有 6 个**独立发布**的模块，不在工作区里，各自维护 `go.mod`：
 
 ```
-apps/sdk/go          Go SDK 真实实现
-apps/sdk/stub        自动生成的开发空壳
+sdk/script          Go SDK 真实实现
+sdk/stub        自动生成的开发空壳
 apps/sdk/cli         初始化/构建/部署 CLI
 apps/sdk/examples    用户项目示例
 business/apps        独立业务程序

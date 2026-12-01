@@ -131,6 +131,14 @@ func cmdInit(args []string) error {
 	if err := os.MkdirAll(*dir, 0o755); err != nil {
 		return err
 	}
+	stub := filepath.Join(tpl, "..", "..", "..", "..", "sdk", "stub")
+	_, stubErr := os.Stat(filepath.Join(stub, "go.mod"))
+	externalStub := len(stubPayload) > 0 || stubErr == nil
+	if !externalStub {
+		if _, err := os.Stat(filepath.Join(tpl, "sdk", "go.mod")); err != nil {
+			return fmt.Errorf("找不到 SDK 补全桩，请使用内嵌构建的 agov")
+		}
+	}
 	n := 0
 	err = filepath.Walk(tpl, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -139,6 +147,9 @@ func cmdInit(args []string) error {
 		rel, err := filepath.Rel(tpl, p)
 		if err != nil {
 			return err
+		}
+		if externalStub && rel == "sdk" && info.IsDir() {
+			return filepath.SkipDir
 		}
 		dst := filepath.Join(*dir, rel)
 		if info.IsDir() {
@@ -152,6 +163,30 @@ func cmdInit(args []string) error {
 	})
 	if err != nil {
 		return err
+	}
+	if externalStub {
+		dest := filepath.Join(*dir, "sdk")
+		if len(stubPayload) > 0 {
+			data, err := decryptPayload(stubPayload, sdkKey)
+			if err != nil {
+				return fmt.Errorf("解出 SDK 补全桩: %w", err)
+			}
+			if err := unzipTo(data, dest); err != nil {
+				return err
+			}
+		} else if err := copyTree(stub, dest); err != nil {
+			return err
+		}
+		module, err := requiredSDKPath(*dir)
+		if err != nil {
+			return err
+		}
+		if err := rewriteModule(dest, module); err != nil {
+			return err
+		}
+		if err := rewriteImports(dest, "gomaton.dev/sdk", module); err != nil {
+			return err
+		}
 	}
 	fmt.Printf("已生成项目: %s（%d 个文件）\n", abs(*dir), n)
 	fmt.Println("下一步: agov build -project", *dir)
@@ -188,6 +223,23 @@ func findClang(tc, arch string, plus bool) (string, error) {
 	}
 	sort.Slice(matches, func(i, j int) bool { return apiOf(matches[i]) < apiOf(matches[j]) })
 	return matches[0], nil
+}
+
+// clangCommand keeps the NDK target and supports installation paths with spaces.
+func clangCommand(wrapper string, plus bool) string {
+	suffix, name := "-clang", "clang"
+	if plus {
+		suffix, name = "-clang++", "clang++"
+	}
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	target := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(wrapper), ".cmd"), suffix)
+	direct := filepath.Join(filepath.Dir(wrapper), name)
+	if _, err := os.Stat(direct); err == nil {
+		return strconv.Quote(filepath.ToSlash(direct)) + " --target=" + target
+	}
+	return strconv.Quote(filepath.ToSlash(wrapper))
 }
 
 // apiOf 从文件名里取 API 级别（aarch64-linux-android24-clang.cmd → 24）。
@@ -344,10 +396,10 @@ func cmdBuild(args []string) error {
 		"CGO_ENABLED=1",
 		"GOOS=android",
 		"GOARCH="+ai.goarch,
-		"CC="+cc,
-		"CXX="+cxx,
+		"CC="+clangCommand(cc, false),
+		"CXX="+clangCommand(cxx, true),
 		"CGO_CFLAGS=",
-		"CGO_LDFLAGS=-L"+libDir+" -llog",
+		"CGO_LDFLAGS="+strconv.Quote("-L"+filepath.ToSlash(libDir))+" -llog",
 		"GOFLAGS=",
 	)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
@@ -388,7 +440,7 @@ func requiredSDKPath(proj string) (string, error) {
 	}
 	for _, line := range strings.Split(string(b), "\n") {
 		for _, f := range strings.Fields(strings.TrimSpace(line)) {
-			if f == sdkModule || strings.HasSuffix(f, "/agov-sdk") {
+			if f == sdkModule || f == "gomaton.dev/sdk" || strings.HasSuffix(f, "/agov-sdk") {
 				return f, nil
 			}
 		}

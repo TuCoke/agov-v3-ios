@@ -12,7 +12,7 @@ import (
 func Run() {
 	tk.Sec("uiacc —— 控件树 / UiAutomation")
 
-	app.Launch("com.android.settings")
+	app.Launch("com.android.settings", 0)
 	utils.Sleep(1500)
 
 	nodes := uiacc.Dump()
@@ -23,13 +23,13 @@ func Run() {
 	}
 
 	// 统计各类控件
-	tv := uiacc.New().ClassName("android.widget.TextView").Find()
+	tv := uiacc.New(0).ClassName("android.widget.TextView").Find()
 	tk.V("TextView 数量", len(tv))
-	clickable := uiacc.New().Clickable(true).Find()
+	clickable := uiacc.New(0).Clickable(true).Find()
 	tk.V("可点击控件数量", len(clickable))
 
 	// 读第一个 TextView 的属性
-	if o := uiacc.New().ClassName("android.widget.TextView").FindOnce(); o != nil {
+	if o := uiacc.New(0).ClassName("android.widget.TextView").FindOnce(); o != nil {
 		tk.V("首个 TextView.GetText", o.GetText())
 		r := o.GetBounds()
 		tk.V("  GetBounds", utils.Sprintf("[%d,%d,%d,%d] center(%d,%d)", r.Left, r.Top, r.Right, r.Bottom, r.CenterX, r.CenterY))
@@ -46,10 +46,10 @@ func Run() {
 	tk.V("nodes[0] 直接子节点数", len(uiacc.ChildrenOf(nodes, root)))
 
 	// 选择器命中判断
-	tk.V("Exists(TextContains 设置)", uiacc.New().TextContains("设置").Exists())
+	tk.V("Exists(TextContains 设置)", uiacc.New(0).TextContains("设置").Exists())
 
 	// 滚动:找一个可滚动容器滚一下
-	if sc := uiacc.New().Scrollable(true).FindOnce(); sc != nil {
+	if sc := uiacc.New(0).Scrollable(true).FindOnce(); sc != nil {
 		tk.A("ScrollForward", sc.ScrollForward())
 		utils.Sleep(500)
 		tk.A("ScrollBackward", sc.ScrollBackward())

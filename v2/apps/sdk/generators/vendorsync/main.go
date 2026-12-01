@@ -36,8 +36,8 @@ const (
 )
 
 func main() {
-	agent := flag.String("agent", "../../sdk", "v2 能力库目录(只读)")
-	out := flag.String("out", "go/internal/impl", "输出目录")
+	agent := flag.String("agent", "../../../../sdk", "v2 能力库目录(只读)")
+	out := flag.String("out", "../../../../sdk/script/internal/impl", "输出目录")
 	flag.Parse()
 
 	if _, err := os.Stat(*agent); err != nil {

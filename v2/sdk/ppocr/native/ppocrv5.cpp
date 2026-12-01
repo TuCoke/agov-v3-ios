@@ -142,8 +142,8 @@ int PPOCRv5::load(const char* det_parampath, const char* det_modelpath, const ch
     ppocrv5_det.opt.use_vulkan_compute = use_gpu;
 #endif
 
-    ppocrv5_det.load_param(det_parampath);
-    ppocrv5_det.load_model(det_modelpath);
+    if (ppocrv5_det.load_param(det_parampath) != 0) return -1;
+    if (ppocrv5_det.load_model(det_modelpath) != 0) return -2;
 
     // default to 1 thread, as we rec multiple lines in parallel
     ppocrv5_rec.opt.num_threads = 1;
@@ -156,11 +156,16 @@ int PPOCRv5::load(const char* det_parampath, const char* det_modelpath, const ch
     ppocrv5_rec.opt.use_vulkan_compute = use_gpu;
 #endif
 
-    ppocrv5_rec.load_param(rec_parampath);
-    ppocrv5_rec.load_model(rec_modelpath);
+    if (ppocrv5_rec.load_param(rec_parampath) != 0) return -3;
+    if (ppocrv5_rec.load_model(rec_modelpath) != 0) return -4;
+    if (v2_character_count > 0 &&
+        (ppocrv5_det.input_names().size() != 1 || ppocrv5_det.output_names().size() != 1 ||
+         ppocrv5_rec.input_names().size() != 1 || ppocrv5_rec.output_names().size() != 1)) return -5;
 
     return 0;
 }
+
+void PPOCRv5::set_v2_character_count(int count) { v2_character_count = count; }
 
 void PPOCRv5::set_target_size(int _target_size)
 {
@@ -209,10 +214,11 @@ int PPOCRv5::detect(const cv::Mat& rgb, std::vector<Object>& objects)
 
     ncnn::Extractor ex = ppocrv5_det.create_extractor();
 
-    ex.input("in0", in_pad);
-
+    const char* input = v2_character_count ? ppocrv5_det.input_names()[0] : "in0";
+    const char* output = v2_character_count ? ppocrv5_det.output_names()[0] : "out0";
+    if (ex.input(input, in_pad) != 0) return -1;
     ncnn::Mat out;
-    ex.extract("out0", out);
+    if (ex.extract(output, out) != 0 || out.empty()) return -1;
 
     const float denorm_vals[1] = {255.f};
     out.substract_mean_normalize(0, denorm_vals);
@@ -292,8 +298,17 @@ int PPOCRv5::detect(const cv::Mat& rgb, std::vector<Object>& objects)
             }
 
             // enlarge
-            rrect.size.height += rrect.size.width * (enlarge_ratio - 1);
-            rrect.size.width *= enlarge_ratio;
+            if (v2_character_count) {
+                // DB unclip distance for the fitted rectangle: area * ratio / perimeter.
+                const float w = rrect.size.width, h = rrect.size.height;
+                if (w <= 0.f || h <= 0.f) continue;
+                const float expansion = w * h * 1.5f / (w + h);
+                rrect.size.width += expansion;
+                rrect.size.height += expansion;
+            } else {
+                rrect.size.height += rrect.size.width * (enlarge_ratio - 1);
+                rrect.size.width *= enlarge_ratio;
+            }
 
             // adjust offset to original unpadded
             rrect.center.x = (rrect.center.x - (wpad / 2)) / scale;
@@ -322,7 +337,15 @@ int PPOCRv5::recognize(const cv::Mat& rgb, Object& object)
 
     cv::Mat roi = get_rotate_crop_image(rgb, object);
 
-    ncnn::Mat in = ncnn::Mat::from_pixels(roi.data, ncnn::Mat::PIXEL_RGB2BGR, roi.cols, roi.rows);
+    if (roi.empty()) return -1;
+    ncnn::Mat in;
+    if (v2_character_count) {
+        const int height = 32;
+        const int width = std::max(1, std::min(320, (int)ceil((double)roi.cols * height / roi.rows)));
+        in = ncnn::Mat::from_pixels_resize(roi.data, ncnn::Mat::PIXEL_RGB2BGR, roi.cols, roi.rows, width, height);
+    } else {
+        in = ncnn::Mat::from_pixels(roi.data, ncnn::Mat::PIXEL_RGB2BGR, roi.cols, roi.rows);
+    }
 
     // ~/.paddlex/official_models/PP-OCRv5_mobile_rec/inference.yml
     const float mean_vals[3] = {127.5, 127.5, 127.5};
@@ -331,10 +354,17 @@ int PPOCRv5::recognize(const cv::Mat& rgb, Object& object)
 
     ncnn::Extractor ex = ppocrv5_rec.create_extractor();
 
-    ex.input("in0", in);
-
+    if (v2_character_count && in.w < 320) {
+        ncnn::Mat padded;
+        ncnn::copy_make_border(in, padded, 0, 0, 0, 320 - in.w, ncnn::BORDER_CONSTANT, 0.f);
+        in = padded;
+    }
+    const char* input = v2_character_count ? ppocrv5_rec.input_names()[0] : "in0";
+    const char* output = v2_character_count ? ppocrv5_rec.output_names()[0] : "out0";
+    if (ex.input(input, in) != 0) return -1;
     ncnn::Mat out;
-    ex.extract("out0", out);
+    if (ex.extract(output, out) != 0 || out.dims != 2 || out.elempack != 1) return -1;
+    if (v2_character_count && out.w != v2_character_count + 1) return -1;
 
     // 18385 x len
     int last_token = 0;
@@ -375,7 +405,7 @@ int PPOCRv5::recognize(const cv::Mat& rgb, Object& object)
 
 int PPOCRv5::detect_and_recognize(const cv::Mat& rgb, std::vector<Object>& objects)
 {
-    detect(rgb, objects); // 它内部把 OpenCV 线程数开到大核数,用于预处理
+    if (detect(rgb, objects) != 0) return -1; // 它内部把 OpenCV 线程数开到大核数,用于预处理
 
     // 【进 OpenMP 并行区之前】把 OpenCV 内部并行关掉,而且只在这里(单线程)关一次。
     //

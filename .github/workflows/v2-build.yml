@@ -20,6 +20,16 @@ jobs:
           cache-dependency-path: v2/go.sum
       - name: Build portable packages
         run: go build -mod=readonly ./server/cmd/... ./core/... ./adapters/... ./protocol/... ./capability/... ./agent/kernel ./agent/transport ./device/ios/...
+      - name: Verify script SDK layout and generated stub
+        working-directory: v2/apps/sdk/generators/stubgen
+        env:
+          GOWORK: 'off'
+        shell: bash
+        run: |
+          test ! -e ../../go
+          test ! -e ../../stub
+          test ! -e ../../../../deploy/ide/templates/android-app/sdk
+          go run . -check
       - name: Check architecture imports
         run: go run ./tools/diagnostics/archcheck -root .
   console:

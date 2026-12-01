@@ -20,10 +20,10 @@ func main() {
 	fmt.Println("屏幕:", w, "x", h)
 
 	// 示例流程：回桌面 → 打开计算器
-	motion.Home()
+	motion.Home(0)
 	utils.Sleep(800)
 	if app.Installed("com.android.calculator2") {
-		app.Launch("com.android.calculator2")
+		app.Launch("com.android.calculator2", 0)
 		utils.Sleep(1500)
 	}
 	utils.Log("结束")

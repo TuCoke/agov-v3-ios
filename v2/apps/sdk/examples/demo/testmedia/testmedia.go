@@ -12,8 +12,8 @@ func Run() {
 
 	// 造一个文件,通知媒体库扫描(不校验图库可见性,只验命令通道)
 	p := "/data/local/tmp/agov-scan.txt"
-	_ = files.Write(p, "scan me")
-	tk.A("ScanFile", media.ScanFile(p) == nil)
-	_ = files.Remove(p)
+	_ = files.WriteWithError(p, "scan me")
+	tk.A("ScanFile", media.ScanFileWithError(p) == nil)
+	_ = files.RemoveWithError(p)
 	tk.N("真实相册可见性需存到 /sdcard/DCIM 等媒体目录,这里只验证命令通道")
 }

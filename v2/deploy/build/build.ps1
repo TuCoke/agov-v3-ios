@@ -78,15 +78,16 @@ try {
   $androidJar = Join-Path $SDK "platforms/$Platform/android.jar"
   $d8 = Join-Path $SDK "build-tools/$BuildTools/d8.bat"
   if (-not (Test-Path -LiteralPath $androidJar) -or -not (Test-Path -LiteralPath $d8)) { throw "Android SDK 平台或 build-tools 不完整" }
+  $rhino = Join-Path $bridge "rhino.jar"
   $javaSources = @(Get-ChildItem -LiteralPath $bridge -Filter *.java | ForEach-Object FullName)
-  Invoke-Checked "javac" (@("-encoding", "UTF-8", "-source", "8", "-target", "8", "-classpath", $androidJar, "-d", $classes) + $javaSources)
+  Invoke-Checked "javac" (@("-encoding", "UTF-8", "-source", "8", "-target", "8", "-classpath", "$androidJar;$rhino", "-d", $classes) + $javaSources)
   $jarFile = Join-Path $bridgeBuild "bridge.jar"
   Invoke-Checked "jar" @("cf", $jarFile, "-C", $classes, ".")
-  Invoke-Checked $d8 @("--lib", $androidJar, "--output", $bridgeBuild, $jarFile)
+  Invoke-Checked $d8 @("--min-api", "24", "--lib", $androidJar, "--output", $bridgeBuild, $jarFile, $rhino)
   # 除三处 embed 目录外，SDK（v2/sdk）自己也要一份：它由 agent/ 整棵复制而来，
   # 里面的 assets_dex.go 同样 embed resources/utils.dex。少这一处，干净 clone 下
   # `go build ./sdk/...` 会直接报 "no matching files found"。
-  foreach ($resource in @("sdk/resources", "agent/internal/app/resources", "apps/local-kernel/internal/app/resources")) {
+  foreach ($resource in @("sdk/resources", "agent/internal/app/resources", "apps/local-kernel/internal/app/resources", "sdk/script/internal/bridge")) {
     Copy-Item -LiteralPath (Join-Path $bridgeBuild "classes.dex") -Destination (Join-Path $v2Root "$resource/utils.dex") -Force
   }
   $env:CGO_ENABLED = "1"; $env:GOOS = "android"; $env:GOARCH = $arch

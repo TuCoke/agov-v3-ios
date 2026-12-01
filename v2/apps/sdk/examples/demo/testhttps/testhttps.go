@@ -13,7 +13,7 @@ func Run() {
 	tk.Sec("https —— 网络请求")
 
 	const url = "http://www.gstatic.com/generate_204"
-	code, body, err := https.Get(url, 8)
+	code, body, err := https.GetWithError(url, 8)
 	if err != nil {
 		tk.N("Get 失败(可能无网/被代理拦): %v", err)
 	} else {
@@ -27,7 +27,7 @@ func Run() {
 		tk.N("Download 失败: %v", derr)
 	} else {
 		tk.V("Download", utils.Sprintf("status=%d size=%d", dc, n))
-		_ = files.Remove(dst)
+		_ = files.RemoveWithError(dst)
 	}
 
 	tk.N("Post/PostMultipart 需要接收端,跳过(签名已在文档)")

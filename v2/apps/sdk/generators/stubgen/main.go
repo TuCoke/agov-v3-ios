@@ -7,9 +7,7 @@
 //     然后按剩余代码实际引用重算 import(丢掉只在函数体里用到的 import,尤其 agent 包),
 //     保证 stub 是零 C、零 agent 依赖的纯 Go。
 //
-// 用法(在 agent-sdk 目录):go run ./tools/stubgen           生成 stub/
-//
-//	go run ./tools/stubgen -check     只校验 stub 与 sdk 签名一致(CI)
+// 用法: go run . -src ../../../../sdk/script -dst ../../../../sdk/stub
 package main
 
 import (
@@ -24,35 +22,38 @@ import (
 	"go/types"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
 const sharedMark = "//agov:shared"
 
 func main() {
-	src := flag.String("src", "go", "真身目录")
-	dst := flag.String("dst", "stub", "空壳输出目录")
+	src := flag.String("src", "../../../../sdk/script", "真身目录")
+	dst := flag.String("dst", "../../../../sdk/stub", "空壳输出目录")
 	check := flag.Bool("check", false, "只校验签名一致,不写盘")
 	flag.Parse()
 
 	pkgs, err := listPkgs(*src)
 	must(err)
 	total := 0
+	expected := map[string]bool{}
 	for _, pdir := range pkgs {
 		files, _ := filepath.Glob(filepath.Join(pdir, "*.go"))
 		rel, _ := filepath.Rel(*src, pdir)
 		outDir := filepath.Join(*dst, rel)
 		for _, f := range files {
-			if strings.HasSuffix(f, "_test.go") {
+			if strings.HasSuffix(f, "_test.go") || rel == "imgui" && filepath.Base(f) == "texture_fallback.go" {
 				continue
 			}
 			code, err := stubFile(f)
 			must(err)
 			out := filepath.Join(outDir, filepath.Base(f))
+			expected[filepath.Clean(out)] = true
 			if *check {
 				old, e := os.ReadFile(out)
 				if e != nil || !bytes.Equal(normalize(old), normalize(code)) {
-					fmt.Fprintf(os.Stderr, "stub 过期或缺失: %s(跑 go run ./tools/stubgen 重新生成)\n", out)
+					fmt.Fprintf(os.Stderr, "stub 过期或缺失: %s(在 stubgen 模块运行 go run . 重新生成)\n", out)
 					os.Exit(1)
 				}
 			} else {
@@ -65,6 +66,7 @@ func main() {
 	// 顶层 doc.go
 	if b, err := os.ReadFile(filepath.Join(*src, "doc.go")); err == nil {
 		out := filepath.Join(*dst, "doc.go")
+		expected[filepath.Clean(out)] = true
 		if *check {
 			old, _ := os.ReadFile(out)
 			if !bytes.Equal(normalize(old), normalize(b)) {
@@ -76,6 +78,15 @@ func main() {
 		}
 	}
 	if *check {
+		must(filepath.WalkDir(*dst, func(path string, entry os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !entry.IsDir() && filepath.Ext(path) == ".go" && !expected[filepath.Clean(path)] {
+				return fmt.Errorf("多余生成文件: %s", path)
+			}
+			return nil
+		}))
 		fmt.Printf("stubgen: 校验通过(%d 文件)\n", total)
 	} else {
 		writeGoMod(*dst)
@@ -124,6 +135,10 @@ func listPkgs(root string) ([]string, error) {
 }
 
 // stubFile 把一个真身文件变成空壳字节。
+// Generated ImGui bindings expose distinct native handles in their signatures.
+var imguiHandles = map[string]bool{}
+var cHandle = regexp.MustCompile(`\bC\.([a-zA-Z_]\w*)`)
+
 func stubFile(path string) ([]byte, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -134,7 +149,12 @@ func stubFile(path string) ([]byte, error) {
 		return b, nil
 	}
 	fset := token.NewFileSet()
-	af, err := parser.ParseFile(fset, path, b, parser.ParseComments)
+	binding := filepath.Base(filepath.Dir(path)) == "imgui" && bytes.Contains(b, []byte("//go:build android && cgo")) && filepath.Base(path) != "native_android.go" && filepath.Base(path) != "widgets_android.go"
+	mode := parser.ParseComments
+	if binding {
+		mode = 0
+	}
+	af, err := parser.ParseFile(fset, path, b, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -144,8 +164,20 @@ func stubFile(path string) ([]byte, error) {
 	for _, d := range af.Decls {
 		switch x := d.(type) {
 		case *ast.GenDecl:
-			if x.Tok == token.IMPORT {
+			if x.Tok == token.IMPORT || binding && x.Tok == token.VAR {
 				continue
+			}
+			if binding && x.Tok == token.TYPE {
+				var exported []ast.Spec
+				for _, spec := range x.Specs {
+					if spec.(*ast.TypeSpec).Name.Name != "inputTextInternalState" {
+						exported = append(exported, spec)
+					}
+				}
+				x.Specs = exported
+				if len(exported) == 0 {
+					continue
+				}
 			}
 			body = append(body, x)
 		case *ast.FuncDecl:
@@ -160,10 +192,32 @@ func stubFile(path string) ([]byte, error) {
 	}
 	// 2) 重算 import:只看留下来的声明实际引用了哪些包(丢掉只在被删函数里用到的 import,尤其 agent 包)。
 	af.Decls = body
+	// GoCV exposes opaque native handles. The IDE-only module has no cgo
+	// toolchain, so represent those pointer types with unsafe.Pointer.
+	if af.Name.Name == "opencv" {
+		ast.Inspect(af, func(n ast.Node) bool {
+			if t, ok := n.(*ast.TypeSpec); ok && t.Name.Name == "nativeResult" {
+				t.Type = &ast.StructType{Fields: &ast.FieldList{}}
+			}
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			pkg, ok := sel.X.(*ast.Ident)
+			if ok && pkg.Name == "C" {
+				switch sel.Sel.Name {
+				case "Mat", "TermCriteria", "PointVector", "PointsVector", "Point2fVector", "Points2fVector", "Point3fVector", "Points3fVector", "RNG":
+					sel.X = ast.NewIdent("unsafe")
+					sel.Sel = ast.NewIdent("Pointer")
+				}
+			}
+			return true
+		})
+	}
 	used := usedPkgs(af)
 	var kept []ast.Spec
 	for _, imp := range af.Imports {
-		if used[importName(imp)] {
+		if used[importName(imp)] && !(binding && imp.Path.Value == `"C"`) {
 			kept = append(kept, imp)
 		}
 	}
@@ -176,6 +230,29 @@ func stubFile(path string) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := printer.Fprint(&buf, fset, af); err != nil {
 		return nil, err
+	}
+	if binding {
+		var defs strings.Builder
+		code := cHandle.ReplaceAllStringFunc(buf.String(), func(s string) string {
+			name := s[2:]
+			if !imguiHandles[name] {
+				imguiHandles[name] = true
+				underlying := "struct{}"
+				switch name {
+				case "uint", "ImWchar":
+					underlying = "uint32"
+				case "char", "uchar":
+					underlying = "uint8"
+				case "int":
+					underlying = "int32"
+				case "float":
+					underlying = "float32"
+				}
+				fmt.Fprintf(&defs, "\ntype imguiNative_%s %s\n", name, underlying)
+			}
+			return "imguiNative_" + name
+		})
+		return format.Source([]byte(code + defs.String()))
 	}
 	return format.Source(buf.Bytes())
 }

@@ -68,7 +68,7 @@ func cmdSyncResources(e env, args []string) error {
 }
 
 func syncResources(files []resourceFile, root string, runADB func(...string) error) error {
-	fmt.Printf("== 同步 %d 个资源文件到 %s\n", len(files), root)
+	fmt.Fprintf(progress, "== 同步 %d 个资源文件到 %s\n", len(files), root)
 	if len(files) == 0 {
 		return nil
 	}
@@ -83,7 +83,7 @@ func syncResources(files []resourceFile, root string, runADB func(...string) err
 			}
 			activeDir = directory
 		}
-		fmt.Printf("[%d/%d] %s\n", index+1, len(files), file.relative)
+		fmt.Fprintf(progress, "[%d/%d] %s\n", index+1, len(files), file.relative)
 		temporary := destination + suffix
 		// ADB writes to a temporary sibling. Replacement is atomic at file granularity.
 		if err := runADB("push", file.local, temporary); err != nil {

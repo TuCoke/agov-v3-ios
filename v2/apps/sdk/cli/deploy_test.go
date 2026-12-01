@@ -41,19 +41,14 @@ func TestDeployStopsOnFailedPush(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	libs := filepath.Join(root, "resources", "libs", "arm64-v8a")
-	if err := os.MkdirAll(libs, 0755); err != nil {
+	lib := filepath.Join(root, "libagovkit.so")
+	if err := os.WriteFile(lib, []byte("ADB transport fixture"), 0600); err != nil {
 		t.Fatal(err)
-	}
-	for _, lib := range requiredNativeLibraries {
-		if err := os.WriteFile(filepath.Join(libs, lib), nil, 0600); err != nil {
-			t.Fatal(err)
-		}
 	}
 	log := filepath.Join(root, "adb.log")
 	t.Setenv("AGOV_TEST_ADB", "push-fails")
 	t.Setenv("AGOV_TEST_ADB_LOG", log)
-	err = deploy(env{adb: executable}, buildOpts{proj: root, abi: "arm64-v8a", serial: "test-device"}, "app")
+	err = deployBundle(env{adb: executable}, buildOpts{serial: "test-device"}, "/data/local/tmp/test-bundle", "app", []resourceFile{{lib, "libs/libagovkit.so"}})
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 17 || !strings.Contains(err.Error(), "libagovkit.so") {
 		t.Fatalf("expected named push failure, got %v", err)

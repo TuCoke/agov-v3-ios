@@ -155,7 +155,7 @@ function renderDetail(){
 }
 function esc(s){return String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
 
-function chain(){let c='uiacc.New()';for(const k of chosen){if(M[k]&&cur.attrs[k]!==undefined)c+=M[k](cur.attrs[k]);}return c;}
+function chain(){let c='uiacc.New(0)';for(const k of chosen){if(M[k]&&cur.attrs[k]!==undefined)c+=M[k](cur.attrs[k]);}return c;}
 function renderCode(){
   const box=document.getElementById('codebox'),mt=document.getElementById('match');
   if(!cur||chosen.length===0){box.textContent='// 未选条件:在左边详情里点「+」';mt.textContent='—';mt.style.background='#223';mt.style.color='#9ab';return;}

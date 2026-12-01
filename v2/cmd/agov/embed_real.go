@@ -10,3 +10,6 @@ import _ "embed"
 //
 //go:embed assets/sdk.bin
 var sdkPayload []byte
+
+//go:embed assets/stub.bin
+var stubPayload []byte

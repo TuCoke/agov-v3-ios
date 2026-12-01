@@ -71,6 +71,51 @@ public class AutomationService extends AccessibilityService {
         return dispatchGesture(d, null, null);
     }
 
+    void dispatchDisplayGesture(org.json.JSONObject spec, java.util.function.Consumer<String> result) {
+        try {
+            int displayId = spec.getInt("displayId");
+            if (displayId < 0 || (displayId > 0 && Build.VERSION.SDK_INT < 30)) {
+                result.accept("invalid display");
+                return;
+            }
+            android.hardware.display.DisplayManager manager = getSystemService(android.hardware.display.DisplayManager.class);
+            android.view.Display display = manager.getDisplay(displayId);
+            if (display == null || !display.isValid()) {
+                result.accept("display unavailable");
+                return;
+            }
+            android.graphics.Point size = new android.graphics.Point();
+            display.getRealSize(size);
+            GestureDescription.Builder builder = new GestureDescription.Builder();
+            if (Build.VERSION.SDK_INT >= 30) builder.setDisplayId(displayId);
+            org.json.JSONArray strokes = spec.getJSONArray("strokes");
+            if (strokes.length() == 0 || strokes.length() > GestureDescription.getMaxStrokeCount())
+                throw new IllegalArgumentException("invalid stroke count");
+            for (int i = 0; i < strokes.length(); i++) {
+                org.json.JSONObject stroke = strokes.getJSONObject(i);
+                org.json.JSONArray points = stroke.getJSONArray("points");
+                if (points.length() == 0 || points.length() > 256)
+                    throw new IllegalArgumentException("invalid point count");
+                Path path = new Path();
+                for (int j = 0; j < points.length(); j++) {
+                    org.json.JSONObject point = points.getJSONObject(j);
+                    int x = point.getInt("x"), y = point.getInt("y");
+                    if (x < 0 || y < 0 || x >= size.x || y >= size.y)
+                        throw new IllegalArgumentException("point outside target display");
+                    if (j == 0) path.moveTo(x, y); else path.lineTo(x, y);
+                }
+                builder.addStroke(new GestureDescription.StrokeDescription(path,
+                        stroke.getLong("startMillis"), stroke.getLong("durationMillis")));
+            }
+            if (!dispatchGesture(builder.build(), new GestureResultCallback() {
+                @Override public void onCompleted(GestureDescription gesture) { result.accept("completed"); }
+                @Override public void onCancelled(GestureDescription gesture) { result.accept("cancelled"); }
+            }, null)) result.accept("rejected");
+        } catch (Exception e) {
+            result.accept(e.getMessage() == null ? "gesture failed" : e.getMessage());
+        }
+    }
+
     /** 截图，返回 Bitmap（失败返回 null）。API 30+ 同步等待。 */
     public Bitmap screenshot() {
         if (Build.VERSION.SDK_INT < 30) return null;

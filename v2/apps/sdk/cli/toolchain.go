@@ -129,12 +129,12 @@ func ensureNDKFor(e *env, abi string) (ndkCompiler, error) {
 	if url == "" {
 		return ndkCompiler{}, fmt.Errorf("本平台需手动安装 %s 并设 AGOV_NDK: %w", ndkVer, configuredErr)
 	}
-	fmt.Printf("== 未找到可用 NDK,自动下载 %s(约 700MB,仅首次)…\n", ndkVer)
+	fmt.Fprintf(progress, "== 未找到可用 NDK,自动下载 %s(约 700MB,仅首次)…\n", ndkVer)
 	zipPath := filepath.Join(autogovDir(), "ndk", ndkVer+".zip")
 	if err := download(url, zipPath); err != nil {
 		return ndkCompiler{}, fmt.Errorf("下载 NDK 失败: %w", err)
 	}
-	fmt.Println("== 解压 NDK(几分钟)…")
+	fmt.Fprintln(progress, "== 解压 NDK(几分钟)…")
 	if err := unzip(zipPath, filepath.Join(autogovDir(), "ndk")); err != nil {
 		return ndkCompiler{}, fmt.Errorf("解压 NDK 失败: %w", err)
 	}
@@ -144,7 +144,7 @@ func ensureNDKFor(e *env, abi string) (ndkCompiler, error) {
 		return ndkCompiler{}, fmt.Errorf("NDK 解压后仍不可用: %w", err)
 	}
 	e.ndk = dst
-	fmt.Println("== NDK 就绪:", dst)
+	fmt.Fprintln(progress, "== NDK 就绪:", dst)
 	return c, nil
 }
 
@@ -171,12 +171,12 @@ func ensureGo(e *env) error {
 	if runtime.GOOS != "windows" {
 		return fmt.Errorf("未找到 Go,请安装 Go 或设 AGOV_GO(GoLand 一般已配 Go)")
 	}
-	fmt.Printf("== 未找到 Go,自动下载 %s(约 150MB,仅首次)…\n", goVer)
+	fmt.Fprintf(progress, "== 未找到 Go,自动下载 %s(约 150MB,仅首次)…\n", goVer)
 	zipPath := filepath.Join(autogovDir(), "go", goVer+".zip")
 	if err := download(goURL(), zipPath); err != nil {
 		return fmt.Errorf("下载 Go 失败: %w", err)
 	}
-	fmt.Println("== 解压 Go …")
+	fmt.Fprintln(progress, "== 解压 Go …")
 	if err := unzip(zipPath, filepath.Join(autogovDir(), "go")); err != nil {
 		return fmt.Errorf("解压 Go 失败: %w", err)
 	}
@@ -185,7 +185,7 @@ func ensureGo(e *env) error {
 		return fmt.Errorf("Go 解压后仍不可用: %s", dst)
 	}
 	e.goBin = dst
-	fmt.Println("== Go 就绪:", dst)
+	fmt.Fprintln(progress, "== Go 就绪:", dst)
 	return nil
 }
 
@@ -216,7 +216,7 @@ func ensureADB(e *env) error {
 	if url == "" {
 		return fmt.Errorf("本平台请手动安装 adb 并设 AGOV_ADB")
 	}
-	fmt.Println("== 未找到 adb,自动下载 Android platform-tools(约 15MB,仅首次)…")
+	fmt.Fprintln(progress, "== 未找到 adb,自动下载 Android platform-tools(约 15MB,仅首次)…")
 	zipPath := filepath.Join(autogovDir(), "platform-tools", "platform-tools.zip")
 	if err := download(url, zipPath); err != nil {
 		return fmt.Errorf("下载 platform-tools 失败: %w", err)
@@ -229,7 +229,7 @@ func ensureADB(e *env) error {
 		return fmt.Errorf("platform-tools 解压后仍找不到 adb: %s", dst)
 	}
 	e.adb = dst
-	fmt.Println("== adb 就绪:", dst)
+	fmt.Fprintln(progress, "== adb 就绪:", dst)
 	return nil
 }
 
@@ -247,7 +247,7 @@ func ensureGarble(e env) (string, error) {
 	if !isExecResolvable(e.goBin) {
 		return "", fmt.Errorf("需要 go 才能安装 garble")
 	}
-	fmt.Println("== 未找到 garble,自动安装 mvdan.cc/garble@" + garbleVer + "(仅首次)…")
+	fmt.Fprintln(progress, "== 未找到 garble,自动安装 mvdan.cc/garble@"+garbleVer+"(仅首次)…")
 	binDir := filepath.Join(autogovDir(), "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		return "", err

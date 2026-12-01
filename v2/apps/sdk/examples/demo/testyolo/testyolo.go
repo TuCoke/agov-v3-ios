@@ -23,7 +23,7 @@ func Run() {
 
 	if !files.Exists(param) || !files.Exists(bin) {
 		tk.N("未找到 yolo 模型——跳过(默认部署应打底提供 yolov8n)")
-		tk.N("自定义:把 .param/.bin 放 resources/models/yolo/,yolo.New(param, bin, labels, 640, 0.25, 0.45)")
+		tk.N("自定义:把 .param/.bin 放 resources/models/yolo/,yolo.NewWithError(param, bin, labels, 640, 0.25, 0.45)")
 		return
 	}
 
@@ -32,14 +32,14 @@ func Run() {
 	if files.Exists(labels) {
 		labelsArg = labels
 	}
-	y, err := yolo.New(param, bin, labelsArg, 640, 0.25, 0.45)
+	y, err := yolo.NewWithError(param, bin, labelsArg, 640, 0.25, 0.45)
 	if err != nil {
 		tk.N("yolo.New 失败: %v", err)
 		return
 	}
 	defer y.Close()
 
-	dets := y.Detect(0, 0, -1, -1)
+	dets := y.Detect(0, 0, -1, -1, 0)
 	tk.V("Detect 目标数", len(dets))
 	for i, d := range dets {
 		if i >= 5 {

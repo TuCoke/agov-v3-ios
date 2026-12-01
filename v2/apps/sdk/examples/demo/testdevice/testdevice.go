@@ -41,8 +41,8 @@ func Run() {
 	tk.V("Notifications count", len(device.Notifications()))
 
 	// ---- 亮度(读回原值 → 原样写回) ----
-	bMode := device.GetBrightnessMode()
-	b := device.GetBrightness()
+	bMode := device.GetBrightnessModeInt()
+	b := device.GetBrightnessInt()
 	tk.V("GetBrightnessMode", bMode)
 	tk.V("GetBrightness", b)
 	device.SetBrightness(b) // 原样写回,不改变观感
@@ -57,9 +57,9 @@ func Run() {
 	tk.A("SetVolume(原值)", true)
 
 	// ---- 震动 ----
-	tk.A("Vibrate(200ms)", device.Vibrate(200) == nil)
+	tk.A("Vibrate(200ms)", device.VibrateWithError(200) == nil)
 	utils.Sleep(300)
-	tk.A("CancelVibration", device.CancelVibration() == nil)
+	tk.A("CancelVibration", device.CancelVibrationWithError() == nil)
 
 	// ---- 电源:保持亮屏(Wake),不做灭屏以免影响后续测试 ----
 	device.Wake()

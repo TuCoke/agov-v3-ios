@@ -34,6 +34,8 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import java.io.BufferedInputStream;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -101,7 +103,8 @@ public final class Utils {
     private static String kaErr = "";
     // ---- Rhino JS 引擎（对标 AutoGo：SDK 逻辑可用 JS 热更）----
     private static org.mozilla.javascript.Context jsCx;
-    private static org.mozilla.javascript.Scriptable jsScope;
+    private static long nextJsScope;
+    private static final java.util.Map<String, org.mozilla.javascript.Scriptable> jsScopes = new java.util.HashMap<>();
     private static String jsErr = "";
     private static HandlerThread uaThread; // 连接失效/重建时必须退出旧处理线程。
     private static String uaErr = ""; // ua() 失败原因(随错误回执带出,见 ua())
@@ -110,30 +113,103 @@ public final class Utils {
     // Java 侧 LocalServerSocket("autogov-bridge") 监听,agent DialUnix("@autogov-bridge") 连。
     // 只服务 agent 这一个客户端;它断开(read 得 EOF)即整进程退出,保证「桥随 agent 生死」,
     // 防止 UiAutomation 的非守护 binder 线程把本进程吊成孤儿、占死 UiAutomation 连接。
+    private static boolean sdkProcess;
+    private static final class JsDeadline extends RuntimeException {}
+    private static final org.mozilla.javascript.ContextFactory sdkJsFactory =
+            new org.mozilla.javascript.ContextFactory() {
+                @Override protected void observeInstructionCount(org.mozilla.javascript.Context cx, int count) {
+                    Long deadline = (Long) cx.getThreadLocal(this);
+                    if (deadline != null && System.nanoTime() - deadline >= 0) throw new JsDeadline();
+                }
+            };
+
     public static void main(String[] args) {
+        sdkProcess = args.length > 0 && ("sdk-v2".equals(args[0]) || "sdk-jni".equals(args[0]));
         try {
             initInjector();
         } catch (Throwable e) {
             // 注入器起不来（典型：MIUI 缺 com.miui.autoui stub）也要把 socket 起起来：
             // 否则客户端可能连到上一轮残留的进程，表现为"连上但永远不回帧"。
-            System.err.println("agov-sdk-bridge: injector unavailable: " + e);
+            System.err.println("agov-sdk-bridge-v2: injector unavailable: " + e);
             injectMethod = null;
         }
+        if (args.length == 2 && args[0].equals("sdk-jni")) {
+            try {
+                ctx();
+                System.load(args[1]);
+                new Thread(() -> {
+                    try {
+                        sdkRun(new java.io.File(new java.io.File(args[1]).getParentFile(), "resources").getPath());
+                        System.exit(0);
+                    } catch (Throwable e) {
+                        e.printStackTrace(System.err);
+                        System.exit(1);
+                    }
+                }, "agov-script").start();
+                android.os.Looper.loop();
+            } catch (Throwable e) {
+                e.printStackTrace(System.err);
+                System.exit(1);
+            }
+            return;
+        }
+        boolean privateBridge = args.length == 3 && args[0].equals("sdk-v2");
+        if (privateBridge && !args[1].matches("agov-sdk-[0-9]+")) {
+            System.exit(1);
+            return;
+        }
+        boolean scriptMode = privateBridge || (args.length == 1 && args[0].equals("sdk-v2"));
         LocalServerSocket server;
         try {
-            server = new LocalServerSocket("agov-sdk-bridge");
+            server = new LocalServerSocket(privateBridge ? args[1] : (scriptMode ? "agov-sdk-bridge-v2" : "autogov-bridge"));
         } catch (Throwable e) {
             return;
         }
         try {
             // 三条桥接通道各自串行：慢查询与媒体生命周期不占输入锁。
-            startAuxiliary("agov-sdk-input", true);
-            startAuxiliary("agov-sdk-media", false);
-            LocalSocket client = server.accept();
-            serve(client);
+            if (!privateBridge) {
+                startAuxiliary(scriptMode ? "agov-sdk-input-v2" : "autogov-input", true);
+                startAuxiliary(scriptMode ? "agov-sdk-media-v2" : "autogov-media-control", false);
+            }
+            int owner = privateBridge ? Integer.parseInt(args[2]) : 0;
+            try (LocalSocket client = server.accept()) {
+                if (owner > 0 && client.getPeerCredentials().getPid() != owner)
+                    throw new IOException("bridge peer pid mismatch");
+                serve(client, 0, privateBridge);
+            }
         } catch (Throwable ignored) {
+        } finally {
+            try { server.close(); } catch (IOException ignored) {}
+            if (privateBridge) {
+                java.io.File dex = new java.io.File("/data/local/tmp/" + args[1], "utils.dex");
+                dex.delete();
+                dex.getParentFile().delete();
+            }
         }
         System.exit(0);
+    }
+
+    private static native void sdkRun(String resources);
+    private static final VirtualScreens jniScreens = new VirtualScreens();
+
+    private static byte[] sdkExchange(byte[] request) {
+        try {
+            String req = new String(request, StandardCharsets.UTF_8).trim();
+            if (req.equals("cap.grab")) {
+                byte[] frame = sdkCapture();
+                if (frame != null) return frame;
+                return "err capture_unavailable".getBytes(StandardCharsets.UTF_8);
+            }
+            if (req.startsWith("vdisplay.grab ")) {
+                byte[] frame = jniScreens.get(Integer.parseInt(req.substring("vdisplay.grab ".length()))).frame;
+                return frame != null ? frame : "err capture_unavailable".getBytes(StandardCharsets.UTF_8);
+            }
+            String response = req.startsWith("vdisplay.") ? virtualCommand(jniScreens, req) : handle(req);
+            byte[] bytes = response.getBytes(StandardCharsets.UTF_8);
+            return bytes.length <= 32 * 1024 * 1024 ? bytes : "err response_too_large".getBytes(StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return ("err " + e.getClass().getSimpleName()).getBytes(StandardCharsets.UTF_8);
+        }
     }
 
     private static boolean inputCommand(String req) {
@@ -166,47 +242,422 @@ public final class Utils {
 
     /** 一问一答:读 [4 字节大端长度][UTF-8 body] 请求 → handle → 写同格式回执。
      * agent 断开时 readInt 抛 EOF → 上抛 → main 退出。协议对标 AutoGo(长度前缀,无 base64、无行长上限)。 */
-    private static void serve(LocalSocket client) throws IOException {
-        serve(client, 0);
+    private static void serve(LocalSocket client, int lane) throws IOException {
+        serve(client, lane, false);
     }
 
-    private static void serve(LocalSocket client, int lane) throws IOException {
+    private static void serve(LocalSocket client, int lane, boolean identified) throws IOException {
         // 抽象 socket 名可被枚举，不能只靠名字当访问控制。
         if (client.getPeerCredentials().getUid() != android.os.Process.myUid()) {
             throw new IOException("bridge peer uid mismatch");
         }
         DataInputStream in = new DataInputStream(new BufferedInputStream(client.getInputStream()));
         DataOutputStream out = new DataOutputStream(new BufferedOutputStream(client.getOutputStream()));
-        while (true) {
-            int len = in.readInt();
-            if (len < 0 || len > 32 * 1024 * 1024) throw new IOException("bad frame len " + len);
-            byte[] body = new byte[len];
-            in.readFully(body);
-            String req = new String(body, StandardCharsets.UTF_8).trim();
-            if ((lane == 1 && !inputCommand(req)) || (lane == 2 && !req.startsWith("vid."))) {
-                byte[] denied = "err wrong_channel".getBytes(StandardCharsets.UTF_8);
-                out.writeInt(denied.length); out.write(denied); out.flush();
-                continue;
+        boolean shareFrames = identified && android.os.Build.VERSION.SDK_INT >= 27
+                && !Boolean.getBoolean("agov.sdk.inlineFrames");
+        try (VirtualScreens screens = new VirtualScreens()) {
+            while (true) {
+                int len = in.readInt();
+                if (len < 0 || len > 32 * 1024 * 1024) throw new IOException("bad frame len " + len);
+                int id = 0;
+                if (identified) {
+                    if (len < 4) throw new IOException("missing request ID");
+                    id = in.readInt();
+                    if (id == 0) throw new IOException("invalid request ID");
+                    len -= 4;
+                }
+                byte[] body = new byte[len];
+                in.readFully(body);
+                String req = new String(body, StandardCharsets.UTF_8).trim();
+                if ((lane == 1 && !inputCommand(req)) || (lane == 2 && !req.startsWith("vid."))) {
+                    byte[] denied = "err wrong_channel".getBytes(StandardCharsets.UTF_8);
+                    writeReply(out, id, denied);
+                    continue;
+                }
+                // cap.grab 特判:回执体是二进制帧 [4:w LE][4:h LE][w*h*4 RGBA],不走文本路径。
+                // 供 Go 侧找图找色进程内取帧(避开 screencap 起进程 ~150ms)。失败回 "err"。
+                if (req.equals("cap.grab") || req.startsWith("vdisplay.grab ")) {
+                    byte[] frame;
+                    try {
+                        frame = req.equals("cap.grab") ? (sdkProcess ? sdkCapture() : capGrab())
+                                : screens.get(Integer.parseInt(req.substring("vdisplay.grab ".length()))).frame;
+                    } catch (Throwable e) { frame = null; }
+                    if (frame == null) frame = "err".getBytes(StandardCharsets.UTF_8);
+                    if (shareFrames && frame.length >= 64 * 1024
+                            && writeSharedFrame(client, out, id, frame)) continue;
+                    writeReply(out, id, frame);
+                    continue;
+                }
+                String resp;
+                try {
+                    resp = req.startsWith("vdisplay.") ? virtualCommand(screens, req) : handle(req);
+                }
+                catch (Throwable e) { resp = "err"; }
+                byte[] rb = resp.getBytes(StandardCharsets.UTF_8);
+                writeReply(out, id, rb);
             }
-            // cap.grab 特判:回执体是二进制帧 [4:w LE][4:h LE][w*h*4 RGBA],不走文本路径。
-            // 供 Go 侧找图找色进程内取帧(避开 screencap 起进程 ~150ms)。失败回 "err"。
-            if (req.equals("cap.grab")) {
-                byte[] frame;
-                try { frame = capGrab(); } catch (Throwable e) { frame = null; }
-                if (frame == null) frame = "err".getBytes(StandardCharsets.UTF_8);
-                out.writeInt(frame.length);
-                out.write(frame);
-                out.flush();
-                continue;
-            }
-            String resp;
-            try { resp = handle(req); }
-            catch (Throwable e) { resp = "err"; }
-            byte[] rb = resp.getBytes(StandardCharsets.UTF_8);
-            if (rb.length > 32 * 1024 * 1024) rb = "err response_too_large".getBytes(StandardCharsets.UTF_8);
-            out.writeInt(rb.length);
-            out.write(rb);
+        }
+    }
+
+    @TargetApi(27)
+    private static boolean writeSharedFrame(LocalSocket client, DataOutputStream out, int id, byte[] frame)
+            throws IOException {
+        android.os.ParcelFileDescriptor descriptor;
+        // Finish publishing before passing the descriptor. Fall back to inline
+        // frames on Android builds that block descriptor duplication.
+        try (android.os.SharedMemory shared = android.os.SharedMemory.create("agov-frame", frame.length)) {
+            ByteBuffer mapped = shared.mapReadWrite();
+            try { mapped.put(frame); } finally { android.os.SharedMemory.unmap(mapped); }
+            if (!shared.setProtect(android.system.OsConstants.PROT_READ)) return false;
+            android.os.Parcel parcel = android.os.Parcel.obtain();
+            try {
+                shared.writeToParcel(parcel, 0);
+                parcel.setDataPosition(0);
+                descriptor = parcel.readFileDescriptor();
+            } finally { parcel.recycle(); }
+        } catch (Exception | LinkageError e) {
+            return false;
+        }
+        if (descriptor == null) return false;
+        try (android.os.ParcelFileDescriptor owned = descriptor) {
             out.flush();
+            client.setFileDescriptorsForSend(new java.io.FileDescriptor[] {owned.getFileDescriptor()});
+            try {
+                out.writeInt(-1);
+                out.writeInt(id);
+                out.writeInt(frame.length);
+                out.flush();
+            } finally { client.setFileDescriptorsForSend(null); }
+        }
+        return true;
+    }
+
+    private static void writeReply(DataOutputStream out, int id, byte[] payload) throws IOException {
+        int prefix = id == 0 ? 0 : 4;
+        if (payload.length > 32 * 1024 * 1024 - prefix)
+            payload = "err response_too_large".getBytes(StandardCharsets.UTF_8);
+        out.writeInt(prefix + payload.length);
+        if (id != 0) out.writeInt(id);
+        out.write(payload);
+        out.flush();
+    }
+
+    private static String displayInfo(android.view.Display display) {
+        if (display == null || !display.isValid()) return "err display unavailable";
+        android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+        display.getRealMetrics(m);
+        return "ok " + m.widthPixels + " " + m.heightPixels + " " + m.densityDpi + " " + display.getRotation();
+    }
+
+    private static String virtualCommand(VirtualScreens screens, String request) {
+        String[] args = request.split(" ");
+        try {
+            if (args[0].equals("vdisplay.create"))
+                return screens.create(ctx(), Integer.parseInt(args[1]), Integer.parseInt(args[2]), Integer.parseInt(args[3]));
+            int handle = Integer.parseInt(args[1]);
+            if (args[0].equals("vdisplay.destroy")) {
+                screens.destroy(handle);
+                return "ok";
+            }
+            VirtualScreens.Screen screen = screens.get(handle);
+            int display = screen.id();
+            switch (args[0]) {
+                case "vdisplay.info": return displayInfo(screen.display.getDisplay());
+                case "vdisplay.launch":
+                    String taskFlags = Integer.toHexString(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                            | android.content.Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+                    String target = args[2];
+                    if (!target.matches("[a-zA-Z0-9_.]+(/[a-zA-Z0-9_.$]+)?"))
+                        return "err invalid app package or component";
+                    return virtualShell("/system/bin/am", "start", "--display", String.valueOf(display),
+                            "-f", "0x" + taskFlags, "-a", "android.intent.action.MAIN",
+                            "-c", "android.intent.category.LAUNCHER", target.contains("/") ? "-n" : "-p", target);
+                case "vdisplay.touch":
+                    return virtualTouch(screen, args[2], Integer.parseInt(args[3]), Integer.parseInt(args[4]));
+                case "vdisplay.key":
+                    return virtualKey(screen, args[2], Integer.parseInt(args[3]));
+                case "vdisplay.tap":
+                case "vdisplay.swipe":
+                case "vdisplay.swipe2": {
+                    boolean tap = args[0].equals("vdisplay.tap");
+                    int x = Integer.parseInt(args[2]), y = Integer.parseInt(args[3]);
+                    int endX = tap ? x : Integer.parseInt(args[4]);
+                    int endY = tap ? y : Integer.parseInt(args[5]);
+                    int duration = tap ? 0 : Integer.parseInt(args[6]);
+                    if (screen.touchDownTime != 0) return "err pointer already down";
+                    Rect bounds = new Rect(0, 0, screen.reader.getWidth(), screen.reader.getHeight());
+                    if (!bounds.contains(x, y) || !bounds.contains(endX, endY))
+                        return "err coordinates outside the virtual display";
+                    if (!tap && (duration < 1 || duration > 2000))
+                        return "err swipe duration must be 1 to 2000 milliseconds";
+                    return virtualGesture(display, x, y, endX, endY, duration, args[0].equals("vdisplay.swipe2"));
+                }
+                case "vdisplay.nodeclick":
+                    return virtualNodeClick(display, new org.json.JSONArray(d64(args[2])));
+                case "vdisplay.nodes":
+                    return virtualNodes(display);
+                default:
+                    return "err unknown virtual display command";
+            }
+        } catch (Exception e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            return "err " + cause;
+        }
+    }
+
+    private static String virtualKey(VirtualScreens.Screen screen, String phase, int code) throws Exception {
+        if (injectMethod == null || screen.id() <= 0 || code <= 0) return "err invalid display key";
+        Long active = screen.keyDownTimes.get(code);
+        if (!phase.equals("k") && !phase.equals("kd") && !phase.equals("ku")) return "err invalid key phase";
+        if (phase.equals("ku") != (active != null)) return "err invalid key sequence";
+        long downTime = active == null ? SystemClock.uptimeMillis() : active;
+        if (!phase.equals("ku")) {
+            try {
+                if (!injectVirtualKey(screen.id(), code, KeyEvent.ACTION_DOWN, downTime)) return "err key down rejected";
+            } catch (java.lang.reflect.InvocationTargetException denied) {
+                if (phase.equals("k") && authorizedSecondaryInput(denied))
+                    return virtualShell("su", "-c", "/system/bin/input -d " + screen.id() + " keyevent " + code);
+                throw denied;
+            }
+            screen.keyDownTimes.put(code, downTime);
+        }
+        if (!phase.equals("kd")) {
+            if (!injectVirtualKey(screen.id(), code, KeyEvent.ACTION_UP, downTime)) return "err key up rejected";
+            screen.keyDownTimes.remove(code);
+        }
+        return "ok";
+    }
+
+    private static boolean injectVirtualKey(int displayId, int code, int action, long downTime) throws Exception {
+        KeyEvent event = new KeyEvent(downTime, SystemClock.uptimeMillis(), action,
+                code, 0, 0, -1, 0, 0, InputDevice.SOURCE_KEYBOARD);
+        KeyEvent.class.getMethod("setDisplayId", int.class).invoke(event, displayId);
+        return (Integer) KeyEvent.class.getMethod("getDisplayId").invoke(event) == displayId
+                && Boolean.TRUE.equals(injectMethod.invoke(imInstance, event, 1));
+    }
+
+    private static float bezierProgress(float t) {
+        return t * t * (3 - 2 * t);
+    }
+
+    private static String virtualTouch(VirtualScreens.Screen screen, String phase, int x, int y) throws Exception {
+        if (injectMethod == null || screen.id() <= 0) return "err display input unavailable";
+        if (x < 0 || y < 0 || x >= screen.reader.getWidth() || y >= screen.reader.getHeight())
+            return "err coordinates outside the virtual display";
+        int action;
+        switch (phase) {
+            case "d": action = MotionEvent.ACTION_DOWN; break;
+            case "m": action = MotionEvent.ACTION_MOVE; break;
+            case "u": action = MotionEvent.ACTION_UP; break;
+            case "c": action = MotionEvent.ACTION_CANCEL; break;
+            default: return "err invalid touch phase";
+        }
+        boolean down = action == MotionEvent.ACTION_DOWN;
+        if (down == (screen.touchDownTime != 0)) return "err invalid pointer sequence";
+        long downTime = down ? android.os.SystemClock.uptimeMillis() : screen.touchDownTime;
+        Method setDisplayId = MotionEvent.class.getMethod("setDisplayId", int.class);
+        Method getDisplayId = MotionEvent.class.getMethod("getDisplayId");
+        if (!injectVirtualEvent(setDisplayId, getDisplayId, screen.id(), downTime, action, x, y))
+            return "err Android rejected input on display " + screen.id();
+        screen.touchDownTime = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL ? 0 : downTime;
+        return "ok";
+    }
+
+    private static String virtualGesture(int display, int x, int y, int endX, int endY, int duration, boolean curved) throws Exception {
+        if (display <= 0 || injectMethod == null) return "err display input unavailable";
+        Method setDisplayId = MotionEvent.class.getMethod("setDisplayId", int.class);
+        Method getDisplayId = MotionEvent.class.getMethod("getDisplayId");
+        long downTime = android.os.SystemClock.uptimeMillis();
+        int steps = duration == 0 ? 1 : Math.max(2, duration / 16);
+        boolean down = false;
+        float lastX = x, lastY = y;
+        try {
+            for (int index = 0; index <= steps; index++) {
+                int action = index == 0 ? MotionEvent.ACTION_DOWN
+                        : index == steps ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE;
+                float fraction = (float) index / steps;
+                if (curved) fraction = bezierProgress(fraction);
+                lastX = x + fraction * (endX - x);
+                lastY = y + fraction * (endY - y);
+                long targetTime = downTime + (long) (duration == 0 ? 20 : duration) * index / steps;
+                android.os.SystemClock.sleep(Math.max(0, targetTime - android.os.SystemClock.uptimeMillis()));
+                if (!injectVirtualEvent(setDisplayId, getDisplayId, display, downTime, action, lastX, lastY))
+                    return "err Android rejected input on display " + display;
+                down = action != MotionEvent.ACTION_UP;
+            }
+            return "ok";
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            if (!down && duration == 0 && authorizedSecondaryInput(e))
+                return "err authorized display tap required";
+            if (!down && duration > 0 && !curved && authorizedSecondaryInput(e))
+                return virtualShell("su", "-c", "/system/bin/input -d " + display + " swipe "
+                        + x + " " + y + " " + endX + " " + endY + " " + duration);
+            if (!down && duration == 0 && e.getCause() instanceof SecurityException)
+                return virtualAccessibilityClick(display, x, y);
+            throw e;
+        } finally {
+            if (down) {
+                try {
+                    injectVirtualEvent(setDisplayId, getDisplayId, display, downTime,
+                            MotionEvent.ACTION_CANCEL, lastX, lastY);
+                } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    static boolean injectVirtualEvent(Method setDisplayId, Method getDisplayId, int display,
+            long downTime, int action, float x, float y) throws Exception {
+        MotionEvent event = MotionEvent.obtain(downTime, android.os.SystemClock.uptimeMillis(), action, x, y, 0);
+        try {
+            event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            setDisplayId.invoke(event, display);
+            return (Integer) getDisplayId.invoke(event) == display
+                    && Boolean.TRUE.equals(injectMethod.invoke(imInstance, event, 1));
+        } finally {
+            event.recycle();
+        }
+    }
+
+    private static boolean authorizedSecondaryInput(java.lang.reflect.InvocationTargetException error) {
+        return sdkProcess && error.getCause() instanceof SecurityException
+                && "1".equals(System.getenv("AGOV_PREVIEW_ROOT_INPUT"));
+    }
+
+    private static String virtualShell(String... command) throws Exception {
+        java.lang.Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        try {
+            if (!process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) return "err command timed out";
+            StringBuilder output = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) output.append(line).append(' ');
+            }
+            String result = output.toString().trim();
+            return process.exitValue() == 0 && !result.contains("Error")
+                    && !result.contains("Exception") && !result.contains("Warning:")
+                    ? "ok" : "err " + (result.isEmpty() ? "exit " + process.exitValue() : result);
+        } finally { process.destroy(); }
+    }
+
+    @TargetApi(30)
+    private static java.util.List<android.view.accessibility.AccessibilityWindowInfo> virtualWindows(
+            UiAutomation automation, int display) {
+        android.accessibilityservice.AccessibilityServiceInfo info = automation.getServiceInfo();
+        int flag = android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+        if ((info.flags & flag) == 0) {
+            info.flags |= flag;
+            automation.setServiceInfo(info);
+        }
+        long deadline = android.os.SystemClock.uptimeMillis() + 1200;
+        java.util.List<android.view.accessibility.AccessibilityWindowInfo> windows;
+        do {
+            windows = automation.getWindowsOnAllDisplays().get(display);
+            if (windows != null && !windows.isEmpty()) break;
+            android.os.SystemClock.sleep(50);
+        } while (android.os.SystemClock.uptimeMillis() < deadline);
+        return windows;
+    }
+
+    private static synchronized String virtualNodeClick(int display, org.json.JSONArray key) throws Exception {
+        if (Build.VERSION.SDK_INT < 30) return "err secondary display nodes require Android 11";
+        boolean temporary = sdkProcess && ua == null;
+        UiAutomation automation = ua();
+        if (automation == null) return "err no_uiautomation " + uaErr;
+        try {
+            java.util.List<android.view.accessibility.AccessibilityWindowInfo> windows = virtualWindows(automation, display);
+            if (windows == null || windows.isEmpty()) return "err no windows on requested display";
+            for (android.view.accessibility.AccessibilityWindowInfo window : windows) {
+                AccessibilityNodeInfo target = matchVirtualNode(window.getRoot(), key);
+                while (target != null) {
+                    if (target.isEnabled() && target.isClickable())
+                        return target.performAction(AccessibilityNodeInfo.ACTION_CLICK) ? "ok" : "err click rejected";
+                    target = target.getParent();
+                }
+            }
+            return "err clickable node unavailable";
+        } finally {
+            if (temporary) releaseVirtualAutomation(automation);
+        }
+    }
+
+    private static AccessibilityNodeInfo matchVirtualNode(AccessibilityNodeInfo node, org.json.JSONArray key) throws Exception {
+        if (node == null) return null;
+        Rect r = new Rect();
+        node.getBoundsInScreen(r);
+        if (r.centerX() == key.getInt(5) && r.centerY() == key.getInt(6)
+                && s(node.getPackageName()).equals(key.getString(0)) && s(node.getClassName()).equals(key.getString(1))
+                && s(node.getViewIdResourceName()).equals(key.getString(2)) && s(node.getText()).equals(key.getString(3))
+                && s(node.getContentDescription()).equals(key.getString(4))) return node;
+        for (int i=0; i<node.getChildCount(); i++) {
+            AccessibilityNodeInfo found = matchVirtualNode(node.getChild(i), key);
+            if (found != null) return found;
+        }
+        return null;
+    }
+    private static synchronized String virtualAccessibilityClick(int display, int x, int y) {
+        boolean temporary = sdkProcess && ua == null;
+        UiAutomation automation = ua();
+        if (automation == null) return "err no_uiautomation " + uaErr;
+        try {
+            java.util.List<android.view.accessibility.AccessibilityWindowInfo> windows =
+                    virtualWindows(automation, display);
+            if (windows != null) {
+                for (android.view.accessibility.AccessibilityWindowInfo window : windows) {
+                    Rect bounds = new Rect();
+                    window.getBoundsInScreen(bounds);
+                    if (!bounds.contains(x, y)) continue;
+                    AccessibilityNodeInfo target = clickableAt(window.getRoot(), x, y);
+                    if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "ok";
+                    break; // The topmost covering window owns the point.
+                }
+            }
+            return "err touch injection denied and no accessible click on display " + display;
+        } finally {
+            if (temporary) releaseVirtualAutomation(automation);
+        }
+    }
+
+    // A background preview must not keep Android's sole automation connection
+    // after a one-shot secondary-screen lookup or accessibility click.
+    private static void releaseVirtualAutomation(UiAutomation automation) {
+        try { UiAutomation.class.getMethod("disconnect").invoke(automation); }
+        catch (ReflectiveOperationException error) { return; }
+        ua = null;
+        if (uaThread != null) { uaThread.quitSafely(); uaThread = null; }
+        clearNodeCache();
+    }
+
+    private static AccessibilityNodeInfo clickableAt(AccessibilityNodeInfo node, int x, int y) {
+        if (node == null || !node.isVisibleToUser()) return null;
+        Rect bounds = new Rect();
+        node.getBoundsInScreen(bounds);
+        if (!bounds.contains(x, y)) return null;
+        for (int i = node.getChildCount() - 1; i >= 0; i--) {
+            AccessibilityNodeInfo child = clickableAt(node.getChild(i), x, y);
+            if (child != null) return child;
+        }
+        return node.isEnabled() && node.isClickable() ? node : null;
+    }
+
+    @TargetApi(30)
+    private static synchronized String virtualNodes(int display) {
+        if (Build.VERSION.SDK_INT < 30) return "err secondary display nodes require Android 11";
+        boolean temporary = sdkProcess && ua == null;
+        UiAutomation automation = ua();
+        if (automation == null) return "err no_uiautomation " + uaErr;
+        try {
+            java.util.List<android.view.accessibility.AccessibilityWindowInfo> windows =
+                    virtualWindows(automation, display);
+            StringBuilder json = new StringBuilder("[");
+            int[] count = {0};
+            if (windows != null) {
+                for (android.view.accessibility.AccessibilityWindowInfo window : windows) {
+                    walk(window.getRoot(), json, count, -1, 0);
+                }
+            }
+            return "ok " + json.append(']');
+        } finally {
+            if (temporary) releaseVirtualAutomation(automation);
         }
     }
 
@@ -224,6 +675,26 @@ public final class Utils {
             scScreenshot = sc.getMethod("screenshot", int.class, int.class);
         }
         Bitmap bmp = (Bitmap) scScreenshot.invoke(null, w, h);
+        return packCapture(bmp);
+    }
+
+    private static byte[] sdkCapture() throws Exception {
+        UiAutomation automation = ua();
+        if (automation != null) {
+            Bitmap bitmap = automation.takeScreenshot();
+            if (bitmap != null) {
+                if (bitmap.getConfig() != Bitmap.Config.ARGB_8888) {
+                    Bitmap original = bitmap;
+                    try { bitmap = original.copy(Bitmap.Config.ARGB_8888, false); }
+                    finally { original.recycle(); }
+                }
+                if (bitmap != null) return packCapture(bitmap);
+            }
+        }
+        return capGrab();
+    }
+
+    private static byte[] packCapture(Bitmap bmp) {
         if (bmp == null) return null;
         int bw = bmp.getWidth(), bh = bmp.getHeight();
         // 先用 long 检查，避免高分辨率乘法溢出或超过 Go 桥的帧上限。
@@ -232,14 +703,23 @@ public final class Utils {
             bmp.recycle();
             return null;
         }
-        ByteBuffer px = ByteBuffer.allocate((int) bytes);
-        try { bmp.copyPixelsToBuffer(px); }
-        finally { bmp.recycle(); }
-        byte[] pix = px.array();
-        byte[] out = new byte[8 + pix.length];
+        byte[] out = new byte[8 + (int) bytes];
+        try {
+            int stride = bmp.getRowBytes();
+            int packedStride = bw * 4;
+            if (stride == packedStride) {
+                bmp.copyPixelsToBuffer(ByteBuffer.wrap(out, 8, (int) bytes));
+            } else {
+                long allocation = (long) stride * bh;
+                if (stride < packedStride || allocation > 32 * 1024 * 1024) return null;
+                ByteBuffer pixels = ByteBuffer.allocate((int) allocation);
+                bmp.copyPixelsToBuffer(pixels);
+                for (int y = 0; y < bh; y++)
+                    System.arraycopy(pixels.array(), y * stride, out, 8 + y * packedStride, packedStride);
+            }
+        } finally { bmp.recycle(); }
         out[0] = (byte) bw; out[1] = (byte) (bw >> 8); out[2] = (byte) (bw >> 16); out[3] = (byte) (bw >> 24);
         out[4] = (byte) bh; out[5] = (byte) (bh >> 8); out[6] = (byte) (bh >> 16); out[7] = (byte) (bh >> 24);
-        System.arraycopy(pix, 0, out, 8, pix.length);
         return out;
     }
 
@@ -271,10 +751,11 @@ public final class Utils {
             case "ping": return "ok";
             // 注入
             case "t":  return b(tap(i(p[1]), i(p[2])));
-            case "d":  return b(pointer(MotionEvent.ACTION_DOWN, i(p[1]), i(p[2]), i(p[3])));
-            case "m":  return b(pointer(MotionEvent.ACTION_MOVE, i(p[1]), i(p[2]), i(p[3])));
-            case "u":  return b(pointer(MotionEvent.ACTION_UP,   i(p[1]), i(p[2]), i(p[3])));
+            case "d":  return b(pointer(MotionEvent.ACTION_DOWN, i(p[3]), i(p[1]), i(p[2])));
+            case "m":  return b(pointer(MotionEvent.ACTION_MOVE, i(p[3]), i(p[1]), i(p[2])));
+            case "u":  return b(pointer(MotionEvent.ACTION_UP,   i(p[3]), i(p[1]), i(p[2])));
             case "s":  return b(swipe(i(p[1]), i(p[2]), i(p[3]), i(p[4]), i(p[5])));
+            case "s2":  return b(swipe(i(p[1]), i(p[2]), i(p[3]), i(p[4]), i(p[5]), true));
             case "k":  return b(key(i(p[1]), true) & key(i(p[1]), false));
             case "kd": return b(key(i(p[1]), true));
             case "ku": return b(key(i(p[1]), false));
@@ -288,8 +769,24 @@ public final class Utils {
             case "ui.longclickh": return b(uiHandleAct(lng(p[1]), AccessibilityNodeInfo.ACTION_LONG_CLICK, null));
             case "ui.settexth":   return b(uiHandleAct(lng(p[1]), AccessibilityNodeInfo.ACTION_SET_TEXT, d64(p[2])));
             case "ui.invalidate": clearNodeCache(); return "ok";
+            case "toast.show": return b(ScriptAlert.toast(ctx(),d64(p[1]),Integer.parseInt(p[2]),Integer.parseInt(p[3]),Integer.parseInt(p[4])));
             case "toast": return b(toast(d64(p[1])));
-            case "js.eval": return "ok " + jsEval(d64(p[1]));
+            case "js.eval": return jsEval("", d64(p[1]));
+            case "js.open.scope": {
+                String id = d64(p[1]);
+                if (id.isEmpty() || id.length() > 128) return "err invalid_context_id";
+                String key = Long.toString(++nextJsScope);
+                jsInit(key);
+                return jsScopes.containsKey(key) ? "ok " + key : "err " + jsErr;
+            }
+            case "js.eval.scope": {
+                String key = p[1];
+                if (!jsScopes.containsKey(key)) return "err stale_context";
+                return jsEval(key, p.length > 2 ? d64(p[2]) : "");
+            }
+            case "js.close.scope":
+                if (!p[1].isEmpty()) jsScopes.remove(p[1]);
+                return "ok";
             case "keepalive.start": return b(keepAlive(true)) + (kaErr.isEmpty() ? "" : " " + kaErr);
             case "keepalive.stop":  return b(keepAlive(false));
             case "ui.click":   return b(uiAct(p[1], d64(p[2]), null));
@@ -308,6 +805,9 @@ public final class Utils {
             case "pwr.wifilock": return b(pwrWifiLock(i(p[1]) != 0)); // 1=持有 0=释放 WifiLock(息屏 WiFi 不省电)
             // dev.diag:一条命令看清桥的两个基础能力。ua 那半截尤其重要 ——
             // UiAutomation 是全系统独占的槽位,被 scrcpy/uiautomator 占着时这里会写明原因。
+            case "dev.displayinfo":
+                android.hardware.display.DisplayManager dm=(android.hardware.display.DisplayManager)ctx().getSystemService(Context.DISPLAY_SERVICE);
+                return displayInfo(dm.getDisplay(android.view.Display.DEFAULT_DISPLAY));
             case "dev.diag":   return "ok ctx=" + (ctx() != null) + " err=[" + ctxErr + "]"
                     + " ua=" + (ua() != null) + " uaerr=[" + uaErr + "]";
             case "ui.longclick": return b(uiAct2(p[1], d64(p[2]), AccessibilityNodeInfo.ACTION_LONG_CLICK)); // 长按控件
@@ -322,6 +822,9 @@ public final class Utils {
             case "ui.setsel":    return b(uiSetSelection(p[1], d64(p[2]), i(p[3]), i(p[4]))); // 设选区(by/b64val 空=焦点框)
             case "dev.clipget":  return devClipGet();                  // -> ok <b64(剪贴板文本)>
             case "dev.clipset":  return b(devClipSet(d64(p[1])));      // 设剪贴板(b64)
+            case "pkg.list": return scriptPackages(Boolean.parseBoolean(p[1]));
+            case "alert.open": return ScriptAlert.open(ctx(), d64(p[1]), d64(p[2]), d64(p[3]), d64(p[4]));
+            case "alert.poll": return ScriptAlert.poll(Long.parseLong(p[1]));
             case "pkg.label":  return pkgLabel(p[1]);                  // -> ok <b64(应用名)>
             // 投屏(虚拟屏 + MediaCodec 硬件编码,H.264 走独立 socket @autogov-video)。
             // 见 VideoEncoder 的类注释:为什么在 Java 侧做、为什么单开一条 socket。
@@ -341,7 +844,7 @@ public final class Utils {
     private static String d64(String s) { return new String(Base64.decode(s, Base64.NO_WRAP), StandardCharsets.UTF_8); }
 
     // ---------- 注入(injectInputEvent)----------
-    private static void initInjector() throws Exception {
+    static void initInjector() throws Exception {
         try {
             Class<?> im = Class.forName("android.hardware.input.InputManager");
             imInstance = im.getMethod("getInstance").invoke(null);
@@ -413,11 +916,16 @@ public final class Utils {
         return a & pointer(MotionEvent.ACTION_UP, 0, x, y);
     }
     private static boolean swipe(int x1, int y1, int x2, int y2, int dur) {
+        return swipe(x1, y1, x2, y2, dur, false);
+    }
+
+    private static boolean swipe(int x1, int y1, int x2, int y2, int dur, boolean curved) {
         if (dur < 20) dur = 20;
         int steps = Math.max(2, dur / 10);
         boolean ok = pointer(MotionEvent.ACTION_DOWN, 0, x1, y1);
         for (int s = 1; s <= steps; s++) {
             float t = (float) s / steps;
+            if (curved) t = bezierProgress(t);
             ok &= pointer(MotionEvent.ACTION_MOVE, 0, (int) (x1 + (x2 - x1) * t), (int) (y1 + (y2 - y1) * t));
             try { Thread.sleep(dur / steps); } catch (InterruptedException ignored) {}
         }
@@ -514,7 +1022,11 @@ public final class Utils {
             ctor.setAccessible(true);
             UiAutomation u = ctor.newInstance(ht.getLooper(), conn);
             // connect():老版本无参;个别版本 connect(int flags)
-            try { UiAutomation.class.getMethod("connect").invoke(u); }
+            try {
+                if (sdkProcess && Build.VERSION.SDK_INT >= 24)
+                    UiAutomation.class.getMethod("connect", int.class).invoke(u, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+                else UiAutomation.class.getMethod("connect").invoke(u);
+            }
             catch (NoSuchMethodException e) { UiAutomation.class.getMethod("connect", int.class).invoke(u, 0); }
             ua = u;
             uaThread = ht;
@@ -536,7 +1048,8 @@ public final class Utils {
         } catch (Throwable e) {
             if (ht != null) ht.quitSafely();
             // 原文照带(含 "already registered!" 那句),别自己概括 —— 概括就丢信息。
-            uaErr = e.getClass().getSimpleName() + ": " + e.getMessage();
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            uaErr = cause.toString();
             return null;
         }
     }
@@ -603,8 +1116,12 @@ public final class Utils {
         }
     }
     // ---- Rhino JS 引擎 ----
-    private static synchronized void jsInit() {
-        if (jsScope != null) return;
+    private static synchronized void jsInit(String id) {
+        if (jsScopes.containsKey(id)) return;
+        if (jsScopes.size() >= 64 && !id.isEmpty()) {
+            jsErr = "context_limit";
+            return;
+        }
         org.mozilla.javascript.Context cx = org.mozilla.javascript.Context.enter();
         try {
             cx.setOptimizationLevel(-1);   // Android 上不能生成字节码，走解释模式
@@ -618,7 +1135,7 @@ public final class Utils {
             scope.setParentScope(null);
             org.mozilla.javascript.ScriptableObject.putProperty(scope, "context",
                     org.mozilla.javascript.Context.javaToJS(ctx(), scope));
-            jsScope = scope;
+            jsScopes.put(id, scope);
         } catch (Throwable e) {
             StringBuilder sb = new StringBuilder("" + e);
             StackTraceElement[] st = e.getStackTrace();
@@ -629,14 +1146,22 @@ public final class Utils {
         }
     }
 
-    private static String jsEval(String src) {
-        jsInit();
+    private static String jsEval(String id, String src) {
+        jsInit(id);
+        org.mozilla.javascript.Scriptable jsScope = jsScopes.get(id);
         if (jsScope == null) return "err " + jsErr;
-        org.mozilla.javascript.Context cx = org.mozilla.javascript.Context.enter();
+        org.mozilla.javascript.Context cx = sdkProcess ? sdkJsFactory.enterContext()
+                : org.mozilla.javascript.Context.enter();
         try {
             cx.setOptimizationLevel(-1);
+            if (sdkProcess) {
+                cx.setInstructionObserverThreshold(4096);
+                cx.putThreadLocal(sdkJsFactory, System.nanoTime() + 1_000_000_000L);
+            }
             Object r = cx.evaluateString(jsScope, src, "agov-js", 1, null);
-            return org.mozilla.javascript.Context.toString(r);
+            return "ok " + org.mozilla.javascript.Context.toString(r);
+        } catch (JsDeadline expired) {
+            return "err js_timeout";
         } catch (Throwable e) {
             StringBuilder sb = new StringBuilder("err " + e);
             StackTraceElement[] st = e.getStackTrace();
@@ -765,6 +1290,8 @@ public final class Utils {
         if (n == null) return;
         Rect r = new Rect();
         n.getBoundsInScreen(r);
+        Rect parentBounds = new Rect();
+        n.getBoundsInParent(parentBounds);
         int self = cnt[0];
         if (cnt[0]++ > 0) sb.append(',');
         sb.append('{')
@@ -784,6 +1311,14 @@ public final class Utils {
           .append("\"focusable\":").append(n.isFocusable()).append(',')
           .append("\"focused\":").append(n.isFocused()).append(',')
           .append("\"password\":").append(n.isPassword()).append(',')
+          .append("\"visible\":").append(n.isVisibleToUser()).append(',')
+          .append("\"accessibilityFocused\":").append(n.isAccessibilityFocused()).append(',')
+          .append("\"multiLine\":").append(n.isMultiLine()).append(',')
+          .append("\"dismissable\":").append(n.isDismissable()).append(',')
+          .append("\"contextClickable\":").append(n.isContextClickable()).append(',')
+          .append("\"drawingOrder\":").append(n.getDrawingOrder()).append(',')
+          .append("\"parentX1\":").append(parentBounds.left).append(',').append("\"parentY1\":").append(parentBounds.top).append(',')
+          .append("\"parentX2\":").append(parentBounds.right).append(',').append("\"parentY2\":").append(parentBounds.bottom).append(',')
           .append("\"index\":").append(childIndex).append(',')
           .append("\"parent\":").append(parentIdx).append(',')
           .append("\"x1\":").append(r.left).append(',').append("\"y1\":").append(r.top).append(',')
@@ -936,7 +1471,7 @@ public final class Utils {
     private static String ctxErr = ""; // ctx() 失败原因(dev.diag 查)
 
     /** 造(并缓存)一个伪装成 com.android.shell 的系统 Context;拿不到返回 null(调用方回退 shell)。 */
-    private static Context ctx() {
+    static Context ctx() {
         if (fakeCtx != null) return fakeCtx;
         try {
             // getSystemContext 内部会 new Handler,要求本线程有 Looper;裸 app_process 主线程没有,先备一个。
@@ -1220,6 +1755,24 @@ public final class Utils {
     }
 
     /** 应用显示名(PackageManager.getApplicationLabel);shell 拿不到 label,靠框架。 */
+    private static String scriptPackages(boolean includeSystem) throws Exception {
+        PackageManager pm = ctx().getPackageManager();
+        org.json.JSONArray result = new org.json.JSONArray();
+        for (android.content.pm.PackageInfo info : pm.getInstalledPackages(0)) {
+            ApplicationInfo app = info.applicationInfo;
+            if (app == null) continue;
+            boolean system = (app.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+            if (system && !includeSystem) continue;
+            String name = info.packageName;
+            try { name = String.valueOf(pm.getApplicationLabel(app)); } catch (RuntimeException ignored) {}
+            long version = android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+            result.put(new org.json.JSONObject().put("PackageName", info.packageName)
+                    .put("AppName", name).put("VersionName", info.versionName == null ? "" : info.versionName)
+                    .put("VersionCode", Long.toString(version)).put("IsSystemApp", system).put("Enabled", app.enabled));
+        }
+        return "ok " + result.toString();
+    }
+
     private static String pkgLabel(String pkg) {
         Context c = ctx();
         if (c == null) return "err";

@@ -1,21 +1,26 @@
-// Package system 进程/系统信息(对标 AutoGo system 包的一部分)。
-// 只做 shell 可靠拿到的:进程 PID、进程内存。CPU 占用(top 解析)波动大、RestartSelf/SetBootStart
-// 属基础设施(壳/Magisk 管),暂不在此。
+// Package system 进程与 shell(胶水:shell + /proc)。
+//
+// 能力总览:
+//   - Shell / ShellTimeout 执行任意 shell 命令(后者带毫秒超时)。
+//   - 进程:Pid 按进程名/包名取 PID。
+//   - 资源:CpuUsage 整机 CPU 占用、MemKB 某进程内存(KB)。
 package system
 
-// Pid 按进程名/包名取 PID(取第一个);没有返回 0。
+// Shell 执行一条 shell 命令(sh -c),返回合并输出。
+func Shell(cmd string) string { var r0 string; return r0 }
+
+// ShellTimeout 带超时(毫秒)的 shell。
+func ShellTimeout(cmd string, timeoutMs int) (string, error) {
+	var r0 string
+	var r1 error
+	return r0, r1
+}
+
+// Pid 按进程名/包名取 PID(第一个);没有返回 0。
 func Pid(name string) int { var r0 int; return r0 }
 
-// CpuUsage 进程 CPU 占用百分比(对标 AutoGo system.GetCpuUsage:top -b -n 1 解析第 9 列)。
-// 注:top 列布局随 toybox 版本有差异,第 9 列(%CPU)在部分 ROM 可能偏移;取不到返回 0。
-func CpuUsage(pid int) float64 { var r0 float64; return r0 }
-
-// RestartSelf 重启 agent(对标 AutoGo system.RestartSelf:直接退出,由外层重新拉起)。
-// 我们的 run.bat / APK 看护 / Magisk 都会在 agent 退出后重拉,故 os.Exit 即可。
-func RestartSelf() {}
-
-// MemKB 进程占用物理内存 KB(/proc/<pid>/status 的 VmRSS);取不到返回 0。
+// MemKB 进程物理内存 KB(/proc/<pid>/status VmRSS)。
 func MemKB(pid int) int { var r0 int; return r0 }
 
-// ProcInfo 汇总某进程的 pid + 内存(按包名/进程名)。
-func ProcInfo(name string) map[string]any { var r0 map[string]any; return r0 }
+// CpuUsage 进程 CPU 占用百分比(top 单次采样,解析随 ROM 有差异)。
+func CpuUsage(pid int) float64 { var r0 float64; return r0 }

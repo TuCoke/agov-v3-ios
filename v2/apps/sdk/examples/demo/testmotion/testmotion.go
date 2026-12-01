@@ -22,7 +22,7 @@ func Run() {
 	tk.A("Tap(中心)", true)
 	utils.Sleep(300)
 
-	motion.Swipe(cx, cy+h/4, cx, cy-h/4, 400)
+	motion.Swipe(cx, cy+h/4, cx, cy-h/4, 400, 0, 0)
 	tk.A("Swipe(上滑)", true)
 	utils.Sleep(500)
 
@@ -31,9 +31,9 @@ func Run() {
 	utils.Sleep(300)
 
 	// 分解触摸(需要桥)
-	motion.TouchDown(cx, cy)
-	motion.TouchMove(cx+50, cy+50)
-	motion.TouchUp()
+	motion.TouchDown(cx, cy, 0, 0)
+	motion.TouchMove(cx+50, cy+50, 0, 0)
+	motion.TouchUp(cx+50, cy+50, 0, 0)
 	tk.A("TouchDown/Move/Up", true)
 	utils.Sleep(300)
 
@@ -42,13 +42,13 @@ func Run() {
 	utils.Sleep(500)
 
 	// 导航键
-	motion.Home()
+	motion.Home(0)
 	tk.A("Home", true)
 	utils.Sleep(500)
-	motion.Recents()
+	motion.Recents(0)
 	tk.A("Recents", true)
 	utils.Sleep(500)
-	motion.Back()
+	motion.Back(0)
 	tk.A("Back", true)
 	utils.Sleep(300)
 	motion.Menu()
@@ -56,9 +56,9 @@ func Run() {
 	utils.Sleep(300)
 
 	// 音量键(可逆:加一下再减一下)
-	motion.VolumeUp()
+	motion.VolumeUp(0)
 	utils.Sleep(200)
-	motion.VolumeDown()
+	motion.VolumeDown(0)
 	tk.A("VolumeUp/VolumeDown", true)
 
 	tk.N("Power/Notifications/Text/Enter/Paste/Key 见备注:")

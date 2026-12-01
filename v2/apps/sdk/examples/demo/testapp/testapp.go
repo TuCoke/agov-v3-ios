@@ -13,7 +13,7 @@ func Run() {
 
 	const pkg = "com.android.settings"
 
-	tk.A("Launch(settings)", app.Launch(pkg))
+	tk.A("Launch(settings)", app.Launch(pkg, 0))
 	utils.Sleep(1500)
 
 	tk.V("CurrentPackage", app.CurrentPackage())
@@ -29,11 +29,11 @@ func Run() {
 	tk.V("List(含系统, 过滤android) count", len(sys))
 
 	// 打开系统设置页(安全)
-	tk.A("OpenSetting(settings)", app.OpenSetting(pkg) == nil)
+	tk.A("OpenSetting(settings)", app.OpenSettingWithError(pkg) == nil)
 	utils.Sleep(800)
 
 	// 用 Intent 启动设置(StartActivity 走 IntentOptions)
-	tk.A("StartActivity(settings)", app.StartActivity(app.IntentOptions{
+	tk.A("StartActivity(settings)", app.StartActivityWithError(app.IntentOptions{
 		Action:      "android.settings.SETTINGS",
 		PackageName: pkg,
 	}) == nil)

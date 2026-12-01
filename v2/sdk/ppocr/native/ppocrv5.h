@@ -42,6 +42,7 @@ public:
     int load(const char* det_parampath, const char* det_modelpath, const char* rec_parampath, const char* rec_modelpath, bool use_fp16 = false, bool use_gpu = false);
 
     void set_target_size(int target_size);
+    void set_v2_character_count(int count);
 
     int detect(const cv::Mat& rgb, std::vector<Object>& objects);
 
@@ -53,6 +54,7 @@ protected:
     ncnn::Net ppocrv5_det;
     ncnn::Net ppocrv5_rec;
     int target_size;
+    int v2_character_count = 0;
 };
 
 #endif // PPOCRV5_H

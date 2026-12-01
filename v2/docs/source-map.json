@@ -2745,263 +2745,263 @@
   },
   {
     "source": "agent-sdk/sdk/app/app.go",
-    "target": "apps/sdk/go/app/app.go"
+    "target": "sdk/script/app/app.go"
   },
   {
     "source": "agent-sdk/sdk/app/types.go",
-    "target": "apps/sdk/go/app/types.go"
+    "target": "sdk/script/app/types.go"
   },
   {
     "source": "agent-sdk/sdk/device/device.go",
-    "target": "apps/sdk/go/device/device.go"
+    "target": "sdk/script/device/device.go"
   },
   {
     "source": "agent-sdk/sdk/device/types.go",
-    "target": "apps/sdk/go/device/types.go"
+    "target": "sdk/script/device/types.go"
   },
   {
     "source": "agent-sdk/sdk/doc.go",
-    "target": "apps/sdk/go/doc.go"
+    "target": "sdk/script/doc.go"
   },
   {
     "source": "agent-sdk/sdk/files/files.go",
-    "target": "apps/sdk/go/files/files.go"
+    "target": "sdk/script/files/files.go"
   },
   {
     "source": "agent-sdk/sdk/files/path.go",
-    "target": "apps/sdk/go/files/path.go"
+    "target": "sdk/script/files/path.go"
   },
   {
     "source": "agent-sdk/sdk/files/types.go",
-    "target": "apps/sdk/go/files/types.go"
+    "target": "sdk/script/files/types.go"
   },
   {
     "source": "agent-sdk/sdk/go.mod",
-    "target": "apps/sdk/go/go.mod"
+    "target": "sdk/script/go.mod"
   },
   {
     "source": "agent-sdk/sdk/https/https.go",
-    "target": "apps/sdk/go/https/https.go"
+    "target": "sdk/script/https/https.go"
   },
   {
     "source": "agent-sdk/sdk/images/images.go",
-    "target": "apps/sdk/go/images/images.go"
+    "target": "sdk/script/images/images.go"
   },
   {
     "source": "agent-sdk/sdk/images/imgutil.go",
-    "target": "apps/sdk/go/images/imgutil.go"
+    "target": "sdk/script/images/imgutil.go"
   },
   {
     "source": "agent-sdk/sdk/images/parse.go",
-    "target": "apps/sdk/go/images/parse.go"
+    "target": "sdk/script/images/parse.go"
   },
   {
     "source": "agent-sdk/sdk/images/types.go",
-    "target": "apps/sdk/go/images/types.go"
+    "target": "sdk/script/images/types.go"
   },
   {
     "source": "agent-sdk/sdk/ime/ime.go",
-    "target": "apps/sdk/go/ime/ime.go"
+    "target": "sdk/script/ime/ime.go"
   },
   {
     "source": "agent-sdk/sdk/internal/bridge/bridge.go",
-    "target": "apps/sdk/go/internal/bridge/bridge.go"
+    "target": "sdk/script/internal/bridge/bridge.go"
   },
   {
     "source": "agent-sdk/sdk/internal/bridge/utils.dex",
-    "target": "apps/sdk/go/internal/bridge/utils.dex"
+    "target": "sdk/script/internal/bridge/utils.dex"
   },
   {
     "source": "agent-sdk/sdk/internal/dev/dev.go",
-    "target": "apps/sdk/go/internal/dev/dev.go"
+    "target": "sdk/script/internal/dev/dev.go"
   },
   {
     "source": "agent-sdk/sdk/internal/kit/kit.go",
-    "target": "apps/sdk/go/internal/kit/kit.go"
+    "target": "sdk/script/internal/kit/kit.go"
   },
   {
     "source": "agent-sdk/sdk/media/media.go",
-    "target": "apps/sdk/go/media/media.go"
+    "target": "sdk/script/media/media.go"
   },
   {
     "source": "agent-sdk/sdk/motion/keys.go",
-    "target": "apps/sdk/go/motion/keys.go"
+    "target": "sdk/script/motion/keys.go"
   },
   {
     "source": "agent-sdk/sdk/motion/motion.go",
-    "target": "apps/sdk/go/motion/motion.go"
+    "target": "sdk/script/motion/motion.go"
   },
   {
     "source": "agent-sdk/sdk/native/agovkit.h",
-    "target": "apps/sdk/go/native/agovkit.h"
+    "target": "sdk/script/native/agovkit.h"
   },
   {
     "source": "agent-sdk/sdk/native/build-kit.ps1",
-    "target": "apps/sdk/go/native/build-kit.ps1"
+    "target": "sdk/script/native/build-kit.ps1"
   },
   {
     "source": "agent-sdk/sdk/native/inject.c",
-    "target": "apps/sdk/go/native/inject.c"
+    "target": "sdk/script/native/inject.c"
   },
   {
     "source": "agent-sdk/sdk/native/kit_color.c",
-    "target": "apps/sdk/go/native/kit_color.c"
+    "target": "sdk/script/native/kit_color.c"
   },
   {
     "source": "agent-sdk/sdk/native/match.cpp",
-    "target": "apps/sdk/go/native/match.cpp"
+    "target": "sdk/script/native/match.cpp"
   },
   {
     "source": "agent-sdk/sdk/ocr/ocr.go",
-    "target": "apps/sdk/go/ocr/ocr.go"
+    "target": "sdk/script/ocr/ocr.go"
   },
   {
     "source": "agent-sdk/sdk/ocr/types.go",
-    "target": "apps/sdk/go/ocr/types.go"
+    "target": "sdk/script/ocr/types.go"
   },
   {
     "source": "agent-sdk/sdk/storages/storages.go",
-    "target": "apps/sdk/go/storages/storages.go"
+    "target": "sdk/script/storages/storages.go"
   },
   {
     "source": "agent-sdk/sdk/system/system.go",
-    "target": "apps/sdk/go/system/system.go"
+    "target": "sdk/script/system/system.go"
   },
   {
     "source": "agent-sdk/sdk/uiacc/types.go",
-    "target": "apps/sdk/go/uiacc/types.go"
+    "target": "sdk/script/uiacc/types.go"
   },
   {
     "source": "agent-sdk/sdk/uiacc/uiacc.go",
-    "target": "apps/sdk/go/uiacc/uiacc.go"
+    "target": "sdk/script/uiacc/uiacc.go"
   },
   {
     "source": "agent-sdk/sdk/utils/utils.go",
-    "target": "apps/sdk/go/utils/utils.go"
+    "target": "sdk/script/utils/utils.go"
   },
   {
     "source": "agent-sdk/sdk/yolo/labels.go",
-    "target": "apps/sdk/go/yolo/labels.go"
+    "target": "sdk/script/yolo/labels.go"
   },
   {
     "source": "agent-sdk/sdk/yolo/types.go",
-    "target": "apps/sdk/go/yolo/types.go"
+    "target": "sdk/script/yolo/types.go"
   },
   {
     "source": "agent-sdk/sdk/yolo/yolo.go",
-    "target": "apps/sdk/go/yolo/yolo.go"
+    "target": "sdk/script/yolo/yolo.go"
   },
   {
     "source": "agent-sdk/stub/app/app.go",
-    "target": "apps/sdk/stub/app/app.go"
+    "target": "sdk/stub/app/app.go"
   },
   {
     "source": "agent-sdk/stub/app/types.go",
-    "target": "apps/sdk/stub/app/types.go"
+    "target": "sdk/stub/app/types.go"
   },
   {
     "source": "agent-sdk/stub/device/device.go",
-    "target": "apps/sdk/stub/device/device.go"
+    "target": "sdk/stub/device/device.go"
   },
   {
     "source": "agent-sdk/stub/device/types.go",
-    "target": "apps/sdk/stub/device/types.go"
+    "target": "sdk/stub/device/types.go"
   },
   {
     "source": "agent-sdk/stub/doc.go",
-    "target": "apps/sdk/stub/doc.go"
+    "target": "sdk/stub/doc.go"
   },
   {
     "source": "agent-sdk/stub/files/files.go",
-    "target": "apps/sdk/stub/files/files.go"
+    "target": "sdk/stub/files/files.go"
   },
   {
     "source": "agent-sdk/stub/files/path.go",
-    "target": "apps/sdk/stub/files/path.go"
+    "target": "sdk/stub/files/path.go"
   },
   {
     "source": "agent-sdk/stub/files/types.go",
-    "target": "apps/sdk/stub/files/types.go"
+    "target": "sdk/stub/files/types.go"
   },
   {
     "source": "agent-sdk/stub/go.mod",
-    "target": "apps/sdk/stub/go.mod"
+    "target": "sdk/stub/go.mod"
   },
   {
     "source": "agent-sdk/stub/https/https.go",
-    "target": "apps/sdk/stub/https/https.go"
+    "target": "sdk/stub/https/https.go"
   },
   {
     "source": "agent-sdk/stub/images/images.go",
-    "target": "apps/sdk/stub/images/images.go"
+    "target": "sdk/stub/images/images.go"
   },
   {
     "source": "agent-sdk/stub/images/imgutil.go",
-    "target": "apps/sdk/stub/images/imgutil.go"
+    "target": "sdk/stub/images/imgutil.go"
   },
   {
     "source": "agent-sdk/stub/images/parse.go",
-    "target": "apps/sdk/stub/images/parse.go"
+    "target": "sdk/stub/images/parse.go"
   },
   {
     "source": "agent-sdk/stub/images/types.go",
-    "target": "apps/sdk/stub/images/types.go"
+    "target": "sdk/stub/images/types.go"
   },
   {
     "source": "agent-sdk/stub/ime/ime.go",
-    "target": "apps/sdk/stub/ime/ime.go"
+    "target": "sdk/stub/ime/ime.go"
   },
   {
     "source": "agent-sdk/stub/media/media.go",
-    "target": "apps/sdk/stub/media/media.go"
+    "target": "sdk/stub/media/media.go"
   },
   {
     "source": "agent-sdk/stub/motion/keys.go",
-    "target": "apps/sdk/stub/motion/keys.go"
+    "target": "sdk/stub/motion/keys.go"
   },
   {
     "source": "agent-sdk/stub/motion/motion.go",
-    "target": "apps/sdk/stub/motion/motion.go"
+    "target": "sdk/stub/motion/motion.go"
   },
   {
     "source": "agent-sdk/stub/ocr/ocr.go",
-    "target": "apps/sdk/stub/ocr/ocr.go"
+    "target": "sdk/stub/ocr/ocr.go"
   },
   {
     "source": "agent-sdk/stub/ocr/types.go",
-    "target": "apps/sdk/stub/ocr/types.go"
+    "target": "sdk/stub/ocr/types.go"
   },
   {
     "source": "agent-sdk/stub/storages/storages.go",
-    "target": "apps/sdk/stub/storages/storages.go"
+    "target": "sdk/stub/storages/storages.go"
   },
   {
     "source": "agent-sdk/stub/system/system.go",
-    "target": "apps/sdk/stub/system/system.go"
+    "target": "sdk/stub/system/system.go"
   },
   {
     "source": "agent-sdk/stub/uiacc/types.go",
-    "target": "apps/sdk/stub/uiacc/types.go"
+    "target": "sdk/stub/uiacc/types.go"
   },
   {
     "source": "agent-sdk/stub/uiacc/uiacc.go",
-    "target": "apps/sdk/stub/uiacc/uiacc.go"
+    "target": "sdk/stub/uiacc/uiacc.go"
   },
   {
     "source": "agent-sdk/stub/utils/utils.go",
-    "target": "apps/sdk/stub/utils/utils.go"
+    "target": "sdk/stub/utils/utils.go"
   },
   {
     "source": "agent-sdk/stub/yolo/labels.go",
-    "target": "apps/sdk/stub/yolo/labels.go"
+    "target": "sdk/stub/yolo/labels.go"
   },
   {
     "source": "agent-sdk/stub/yolo/types.go",
-    "target": "apps/sdk/stub/yolo/types.go"
+    "target": "sdk/stub/yolo/types.go"
   },
   {
     "source": "agent-sdk/stub/yolo/yolo.go",
-    "target": "apps/sdk/stub/yolo/yolo.go"
+    "target": "sdk/stub/yolo/yolo.go"
   },
   {
     "source": "agent-sdk/testdemoSDK/.gitignore",
