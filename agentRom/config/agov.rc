@@ -1,9 +1,0 @@
-# seclabel 指定的 agov 域由 2-patch-boot.sh 手注(中性 root 域,和 Magisk 无关);
-# 名字必须和那边 $DOM 一致。init.rc 不支持命令行尾内联注释,故注释只能单独成行。
-service agov /system/bin/sh /system/etc/server/agov-boot
-    class late_start
-    seclabel u:r:agov:s0
-    oneshot
-
-on property:sys.boot_completed=1
-    start agov

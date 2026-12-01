@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<FrameLayout android:layout_width="fill_parent" android:layout_height="fill_parent"
-  xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">
-    <FrameLayout android:layout_gravity="center" android:id="@id/float_img" android:background="@drawable/rounded_button_background_logo" android:layout_width="30.0dip" android:layout_height="30.0dip" android:alpha="0.7">
-        <ImageView android:layout_gravity="center" android:id="@id/float_img_" android:layout_width="24.0dip" android:layout_height="24.0dip" android:src="@drawable/ic_android_black_48dp" android:alpha="0.7" app:tint="#00000000" />
-    </FrameLayout>
-</FrameLayout>

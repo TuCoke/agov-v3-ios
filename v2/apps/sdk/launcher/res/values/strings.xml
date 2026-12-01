@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="app_name">AutoAgent</string>
-    <string name="service_desc">AutoAgent 自动化服务（截图/手势/节点树）</string>
-</resources>

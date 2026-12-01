@@ -1,6 +1,0 @@
-id=gomaton_agent
-name=Gomaton Agent (云控)
-version=v1.2.0
-versionCode=3
-author=Gomaton
-description=开机以 root 自启云控 agent 并连回服务端;systemless 不改 /system,随时可在 Magisk 里停用/删除,零分区变砖风险

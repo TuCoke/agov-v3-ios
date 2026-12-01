@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="app_name">AutoAgent</string>
-    <!-- 无障碍服务：扫码/配对时读系统「无线调试」页上的配对码 -->
-    <string name="a11y_label">AutoAgent 配对助手</string>
-    <string name="a11y_desc">读取系统「无线调试」页上的 6 位配对码，自动完成配对。只在配对时读取设置页，不读取其它应用。</string>
-</resources>

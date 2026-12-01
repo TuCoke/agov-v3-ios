@@ -1,8 +1,0 @@
-/local.properties
-/.gradle/
-/build/
-/app/build/
-*.iml
-.idea/
-# 大二进制 assets(从主工程 agent/ 同步来的,不入库;用 sync-assets.bat 生成)
-/app/src/main/assets/

@@ -1,8 +1,0 @@
-#APP包名
-appPackage="com.auto.go"
-
-#APP名称
-appName="AutoGo"
-
-#APP打开后是否自动运行脚本
-autoRun=false
