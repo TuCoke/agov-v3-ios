@@ -30,6 +30,9 @@ type Vdisplay struct {
 
 var ownedDisplays sync.Map
 
+// Serialize task lookup and movement across displays owned by one script.
+var taskOperations sync.Mutex
+
 type VdisplayInfo struct {
 	DisplayId  int
 	TopPackage string
@@ -143,16 +146,23 @@ func (v *Vdisplay) LaunchAppWithError(target string) error {
 	if target == "" || strings.ContainsAny(target, " \t\r\n") {
 		return fmt.Errorf("vdisplay: invalid app package or component")
 	}
-	if !strings.Contains(target, "/") {
-		if v == nil || Lookup(v.id) != v {
-			return fmt.Errorf("vdisplay: invalid display handle")
-		}
-		moved, err := reuseAppTask(v.id, target)
-		if moved || err != nil {
-			return err
-		}
+	pkg, component, explicit := strings.Cut(target, "/")
+	if pkg == "" || explicit && (component == "" || strings.Contains(component, "/")) {
+		return fmt.Errorf("vdisplay: invalid app component %q", target)
 	}
-	_, err := v.exec("launch", " "+target)
+	taskOperations.Lock()
+	defer taskOperations.Unlock()
+	if v == nil || Lookup(v.id) != v {
+		return fmt.Errorf("vdisplay: invalid display handle")
+	}
+	if _, err := v.exec("info", ""); err != nil {
+		return err
+	}
+	moved, err := reuseAppTask(v.id, pkg)
+	if moved || err != nil {
+		return err
+	}
+	_, err = v.exec("launch", " "+target)
 	if err == nil || strings.Contains(target, "/") || !strings.Contains(err.Error(), "unable to resolve Intent") {
 		return err
 	}
@@ -177,74 +187,137 @@ func (v *Vdisplay) LaunchAppWithError(target string) error {
 	return err
 }
 
-// Match standalone standard root tasks, never a shared container (home or split-screen).
-func appTaskDisplay(list, user, pkg string, preferred int) (int, int) {
+// Only standalone tasks can be moved as a unit. Moving a split-screen
+// container would take unrelated applications along with it.
+type appTask struct {
+	id, display int
+}
+
+func findAppTask(list, user, pkg string, preferred, requiredID int) (appTask, bool, error) {
 	root, display := -1, -1
 	standard, owner := false, ""
-	first, firstDisplay := -1, -1
+	headers, unsafeMatch := 0, false
+	best, rank := appTask{}, -1
 	for _, line := range strings.Split(list, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "RootTask id=") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		switch {
+		case fields[0] == "RootTask" || fields[0] == "Stack":
 			root, display, standard, owner = -1, -1, false, ""
-			fmt.Sscanf(line, "RootTask id=%d", &root)
-			for _, f := range strings.Fields(line) {
-				if strings.HasPrefix(f, "displayId=") {
-					fmt.Sscanf(f, "displayId=%d", &display)
-				}
-				if strings.HasPrefix(f, "userId=") {
-					owner = strings.TrimPrefix(f, "userId=")
+			for _, f := range fields[1:] {
+				k, v, _ := strings.Cut(f, "=")
+				switch k {
+				case "id":
+					root, _ = strconv.Atoi(v)
+				case "displayId":
+					display, _ = strconv.Atoi(v)
+				case "userId":
+					owner = v
 				}
 			}
-		} else if strings.HasPrefix(line, "configuration=") {
-			standard = strings.Contains(line, "mActivityType=standard ")
-		} else if standard && owner == user && root > 0 && display >= 0 && strings.HasPrefix(line, "taskId=") {
-			fields := strings.Fields(line)
-			if len(fields) < 2 || fields[0] != fmt.Sprintf("taskId=%d:", root) || !strings.HasPrefix(fields[1], pkg+"/") {
+			if root > 0 && display >= 0 {
+				headers++
+			}
+		case strings.HasPrefix(fields[0], "configuration="):
+			standard = strings.Contains(line, "mActivityType=standard ") || strings.Contains(line, "mActivityType=standard}")
+		case strings.HasPrefix(fields[0], "taskId="):
+			if !strings.HasPrefix(fields[1], pkg+"/") && !strings.Contains(line, "topActivity=ComponentInfo{"+pkg+"/") {
 				continue
 			}
-			if display == preferred {
-				return root, display
+			taskOwner := owner
+			visible := false
+			for _, f := range fields[2:] {
+				if v, ok := strings.CutPrefix(f, "userId="); ok {
+					taskOwner = v
+				}
+				if f == "visible=true" {
+					visible = true
+				}
 			}
-			if first < 0 {
-				first, firstDisplay = root, display
+			if taskOwner != "" && taskOwner != user {
+				continue
+			}
+			id, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(fields[0], "taskId="), ":"))
+			if requiredID > 0 && id != requiredID {
+				continue
+			}
+			if err != nil || !strings.HasPrefix(fields[1], pkg+"/") || taskOwner == "" || !standard || id != root || display < 0 {
+				unsafeMatch = true
+				continue
+			}
+			score := 0
+			if visible {
+				score++
+			}
+			if display == preferred {
+				score += 2
+			}
+			if score > rank {
+				best, rank = appTask{id, display}, score
 			}
 		}
 	}
-	return first, firstDisplay
+	if rank >= 0 {
+		return best, true, nil
+	}
+	if headers == 0 || unsafeMatch {
+		return appTask{}, false, fmt.Errorf("cannot safely identify standalone task for %s", pkg)
+	}
+	return appTask{}, false, nil
 }
 
 func reuseAppTask(display int, pkg string) (bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	am := func(args ...string) (string, error) {
 		b, err := exec.CommandContext(ctx, "/system/bin/am", args...).CombinedOutput()
-		return strings.TrimSpace(string(b)), err
+		out := strings.TrimSpace(string(b))
+		if err != nil {
+			return "", fmt.Errorf("am %s: %w (%s)", args[0], err, out)
+		}
+		return out, nil
 	}
 	user, err := am("get-current-user")
 	if err != nil {
-		return false, nil
+		return false, err
 	}
-	list, err := am("stack", "list")
-	if err != nil {
-		return false, nil
+	if _, err = strconv.Atoi(user); err != nil {
+		return false, fmt.Errorf("invalid current Android user %q", user)
 	}
-	root, where := appTaskDisplay(list, user, pkg, display)
-	if root < 0 {
-		return false, nil
+	lookup := func(requiredID int) (appTask, bool, error) {
+		list, err := am("stack", "list")
+		if err != nil {
+			return appTask{}, false, err
+		}
+		return findAppTask(list, user, pkg, display, requiredID)
 	}
-	if where == display {
+	task, found, err := lookup(-1)
+	if err != nil || !found {
+		return false, err
+	}
+	if task.display == display {
 		return true, nil
 	}
-	out, err := am("display", "move-stack", strconv.Itoa(root), strconv.Itoa(display))
+	out, err := am("display", "move-stack", strconv.Itoa(task.id), strconv.Itoa(display))
 	if err != nil {
-		return false, fmt.Errorf("move task %d to display %d: %w (%s)", root, display, err, out)
+		return false, err
 	}
-	list, err = am("stack", "list")
-	found, where := appTaskDisplay(list, user, pkg, display)
-	if err != nil || found != root || where != display {
-		return false, fmt.Errorf("task %d move to display %d unconfirmed: %s", root, display, out)
+	for {
+		current, ok, err := lookup(task.id)
+		if err != nil {
+			return false, err
+		}
+		if ok && current.display == display {
+			return true, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, fmt.Errorf("task %d move to display %d unconfirmed: %s", task.id, display, out)
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
-	return true, nil
 }
 
 // Capture returns the latest frame, or an error before the first frame.
@@ -291,6 +364,8 @@ func (v *Vdisplay) Swipe(x1, y1, x2, y2, durationMillis int) error {
 }
 
 func (v *Vdisplay) DestroyWithError() error {
+	taskOperations.Lock()
+	defer taskOperations.Unlock()
 	v.hidePreview(true)
 	_, err := v.exec("destroy", "")
 	if v != nil {

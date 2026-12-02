@@ -17,7 +17,6 @@ import java.util.Map;
 final class VirtualScreens implements AutoCloseable {
     // Android 11+ framework display flags absent from the public SDK stubs.
     private static final int SUPPORTS_TOUCH = 1 << 6;
-    private static final int DESTROY_CONTENT_ON_REMOVAL = 1 << 8;
 
     private final Map<Integer, Screen> displays = new HashMap<>();
     private HandlerThread thread;
@@ -82,14 +81,14 @@ final class VirtualScreens implements AutoCloseable {
         boolean ready = false;
         try {
             // AccessibilityManager excludes private virtual displays. OWN_CONTENT_ONLY
-            // disables mirroring, and the removal flag keeps tasks off the primary screen.
+            // disables mirroring. Public displays return tasks to the primary display on release.
             int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
                     | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-                    | SUPPORTS_TOUCH | DESTROY_CONTENT_ON_REMOVAL;
+                    | SUPPORTS_TOUCH;
             int api = android.os.Build.VERSION.SDK_INT;
             int preferred = api >= 34 ? 64713 : api >= 33 ? 15561 : 201;
-            // Keep the task on its own display throughout teardown, including on Android 10.
-            preferred |= DESTROY_CONTENT_ON_REMOVAL | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION;
+            // Leave DESTROY_CONTENT_ON_REMOVAL unset so the next script can reuse the task.
+            preferred |= DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION;
             try {
                 display = manager.createVirtualDisplay("AGOV Virtual Display", w, h, dpi, reader.getSurface(), preferred);
             } catch (SecurityException | IllegalArgumentException unavailableFlags) {

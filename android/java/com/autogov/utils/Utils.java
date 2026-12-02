@@ -396,8 +396,7 @@ public final class Utils {
             switch (args[0]) {
                 case "vdisplay.info": return displayInfo(screen.display.getDisplay());
                 case "vdisplay.launch":
-                    String taskFlags = Integer.toHexString(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
-                            | android.content.Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+                    String taskFlags = Integer.toHexString(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
                     String target = args[2];
                     if (!target.matches("[a-zA-Z0-9_.]+(/[a-zA-Z0-9_.$]+)?"))
                         return "err invalid app package or component";
