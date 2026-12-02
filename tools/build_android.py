@@ -99,7 +99,7 @@ def build_preview(clang, output):
                     "-ldl", "-o", output], check=True)
 
 
-def build(project, output, ndk, jdk, android_jar, d8, libs=None):
+def build(project, output, ndk, jdk, android_jar, d8, libs=None, debug_cli=None):
     project, output = project.resolve(), output.resolve()
     go = os.environ.get("AGOV_GO") or "go"
     if not (project / "go.mod").is_file():
@@ -134,6 +134,11 @@ def build(project, output, ndk, jdk, android_jar, d8, libs=None):
         project_archive = project / "resources/agov.rc"
         if project_archive.is_file():
             replacements[str(GO_SDK / "resource/autogo.rc")] = str(project_archive)
+        if debug_cli:
+            sources = json.loads(subprocess.check_output([go, "list", "-json", "."], cwd=project, env=env))
+            files = sources.get("GoFiles", []) + sources.get("CgoFiles", [])
+            debug_overlay = subprocess.check_output([debug_cli, "debug-overlay", project, stage, *files])
+            replacements.update(json.loads(debug_overlay))
         write_config(overlay, json.dumps({"Replace": replacements}))
         resolved = subprocess.check_output([go, "list", "-m", "-f", "{{.Dir}}", "gomaton.dev/sdk"],
                                           cwd=project, env=env, text=True).strip()
@@ -175,6 +180,7 @@ if __name__ == "__main__":
                       ("android-jar", "ANDROID_JAR"), ("d8", "D8_JAR")):
         parser.add_argument("--" + name, type=Path, default=os.environ.get(var), required=not os.environ.get(var))
     parser.add_argument("--libs", type=Path, default=os.environ.get("AGOV_ANDROID_LIBS"))
+    parser.add_argument("--debug-cli", type=Path)
     opts = parser.parse_args()
-    build(opts.project, opts.output, opts.ndk.resolve(), opts.jdk.resolve(), opts.android_jar.resolve(), opts.d8.resolve(), opts.libs)
+    build(opts.project, opts.output, opts.ndk.resolve(), opts.jdk.resolve(), opts.android_jar.resolve(), opts.d8.resolve(), opts.libs, opts.debug_cli)
 

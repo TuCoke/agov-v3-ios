@@ -38,7 +38,7 @@ public final class AvcCapture {
             while (active(session)) {
                 int index = codec.dequeueOutputBuffer(buffer,50000);
                 if (index >= 0) {
-                    AvcOutput.deliver(id,codec,index,buffer);
+                    AvcOutput.deliver(session,codec,index,buffer);
                     if (buffer.size > 0 && (buffer.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0)
                         lastFrame = android.os.SystemClock.elapsedRealtime();
                 }

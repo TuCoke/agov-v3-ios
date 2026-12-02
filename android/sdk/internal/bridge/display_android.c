@@ -70,6 +70,7 @@ int agov_display_info(jint id, jint out[4]) {
 }
 
 int agov_capture(jint id, jint width, jint height, jint bitrate, jint fps, jlong session) {
+    if (!vm || !capture || !capture_run) return 0;
     JNIEnv *env;
     jint status = (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6);
     int attach = status == JNI_EDETACHED;

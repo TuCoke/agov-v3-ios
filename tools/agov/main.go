@@ -49,9 +49,16 @@ func main() {
 		usage()
 		os.Exit(2)
 	}
-	if os.Args[1] == "run" {
+	if os.Args[1] == "run" || os.Args[1] == "debug" {
 		fmt.Println("正在编译…")
 		progress = io.Discard
+	}
+	if os.Args[1] == "debug-overlay" {
+		if err := writeDebugOverlay(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
 	}
 	e := resolveEnv()
 	// 触碰 adb 的命令:先以 detached(stdio 指向 NUL)方式把 adb 常驻服务拉起来。
@@ -770,11 +777,14 @@ func cmdBuild(e env, args []string) (string, error) {
 
 // buildWith 用已定好的 buildOpts 换身编译。
 func buildWith(e env, o buildOpts) (string, error) {
-	if o.abi != "arm64-v8a" || o.jni || o.garble || o.debug {
+	if o.abi != "arm64-v8a" || o.jni || o.garble {
 		return "", fmt.Errorf("v3 supports the Android ARM64 launcher; abi=%s debug=%v jni=%v garble=%v", o.abi, o.debug, o.jni, o.garble)
 	}
 	root := filepath.Join(e.home, "v3")
 	output := filepath.Join(o.proj, "build", o.abi, filepath.Base(o.proj))
+	if o.debug {
+		output = filepath.Join(o.proj, "build", o.abi, "debug", filepath.Base(o.proj))
+	}
 	libs, err := resolveLibs(e, o.proj, o.abi)
 	if err != nil {
 		return "", err
@@ -782,6 +792,13 @@ func buildWith(e env, o buildOpts) (string, error) {
 	cmd := backgroundCommand(filepath.Join(root, "python", "python.exe"), "-I", filepath.Join(root, "tools", "build_android.py"),
 		o.proj, "--output", output, "--libs", libs, "--ndk", e.ndk, "--jdk", filepath.Join(root, "jdk"),
 		"--android-jar", filepath.Join(root, "jars", "android.jar"), "--d8", filepath.Join(root, "jars", "d8.jar"))
+	if o.debug {
+		exe, err := os.Executable()
+		if err != nil {
+			return "", err
+		}
+		cmd.Args = append(cmd.Args, "--debug-cli", exe)
+	}
 	cmd.Env = append(os.Environ(), "AGOV_GO="+e.goBin)
 	if err := stream(cmd); err != nil {
 		return "", err
@@ -1115,4 +1132,3 @@ func must(err error) {
 		os.Exit(1)
 	}
 }
-

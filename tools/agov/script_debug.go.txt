@@ -1,0 +1,267 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+type agovDebugValues = map[string]any
+
+type agovMessage = map[string]any
+
+var agovDebug struct {
+	sync.Mutex
+	conn         net.Conn
+	seq          int
+	configured   chan struct{}
+	resume       chan struct{}
+	points       map[string]map[int]bool
+	locations    map[string]map[int]bool
+	step         bool
+	depth, limit int
+	frame        agovMessage
+	locals       []agovMessage
+}
+
+func agovDebugSend(msg agovMessage) {
+	agovDebug.seq++
+	msg["seq"] = agovDebug.seq
+	data, err := json.Marshal(msg)
+	if err != nil {
+		panic(err)
+	}
+	agovDebug.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if _, err = fmt.Fprintf(agovDebug.conn, "Content-Length: %d\r\n\r\n%s", len(data), data); err != nil {
+		os.Exit(1)
+	}
+}
+
+func agovDebugBegin() {
+	path := filepath.Base(filepath.Dir(os.Getenv("AGOV_FRAMEWORK_DEX"))) + "-debug"
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: "@" + path, Net: "unix"})
+	if err != nil {
+		panic(err)
+	}
+	defer l.Close()
+	l.SetDeadline(time.Now().Add(2 * time.Minute))
+	fmt.Println("AGOV_DAP_SOCKET", path)
+	var c *net.UnixConn
+	for {
+		c, err = l.AcceptUnix()
+		if err != nil {
+			panic(err)
+		}
+		raw, err := c.SyscallConn()
+		if err != nil {
+			panic(err)
+		}
+		var peer *syscall.Ucred
+		err = raw.Control(func(fd uintptr) { peer, _ = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED) })
+		if err == nil && peer != nil && (peer.Uid == 2000 || peer.Uid == 0) {
+			break
+		}
+		c.Close()
+	}
+	agovDebug.Lock()
+	agovDebug.conn = c
+	agovDebug.configured = make(chan struct{})
+	ready := agovDebug.configured
+	agovDebug.points = make(map[string]map[int]bool)
+	if err = json.Unmarshal([]byte(agovDebugLocations), &agovDebug.locations); err != nil {
+		panic(err)
+	}
+	agovDebug.Unlock()
+	go agovDebugRead(c)
+	select {
+	case <-ready:
+	case <-time.After(2 * time.Minute):
+		panic("debug client configuration timed out")
+	}
+}
+
+func agovDebugEnd() {
+	agovDebug.Lock()
+	defer agovDebug.Unlock()
+	agovDebugSend(agovMessage{"type": "event", "event": "terminated"})
+}
+
+func agovDebugLine(path string, line int, name string, values func() map[string]any) {
+	agovDebug.Lock()
+	if agovDebug.conn == nil || agovDebug.configured != nil || agovDebug.resume != nil || (!agovDebug.step && !agovDebug.points[path][line]) {
+		agovDebug.Unlock()
+		return
+	}
+	var stack [256]uintptr
+	depth := runtime.Callers(2, stack[:])
+	if !agovDebug.points[path][line] && agovDebug.limit > 0 && depth > agovDebug.limit {
+		agovDebug.Unlock()
+		return
+	}
+	agovDebug.depth = depth
+	reason := "breakpoint"
+	if !agovDebug.points[path][line] {
+		reason = "step"
+	}
+	agovDebug.step = false
+	resume := make(chan struct{})
+	agovDebug.resume = resume
+	agovDebug.frame = agovMessage{"id": 1, "name": name, "line": line, "column": 1, "source": agovMessage{"name": filepath.Base(path), "path": path}}
+	agovDebug.locals = []agovMessage{}
+	for k, v := range values() {
+		value := "nil"
+		typ := "<nil>"
+		if t := reflect.TypeOf(v); t != nil {
+			typ = t.String()
+			value = "<" + typ + ">"
+			r := reflect.ValueOf(v)
+			switch r.Kind() {
+			case reflect.String:
+				str := r.String()
+				if len(str) > 512 {
+					str = str[:512] + "…"
+				}
+				value = strconv.Quote(str)
+			case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+				value = strconv.FormatInt(r.Int(), 10)
+			case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+				value = strconv.FormatUint(r.Uint(), 10)
+			case reflect.Float32, reflect.Float64:
+				value = strconv.FormatFloat(r.Float(), 'g', -1, t.Bits())
+			case reflect.Bool:
+				value = strconv.FormatBool(r.Bool())
+			}
+		}
+		agovDebug.locals = append(agovDebug.locals, agovMessage{"name": k, "type": typ, "value": value, "variablesReference": 0})
+	}
+	sort.Slice(agovDebug.locals, func(i, j int) bool {
+		return agovDebug.locals[i]["name"].(string) < agovDebug.locals[j]["name"].(string)
+	})
+	agovDebugSend(agovMessage{"type": "event", "event": "stopped", "body": agovMessage{"threadId": 1, "reason": reason, "allThreadsStopped": false}})
+	agovDebug.Unlock()
+	<-resume
+}
+
+func agovDebugRead(c net.Conn) {
+	r := bufio.NewReader(c)
+	for {
+		length := 0
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil || len(line) > 8192 {
+				os.Exit(1)
+			}
+			line = strings.TrimSpace(line)
+			if line == "" {
+				break
+			}
+			if k, v, ok := strings.Cut(line, ":"); ok && strings.EqualFold(k, "Content-Length") {
+				length, _ = strconv.Atoi(strings.TrimSpace(v))
+			}
+		}
+		if length <= 0 || length > 4<<20 {
+			os.Exit(1)
+		}
+		data := make([]byte, length)
+		if _, err := io.ReadFull(r, data); err != nil {
+			os.Exit(1)
+		}
+		var req struct {
+			Seq       int
+			Command   string
+			Arguments struct {
+				Source      struct{ Path string }
+				Breakpoints []struct {
+					Line                                int
+					Condition, HitCondition, LogMessage string
+				}
+			}
+		}
+		if json.Unmarshal(data, &req) != nil {
+			os.Exit(1)
+		}
+		agovDebug.Lock()
+		response := agovMessage{"type": "response", "success": true, "request_seq": req.Seq, "command": req.Command}
+		body := agovMessage{}
+		response["body"] = body
+		switch req.Command {
+		case "initialize":
+			body["supportsConfigurationDoneRequest"] = true
+		case "attach", "launch", "configurationDone", "disconnect", "terminate", "setExceptionBreakpoints":
+		case "setBreakpoints":
+			path := strings.ReplaceAll(req.Arguments.Source.Path, "\\", "/")
+			for original := range agovDebug.locations {
+				if strings.EqualFold(original, path) {
+					path = original
+					break
+				}
+			}
+			active := map[int]bool{}
+			results := []agovMessage{}
+			for _, bp := range req.Arguments.Breakpoints {
+				ok := agovDebug.locations[path][bp.Line] && bp.Condition == "" && bp.HitCondition == "" && bp.LogMessage == ""
+				if ok {
+					active[bp.Line] = true
+				}
+				results = append(results, agovMessage{"verified": ok, "line": bp.Line})
+			}
+			agovDebug.points[path] = active
+			body["breakpoints"] = results
+		case "threads":
+			body["threads"] = []agovMessage{{"id": 1, "name": "Go script"}}
+		case "stackTrace":
+			frames := []agovMessage{}
+			if agovDebug.resume != nil {
+				frames = append(frames, agovDebug.frame)
+			}
+			body["stackFrames"] = frames
+			body["totalFrames"] = len(frames)
+		case "scopes":
+			body["scopes"] = []agovMessage{{"name": "Locals", "variablesReference": 1, "expensive": false}}
+		case "variables":
+			body["variables"] = agovDebug.locals
+		case "stepIn", "next", "stepOut", "continue", "pause":
+			agovDebug.limit = 0
+			if req.Command == "next" {
+				agovDebug.limit = agovDebug.depth
+			}
+			if req.Command == "stepOut" {
+				agovDebug.limit = agovDebug.depth - 1
+			}
+			agovDebug.step = req.Command != "continue"
+		default:
+			response["success"] = false
+			response["message"] = "Unsupported debug request: " + req.Command
+		}
+		agovDebugSend(response)
+		switch req.Command {
+		case "attach", "launch":
+			agovDebugSend(agovMessage{"type": "event", "event": "initialized"})
+		case "configurationDone":
+			if agovDebug.configured != nil {
+				close(agovDebug.configured)
+				agovDebug.configured = nil
+			}
+		case "continue", "stepIn", "next", "stepOut":
+			if agovDebug.resume != nil {
+				close(agovDebug.resume)
+				agovDebug.resume = nil
+			}
+		case "disconnect", "terminate":
+			os.Exit(0)
+		}
+		agovDebug.Unlock()
+	}
+}
