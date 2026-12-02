@@ -1,0 +1,22 @@
+//go:build ios
+
+package motion
+
+const (
+	KEYCODE_HOME        = 3
+	KEYCODE_DPAD_UP     = 19
+	KEYCODE_DPAD_DOWN   = 20
+	KEYCODE_DPAD_LEFT   = 21
+	KEYCODE_DPAD_RIGHT  = 22
+	KEYCODE_VOLUME_UP   = 24
+	KEYCODE_VOLUME_DOWN = 25
+	KEYCODE_POWER       = 26
+	KEYCODE_TAB         = 61
+	KEYCODE_SPACE       = 62
+	KEYCODE_ENTER       = 66
+	KEYCODE_DEL         = 67 // Backspace
+	KEYCODE_SEARCH      = 84 // 等同于 Enter（iOS 搜索框中回车即搜索）
+	KEYCODE_ESCAPE      = 111
+	KEYCODE_FORWARD_DEL = 112
+	KEYCODE_APP_SWITCH  = 187
+)
