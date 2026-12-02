@@ -96,7 +96,7 @@ def build_preview(clang, output):
     subprocess.run([compiler, "--target=aarch64-linux-android28", "-std=c++17",
                     "-O2", "-shared", "-fPIC", "-static-libstdc++", "-Wl,-z,defs",
                     "-I", GO_SDK / "imgui", SDK / "native/preview/window.cpp",
-                    "-ldl", "-o", output], check=True)
+                    "-ldl", "-lGLESv1_CM", "-o", output], check=True)
 
 
 def build(project, output, ndk, jdk, android_jar, d8, libs=None, debug_cli=None):

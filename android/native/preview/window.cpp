@@ -1,4 +1,6 @@
 #include <jni.h>
+#include <GLES/gl.h>
+#include <cmath>
 #include <dlfcn.h>
 #include <algorithm>
 #include <cstdio>
@@ -11,8 +13,8 @@
 #include "cimgui.h"
 #include "cimgui_android.h"
 
-#define FUNCTIONS(X) X(cimgui_android_init) X(cimgui_android_get_last_error) \
- X(cimgui_android_run_with_callback) X(cimgui_android_create_texture) X(cimgui_android_update_texture) X(cimgui_android_delete_texture) \
+#define FUNCTIONS(X) X(igCreateContext) X(igDestroyContext) X(igNewFrame) X(igRender) X(igGetDrawData) \
+ X(ImGuiIO_AddMousePosEvent) X(ImGuiIO_AddMouseButtonEvent) X(ImDrawCmd_GetTexID) X(ImTextureData_SetTexID) X(ImTextureData_SetStatus) \
  X(igSetNextWindowSizeConstraints) X(igSetNextWindowPos) X(igSetNextWindowSize) X(igBegin) X(igEnd) X(igInvisibleButton) \
  X(igGetItemRectMin) X(igGetItemRectMax) X(igGetWindowDrawList) X(ImDrawList_AddImage) \
  X(igPushFont) X(igPopFont) X(igSetCursorScreenPos) X(igPushStyleVar_Vec2) X(igPopStyleVar) X(ImDrawList_AddLine) X(ImDrawList_AddRectFilled) X(ImDrawList_AddBezierQuadratic) X(igIsItemActive) X(igGetContentRegionAvail) X(igGetIO_Nil) X(igGetWindowPos) X(igGetWindowSize) X(igCalcTextSize) X(ImDrawList_AddText_Vec2) X(igTextUnformatted) X(ImDrawList_AddImageQuad) X(igSetWindowCollapsed_Bool) X(igIsItemClicked) X(igIsMouseReleased_Nil) X(igGetMousePos)
@@ -23,8 +25,7 @@ struct Preview {
  JavaVM* vm;
  jclass entry;
  jmethodID frame, tap, configuration;
- jclass touchHelper=nullptr;
- jmethodID updateRegions=nullptr;
+ jmethodID windowBounds=nullptr;
  jmethodID titlePixels;
  unsigned titleTexture=0;
  int titleWidth=0,titleHeight=0;
@@ -105,6 +106,18 @@ static bool readViewport(JNIEnv* env,Preview& state) {
  return true;
 }
 
+static GLuint upload(GLuint id, const void* pixels, int w, int h, GLenum format=GL_RGBA) {
+ if(!id) glGenTextures(1,&id);
+ glBindTexture(GL_TEXTURE_2D,id);
+ glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+ glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+ glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+ glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+ glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+ glTexImage2D(GL_TEXTURE_2D,0,format,w,h,0,format,GL_UNSIGNED_BYTE,pixels);
+ return id;
+}
+
 static void render(void* opaque) {
  auto& s=*static_cast<Preview*>(opaque);
  JNIEnv* env=nullptr;
@@ -123,8 +136,7 @@ static void render(void* opaque) {
      if(data) {
       int width,height;
       std::memcpy(&width,data,4);std::memcpy(&height,data+4,4);
-      if(s.titleTexture)api_cimgui_android_delete_texture(s.titleTexture);
-      s.titleTexture=api_cimgui_android_create_texture(data+8,width,height,CIMGUI_ANDROID_TEXTURE_RGBA);
+      s.titleTexture=upload(s.titleTexture,data+8,width,height);
       s.titleWidth=width;s.titleHeight=height;
       env->ReleaseByteArrayElements(pixels,data,JNI_ABORT);
      }
@@ -156,8 +168,10 @@ static void render(void* opaque) {
       && static_cast<jlong>(dims[0])*dims[1]*4+8==length) {
    auto* data=env->GetByteArrayElements(bytes,nullptr);
    if(data) {
-    if(s.texture) api_cimgui_android_update_texture(s.texture,data+8,dims[0],dims[1],CIMGUI_ANDROID_TEXTURE_RGBA);
-    else s.texture=api_cimgui_android_create_texture(data+8,dims[0],dims[1],CIMGUI_ANDROID_TEXTURE_RGBA);
+    if(s.texture && dims[0]==s.frameWidth && dims[1]==s.frameHeight) {
+     glBindTexture(GL_TEXTURE_2D,s.texture);
+     glTexSubImage2D(GL_TEXTURE_2D,0,0,0,dims[0],dims[1],GL_RGBA,GL_UNSIGNED_BYTE,data+8);
+    } else s.texture=upload(s.texture,data+8,dims[0],dims[1]);
     s.frameWidth=dims[0];s.frameHeight=dims[1];
     env->ReleaseByteArrayElements(bytes,data,JNI_ABORT);
    }
@@ -268,57 +282,103 @@ static void render(void* opaque) {
   }
   }
  }
- if(s.touchHelper && s.updateRegions) {
-  ImVec2 pos{},size{};
-  api_igGetWindowPos(&pos);api_igGetWindowSize(&size);
-  jint rect[4]={int(pos.x),int(pos.y),int(pos.x+size.x),int(pos.y+size.y)};
-  bool changed=false;
-  for(int i=0;i<4;i++)changed=changed||rect[i]!=s.lastRegion[i];
-  jintArray region=changed?env->NewIntArray(4):nullptr;
-  if(region) {
-   for(int i=0;i<4;i++)s.lastRegion[i]=rect[i];
-   env->SetIntArrayRegion(region,0,4,rect);
-   env->CallStaticVoidMethod(s.touchHelper,s.updateRegions,region);
-   env->DeleteLocalRef(region);
-   if(env->ExceptionCheck()){env->ExceptionDescribe();env->ExceptionClear();}
-  }
+ ImVec2 pos{},size{};
+ api_igGetWindowPos(&pos);api_igGetWindowSize(&size);
+ jint rect[]={int(pos.x),int(pos.y),int(std::ceil(size.x)),int(std::ceil(size.y))};
+ if(std::memcmp(s.lastRegion,rect,sizeof(rect))!=0){
+  std::memcpy(s.lastRegion,rect,sizeof(rect));
+  env->CallStaticVoidMethod(s.entry,s.windowBounds,rect[0],rect[1],rect[2],rect[3]);
  }
  api_igEnd();
  api_igPopFont();
  api_igPopStyleVar(1);
 }
 
-extern "C" JNIEXPORT int JNICALL
-Java_com_autogov_utils_PreviewRenderer_render(JNIEnv* env,jclass entry,jstring file) {
+static Preview state{};
+static ImGuiContext* context;
+static bool ready;
+static std::chrono::steady_clock::time_point lastFrame;
+extern "C" JNIEXPORT void JNICALL
+Java_com_autogov_utils_PreviewRenderer_initialize(JNIEnv* env,jclass entry,jstring file) {
  const char* path=env->GetStringUTFChars(file,nullptr);
- void* lib=dlopen(path,RTLD_NOW|RTLD_LOCAL);
+ static void* lib=dlopen(path,RTLD_NOW|RTLD_LOCAL);
  env->ReleaseStringUTFChars(file,path);
- if(!lib){ std::fprintf(stderr,"dlopen: %s\n",dlerror());return 1; }
- #define LOAD(fn) api_##fn=reinterpret_cast<decltype(api_##fn)>(dlsym(lib,#fn)); if(!api_##fn){std::fprintf(stderr,"missing %s\n",#fn);return 2;}
+ if(!lib){env->ThrowNew(env->FindClass("java/lang/IllegalStateException"),dlerror());return;}
+ #define LOAD(fn) api_##fn=reinterpret_cast<decltype(&fn)>(dlsym(lib,#fn)); if(!api_##fn){env->ThrowNew(env->FindClass("java/lang/IllegalStateException"),#fn);return;}
  FUNCTIONS(LOAD)
- Preview state{};
- jclass helper=env->FindClass("com/autogo/server/imgui/ImGuiTouchHelper");
- if(helper) {
-  state.touchHelper=static_cast<jclass>(env->NewGlobalRef(helper));
-  state.updateRegions=env->GetStaticMethodID(helper,"updateTouchableRegions","([I)V");
- }
- if(env->ExceptionCheck()){env->ExceptionDescribe();env->ExceptionClear();}
+ if(context)api_igDestroyContext(context);
+ context=api_igCreateContext(nullptr);
+ auto* io=api_igGetIO_Nil();
+ io->IniFilename=nullptr;
+ io->BackendFlags|=ImGuiBackendFlags_RendererHasTextures;
+ state=Preview{};
  env->GetJavaVM(&state.vm);
- state.entry=static_cast<jclass>(env->NewGlobalRef(entry));
  state.frame=env->GetStaticMethodID(entry,"frame","()[B");
  state.tap=env->GetStaticMethodID(entry,"pointer","(III)V");
  state.configuration=env->GetStaticMethodID(entry,"configuration","()[Ljava/lang/Object;");
  state.titlePixels=env->GetStaticMethodID(entry,"titlePixels","(Ljava/lang/String;)[B");
- if(!state.titlePixels||!state.frame||!state.tap||!state.configuration)return 3;
- jmethodID viewport=env->GetStaticMethodID(entry,"viewport","()[I");
- if(!viewport)return 3;
- state.viewport=viewport;
- if(!readViewport(env,state))return 3;
- if(api_cimgui_android_init(state.vm)){
-  std::fprintf(stderr,"ImGui init: %s\n",api_cimgui_android_get_last_error());
-  return 4;
+ state.viewport=env->GetStaticMethodID(entry,"viewport","()[I");
+ state.windowBounds=env->GetStaticMethodID(entry,"windowBounds","(IIII)V");
+ lastFrame=std::chrono::steady_clock::now();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_autogov_utils_PreviewRenderer_mouse(JNIEnv* env,jclass entry,jint action,jfloat x,jfloat y){
+ if(!context)return;
+ auto* io=api_igGetIO_Nil();
+ if(action==3 && state.pressed){
+  env->CallStaticVoidMethod(entry,state.tap,3,state.lastX,state.lastY);
+  state.pressed=false;
  }
- std::puts("AGOV_NATIVE_BACKEND_READY");std::fflush(stdout);
- api_cimgui_android_run_with_callback(render,&state);
- return 0;
+ api_ImGuiIO_AddMousePosEvent(io,x,y);
+ if(action==0 || action==1 || action==3)api_ImGuiIO_AddMouseButtonEvent(io,0,action==0);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_autogov_utils_PreviewRenderer_draw(JNIEnv* env,jclass entry,jint left,jint top,jint w,jint h){
+ if(!context || w<=0 || h<=0)return;
+ state.entry=entry;
+ if(state.screenSize.x<=0 && !readViewport(env,state))return;
+ auto* io=api_igGetIO_Nil();
+ io->DisplaySize={state.screenOrigin.x+state.screenSize.x,state.screenOrigin.y+state.screenSize.y};
+ auto now=std::chrono::steady_clock::now();
+ io->DeltaTime=std::clamp(std::chrono::duration<float>(now-lastFrame).count(),0.001f,0.1f);
+ lastFrame=now;
+ api_igNewFrame(); render(&state); api_igRender();
+ ImDrawData* data=api_igGetDrawData();
+ if(data->Textures)for(int i=0;i<data->Textures->Size;i++){
+  auto* t=data->Textures->Data[i];
+  if(t->Status==ImTextureStatus_WantCreate || t->Status==ImTextureStatus_WantUpdates){
+   GLuint id=upload(t->Status==ImTextureStatus_WantCreate?0:GLuint(t->TexID),t->Pixels,t->Width,t->Height,
+                    t->Format==ImTextureFormat_Alpha8?GL_ALPHA:GL_RGBA);
+   api_ImTextureData_SetTexID(t,id);api_ImTextureData_SetStatus(t,ImTextureStatus_OK);
+  }else if(t->Status==ImTextureStatus_WantDestroy){
+   GLuint id=GLuint(t->TexID);glDeleteTextures(1,&id);api_ImTextureData_SetTexID(t,0);
+   api_ImTextureData_SetStatus(t,ImTextureStatus_Destroyed);
+  }
+ }
+ glViewport(0,0,w,h);glDisable(GL_SCISSOR_TEST);glClearColor(0,0,0,0);glClear(GL_COLOR_BUFFER_BIT);
+ glMatrixMode(GL_PROJECTION);glLoadIdentity();glOrthof(left,left+w,top+h,top,-1,1);
+ glMatrixMode(GL_MODELVIEW);glLoadIdentity();
+ glEnable(GL_TEXTURE_2D);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+ glEnable(GL_SCISSOR_TEST);
+ glEnableClientState(GL_VERTEX_ARRAY);glEnableClientState(GL_TEXTURE_COORD_ARRAY);glEnableClientState(GL_COLOR_ARRAY);
+ for(int i=0;i<data->CmdListsCount;i++){
+  const auto* list=data->CmdLists.Data[i];
+  for(int j=0;j<list->CmdBuffer.Size;j++){
+   auto* cmd=&list->CmdBuffer.Data[j];
+   if(cmd->UserCallback || !cmd->ElemCount)continue;
+   auto* v=list->VtxBuffer.Data+cmd->VtxOffset;
+   glVertexPointer(2,GL_FLOAT,sizeof(*v),&v->pos);glTexCoordPointer(2,GL_FLOAT,sizeof(*v),&v->uv);
+   glColorPointer(4,GL_UNSIGNED_BYTE,sizeof(*v),&v->col);
+   auto r=cmd->ClipRect;
+   int x=std::max(0,int(r.x)-left),y=std::max(0,int(r.y)-top);
+   int right=std::min(int(w),int(std::ceil(r.z))-left),bottom=std::min(int(h),int(std::ceil(r.w))-top);
+   if(right<=x || bottom<=y)continue;
+   glScissor(x,h-bottom,right-x,bottom-y);
+   glBindTexture(GL_TEXTURE_2D,GLuint(api_ImDrawCmd_GetTexID(cmd)));
+   glDrawElements(GL_TRIANGLES,cmd->ElemCount,GL_UNSIGNED_SHORT,list->IdxBuffer.Data+cmd->IdxOffset);
+  }
+ }
+ if(!ready){ready=true;std::puts("AGOV_NATIVE_BACKEND_READY");std::fflush(stdout);}
 }

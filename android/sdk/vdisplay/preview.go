@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"log"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,7 +79,11 @@ func (v *Vdisplay) SetTouchCallback(cb func(x, y, action, displayId int)) {
 		v.preview.mu.Unlock()
 	}
 }
-func (v *Vdisplay) ShowPreviewWindow(rotated bool) { _ = v.showPreviewWindow(rotated) }
+func (v *Vdisplay) ShowPreviewWindow(rotated bool) {
+	if err := v.showPreviewWindow(rotated); err != nil {
+		log.Printf("vdisplay: preview on primary display for display %d: %v", v.GetDisplayId(), err)
+	}
+}
 func (v *Vdisplay) showPreviewWindow(rotated bool) error {
 	if v == nil {
 		return errors.New("vdisplay: invalid display")
