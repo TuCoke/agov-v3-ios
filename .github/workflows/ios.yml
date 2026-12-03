@@ -1,97 +1,55 @@
-name: ios-sdk
-
-on:
-  push:
-  pull_request:
-  workflow_dispatch:
-
+name: iOS SDK and App
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
-
 jobs:
   build:
-    name: iOS SDK 编译验证（macOS）
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
-
+        with:
+          path: ios
       - uses: actions/setup-go@v5
         with:
           go-version: '1.25.x'
-          cache: true
-          cache-dependency-path: sdk/go.sum
-
-      - name: 环境自检
+          cache-dependency-path: ios/sdk/go.sum
+      - name: SDK unit tests
+        run: go -C ios/sdk test -count=1 ./apkctl ./internal/framebus ./internal/framebuffer ./internal/vdisplayhost
+      - name: Prepare build tools
         run: |
-          set -x
-          sw_vers
-          uname -m
+          cp -R ios/tools tools
+          command -v pwsh
+          command -v ninja || brew install ninja
           xcodebuild -version
-          go version
-          xcrun --sdk iphoneos --show-sdk-path
-
-      - name: go vet / go test（不需要 cgo 的包）
-        working-directory: sdk
-        env:
-          CGO_ENABLED: '0'
-          GOOS: darwin
-          GOARCH: arm64
-        run: |
-          set +e
-          go vet ./... 2>&1 | tee vet.log
-          echo "vet exit=$?"
-          go test ./... 2>&1 | tee test-nocgo.log
-          echo "test exit=$?"
-
-      - name: iOS arm64 编译（cgo，真实 iPhoneOS SDK）
-        working-directory: sdk
-        env:
-          CGO_ENABLED: '1'
-          GOOS: ios
-          GOARCH: arm64
-          IOS_MIN: '15.0'
-        run: |
-          set -euo pipefail
-          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-          [ -d "${SDK}" ] || { echo "::error::找不到 iPhoneOS SDK"; exit 1; }
-          export CC="$(xcrun --sdk iphoneos -f clang)"
-          export CXX="$(xcrun --sdk iphoneos -f clang++)"
-          export CGO_CFLAGS="-isysroot ${SDK} -mios-version-min=${IOS_MIN}"
-          export CGO_CPPFLAGS="-isysroot ${SDK} -mios-version-min=${IOS_MIN}"
-          export CGO_CXXFLAGS="-isysroot ${SDK} -mios-version-min=${IOS_MIN} -fobjc-arc"
-          export CGO_LDFLAGS="-isysroot ${SDK} -mios-version-min=${IOS_MIN}"
-          go build ./... 2>&1 | tee build-ios.log
-          echo "::notice::iOS arm64 全部包编译通过"
-
-      - name: iOS 模拟器（amd64，额外验证）
-        continue-on-error: true
-        working-directory: sdk
-        env:
-          CGO_ENABLED: '1'
-          GOOS: ios
-          GOARCH: amd64
-          IOS_MIN: '15.0'
-        run: |
-          set -euo pipefail
-          SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
-          export CC="$(xcrun --sdk iphonesimulator -f clang)"
-          export CXX="$(xcrun --sdk iphonesimulator -f clang++)"
-          export CGO_CFLAGS="-isysroot ${SDK} -mios-simulator-version-min=${IOS_MIN}"
-          export CGO_CPPFLAGS="${CGO_CFLAGS}"
-          export CGO_CXXFLAGS="${CGO_CFLAGS} -fobjc-arc"
-          export CGO_LDFLAGS="-isysroot ${SDK} -mios-simulator-version-min=${IOS_MIN}"
-          go build ./... 2>&1 | tee build-sim.log
-
-      - name: 上传日志
-        if: always()
-        uses: actions/upload-artifact@v4
+          xcrun --sdk iphoneos --show-sdk-version
+          echo "XCODE_BUILD=$(xcodebuild -version | tail -1 | awk '{print $NF}')" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        id: native
         with:
-          name: ios-build-logs
           path: |
-            sdk/vet.log
-            sdk/test-nocgo.log
-            sdk/build-ios.log
-            sdk/build-sim.log
-          if-no-files-found: warn
-          retention-days: 14
+            out/ios/vision
+            out/ios/imgui
+          key: iphone-arm64-${{ env.XCODE_BUILD }}-${{ hashFiles('ios/tools/*.ps1', 'ios/native/**', 'ios/imgui/**', 'ios/sdk/imgui/includes/**', 'ios/sdk/opencv/include-ios/**') }}
+      - name: Build native archives from source
+        if: steps.native.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          ./tools/build_ios_vision.ps1 -Library opencv
+          ./tools/build_ios_vision.ps1 -Library ncnn
+          ./tools/build_ios_imgui.ps1
+      - name: Compile all iOS SDK packages for iPhone
+        run: |
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          export GOOS=ios GOARCH=arm64 CGO_ENABLED=1
+          export CC="clang -target arm64-apple-ios13.0 -isysroot $SDK -F$SDK/System/Library/SubFrameworks -fblocks"
+          export CXX="clang++ -target arm64-apple-ios13.0 -isysroot $SDK -F$SDK/System/Library/SubFrameworks -fblocks"
+          go -C ios/sdk build ./...
+      - name: Link UIKit host and verify IPA payload
+        shell: pwsh
+        run: ./tools/build_ios_app.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AGScript-unsigned-arm64
+          path: out/ios/AGScript-unsigned.ipa
+          if-no-files-found: error

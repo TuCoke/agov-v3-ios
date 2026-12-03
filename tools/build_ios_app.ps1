@@ -1,0 +1,104 @@
+param(
+    [string]$ToolchainRoot = 'D:/Program Files/OpenIDEA',
+    [string]$Archive,
+    [switch]$SuperviseScript,
+    [ValidatePattern('^group\.[a-zA-Z0-9.-]+$')][string]$AppGroup,
+    [ValidateSet('host','client')][string]$DisplayRole='host'
+)
+$ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/ios_toolchain.ps1"
+$src = "$PSScriptRoot/../ios/runtime/app"
+$out = "$PSScriptRoot/../out/ios"
+if ($DisplayRole -eq 'client' -and !$AppGroup) { throw 'Client packaging requires -AppGroup' }
+if ($SuperviseScript -and $DisplayRole -eq 'client') { throw 'The local process supervisor requires the host role' }
+$packageRoot = if ($SuperviseScript -and !$AppGroup) { "$out/supervised" } elseif ($AppGroup) { "$out/group-$DisplayRole" } else { $out }
+$app = "$packageRoot/Payload/AGScript.app"
+New-Item -ItemType Directory -Force $app | Out-Null
+if (!$Archive) {
+    $Archive = [IO.Path]::GetFullPath("$out/app.a")
+    $saved = @{}
+    try {
+        foreach ($name in 'GOOS','GOARCH','CGO_ENABLED','CC','CXX') { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+        $env:GOOS='ios'
+        $env:GOARCH='arm64'
+        $env:CGO_ENABLED='1'
+        $env:CC = '"' + $clang + '" -target arm64-apple-ios13.0 -isysroot "'+$sdk+'" "-F'+$sdk+'/System/Library/SubFrameworks" "-F'+$sdk+'/System/Library/Frameworks/Accelerate.framework/Frameworks" -fblocks -Wno-deprecated-declarations'
+        $env:CXX = $env:CC.Replace($clang,$clangxx)
+        go -C "$PSScriptRoot/../ios/examples" build -ldflags ('-extar "'+$ar+'"') -buildmode=c-archive -o $Archive ./ios-app
+        if ($LASTEXITCODE) { throw 'Go App archive compilation failed' }
+    } finally {
+        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name,$saved[$name]) }
+    }
+}
+if (!(Test-Path -LiteralPath $Archive -PathType Leaf)) { throw "Missing script archive $Archive" }
+$objects = foreach ($unit in 'main','display_host','session','uikit_bridge','frame_pipe','control_pipe','group_host','group_client','worker') {
+    $object = "$out/script-app-$unit.o"
+    & $clang -target arm64-apple-ios13 -isysroot $sdk "-F$sdk/System/Library/SubFrameworks" "-I$src/../../sdk/internal/vdisplayhost" -fblocks -fobjc-arc -c "$src/$unit.m" -o $object
+    if ($LASTEXITCODE) { throw "UIKit compilation failed for $unit" }
+    $object
+}
+$visionDir = "$out/vision"
+$visionLibs = @('libagov_ppocr.a','libagov_yolo.a','libncnn.a','libagov_opencv.a') | ForEach-Object { "$visionDir/$_" } | Where-Object { Test-Path -LiteralPath $_ }
+& $linker -export_dynamic -arch arm64 -platform_version ios 13.0 $sdkVersion -syslibroot $sdk -o "$app/AGScript" @objects $Archive @visionLibs -lc++ -framework JavaScriptCore -framework ImageIO -lSystem -lobjc -framework Foundation -framework UIKit -framework CoreFoundation -framework CoreGraphics -framework QuartzCore -framework IOKit -framework Security -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework Accelerate -framework IOSurface -framework NetworkExtension
+if ($LASTEXITCODE) { throw 'UIKit launcher link failed' }
+Copy-Item -LiteralPath "$src/Info.plist" -Destination "$app/Info.plist"
+@'
+import pathlib
+import hashlib
+import struct
+import sys
+import zipfile
+
+root = pathlib.Path(sys.argv[1])
+group, role = sys.argv[2:4]
+if group != '-':
+    import plistlib
+    info_path = root / 'Payload/AGScript.app/Info.plist'
+    info = plistlib.loads(info_path.read_bytes())
+    if role == 'client':
+        info['CFBundleIdentifier'] += '.client'
+    info.update(AGDisplayGroup=group, AGDisplayRole=role)
+    info_path.write_bytes(plistlib.dumps(info))
+    (root / 'app-group.entitlements').write_bytes(plistlib.dumps({'com.apple.security.application-groups':[group]}))
+if sys.argv[5] == 'True':
+    import plistlib
+    path = root / 'Payload/AGScript.app/Info.plist'
+    info = plistlib.loads(path.read_bytes())
+    info['AGSuperviseScript'] = True
+    path.write_bytes(plistlib.dumps(info))
+import shutil
+models = pathlib.Path(sys.argv[4])
+members = [('AGScript',0o100755),('Info.plist',0o100644)]
+for folder in ('ocr', 'ocr-v2'):
+    files = ['det.param','det.bin','rec.param','rec.bin']
+    if folder == 'ocr-v2':
+        files.append('ppocr_keys_v1.txt')
+    for name in files:
+        src = models / folder / name
+        if not src.is_file() or not src.stat().st_size:
+            raise SystemExit(f'Missing OCR resource: {src}')
+        member = f'models/{folder}/{name}'
+        dest = root / 'Payload/AGScript.app' / member
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dest)
+        members.append((member,0o100644))
+with zipfile.ZipFile(root / 'AGScript-unsigned.ipa.tmp', 'w') as archive:
+    for name, mode in members:
+        path = 'Payload/AGScript.app/' + name
+        info = zipfile.ZipInfo(path)
+        info.create_system = 3
+        info.external_attr = mode << 16
+        archive.writestr(info, (root / path).read_bytes(), zipfile.ZIP_DEFLATED)
+with zipfile.ZipFile(root/'AGScript-unsigned.ipa.tmp') as archive:
+    prefix = 'Payload/AGScript.app/'
+    executable = archive.read(prefix + 'AGScript')
+    if struct.unpack_from('<II', executable) != (0xfeedfacf, 0x0100000c):
+        raise SystemExit('Expected an arm64 Mach-O executable')
+    for member, _ in members:
+        if member.startswith('models/'):
+            expected = hashlib.sha256((models / member[7:]).read_bytes()).digest()
+            if hashlib.sha256(archive.read(prefix + member)).digest() != expected:
+                raise SystemExit(f'OCR resource checksum mismatch: {member}')
+(root/'AGScript-unsigned.ipa.tmp').replace(root/'AGScript-unsigned.ipa')
+'@ | python - (Resolve-Path $packageRoot).Path $(if ($AppGroup) { $AppGroup } else { '-' }) $DisplayRole "$PSScriptRoot/../ios/resources/models" $SuperviseScript.IsPresent.ToString()
+if ($LASTEXITCODE) { throw 'IPA packaging failed' }
