@@ -4,8 +4,12 @@ void BridgeVdisplaySetCallback(void);
 
 #ifdef __OBJC__
 #import <Foundation/Foundation.h>
+@class UIView, AGDisplayPreview;
 @protocol AGVirtualDisplayHost <NSObject>
 - (NSDictionary *)request:(NSString *)operation parameters:(NSDictionary *)parameters error:(NSError **)error;
+@optional
+// Called on the main thread. The host owns one preview for each live display.
+- (AGDisplayPreview *)previewForDisplay:(int)displayId container:(UIView **)container;
 @end
 // Install once at host startup. The runtime owns the registered provider until exit.
 BOOL AGInstallVirtualDisplayHost(id<AGVirtualDisplayHost> host);

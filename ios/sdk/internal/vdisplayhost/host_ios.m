@@ -1,4 +1,5 @@
 #import "host.h"
+#import "preview.h"
 #import "_cgo_export.h"
 #include <string.h>
 
@@ -45,7 +46,26 @@ char *BridgeVdisplayRequest(const char *operation, const char *parametersJSON, c
             if (outError) *outError = strdup("No iOS virtual display host is registered");
             return NULL;
         }
-        NSDictionary *result = [host request:op parameters:parameters error:&error];
+        NSDictionary *result;
+        if ([op isEqualToString:@"preview"] && [host respondsToSelector:@selector(previewForDisplay:container:)]) {
+            __block BOOL applied = NO;
+            void (^apply)(void) = ^{
+                UIView *container = nil;
+                AGDisplayPreview *preview = [host previewForDisplay:[parameters[@"displayId"] intValue] container:&container];
+                applied = [preview applyCommand:[parameters[@"command"] intValue]
+                                              a:[parameters[@"a"] intValue] b:[parameters[@"b"] intValue]
+                                           text:parameters[@"text"] inContainer:container];
+            };
+            if (NSThread.isMainThread) apply();
+            else dispatch_sync(dispatch_get_main_queue(), apply);
+            if (!applied) {
+                if (outError) *outError = strdup("Cannot apply command to the requested display preview");
+                return NULL;
+            }
+            result = @{};
+        } else {
+            result = [host request:op parameters:parameters error:&error];
+        }
         if (!result) {
             if (outError) *outError = strdup((error.localizedDescription ?: @"Virtual display request failed").UTF8String);
             return NULL;
@@ -56,7 +76,11 @@ char *BridgeVdisplayRequest(const char *operation, const char *parametersJSON, c
             if (outError) *outError = strdup("Cannot encode virtual display result");
             return NULL;
         }
-        return strdup(response.UTF8String);
+        char *copy = strdup(response.UTF8String);
+#if !__has_feature(objc_arc)
+        [response release];
+#endif
+        return copy;
     }
 }
 

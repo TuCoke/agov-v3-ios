@@ -20,11 +20,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-
+	"sync/atomic"
 	"time"
 	"unsafe"
 
 	"gomaton.dev/sdk/internal/framebuffer"
+	"gomaton.dev/sdk/internal/framebus"
 	"gomaton.dev/sdk/internal/vdisplayhost"
 )
 
@@ -60,6 +61,7 @@ func CaptureMainScreen() (*image.NRGBA, MainCaptureInfo, error) {
 	}
 	stride := len(data) / h
 	framebuffer.BGRAToNRGBA(data, w, h, stride)
+	mainRenders.Add(1)
 	return &image.NRGBA{Pix: data, Stride: stride, Rect: image.Rect(0, 0, w, h)}, MainCaptureInfo{w, h, stride, int(rotation)}, nil
 }
 
@@ -247,9 +249,18 @@ func ImeSetClipText(text string) bool {
 	return true
 }
 
-// ImeInputText 向当前焦点输入文本
+var imeInputMutex sync.Mutex
+
+// ImeInputText serializes input to the requested display.
 func ImeInputText(text string, displayId ...int) {
-	if id := vdisplayhost.Target(displayId); id != 0 {
+	id := vdisplayhost.Target(displayId)
+	if id < 0 {
+		vdisplayhost.LogE("AutoGoIme", "expected at most one nonnegative display ID")
+		return
+	}
+	imeInputMutex.Lock()
+	defer imeInputMutex.Unlock()
+	if id != 0 {
 		vdisplayhost.InputText(id, text)
 		return
 	}
@@ -734,36 +745,71 @@ func StopEncoding() {
 
 // ─── Raw Frame Capture ───
 
-var rawFrameMu sync.RWMutex
-var rawFrameCallback func(data []byte, width, height int)
+var mainEpoch, mainRenders, backgroundRenders, virtualRenders atomic.Uint64
+var backgroundActive atomic.Bool
 
-func RawFrameSetCallback(cb func(data []byte, width, height int)) {
-	rawFrameMu.Lock()
-	rawFrameCallback = cb
-	rawFrameMu.Unlock()
+type MainScreenState struct {
+	Geometry                                                 [4]int
+	Dirty, Epoch, Renders, BackgroundRenders, VirtualRenders uint64
+	BackgroundActive, HasDirty, Ready                        bool
+}
+
+func MainCaptureState() MainScreenState {
+	w, h, _, rot := DeviceGetDisplayInfo()
+	return MainScreenState{Geometry: [4]int{w, h, w * 4, rot}, Epoch: mainEpoch.Load(), Renders: mainRenders.Load(), BackgroundRenders: backgroundRenders.Load(), VirtualRenders: virtualRenders.Load(), Ready: w > 0 && h > 0, BackgroundActive: backgroundActive.Load()}
+}
+func RawFrameGeneration(id int) <-chan struct{} { return framebus.Generation(id) }
+func RawFrameSetSink(prepare func([]byte, int, int, int, int) func()) {
+	framebus.SetSink(prepare)
+	C.BridgeRawFrameSetCallback()
+}
+func RawFrameSetCallback(cb func([]byte, int, int, int)) {
+	framebus.SetCallback(cb)
 	C.BridgeRawFrameSetCallback()
 }
 
-//export goRawFrameCallback
-func goRawFrameCallback(data unsafe.Pointer, width, height, stride C.int) {
-	rawFrameMu.RLock()
-	cb := rawFrameCallback
-	rawFrameMu.RUnlock()
-	if cb == nil || data == nil {
-		return
-	}
-	w, h, s := int(width), int(height), int(stride)
-	n := framebuffer.SourceSize(w, h, s)
-	if n == 0 {
-		return
-	}
-	cb(framebuffer.Pack(unsafe.Slice((*byte)(data), n), w, h, s), w, h)
+type VirtualCaptureInfo struct {
+	Status    int
+	HasSource bool
 }
 
+func CaptureVirtualScreen(displayID int) (*image.NRGBA, VirtualCaptureInfo, error) {
+	before := framebus.Generation(displayID)
+	if displayID <= 0 || before == nil {
+		return nil, VirtualCaptureInfo{Status: -2}, errors.New("invalid virtual display")
+	}
+	img, err := vdisplayhost.Capture(displayID)
+	if before != framebus.Generation(displayID) {
+		return nil, VirtualCaptureInfo{Status: -5, HasSource: true}, errors.New("virtual display changed during capture")
+	}
+	if err != nil {
+		return nil, VirtualCaptureInfo{Status: -1, HasSource: true}, err
+	}
+	virtualRenders.Add(1)
+	return img, VirtualCaptureInfo{HasSource: true}, nil
+}
+func VdisplayCaptureNow(id int) bool { _, _, err := CaptureVirtualScreen(id); return err == nil }
+
+//export goRawFrameCallback
+func goRawFrameCallback(data unsafe.Pointer, width, height, stride C.int) {
+	w, h, s := int(width), int(height), int(stride)
+	n := framebuffer.SourceSize(w, h, s)
+	if data == nil || n == 0 {
+		return
+	}
+	backgroundRenders.Add(1)
+	if work := framebus.Prepare(unsafe.Slice((*byte)(data), n), w, h, s, 0, 0); work != nil {
+		work()
+	}
+}
 func RawFrameStart() {
+	backgroundActive.Store(true)
 	C.BridgeRawFrameStart()
 }
 
 func RawFrameStop() {
 	C.BridgeRawFrameStop()
+	backgroundActive.Store(false)
+	mainEpoch.Add(1)
+	framebus.Register(0)
 }

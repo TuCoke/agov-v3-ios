@@ -6,34 +6,26 @@ package vdisplayhost
 import "C"
 
 import (
-	"bytes"
 	"errors"
+	"gomaton.dev/sdk/internal/framebus"
 	"image"
-	"sync"
 	"time"
 	"unsafe"
 )
 
 // Captures on different displays may overlap. A request only accepts its exact
 // sequence and epoch, including when the frame arrives before the JSON reply.
-var captures = struct {
-	sync.Mutex
-	pending map[int]*snapshot
-}{pending: make(map[int]*snapshot)}
+var captures = captureRegistry{pending: make(map[int]*snapshot)}
 
 func Capture(display int) (*image.NRGBA, error) {
 	if display <= 0 {
 		return nil, errors.New("invalid secondary display ID")
 	}
-	s := newSnapshot()
-	captures.Lock()
-	if captures.pending[display] != nil {
-		captures.Unlock()
+	s := captures.begin(display)
+	if s == nil {
 		return nil, errors.New("capture already pending on display")
 	}
-	captures.pending[display] = s
-	captures.Unlock()
-	defer func() { captures.Lock(); delete(captures.pending, display); captures.Unlock() }()
+	defer captures.finish(display, s)
 	var reply struct {
 		Epoch    uint64 `json:"_connectionEpoch"`
 		Sequence uint64 `json:"sequence"`
@@ -52,20 +44,40 @@ func goVirtualDisplayFrame(data unsafe.Pointer, w, h, stride, id C.int, epoch, s
 		return
 	}
 	captures.Lock()
-	defer captures.Unlock()
+	if !captures.observe(uint64(epoch)) {
+		captures.Unlock()
+		return
+	}
+	if kind == 1 && id == -1 {
+		captures.disconnected = true
+		framebus.ClearVirtual()
+	}
 	if kind == 1 || kind == 2 {
+		if id > 0 {
+			framebus.Reset(int(id), uint64(sequence))
+		}
 		for display, s := range captures.pending {
-			if int(id) == display || id == -1 {
+			if int(id) == display || captures.disconnected {
 				s.publish(uint64(epoch), uint64(sequence), nil, id == -1)
 			}
 		}
+		captures.Unlock()
 		return
 	}
 	s := captures.pending[int(id)]
-	if s == nil || kind != 0 || data == nil || sequence == 0 || w <= 0 || h <= 0 || w > 8192 || h > 8192 || int64(w)*int64(h) > 33554432 || int(stride) != int(w)*4 {
+	size, valid := frameExtent(int(w), int(h), int(stride))
+	if kind != 0 || data == nil || sequence == 0 || !valid {
+		captures.Unlock()
 		return
 	}
-	pix := bytes.Clone(unsafe.Slice((*byte)(data), int(stride)*int(h)))
-	frame := &image.NRGBA{Pix: pix, Stride: int(stride), Rect: image.Rect(0, 0, int(w), int(h))}
-	s.publish(uint64(epoch), uint64(sequence), frame, false)
+	src := unsafe.Slice((*byte)(data), size)
+	work := framebus.Prepare(src, int(w), int(h), int(stride), int(id), uint64(sequence))
+	captures.Unlock()
+	if s != nil {
+		frame := copyFrame(src, int(w), int(h), int(stride))
+		s.publish(uint64(epoch), uint64(sequence), frame, false)
+	}
+	if work != nil {
+		work()
+	}
 }

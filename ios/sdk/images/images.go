@@ -22,7 +22,6 @@ import (
 	"gomaton.dev/sdk/core"
 	"gomaton.dev/sdk/images/bmp"
 	"gomaton.dev/sdk/images/imaging"
-	"gomaton.dev/sdk/internal/vdisplayhost"
 )
 
 var (
@@ -33,7 +32,10 @@ var (
 var startCallbackStream sync.Once
 
 func startImageCallbacks() {
-	core.RawFrameSetCallback(func(src []byte, width, height int) {
+	core.RawFrameSetCallback(func(src []byte, width, height, displayID int) {
+		if displayID != 0 || src == nil {
+			return
+		}
 		capMu.RLock()
 		cb := capCb
 		capMu.RUnlock()
@@ -84,7 +86,7 @@ func CaptureScreen(x1, y1, x2, y2 int, displayId ...int) *image.NRGBA {
 	if len(displayId) == 0 || displayId[0] == 0 {
 		frame, _, err = core.CaptureMainScreen()
 	} else {
-		frame, err = vdisplayhost.Capture(displayId[0])
+		frame, _, err = core.CaptureVirtualScreen(displayId[0])
 	}
 	if err != nil {
 		return nil

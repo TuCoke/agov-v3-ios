@@ -8,6 +8,7 @@ import "C"
 
 import (
 	"encoding/json"
+	"gomaton.dev/sdk/internal/framebus"
 	"log"
 	"sync"
 	"unsafe"
@@ -51,6 +52,17 @@ func vdisplayRequest(operation string, parameters map[string]any, result any) bo
 	}
 	defer C.free(unsafe.Pointer(response))
 	responseJSON := []byte(C.GoString(response))
+	var connection struct {
+		Epoch uint64 `json:"_connectionEpoch"`
+	}
+	if json.Unmarshal(responseJSON, &connection) == nil && connection.Epoch != 0 {
+		captures.Lock()
+		live := captures.observe(connection.Epoch)
+		captures.Unlock()
+		if !live {
+			return false
+		}
+	}
 	if result != nil {
 		if err := json.Unmarshal(responseJSON, result); err != nil {
 			LogE("AutoGoVdisplay", operation+": invalid host result: "+err.Error())
@@ -85,7 +97,8 @@ func VdisplayCreate(width, height int) int {
 		return -1
 	}
 	var result struct {
-		DisplayId int `json:"displayId"`
+		Epoch     uint64 `json:"_connectionEpoch"`
+		DisplayId int    `json:"displayId"`
 	}
 	if !vdisplayRequest("create", map[string]any{"width": width, "height": height}, &result) {
 		return -1
@@ -95,6 +108,12 @@ func VdisplayCreate(width, height int) int {
 		return -1
 	}
 
+	captures.Lock()
+	defer captures.Unlock()
+	if captures.disconnected || captures.epoch != result.Epoch {
+		return -1
+	}
+	framebus.Register(result.DisplayId)
 	return result.DisplayId
 }
 
@@ -139,6 +158,8 @@ func VdisplayDestroy(displayId int) {
 		return
 	}
 
+	captures.retire(displayId)
+	framebus.Forget(displayId)
 	vdisplayRequest("destroy", map[string]any{"displayId": displayId}, nil)
 }
 

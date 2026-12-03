@@ -30,6 +30,10 @@ try {
     [IO.Directory]::CreateDirectory($out) | Out-Null
     & "$bin/clang.exe" -target arm64-apple-ios13 -isysroot $sdk -fblocks -c "$PSScriptRoot/../ios/runtime/main.m" -o "$out/main.o"
     if ($LASTEXITCODE) { throw "iOS launcher compile failed" }
+    & "$bin/clang.exe" -target arm64-apple-ios13 -isysroot $sdk "-F$sdk/System/Library/SubFrameworks" -fobjc-arc -fblocks -c "$PSScriptRoot/../ios/runtime/tests/group_transport_test.m" -o "$out/group_transport_test.o"
+    if ($LASTEXITCODE) { throw 'App Group transport smoke compilation failed' }
+    & "$ToolchainRoot/ios/llvm/bin/ld64.lld.exe" -arch arm64 -platform_version ios 13.0 26.2 -syslibroot $sdk -o "$out/group_transport_test" "$out/group_transport_test.o" -framework Foundation -framework Security -lSystem -lobjc
+    if ($LASTEXITCODE) { throw 'App Group transport smoke link failed' }
     foreach ($example in 'display', 'avc', 'imgui', 'vdisplay', 'vision') {
         $archive = if ($example -eq 'display') { "$out/script.a" } else { "$out/$example.a" }
         go -C "$PSScriptRoot/../ios/examples" build -ldflags ('-extar "' + $env:AR + '"') -buildmode=c-archive -o "$archive" "./ios-$example"

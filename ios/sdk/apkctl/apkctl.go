@@ -12,10 +12,13 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 const (
-	controlAddress = "127.0.0.1:8990"
+	controlTimeout  = 15 * time.Second
+	maxControlFrame = 16 << 20
+	controlAddress  = "127.0.0.1:8990"
 
 	commandRunJS = 1
 
@@ -34,9 +37,6 @@ var (
 	connMu  sync.Mutex
 	conn    net.Conn
 	writeMu sync.Mutex
-
-	pendingMu sync.Mutex
-	pending   = make(map[uint32]chan response)
 
 	nextMessageID atomic.Uint32
 
@@ -58,12 +58,6 @@ const (
 	// EventStop 表示脚本停止事件。
 	EventStop LifecycleEvent = "stop"
 )
-
-type response struct {
-	status  int32
-	payload []byte
-	err     error
-}
 
 type jsMessageEvent struct {
 	ContextID string
@@ -151,6 +145,9 @@ type jsMessageEvent struct {
 // 返回值:
 //   - string: 脚本执行后的返回值。若 JS 最终没有显式返回内容，通常会得到空字符串。
 func Eval(contextID, script string) string {
+	if value, embedded := embeddedEval(contextID, script); embedded {
+		return value
+	}
 	payload := encodeRunJSPayload(contextID, script)
 	responsePayload := sendRequest(commandRunJS, payload)
 	result, err := decodeStringPayload(responsePayload)
@@ -183,8 +180,9 @@ func Eval(contextID, script string) string {
 //   - message 是普通字符串；如果要传复杂结构，建议 JS 自己先 JSON.stringify 后再发送。
 func SetCallback(callback func(contextID, message string)) {
 	handlerMu.Lock()
-	defer handlerMu.Unlock()
 	messageHandler = callback
+	handlerMu.Unlock()
+	registerEmbeddedEvents()
 }
 
 // RegEvent 注册脚本控制事件回调。
@@ -209,12 +207,13 @@ func SetCallback(callback func(contextID, message string)) {
 //	})
 func RegEvent(event LifecycleEvent, callback func()) {
 	handlerMu.Lock()
-	defer handlerMu.Unlock()
 	if callback == nil {
 		delete(lifecycleHandlers, event)
-		return
+	} else {
+		lifecycleHandlers[event] = callback
 	}
-	lifecycleHandlers[event] = callback
+	handlerMu.Unlock()
+	registerEmbeddedEvents()
 }
 
 func ensureConn() (net.Conn, error) {
@@ -225,7 +224,7 @@ func ensureConn() (net.Conn, error) {
 		return current, nil
 	}
 
-	c, err := net.Dial("tcp", controlAddress)
+	c, err := net.DialTimeout("tcp", controlAddress, controlTimeout)
 	if err != nil {
 		connMu.Unlock()
 		return nil, err
@@ -247,7 +246,7 @@ func startReader(c net.Conn) {
 
 			msgID := binary.BigEndian.Uint32(header[:4])
 			bodyLen := binary.BigEndian.Uint32(header[4:8])
-			if bodyLen < 4 {
+			if bodyLen < 4 || bodyLen > maxControlFrame {
 				closeConn(c, fmt.Errorf("invalid response body length: %d", bodyLen))
 				return
 			}
@@ -274,7 +273,7 @@ func startReader(c net.Conn) {
 				return
 			}
 
-			deliverResponse(msgID, response{
+			deliverResponse(requestKey{c, msgID}, response{
 				status:  status,
 				payload: payload,
 			})
@@ -339,15 +338,27 @@ func sendRequest(command int32, payload []byte) []byte {
 	}
 
 	msgID := nextMessageID.Add(1)
-	ch := registerWait(msgID)
-	defer unregisterWait(msgID, ch)
+	key := requestKey{c, msgID}
+	ch := registerWait(key)
+	defer unregisterWait(key, ch)
 
 	if err := writeFrame(c, msgID, command, payload); err != nil {
 		fmt.Fprintln(os.Stderr, "[appctl][send]", err)
 		return nil
 	}
 
-	resp, ok := <-ch
+	var resp response
+	var ok bool
+	timer := time.NewTimer(controlTimeout)
+	defer timer.Stop()
+	select {
+	case resp, ok = <-ch:
+	case <-timer.C:
+		err := errors.New("script control timed out; result unknown")
+		closeConn(c, err)
+		fmt.Fprintln(os.Stderr, "[appctl][send]", err)
+		return nil
+	}
 	if !ok {
 		fmt.Fprintln(os.Stderr, "[appctl][send]", "appctl connection closed")
 		return nil
@@ -375,6 +386,14 @@ func writeFrame(c net.Conn, msgID uint32, command int32, payload []byte) error {
 	writeMu.Lock()
 	defer writeMu.Unlock()
 
+	if len(payload) > maxControlFrame-4 {
+		return errors.New("script control frame too large")
+	}
+	if err := c.SetWriteDeadline(time.Now().Add(controlTimeout)); err != nil {
+		closeConn(c, err)
+		return err
+	}
+	defer c.SetWriteDeadline(time.Time{})
 	body := make([]byte, 4+len(payload))
 	binary.BigEndian.PutUint32(body[:4], uint32(command))
 	copy(body[4:], payload)
@@ -394,38 +413,6 @@ func writeFrame(c net.Conn, msgID uint32, command int32, payload []byte) error {
 	return nil
 }
 
-func registerWait(msgID uint32) chan response {
-	ch := make(chan response, 1)
-	pendingMu.Lock()
-	pending[msgID] = ch
-	pendingMu.Unlock()
-	return ch
-}
-
-func unregisterWait(msgID uint32, ch chan response) {
-	pendingMu.Lock()
-	if pending[msgID] == ch {
-		delete(pending, msgID)
-	}
-	pendingMu.Unlock()
-}
-
-func deliverResponse(msgID uint32, resp response) {
-	pendingMu.Lock()
-	ch, ok := pending[msgID]
-	if ok {
-		delete(pending, msgID)
-	}
-	pendingMu.Unlock()
-	if ok {
-		select {
-		case ch <- resp:
-		default:
-		}
-		close(ch)
-	}
-}
-
 func closeConn(c net.Conn, err error) {
 	connMu.Lock()
 	if conn == c {
@@ -441,18 +428,7 @@ func closeConn(c net.Conn, err error) {
 		err = errors.New("appctl connection closed")
 	}
 
-	pendingMu.Lock()
-	current := pending
-	pending = make(map[uint32]chan response)
-	pendingMu.Unlock()
-
-	for _, ch := range current {
-		select {
-		case ch <- response{err: err}:
-		default:
-		}
-		close(ch)
-	}
+	failConnectionRequests(c, err)
 }
 
 func encodeRunJSPayload(contextID, script string) []byte {
