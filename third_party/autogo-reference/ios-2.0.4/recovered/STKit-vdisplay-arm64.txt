@@ -1,0 +1,359 @@
+
++[STKit vdisplayRequest:parameters:error:]
+00000780  sub       sp, sp, #0x160
+00000784  stp       d9, d8, [sp, #0x100]
+00000788  stp       x28, x27, [sp, #0x110]
+0000078c  stp       x24, x23, [sp, #0x120]
+00000790  stp       x22, x21, [sp, #0x130]
+00000794  stp       x20, x19, [sp, #0x140]
+00000798  stp       x29, x30, [sp, #0x150]
+0000079c  add       x29, sp, #0x150
+000007a0  mov       x21, x4
+000007a4  mov       x20, x3
+000007a8  mov       x0, x2
+000007ac  adrp      x8, #0    ; ___stack_chk_guard
+000007b0  ldr       x8, [x8]    ; ___stack_chk_guard
+000007b4  ldr       x8, [x8]
+000007b8  stur      x8, [x29, #-0x58]
+000007bc  bl        #0x7bc    ; _objc_retain
+000007c0  mov       x19, x0
+000007c4  mov       x0, x20
+000007c8  bl        #0x7c8    ; _objc_retain
+000007cc  mov       x20, x0
+000007d0  cbz       x21, #0x80c
+000007d4  str       xzr, [x21]
+000007d8  adrp      x8, #0    ; _OBJC_CLASSLIST_REFERENCES_$_.293
+000007dc  ldr       x0, [x8]    ; _OBJC_CLASSLIST_REFERENCES_$_.293
+000007e0  bl        #0x7e0    ; _objc_msgSend$isMainThread
+000007e4  cbz       w0, #0x81c
+000007e8  adrp      x8, #0    ; _OBJC_CLASSLIST_REFERENCES_$_.700
+000007ec  ldr       x22, [x8]    ; _OBJC_CLASSLIST_REFERENCES_$_.700
+000007f0  adrp      x8, #0    ; _NSLocalizedDescriptionKey
+000007f4  ldr       x8, [x8]    ; _NSLocalizedDescriptionKey
+000007f8  ldr       x8, [x8]
+000007fc  str       x8, [sp, #0x48]
+00000800  adrp      x8, #0    ; l__unnamed_cfstring_
+00000804  add       x8, x8, #0    ; l__unnamed_cfstring_
+00000808  b         #0xa24
+0000080c  adrp      x8, #0    ; _OBJC_CLASSLIST_REFERENCES_$_.293
+00000810  ldr       x0, [x8]    ; _OBJC_CLASSLIST_REFERENCES_$_.293
+00000814  bl        #0x814    ; _objc_msgSend$isMainThread
+00000818  tbnz      w0, #0, #0xa8c
+0000081c  adrp      x8, #0    ; l__unnamed_cfstring_.295
+00000820  add       x8, x8, #0    ; l__unnamed_cfstring_.295
+00000824  adrp      x9, #0    ; l__unnamed_cfstring_.297
+00000828  add       x9, x9, #0    ; l__unnamed_cfstring_.297
+0000082c  stp       x8, x9, [sp, #0xa8]
+00000830  adrp      x8, #0    ; l__unnamed_cfstring_.299
+00000834  add       x8, x8, #0    ; l__unnamed_cfstring_.299
+00000838  adrp      x9, #0    ; l__unnamed_cfstring_.301
+0000083c  add       x9, x9, #0    ; l__unnamed_cfstring_.301
+00000840  stp       x8, x9, [sp, #0xb8]
+00000844  adrp      x8, #0    ; l__unnamed_cfstring_.303
+00000848  add       x8, x8, #0    ; l__unnamed_cfstring_.303
+0000084c  adrp      x9, #0    ; l__unnamed_cfstring_.305
+00000850  add       x9, x9, #0    ; l__unnamed_cfstring_.305
+00000854  stp       x8, x9, [sp, #0xc8]
+00000858  adrp      x8, #0    ; l__unnamed_cfstring_.307
+0000085c  add       x8, x8, #0    ; l__unnamed_cfstring_.307
+00000860  adrp      x9, #0    ; l__unnamed_cfstring_.309
+00000864  add       x9, x9, #0    ; l__unnamed_cfstring_.309
+00000868  stp       x8, x9, [sp, #0xd8]
+0000086c  adrp      x8, #0    ; l__unnamed_cfstring_.311
+00000870  add       x8, x8, #0    ; l__unnamed_cfstring_.311
+00000874  adrp      x9, #0    ; l__unnamed_cfstring_.313
+00000878  add       x9, x9, #0    ; l__unnamed_cfstring_.313
+0000087c  stp       x8, x9, [sp, #0xe8]
+00000880  adrp      x8, #0    ; _OBJC_CLASSLIST_REFERENCES_$_.314
+00000884  ldr       x0, [x8]    ; _OBJC_CLASSLIST_REFERENCES_$_.314
+00000888  add       x2, sp, #0xa8
+0000088c  mov       w3, #0xa
+00000890  bl        #0x890    ; _objc_msgSend$arrayWithObjects:count:
+00000894  mov       x29, x29
+00000898  bl        #0x898    ; _objc_retainAutoreleasedReturnValue
+0000089c  mov       x22, x0
+000008a0  mov       x2, x19
+000008a4  bl        #0x8a4    ; _objc_msgSend$containsObject:
+000008a8  mov       x23, x0
+000008ac  mov       x0, x22
+000008b0  bl        #0x8b0    ; _objc_release
+000008b4  tbz       w23, #0, #0xa00
+000008b8  adrp      x8, #0    ; __stVDInitialize.onceToken
+000008bc  ldr       x8, [x8]    ; __stVDInitialize.onceToken
+000008c0  cmn       x8, #1
+000008c4  b.ne      #0xadc
+000008c8  add       x23, sp, #0x78
+000008cc  add       x1, sp, #0x78
+000008d0  mov       w0, #6
+000008d4  bl        #0x8d4    ; _clock_gettime
+000008d8  ldp       d0, d1, [sp, #0x78]
+000008dc  scvtf     d0, d0
+000008e0  scvtf     d1, d1
+000008e4  mov       x8, #0xcd6500000000
+000008e8  movk      x8, #0x41cd, lsl #48
+000008ec  fmov      d2, x8
+000008f0  fdiv      d1, d1, d2
+000008f4  stp       xzr, x23, [sp, #0x78]
+000008f8  adrp      x8, #0    ; lCPI122_0
+000008fc  ldr       d2, [x8]    ; lCPI122_0
+00000900  str       d2, [sp, #0x88]
+00000904  adrp      x8, #0    ; ___Block_byref_object_copy_
+00000908  add       x8, x8, #0    ; ___Block_byref_object_copy_
+0000090c  adrp      x9, #0    ; ___Block_byref_object_dispose_
+00000910  add       x9, x9, #0    ; ___Block_byref_object_dispose_
+00000914  stp       x8, x9, [sp, #0x90]
+00000918  str       xzr, [sp, #0xa0]
+0000091c  fadd      d0, d1, d0
+00000920  add       x24, sp, #0x48
+00000924  stp       xzr, x24, [sp, #0x48]
+00000928  fmov      d1, #20.00000000
+0000092c  fadd      d8, d0, d1
+00000930  str       d2, [sp, #0x58]
+00000934  stp       x8, x9, [sp, #0x60]
+00000938  str       xzr, [sp, #0x70]
+0000093c  adrp      x8, #0    ; _s_vdisplayRequests
+00000940  adrp      x9, #0    ; __NSConcreteStackBlock
+00000944  ldr       x9, [x9]    ; __NSConcreteStackBlock
+00000948  ldr       x22, [x8]    ; _s_vdisplayRequests
+0000094c  str       x9, [sp]
+00000950  adrp      x8, #0    ; lCPI122_1
+00000954  ldr       d0, [x8]    ; lCPI122_1
+00000958  adrp      x8, #0    ; ___42+[STKit vdisplayRequest:parameters:error:]_block_invoke
+0000095c  add       x8, x8, #0    ; ___42+[STKit vdisplayRequest:parameters:error:]_block_invoke
+00000960  str       d0, [sp, #8]
+00000964  adrp      x9, #0    ; ___block_descriptor_72_e8_32s40s48r56r_e5_v8?0l
+00000968  add       x9, x9, #0    ; ___block_descriptor_72_e8_32s40s48r56r_e5_v8?0l
+0000096c  stp       x8, x9, [sp, #0x10]
+00000970  str       x23, [sp, #0x30]
+00000974  mov       x0, x19
+00000978  bl        #0x978    ; _objc_retain
+0000097c  str       x0, [sp, #0x20]
+00000980  mov       x0, x20
+00000984  bl        #0x984    ; _objc_retain
+00000988  str       d8, [sp, #0x40]
+0000098c  str       x0, [sp, #0x28]
+00000990  str       x24, [sp, #0x38]
+00000994  mov       x1, sp
+00000998  mov       x0, x22
+0000099c  bl        #0x99c    ; _dispatch_sync
+000009a0  cbz       x21, #0x9b4
+000009a4  ldr       x8, [sp, #0x50]
+000009a8  ldr       x0, [x8, #0x28]
+000009ac  bl        #0x9ac    ; _objc_retainAutorelease
+000009b0  str       x0, [x21]
+000009b4  ldr       x8, [sp, #0x80]
+000009b8  ldr       x0, [x8, #0x28]
+000009bc  bl        #0x9bc    ; _objc_retain
+000009c0  mov       x22, x0
+000009c4  ldr       x0, [sp, #0x28]
+000009c8  bl        #0x9c8    ; _objc_release
+000009cc  ldr       x0, [sp, #0x20]
+000009d0  bl        #0x9d0    ; _objc_release
+000009d4  add       x0, sp, #0x48
+000009d8  mov       w1, #8
+000009dc  bl        #0x9dc    ; __Block_object_dispose
+000009e0  ldr       x0, [sp, #0x70]
+000009e4  bl        #0x9e4    ; _objc_release
+000009e8  add       x0, sp, #0x78
+000009ec  mov       w1, #8
+000009f0  bl        #0x9f0    ; __Block_object_dispose
+000009f4  ldr       x0, [sp, #0xa0]
+000009f8  bl        #0x9f8    ; _objc_release
+000009fc  b         #0xa90
+00000a00  cbz       x21, #0xa8c
+00000a04  adrp      x8, #0    ; _OBJC_CLASSLIST_REFERENCES_$_.700
+00000a08  ldr       x22, [x8]    ; _OBJC_CLASSLIST_REFERENCES_$_.700
+00000a0c  adrp      x8, #0    ; _NSLocalizedDescriptionKey
+00000a10  ldr       x8, [x8]    ; _NSLocalizedDescriptionKey
+00000a14  ldr       x8, [x8]
+00000a18  str       x8, [sp, #0x48]
+00000a1c  adrp      x8, #0    ; l__unnamed_cfstring_.316
+00000a20  add       x8, x8, #0    ; l__unnamed_cfstring_.316
+00000a24  str       x8, [sp, #0x78]
+00000a28  adrp      x8, #0    ; _OBJC_CLASSLIST_REFERENCES_$_.434
+00000a2c  ldr       x0, [x8]    ; _OBJC_CLASSLIST_REFERENCES_$_.434
+00000a30  add       x2, sp, #0x78
+00000a34  add       x3, sp, #0x48
+00000a38  mov       w4, #1
+00000a3c  bl        #0xa3c    ; _objc_msgSend$dictionaryWithObjects:forKeys:count:
+00000a40  mov       x29, x29
+00000a44  bl        #0xa44    ; _objc_retainAutoreleasedReturnValue
+00000a48  mov       x23, x0
+00000a4c  adrp      x2, #0    ; l__unnamed_cfstring_.702
+00000a50  add       x2, x2, #0    ; l__unnamed_cfstring_.702
+00000a54  mov       x0, x22
+00000a58  mov       w3, #1
+00000a5c  mov       x4, x23
+00000a60  bl        #0xa60    ; _objc_msgSend$errorWithDomain:code:userInfo:
+00000a64  mov       x29, x29
+00000a68  bl        #0xa68    ; _objc_retainAutoreleasedReturnValue
+00000a6c  mov       x24, x0
+00000a70  mov       x0, x23
+00000a74  bl        #0xa74    ; _objc_release
+00000a78  mov       x0, x24
+00000a7c  bl        #0xa7c    ; _objc_autorelease
+00000a80  mov       x22, #0
+00000a84  str       x24, [x21]
+00000a88  b         #0xa90
+00000a8c  mov       x22, #0
+00000a90  mov       x0, x20
+00000a94  bl        #0xa94    ; _objc_release
+00000a98  mov       x0, x19
+00000a9c  bl        #0xa9c    ; _objc_release
+00000aa0  ldur      x8, [x29, #-0x58]
+00000aa4  adrp      x9, #0    ; ___stack_chk_guard
+00000aa8  ldr       x9, [x9]    ; ___stack_chk_guard
+00000aac  ldr       x9, [x9]
+00000ab0  cmp       x9, x8
+00000ab4  b.ne      #0xae4
+00000ab8  mov       x0, x22
+00000abc  ldp       x29, x30, [sp, #0x150]
+00000ac0  ldp       x20, x19, [sp, #0x140]
+00000ac4  ldp       x22, x21, [sp, #0x130]
+00000ac8  ldp       x24, x23, [sp, #0x120]
+00000acc  ldp       x28, x27, [sp, #0x110]
+00000ad0  ldp       d9, d8, [sp, #0x100]
+00000ad4  add       sp, sp, #0x160
+00000ad8  b         #0xad8    ; _objc_autoreleaseReturnValue
+00000adc  bl        #0xadc    ; +[STKit vdisplayRequest:parameters:error:].cold.1
+00000ae0  b         #0x8c8
+00000ae4  bl        #0xae4    ; ___stack_chk_fail
+
+___42+[STKit vdisplayRequest:parameters:error:]_block_invoke
+00000c18  sub       sp, sp, #0x40
+00000c1c  stp       x22, x21, [sp, #0x10]
+00000c20  stp       x20, x19, [sp, #0x20]
+00000c24  stp       x29, x30, [sp, #0x30]
+00000c28  add       x29, sp, #0x30
+00000c2c  mov       x19, x0
+00000c30  bl        #0xc30    ; _objc_autoreleasePoolPush
+00000c34  mov       x20, x0
+00000c38  ldp       x0, x1, [x19, #0x20]
+00000c3c  ldr       d0, [x19, #0x40]
+00000c40  ldr       x8, [x19, #0x38]
+00000c44  ldr       x21, [x8, #8]
+00000c48  ldr       x8, [x21, #0x28]!
+00000c4c  str       x8, [sp, #8]
+00000c50  add       x2, sp, #8
+00000c54  bl        #0xc54    ; __stVDRequest
+00000c58  mov       x29, x29
+00000c5c  bl        #0xc5c    ; _objc_retainAutoreleasedReturnValue
+00000c60  mov       x22, x0
+00000c64  ldr       x1, [sp, #8]
+00000c68  mov       x0, x21
+00000c6c  bl        #0xc6c    ; _objc_storeStrong
+00000c70  ldr       x8, [x19, #0x30]
+00000c74  ldr       x8, [x8, #8]
+00000c78  ldr       x0, [x8, #0x28]
+00000c7c  str       x22, [x8, #0x28]
+00000c80  bl        #0xc80    ; _objc_release
+00000c84  mov       x0, x20
+00000c88  bl        #0xc88    ; _objc_autoreleasePoolPop
+00000c8c  ldp       x29, x30, [sp, #0x30]
+00000c90  ldp       x20, x19, [sp, #0x20]
+00000c94  ldp       x22, x21, [sp, #0x10]
+00000c98  add       sp, sp, #0x40
+00000c9c  ret       
+
++[STKit vdisplaySetTouchCallback:]
+00001748  stp       x20, x19, [sp, #-0x20]!
+0000174c  stp       x29, x30, [sp, #0x10]
+00001750  add       x29, sp, #0x10
+00001754  mov       x0, x2
+00001758  bl        #0x1758    ; _objc_retain
+0000175c  mov       x19, x0
+00001760  adrp      x8, #0x1000    ; __stVDInitialize.onceToken
+00001764  ldr       x8, [x8]    ; __stVDInitialize.onceToken
+00001768  cmn       x8, #1
+0000176c  b.ne      #0x17c0
+00001770  adrp      x8, #0x1000    ; _s_vdisplayCallbackLock
+00001774  ldr       x0, [x8]    ; _s_vdisplayCallbackLock
+00001778  bl        #0x1778    ; _objc_retain
+0000177c  mov       x20, x0
+00001780  bl        #0x1780    ; _objc_sync_enter
+00001784  mov       x0, x19
+00001788  bl        #0x1788    ; _objc_msgSend$copy
+0000178c  adrp      x9, #0x1000    ; _s_vdisplayTouchCallback
+00001790  ldr       x8, [x9]    ; _s_vdisplayTouchCallback
+00001794  str       x0, [x9]    ; _s_vdisplayTouchCallback
+00001798  mov       x0, x8
+0000179c  bl        #0x179c    ; _objc_release
+000017a0  mov       x0, x20
+000017a4  bl        #0x17a4    ; _objc_sync_exit
+000017a8  mov       x0, x20
+000017ac  bl        #0x17ac    ; _objc_release
+000017b0  mov       x0, x19
+000017b4  ldp       x29, x30, [sp, #0x10]
+000017b8  ldp       x20, x19, [sp], #0x20
+000017bc  b         #0x17bc    ; _objc_release
+000017c0  bl        #0x17c0    ; +[STKit vdisplaySetTouchCallback:].cold.1
+000017c4  b         #0x1770
+000017c8  mov       x19, x0
+000017cc  mov       x0, x20
+000017d0  bl        #0x17d0    ; _objc_sync_exit
+000017d4  mov       x0, x19
+000017d8  bl        #0x17d8    ; __Unwind_Resume
+
++[STKit vdisplaySetFrameCallback:]
+000017dc  stp       x20, x19, [sp, #-0x20]!
+000017e0  stp       x29, x30, [sp, #0x10]
+000017e4  add       x29, sp, #0x10
+000017e8  mov       x0, x2
+000017ec  bl        #0x17ec    ; _objc_retain
+000017f0  mov       x19, x0
+000017f4  adrp      x8, #0x1000    ; __stVDInitialize.onceToken
+000017f8  ldr       x8, [x8]    ; __stVDInitialize.onceToken
+000017fc  cmn       x8, #1
+00001800  b.ne      #0x1854
+00001804  adrp      x8, #0x1000    ; _s_vdisplayCallbackLock
+00001808  ldr       x0, [x8]    ; _s_vdisplayCallbackLock
+0000180c  bl        #0x180c    ; _objc_retain
+00001810  mov       x20, x0
+00001814  bl        #0x1814    ; _objc_sync_enter
+00001818  mov       x0, x19
+0000181c  bl        #0x181c    ; _objc_msgSend$copy
+00001820  adrp      x9, #0x1000    ; _s_vdisplayFrameCallback
+00001824  ldr       x8, [x9]    ; _s_vdisplayFrameCallback
+00001828  str       x0, [x9]    ; _s_vdisplayFrameCallback
+0000182c  mov       x0, x8
+00001830  bl        #0x1830    ; _objc_release
+00001834  mov       x0, x20
+00001838  bl        #0x1838    ; _objc_sync_exit
+0000183c  mov       x0, x20
+00001840  bl        #0x1840    ; _objc_release
+00001844  mov       x0, x19
+00001848  ldp       x29, x30, [sp, #0x10]
+0000184c  ldp       x20, x19, [sp], #0x20
+00001850  b         #0x1850    ; _objc_release
+00001854  bl        #0x1854    ; +[STKit vdisplaySetFrameCallback:].cold.1
+00001858  b         #0x1804
+0000185c  mov       x19, x0
+00001860  mov       x0, x20
+00001864  bl        #0x1864    ; _objc_sync_exit
+00001868  mov       x0, x19
+0000186c  bl        #0x186c    ; __Unwind_Resume
+
+[cold func] +[STKit vdisplayRequest:parameters:error:].cold.1
+00013bf8  stp       x29, x30, [sp, #-0x10]!
+00013bfc  mov       x29, sp
+00013c00  adrp      x0, #0x13000    ; __stVDInitialize.onceToken
+00013c04  add       x0, x0, #0    ; __stVDInitialize.onceToken
+00013c08  adrp      x1, #0x13000    ; ___block_literal_global.703
+00013c0c  add       x1, x1, #0    ; ___block_literal_global.703
+00013c10  bl        #0x13c10    ; _dispatch_once
+00013c14  ldp       x29, x30, [sp], #0x10
+00013c18  ret       
+
+[cold func] +[STKit vdisplaySetTouchCallback:].cold.1
+00013c1c  adrp      x0, #0x13000    ; __stVDInitialize.onceToken
+00013c20  add       x0, x0, #0    ; __stVDInitialize.onceToken
+00013c24  adrp      x1, #0x13000    ; ___block_literal_global.703
+00013c28  add       x1, x1, #0    ; ___block_literal_global.703
+00013c2c  b         #0x13c2c    ; _dispatch_once
+
+[cold func] +[STKit vdisplaySetFrameCallback:].cold.1
+00013c30  adrp      x0, #0x13000    ; __stVDInitialize.onceToken
+00013c34  add       x0, x0, #0    ; __stVDInitialize.onceToken
+00013c38  adrp      x1, #0x13000    ; ___block_literal_global.703
+00013c3c  add       x1, x1, #0    ; ___block_literal_global.703
+00013c40  b         #0x13c40    ; _dispatch_once

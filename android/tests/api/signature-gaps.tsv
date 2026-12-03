@@ -1,2 +1,1 @@
 API	reference declaration	v3 declaration
-opencv/OpenCVResult	func(C.OpenCVResult) error	func(nativeResult) error

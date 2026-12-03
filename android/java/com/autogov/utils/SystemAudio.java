@@ -23,11 +23,11 @@ public final class SystemAudio {
     private static native boolean active(long session);
     private static native void packet(long session, byte[] bytes, long pts, boolean config);
 
-    private static AudioRecord openRecorder() throws Exception {
+    public static AudioRecord openRecorder(int source) throws Exception {
         int min = AudioRecord.getMinBufferSize(RATE, CHANNELS, PCM);
         if (min <= 0) throw new IllegalStateException("Unsupported 48 kHz stereo PCM format: " + min);
         AudioRecord.Builder builder = new AudioRecord.Builder()
-                .setAudioSource(MediaRecorder.AudioSource.REMOTE_SUBMIX)
+                .setAudioSource(source)
                 .setAudioFormat(new AudioFormat.Builder().setSampleRate(RATE)
                         .setChannelMask(CHANNELS).setEncoding(PCM).build())
                 .setBufferSizeInBytes(min * 8);
@@ -40,7 +40,7 @@ public final class SystemAudio {
         } catch (NullPointerException missingContext) {
             // Some framework builders assume that the script has an Application.
             try {
-                return AudioRecordCompat.open(Utils.ctx(), min * 8);
+                return AudioRecordCompat.open(Utils.ctx(), min * 8,source);
             } catch (Exception failure) {
                 failure.addSuppressed(missingContext);
                 throw failure;
@@ -56,7 +56,7 @@ public final class SystemAudio {
             try {
                 if (Build.VERSION.SDK_INT == 30) SystemClock.sleep(100);
                 if (!active(session)) return null;
-                record = openRecorder();
+                record = openRecorder(MediaRecorder.AudioSource.REMOTE_SUBMIX);
                 record.startRecording();
                 if (record.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING)
                     throw new IllegalStateException("AudioRecord did not enter recording state");

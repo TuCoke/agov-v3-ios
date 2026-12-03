@@ -40,8 +40,10 @@ func (v *Vdisplay) SetTouchCallback(callback func(x, y, action, displayId int)) 
 
 }
 
-// ShowPreviewWindow 显示预览窗口
-func (v *Vdisplay) ShowPreviewWindow(rotated bool) {
+// ShowPreviewWindow 显示预览窗口，不改变标题栏旋转按钮选定的方向。
+// 仅创建虚拟屏时宽大于高才显示旋转按钮，后续方向变化不改变此规则。
+// 隐藏后再次显示时保留已配置的正常或最小化状态。
+func (v *Vdisplay) ShowPreviewWindow() {
 
 }
 
@@ -50,8 +52,11 @@ func (v *Vdisplay) HidePreviewWindow() {
 
 }
 
-// SetPreviewWindowSize 设置预览窗口大小
-func (v *Vdisplay) SetPreviewWindowSize(width, height int) {
+// SetPreviewWindowSize 按源画面百分比设置预览大小，默认 50。
+// 10～99：实际画面按百分比缩放，标题栏和边框另算；小于 10：最小化。
+// 100 及以上：等比例适配设备整块屏幕，无标题栏、无边框，空余区域含状态栏和底部均铺黑，仅保留恢复按钮。
+// 正常比例可恢复可见的最小化窗口；设置隐藏窗口的尺寸不会自动显示。
+func (v *Vdisplay) SetPreviewWindowSize(percent int) {
 
 }
 

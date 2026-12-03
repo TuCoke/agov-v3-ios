@@ -18,46 +18,31 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"gomaton.dev/sdk/core"
 	"gomaton.dev/sdk/images/bmp"
 	"gomaton.dev/sdk/images/imaging"
+	"gomaton.dev/sdk/internal/vdisplayhost"
 )
 
 var (
-	capimg *image.NRGBA
-	capMu  sync.RWMutex
-	capCb  func(img *image.NRGBA)
+	capMu sync.RWMutex
+	capCb func(img *image.NRGBA)
 )
 
-func init() {
-	firstFrame := make(chan struct{})
-	var ready sync.Once
+var startCallbackStream sync.Once
+
+func startImageCallbacks() {
 	core.RawFrameSetCallback(func(src []byte, width, height int) {
-		img := &image.NRGBA{
-			Pix:    src,
-			Stride: width * 4,
-			Rect:   image.Rect(0, 0, width, height),
-		}
-
-		capMu.Lock()
-		capimg = img
+		capMu.RLock()
 		cb := capCb
-		capMu.Unlock()
-
-		ready.Do(func() { close(firstFrame) })
+		capMu.RUnlock()
 		if cb != nil {
-			frame := *img
-			frame.Pix = bytes.Clone(img.Pix)
-			cb(&frame)
+			// The core callback already owns a packed copy for this delivery.
+			cb(&image.NRGBA{Pix: src, Stride: width * 4, Rect: image.Rect(0, 0, width, height)})
 		}
 	})
 	go core.RawFrameStart()
-	select {
-	case <-firstFrame:
-	case <-time.After(5 * time.Second):
-	}
 }
 
 type colorInfo struct {
@@ -85,16 +70,27 @@ func SetCallback(callback func(img *image.NRGBA)) {
 	capMu.Lock()
 	capCb = callback
 	capMu.Unlock()
+	if callback != nil {
+		startCallbackStream.Do(startImageCallbacks)
+	}
 }
 
-func CaptureScreen(x1, y1, x2, y2 int) *image.NRGBA {
-	capMu.RLock()
-	defer capMu.RUnlock()
-	if capimg == nil {
+func CaptureScreen(x1, y1, x2, y2 int, displayId ...int) *image.NRGBA {
+	if len(displayId) > 1 {
 		return nil
 	}
-	width1 := capimg.Rect.Dx()
-	height1 := capimg.Rect.Dy()
+	var frame *image.NRGBA
+	var err error
+	if len(displayId) == 0 || displayId[0] == 0 {
+		frame, _, err = core.CaptureMainScreen()
+	} else {
+		frame, err = vdisplayhost.Capture(displayId[0])
+	}
+	if err != nil {
+		return nil
+	}
+	width1 := frame.Rect.Dx()
+	height1 := frame.Rect.Dy()
 	if x2 == 0 || x2 > width1 {
 		x2 = width1
 	}
@@ -107,24 +103,22 @@ func CaptureScreen(x1, y1, x2, y2 int) *image.NRGBA {
 	}
 
 	if x1 == 0 && y1 == 0 && x2 == width1 && y2 == height1 {
-		img := image.NewNRGBA(capimg.Rect)
-		copy(img.Pix, capimg.Pix)
-		return img
+		return frame
 	}
 	width2 := x2 - x1
 	height2 := y2 - y1
 	img := image.NewNRGBA(image.Rect(0, 0, width2, height2))
 	for y := 0; y < height2; y++ {
-		srcOffset := (y1+y)*capimg.Stride + x1*4
+		srcOffset := (y1+y)*frame.Stride + x1*4
 		destOffset := y * img.Stride
-		copy(img.Pix[destOffset:], capimg.Pix[srcOffset:srcOffset+width2*4])
+		copy(img.Pix[destOffset:], frame.Pix[srcOffset:srcOffset+width2*4])
 	}
 	return img
 }
 
-func Pixel(x, y int) string {
-	capMu.RLock()
-	defer capMu.RUnlock()
+func Pixel(x, y int, displayId ...int) string {
+	capimg := CaptureScreen(0, 0, 0, 0, displayId...)
+
 	if capimg == nil {
 		return ""
 	}
@@ -132,19 +126,18 @@ func Pixel(x, y int) string {
 	return fmt.Sprintf("%02X%02X%02X", c.R, c.G, c.B)
 }
 
-func CmpColor(x, y int, colorStr string, sim float32) bool {
+func CmpColor(x, y int, colorStr string, sim float32, displayId ...int) bool {
 	colorStr = strings.ReplaceAll(colorStr, "[", "")
 	colorStr = strings.ReplaceAll(colorStr, "]", "")
 	colorStr = strings.ReplaceAll(colorStr, "#", "")
 	colorStr = strings.ReplaceAll(colorStr, " ", "")
 	colorStr = strings.ReplaceAll(colorStr, `"`, "")
-	capMu.RLock()
+	capimg := CaptureScreen(0, 0, 0, 0, displayId...)
 	if capimg == nil {
-		capMu.RUnlock()
+
 		return false
 	}
 	c1 := capimg.At(x, y).(color.NRGBA)
-	capMu.RUnlock()
 
 	arr := strings.Split(colorStr, "|")
 	for _, str := range arr {
@@ -157,8 +150,8 @@ func CmpColor(x, y int, colorStr string, sim float32) bool {
 	return false
 }
 
-func FindColor(x1, y1, x2, y2 int, colorStr string, sim float32, dir int) (int, int) {
-	img := CaptureScreen(x1, y1, x2, y2)
+func FindColor(x1, y1, x2, y2 int, colorStr string, sim float32, dir int, displayId ...int) (int, int) {
+	img := CaptureScreen(x1, y1, x2, y2, displayId...)
 	if img == nil {
 		return -1, -1
 	}
@@ -191,13 +184,13 @@ func FindColor(x1, y1, x2, y2 int, colorStr string, sim float32, dir int) (int, 
 	return -1, -1
 }
 
-func GetColorCountInRegion(x1, y1, x2, y2 int, colorStr string, sim float32) int {
+func GetColorCountInRegion(x1, y1, x2, y2 int, colorStr string, sim float32, displayId ...int) int {
 	colorStr = strings.ReplaceAll(colorStr, "[", "")
 	colorStr = strings.ReplaceAll(colorStr, "]", "")
 	colorStr = strings.ReplaceAll(colorStr, "#", "")
 	colorStr = strings.ReplaceAll(colorStr, " ", "")
 	colorStr = strings.ReplaceAll(colorStr, `"`, "")
-	img := CaptureScreen(x1, y1, x2, y2)
+	img := CaptureScreen(x1, y1, x2, y2, displayId...)
 	if img == nil {
 		return 0
 	}
@@ -225,7 +218,7 @@ func GetColorCountInRegion(x1, y1, x2, y2 int, colorStr string, sim float32) int
 	return s
 }
 
-func DetectsMultiColors(colors string, sim float32) bool {
+func DetectsMultiColors(colors string, sim float32, displayId ...int) bool {
 	colors = strings.ReplaceAll(colors, "[", "")
 	colors = strings.ReplaceAll(colors, "]", "")
 	colors = strings.ReplaceAll(colors, "#", "")
@@ -235,9 +228,9 @@ func DetectsMultiColors(colors string, sim float32) bool {
 	if len(arr) < 3 || len(arr)%3 != 0 {
 		return false
 	}
-	capMu.RLock()
+	capimg := CaptureScreen(0, 0, 0, 0, displayId...)
 	if capimg == nil {
-		capMu.RUnlock()
+
 		return false
 	}
 	for i := 0; i < len(arr); i += 3 {
@@ -246,11 +239,11 @@ func DetectsMultiColors(colors string, sim float32) bool {
 		c2, c3 := str2color(arr[i+2], sim)
 		c1 := capimg.At(offsetX, offsetY).(color.NRGBA)
 		if !isColorMatch(c1, c2, c3) {
-			capMu.RUnlock()
+
 			return false
 		}
 	}
-	capMu.RUnlock()
+
 	return true
 }
 
@@ -263,17 +256,17 @@ func DetectsMultiColors(colors string, sim float32) bool {
 //   - bool: 所有点符合颜色要求时返回 true；资源缺失、记录无效或不匹配时返回 false。
 //
 // 颜色坐标和相似度使用保存的资源参数，匹配逻辑与 DetectsMultiColors 一致。
-// iOS 不使用资源记录中的屏幕 ID。
+// 使用资源记录中的屏幕 ID。
 func DetectsMultiColorsFromResource(name string) bool {
 	p, ok := resource.CompareColors(name)
 	if !ok {
 		return false
 	}
-	return DetectsMultiColors(p.Colors, p.Sim)
+	return DetectsMultiColors(p.Colors, p.Sim, p.DisplayID)
 }
 
-func FindMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir int) (int, int) {
-	points := findMultiColors(x1, y1, x2, y2, colors, sim, dir, 1)
+func FindMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir int, displayId ...int) (int, int) {
+	points := findMultiColors(x1, y1, x2, y2, colors, sim, dir, 1, displayId...)
 	if len(points) == 0 {
 		return -1, -1
 	}
@@ -289,20 +282,20 @@ func FindMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir int) (i
 //   - (int, int): 找到的第一个基准点坐标；资源缺失、记录无效或未找到时返回 (-1, -1)。
 //
 // 查找范围、颜色序列、相似度和方向均使用保存的资源参数，匹配逻辑与 FindMultiColors 一致。
-// iOS 不使用资源记录中的屏幕 ID。
+// 使用资源记录中的屏幕 ID。
 func FindMultiColorsFromResource(name string) (int, int) {
 	p, ok := resource.FindColors(name)
 	if !ok {
 		return -1, -1
 	}
-	return FindMultiColors(p.X1, p.Y1, p.X2, p.Y2, p.Colors, p.Sim, p.Dir)
+	return FindMultiColors(p.X1, p.Y1, p.X2, p.Y2, p.Colors, p.Sim, p.Dir, p.DisplayID)
 }
 
-func FindMultiColorsAll(x1, y1, x2, y2 int, colors string, sim float32, dir int) []Point {
-	return findMultiColors(x1, y1, x2, y2, colors, sim, dir, 0)
+func FindMultiColorsAll(x1, y1, x2, y2 int, colors string, sim float32, dir int, displayId ...int) []Point {
+	return findMultiColors(x1, y1, x2, y2, colors, sim, dir, 0, displayId...)
 }
 
-func findMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir, limit int) []Point {
+func findMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir, limit int, displayId ...int) []Point {
 	colors = strings.ReplaceAll(colors, "[", "")
 	colors = strings.ReplaceAll(colors, "]", "")
 	colors = strings.ReplaceAll(colors, "#", "")
@@ -318,7 +311,7 @@ func findMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir, limit 
 	infos := parseRemainingColors(arr[1:], sim)
 	minOffsetX, maxOffsetX, minOffsetY, maxOffsetY := calcColorBounds(infos)
 
-	img := CaptureScreen(x1, y1, x2, y2)
+	img := CaptureScreen(x1, y1, x2, y2, displayId...)
 	if img == nil {
 		return nil
 	}
@@ -774,17 +767,17 @@ func genRange(dir, x1, y1, x2, y2 int) opRange2D {
 }
 
 // FindImage returns the best non-scaled template match in a screen region.
-func FindImage(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32) (int, int) {
-	return firstMatch(matchImage(CaptureScreen(x1, y1, x2, y2), x1, y1, template, isGray, isTransparent, sim, false))
+func FindImage(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayId ...int) (int, int) {
+	return firstMatch(matchImage(CaptureScreen(x1, y1, x2, y2, displayId...), x1, y1, template, isGray, isTransparent, sim, false))
 }
 
 // FindImageFromResource uses the same matcher with a preloaded image resource.
-func FindImageFromResource(x1, y1, x2, y2 int, name string, isGray, isTransparent bool, sim float32) (int, int) {
+func FindImageFromResource(x1, y1, x2, y2 int, name string, isGray, isTransparent bool, sim float32, displayId ...int) (int, int) {
 	b := resource.Image(name)
 	if b == nil {
 		return -1, -1
 	}
-	return FindImage(x1, y1, x2, y2, b, isGray, isTransparent, sim)
+	return FindImage(x1, y1, x2, y2, b, isGray, isTransparent, sim, displayId...)
 }
 
 // FindImageFromImage searches in memory; coordinates are relative to the image origin.
@@ -793,6 +786,6 @@ func FindImageFromImage(img *image.NRGBA, template *[]byte, isGray, isTransparen
 }
 
 // FindImageAll returns non-overlapping matches in descending similarity order.
-func FindImageAll(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32) []Point {
-	return matchImage(CaptureScreen(x1, y1, x2, y2), x1, y1, template, isGray, isTransparent, sim, true)
+func FindImageAll(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayId ...int) []Point {
+	return matchImage(CaptureScreen(x1, y1, x2, y2, displayId...), x1, y1, template, isGray, isTransparent, sim, true)
 }

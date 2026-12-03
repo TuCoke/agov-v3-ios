@@ -5,6 +5,6 @@ package opencv
 /*
 #cgo CPPFLAGS: -I${SRCDIR}/include-ios
 
-#cgo LDFLAGS: -L../../resources/libs/ios -lopencv_core -lopencv_imgproc -lopencv_imgcodecs
+#cgo LDFLAGS: -L${SRCDIR}/../../../out/ios/vision -lagov_opencv -lc++
 */
 import "C"

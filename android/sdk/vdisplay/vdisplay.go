@@ -19,13 +19,21 @@ import (
 	"gomaton.dev/sdk/uiacc"
 )
 
+const (
+	ActionDown   = 0
+	ActionUp     = 1
+	ActionMove   = 2
+	ActionCancel = 3
+)
+
 // Vdisplay is an owned secondary display tied to a bridge session.
 type Vdisplay struct {
-	preview         previewState
-	id, handle      int
-	generation      uint32
-	unregisterFrame func()
-	unregisterNodes func()
+	preview                   previewState
+	id, handle                int
+	sourceWidth, sourceHeight int
+	generation                uint32
+	unregisterFrame           func()
+	unregisterNodes           func()
 }
 
 var ownedDisplays sync.Map
@@ -40,6 +48,21 @@ type VdisplayInfo struct {
 
 // GetList enumerates live SDK displays, including displays owned by other scripts.
 func GetList() []VdisplayInfo {
+	if reply, ok := bridge.Exec("vdisplay.info"); ok {
+		var result []VdisplayInfo
+		if json.Unmarshal([]byte(strings.TrimPrefix(reply, "ok ")), &result) == nil {
+			complete := true
+			for _, item := range result {
+				if item.TopPackage == "" {
+					complete = false
+					break
+				}
+			}
+			if complete {
+				return result
+			}
+		}
+	}
 	reply, ok := bridge.Exec("vdisplay.list")
 	var ids []int
 	if !ok || json.Unmarshal([]byte(strings.TrimPrefix(reply, "ok ")), &ids) != nil || len(ids) == 0 {
@@ -89,7 +112,10 @@ func Lookup(displayID int) *Vdisplay {
 }
 
 func Create(width, height, dpi int) *Vdisplay {
-	display, _ := CreateWithError(width, height, dpi)
+	display, err := CreateWithError(width, height, dpi)
+	if err != nil {
+		log.Print(err)
+	}
 	return display
 }
 
@@ -98,7 +124,7 @@ func CreateWithError(width, height, dpi int) (*Vdisplay, error) {
 	if !ok {
 		return nil, commandError("create", reply)
 	}
-	display := &Vdisplay{generation: generation}
+	display := &Vdisplay{generation: generation, sourceWidth: width, sourceHeight: height}
 	count, err := fmt.Sscanf(reply, "ok %d %d", &display.handle, &display.id)
 	if err != nil || count != 2 || display.id <= 0 || display.handle <= 0 || generation == 0 {
 		return nil, fmt.Errorf("vdisplay: invalid creation reply %q", reply)

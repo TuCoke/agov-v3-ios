@@ -108,7 +108,7 @@ func run() error {
 	if *preview && d != nil {
 		stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		d.ShowPreviewWindow(false)
+		d.ShowPreviewWindow()
 		fmt.Println("Preview requested for display", id)
 		<-stop.Done()
 		return nil

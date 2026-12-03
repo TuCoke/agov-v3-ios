@@ -25,7 +25,9 @@ final class VirtualScreens implements AutoCloseable {
     static final class Screen implements AutoCloseable {
         final ImageReader reader;
         final VirtualDisplay display;
-        volatile byte[] frame;
+        private Image pending;
+        private byte[] frame;
+        private boolean closed;
         long touchDownTime;
         final android.util.SparseArray<android.graphics.Point> fingers = new android.util.SparseArray<>();
         final Map<Integer, Long> keyDownTimes = new HashMap<>();
@@ -35,28 +37,48 @@ final class VirtualScreens implements AutoCloseable {
             this.display = display;
         }
 
-        void read(ImageReader source) {
-            try (Image image = source.acquireLatestImage()) {
-                if (image == null) return;
+        synchronized byte[] latestFrame() {
+            if (closed) return null;
+            read(reader);
+            if (pending == null) return frame;
+            try (Image image = pending) {
+                pending = null;
                 int w = image.getWidth(), h = image.getHeight();
                 Image.Plane plane = image.getPlanes()[0];
-                if (plane.getPixelStride() != 4) return;
                 ByteBuffer pixels = plane.getBuffer();
-                byte[] data = new byte[8 + w * h * 4];
+                int row = w * 4, stride = plane.getRowStride(), start = pixels.position();
+                if (plane.getPixelStride() != 4 || stride < row ||
+                        (long) (h - 1) * stride + row > pixels.remaining()) return frame;
+                byte[] data = new byte[8 + row * h];
                 ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).putInt(w).putInt(h);
-                for (int y = 0; y < h; y++) {
-                    pixels.position(y * plane.getRowStride());
-                    pixels.get(data, 8 + y * w * 4, w * 4);
+                if (stride == row) {
+                    pixels.get(data, 8, row * h);
+                } else {
+                    for (int y = 0; y < h; y++) {
+                        pixels.position(start + y * stride);
+                        pixels.get(data, 8 + y * row, row);
+                    }
                 }
                 frame = data;
-            } catch (IllegalStateException ignored) {
-                // The reader can close while a callback is queued.
             }
+            return frame;
+        }
+
+        synchronized void read(ImageReader source) {
+            if (closed) return;
+            Image newest = source.acquireLatestImage();
+            if (newest == null) return;
+            if (pending != null) pending.close();
+            pending = newest;
         }
 
         int id() { return display.getDisplay().getDisplayId(); }
 
-        @Override public void close() {
+        @Override public synchronized void close() {
+            if (closed) return;
+            closed = true;
+            if (pending != null) { pending.close(); pending = null; }
+            frame = null;
             try { display.release(); } finally { reader.close(); }
         }
     }
@@ -68,7 +90,12 @@ final class VirtualScreens implements AutoCloseable {
                 || (long) w * h * 4 + 8 > 32 * 1024 * 1024)
             throw new IllegalArgumentException("invalid display dimensions or density");
         if (context == null) throw new IllegalStateException("shell context unavailable");
-        if (displays.size() >= 4) throw new IllegalStateException("too many virtual displays");
+        // Preserve the previous four maximum-size displays' aggregate pixel budget.
+        long pixels = (long) w * h;
+        for (Screen screen : displays.values())
+            pixels += (long) screen.reader.getWidth() * screen.reader.getHeight();
+        if (displays.size() >= 8 || pixels > 4L * ((32 * 1024 * 1024 - 8) / 4))
+            throw new IllegalStateException("virtual display capacity exceeded");
 
         // Use the shell context itself so DisplayManager reports the caller's package to system_server.
         DisplayManager manager = DisplayManager.class.getConstructor(Context.class).newInstance(context);
@@ -76,7 +103,7 @@ final class VirtualScreens implements AutoCloseable {
             thread = new HandlerThread("agov-vdisplay-frames");
             thread.start();
         }
-        ImageReader reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2);
+        ImageReader reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3);
         VirtualDisplay display = null;
         boolean ready = false;
         try {

@@ -60,6 +60,10 @@ type subscription struct {
 }
 
 var screenSubscription subscription
+var coreSubscription subscription
+
+// SetCoreCallback keeps the core bitmap cache independent of images.SetCallback.
+func SetCoreCallback(cb func(*image.NRGBA, int)) { coreSubscription.set(cb, screenIDs, Screen) }
 
 // SetCallback replaces the handler for all owned displays and the main display.
 func SetCallback(callback func(*image.NRGBA, int)) {

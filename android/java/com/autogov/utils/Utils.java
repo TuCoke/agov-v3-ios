@@ -225,7 +225,7 @@ public final class Utils {
                 return "err capture_unavailable".getBytes(StandardCharsets.UTF_8);
             }
             if (req.startsWith("vdisplay.grab ")) {
-                byte[] frame = jniScreens.get(Integer.parseInt(req.substring("vdisplay.grab ".length()))).frame;
+                byte[] frame = jniScreens.get(Integer.parseInt(req.substring("vdisplay.grab ".length()))).latestFrame();
                 return frame != null ? frame : "err capture_unavailable".getBytes(StandardCharsets.UTF_8);
             }
             String response = req.startsWith("plugin ") ? ScriptPlugin.exchange(req.substring(7)) : req.startsWith("vdisplay.") ? virtualCommand(jniScreens, req) : handle(req);
@@ -304,7 +304,7 @@ public final class Utils {
                     byte[] frame;
                     try {
                         frame = req.equals("cap.grab") ? (sdkProcess ? sdkCapture() : capGrab())
-                                : screens.get(Integer.parseInt(req.substring("vdisplay.grab ".length()))).frame;
+                                : screens.get(Integer.parseInt(req.substring("vdisplay.grab ".length()))).latestFrame();
                     } catch (Throwable e) { frame = null; }
                     if (frame == null) frame = "err".getBytes(StandardCharsets.UTF_8);
                     if (shareFrames && frame.length >= 64 * 1024
@@ -376,11 +376,16 @@ public final class Utils {
     private static String virtualCommand(VirtualScreens screens, String request) {
         String[] args = request.split(" ");
         try {
-            if (args[0].equals("vdisplay.list")) {
+            if (request.equals("vdisplay.list") || request.equals("vdisplay.info")) {
                 android.hardware.display.DisplayManager manager = (android.hardware.display.DisplayManager)ctx().getSystemService(Context.DISPLAY_SERVICE);
                 org.json.JSONArray ids = new org.json.JSONArray();
                 for (android.view.Display item : manager.getDisplays()) {
-                    if (item.getDisplayId()>0 && "AGOV Virtual Display".equals(item.getName())) ids.put(item.getDisplayId());
+                    if (item.getDisplayId() <= 0 || !"AGOV Virtual Display".equals(item.getName())) continue;
+                    int id = item.getDisplayId();
+                    if (args[0].equals("vdisplay.info")) {
+                        String top = com.autogo.GoJni.getTopPackageOnDisplay(id);
+                        ids.put(new org.json.JSONObject().put("DisplayId", id).put("TopPackage", top == null ? "" : top));
+                    } else ids.put(id);
                 }
                 return "ok " + ids;
             }
@@ -501,12 +506,17 @@ public final class Utils {
                 coords[i].size = 1;
                 coords[i].pressure = cancel || (up && i == index) ? 0 : 1;
             }
-            MotionEvent event = MotionEvent.obtain(start,now,action,count,ids,coords,0,0,1,1,0,0,InputDevice.SOURCE_TOUCHSCREEN,0);
-            try {
-                MotionEvent.class.getMethod("setDisplayId",int.class).invoke(event,screen.id());
-                if (!Integer.valueOf(screen.id()).equals(MotionEvent.class.getMethod("getDisplayId").invoke(event))
-                        || !Boolean.TRUE.equals(injectMethod.invoke(imInstance,event,1))) return "err display input rejected";
-            } finally { event.recycle(); }
+            if (count == 1 && finger == 0) {
+                if (!new com.autogo.server.vdisplay.NativePreview.Window(screen.id(), start, now, x, y,
+                        imInstance, injectMethod).inject(action)) return "err display input rejected";
+            } else {
+                MotionEvent event = MotionEvent.obtain(start,now,action,count,ids,coords,0,0,1,1,0,0,InputDevice.SOURCE_TOUCHSCREEN,0);
+                try {
+                    MotionEvent.class.getMethod("setDisplayId",int.class).invoke(event,screen.id());
+                    if (!Integer.valueOf(screen.id()).equals(MotionEvent.class.getMethod("getDisplayId").invoke(event))
+                            || !Boolean.TRUE.equals(injectMethod.invoke(imInstance,event,1))) return "err display input rejected";
+                } finally { event.recycle(); }
+            }
             if (cancel) screen.fingers.clear();
             else if (up) screen.fingers.remove(finger);
             else screen.fingers.put(finger,points.get(finger));
@@ -839,6 +849,11 @@ public final class Utils {
         // 某个参数为空(如 ui.scroll 无选择器时的空 b64 值)会产生空段,必须保留,否则后续参数错位、越界。
         String[] p = line.split(" ", -1);
         switch (p[0]) {
+            case "overlay.command": return "ok " + com.autogo.server.overlay.NativeOverlays.command(ScriptAlert.overlayContext(ctx()), i(p[1]), i(p[2]), i(p[3]), d64(p[4]));
+            case "window.prepare": return b(ScriptAlert.prepareWindow(ctx()));
+            case "rhino.load": return ScriptRhino.load(d64(p[1]));
+            case "rhino.call": return ScriptRhino.eval(d64(p[1]),d64(p[2]));
+            case "alert.complete": return b(ScriptAlert.complete(Long.parseLong(p[1]),i(p[2])));
             case "ping": return "ok";
             // 注入
             case "t":  return b(tap(i(p[1]), i(p[2])));
@@ -932,17 +947,8 @@ public final class Utils {
                 return id == null ? "err" : "ok " + id;
             }
             case "pkg.icon": {
-                android.graphics.drawable.Drawable icon = ctx().getPackageManager().getApplicationIcon(d64(p[1]));
-                int w = Math.min(512, Math.max(1, icon.getIntrinsicWidth()));
-                int h = Math.min(512, Math.max(1, icon.getIntrinsicHeight()));
-                Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-                try {
-                    icon.setBounds(0, 0, w, h);
-                    icon.draw(new android.graphics.Canvas(bitmap));
-                    java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
-                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes)) return "err";
-                    return "ok " + Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
-                } finally {bitmap.recycle();}
+                byte[] icon = com.genymobile.scrcpy.device.Device.getAppIconBytes(ctx().getPackageManager(), d64(p[1]));
+                return icon == null ? "err" : "ok " + Base64.encodeToString(icon, Base64.NO_WRAP);
             }
             case "pkg.list": return scriptPackages(Boolean.parseBoolean(p[1]));
             case "alert.open": return ScriptAlert.open(ctx(), d64(p[1]), d64(p[2]), d64(p[3]), d64(p[4]));

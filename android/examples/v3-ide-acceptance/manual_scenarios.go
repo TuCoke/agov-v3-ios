@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 	"gomaton.dev/sdk/app"
-	"gomaton.dev/sdk/device"
+
 	"gomaton.dev/sdk/uiacc"
 	"log"
 	"net/url"
@@ -49,13 +49,8 @@ func runLandlordOnly() error {
 		return err
 	}
 	screen.SetTitle(fmt.Sprintf("%s · ID %d", game.AppName, screen.GetDisplayId()))
-	screen.SetPreviewWindowSize(540, 960)
-	// 竖持手机时旋转预览；游戏内部仍按 1920 × 1080 绘制。
-	primaryWidth, primaryHeight, _, _ := device.GetDisplayInfo(0)
-	if primaryWidth > primaryHeight {
-		screen.SetPreviewWindowSize(960, 540)
-	}
-	screen.ShowPreviewWindow(primaryHeight >= primaryWidth)
+	screen.SetPreviewWindowSize(50)
+	screen.ShowPreviewWindow()
 	<-stop
 	return nil
 }
@@ -94,8 +89,8 @@ func run() error {
 		return err
 	}
 	screen.SetTitle(fmt.Sprintf("浏览器 · %d × %d · ID %d", width, height, id))
-	screen.SetPreviewWindowSize(540, 960)
-	screen.ShowPreviewWindow(false)
+	screen.SetPreviewWindowSize(50)
+	screen.ShowPreviewWindow()
 	log.Print("已请求显示预览，可在手机预览内点击、滑动和旋转")
 	if out, err := exec.Command("/system/bin/am", "start", "-W", "--display", "0", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", "com.android.calendar").CombinedOutput(); err != nil {
 		return fmt.Errorf("打开主屏日历: %v %s", err, out)
@@ -113,9 +108,9 @@ func run() error {
 		} else {
 
 			douyin.SetTitle(fmt.Sprintf("抖音 · ID %d", douyinID))
-			douyin.SetPreviewWindowSize(480, 854)
+			douyin.SetPreviewWindowSize(44)
 			douyin.SetPreviewWindowPos(50, 1200)
-			douyin.ShowPreviewWindow(false)
+			douyin.ShowPreviewWindow()
 			log.Printf("已请求显示两个预览：浏览器 displayId=%d，抖音 displayId=%d", id, douyinID)
 		}
 	}

@@ -27,7 +27,7 @@ final class AudioRecordCompat {
         f.set(record, value);
     }
 
-    static AudioRecord open(Context context, int bufferBytes) throws Exception {
+    static AudioRecord open(Context context, int bufferBytes, int source) throws Exception {
         if (context == null) throw new IllegalStateException("System audio requires a runtime context");
         Constructor<AudioRecord> ctor = AudioRecord.class.getDeclaredConstructor(long.class);
         ctor.setAccessible(true);
@@ -37,7 +37,6 @@ final class AudioRecordCompat {
             field(record, "mRecordingState", AudioRecord.RECORDSTATE_STOPPED);
             field(record, "mInitializationLooper", Looper.myLooper() != null ? Looper.myLooper() : Looper.getMainLooper());
             AudioAttributes.Builder builder = new AudioAttributes.Builder();
-            int source = MediaRecorder.AudioSource.REMOTE_SUBMIX;
             AudioAttributes.Builder.class.getMethod("setInternalCapturePreset", int.class).invoke(builder, source);
             AudioAttributes attributes = builder.build();
             field(record, "mAudioAttributes", attributes);

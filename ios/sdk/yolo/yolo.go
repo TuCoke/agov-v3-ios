@@ -3,15 +3,15 @@
 package yolo
 
 /*
-#include "yolo.h"
+#include "model.h"
 #include <stdlib.h>
-#cgo LDFLAGS: -L../../resources/libs/ios -lyolo -lncnn
+#cgo LDFLAGS: -L${SRCDIR}/../../../out/ios/vision -lagov_yolo -lncnn -lc++
 */
 import "C"
 import (
-	"encoding/json"
 	"fmt"
 	"image"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -22,7 +22,8 @@ import (
 )
 
 type Yolo struct {
-	pointer *C.Yolo
+	pointer unsafe.Pointer
+	labels  []string
 	mutex   sync.Mutex
 }
 
@@ -41,35 +42,40 @@ func New(version string, cpuThreadNum int, paramPath, binPath, labels string) *Y
 	fileCheck(paramPath)
 	fileCheck(binPath)
 
-	pointer := C.newYolo()
-	if pointer == nil {
+	var v int
+	switch strings.ToLower(version) {
+	case "v5":
+		v = 5
+	case "v8":
+		v = 8
+	default:
 		return nil
 	}
-
-	cVersion := C.CString(strings.ToLower(version))
-	defer C.free(unsafe.Pointer(cVersion))
-
-	cParamPath := C.CString(paramPath)
-	defer C.free(unsafe.Pointer(cParamPath))
-
-	cBinPath := C.CString(binPath)
-	defer C.free(unsafe.Pointer(cBinPath))
-
-	cLabels := C.CString(labels)
-	defer C.free(unsafe.Pointer(cLabels))
-
-	result := C.loadModelYolo(pointer, cVersion, cParamPath, cBinPath, cLabels, C.int(cpuThreadNum))
-	goResult := C.GoString(result)
-	C.free(unsafe.Pointer(result))
-	if goResult != "OK" {
-		fmt.Fprintln(os.Stderr, "[yolo] "+goResult)
+	raw, err := os.ReadFile(labels)
+	if err != nil {
 		return nil
 	}
-	return &Yolo{pointer: pointer}
+	names := strings.Split(strings.TrimSpace(strings.TrimPrefix(string(raw), "\ufeff")), "\n")
+	for i := range names {
+		names[i] = strings.TrimSpace(names[i])
+	}
+	param := C.CString(paramPath)
+	defer C.free(unsafe.Pointer(param))
+	bin := C.CString(binPath)
+	defer C.free(unsafe.Pointer(bin))
+	var status C.int
+	if cpuThreadNum < 0 || cpuThreadNum > math.MaxInt32 {
+		return nil
+	}
+	model := C.yolo_model_new_config(param, bin, 640, C.int(v), C.int(cpuThreadNum), &status)
+	if model == nil {
+		return nil
+	}
+	return &Yolo{pointer: model, labels: names}
 }
 
-func (y *Yolo) Detect(x1, y1, x2, y2 int) []Result {
-	return y.detect(images.CaptureScreen(x1, y1, x2, y2), x1, y1)
+func (y *Yolo) Detect(x1, y1, x2, y2 int, displayId ...int) []Result {
+	return y.detect(images.CaptureScreen(x1, y1, x2, y2, displayId...), x1, y1)
 }
 
 func (y *Yolo) DetectFromImage(img *image.NRGBA) []Result {
@@ -88,45 +94,45 @@ func (y *Yolo) detect(img *image.NRGBA, x1, y1 int) []Result {
 	y.mutex.Lock()
 	defer y.mutex.Unlock()
 
-	if img == nil {
+	if y.pointer == nil || img == nil || img.Rect.Empty() {
 		return nil
 	}
-
-	result := C.detectYolo(
-		y.pointer,
-		(*C.uchar)(unsafe.Pointer(&img.Pix[0])),
-		C.int(img.Rect.Dx()),
-		C.int(img.Rect.Dy()),
-		C.float(0.35),
-		C.float(0.25),
-		C.int(640),
-	)
-	goResult := C.GoString(result)
-	C.free(unsafe.Pointer(result))
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	if w > 8192 || h > 8192 || w*h > 33554432 {
+		return nil
+	}
+	rgb := make([]byte, w*h*3)
+	for row := 0; row < h; row++ {
+		for col := 0; col < w; col++ {
+			src := row*img.Stride + col*4
+			copy(rgb[(row*w+col)*3:(row*w+col)*3+3], img.Pix[src:src+3])
+		}
+	}
+	boxes := make([]C.YoloBox, 1024)
+	n := int(C.yolo_model_detect(y.pointer, (*C.uchar)(unsafe.Pointer(&rgb[0])), C.int(w), C.int(h), 0.25, 0.35, &boxes[0], C.int(len(boxes))))
+	if n < 0 || n > len(boxes) {
+		return nil
+	}
 	var results []Result
-	err := json.Unmarshal([]byte(goResult), &results)
-	if err != nil {
-		return nil
-	}
-
-	var validResults []Result
-	for _, result := range results {
-		if strings.TrimSpace(result.Label) == "" {
+	for _, box := range boxes[:n] {
+		label := int(box.cls)
+		if label < 0 || label >= len(y.labels) || y.labels[label] == "" {
 			continue
 		}
-		result.X += x1
-		result.Y += y1
-		result.CenterX = result.X + result.Width/2
-		result.CenterY = result.Y + result.Height/2
-		validResults = append(validResults, result)
+		x, y0 := x1+int(box.x), y1+int(box.y)
+		width, height := int(box.w), int(box.h)
+		results = append(results, Result{X: x, Y: y0, Width: width, Height: height, CenterX: x + width/2, CenterY: y0 + height/2, Label: y.labels[label], Score: float64(box.score)})
 	}
-	return validResults
+	return results
 }
 
 func (y *Yolo) Close() {
 	y.mutex.Lock()
 	defer y.mutex.Unlock()
-	C.closeYolo(y.pointer)
+	if y.pointer != nil {
+		C.yolo_model_close(y.pointer)
+		y.pointer = nil
+	}
 }
 
 func fileCheck(path string) {

@@ -25,11 +25,8 @@ func LastExceptionError() error {
 	return errors.New(C.GoString(&msg[0]))
 }
 
-// nativeResult has the same C layout and ownership contract as GoCV's wrapper.
-type nativeResult = C.OpenCVResult
-
 // OpenCVResult converts an owned native error result and frees its message.
-func OpenCVResult(result nativeResult) error {
+func OpenCVResult(result C.OpenCVResult) error {
 	if result.Code == 0 {
 		return nil
 	}

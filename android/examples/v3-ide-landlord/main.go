@@ -79,7 +79,7 @@ func testVirtualDisplay(ctx context.Context) error {
 			return fmt.Errorf("副屏 %d 启动 %s 失败", id, game.PackageName)
 		}
 		screen.SetTitle(fmt.Sprintf("%s · 副屏 %d · %d × %d", game.AppName, id, width, height))
-		screen.ShowPreviewWindow(h > w)
+		screen.ShowPreviewWindow()
 		defer screen.HidePreviewWindow()
 		log.Printf("[手测] 已请求显示预览。可试旋转、全屏、还原和滑动；%v 后自动关闭。", previewTime)
 		timer := time.NewTimer(previewTime)

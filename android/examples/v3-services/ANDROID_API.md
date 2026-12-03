@@ -7,7 +7,7 @@
 | apkctl | 15 | 15 |  |
 | app | 26 | 26 |  |
 | console | 12 | 12 |  |
-| core | 49 | 6 | Alert, AlertCallback, AppGetIcon, AppGetList, AppLaunch, DeviceGetDisplayInfo, DeviceSetDisplayPower, FloatwinPatch, GetCapimg, GetNotification, GoString, I2s, ImagesInit, ImagesSetCallback, ImeGetClipText, ImeSetClipText, LockManager.Lock, LockManager.Unlock, LogE, LogI, MotionKeyAction, MotionKeyActionDown, MotionKeyActionUp, MotionSwipe, MotionSwipe2, MotionTouchDown, MotionTouchMove, MotionTouchUp, Random, RhingEval, RhingInit, S2i, SetEncoderParams, SetProcessState, StartEncoding, StopEncoding, Toast, VdisplayCreate, VdisplayDestroy, VdisplayGetList, VdisplayImagesSetCallback, WriteBitmap, WriteH264Stream |
+| core | 49 | 49 |  |
 | device | 32 | 32 |  |
 | dotocr | 10 | 10 |  |
 | files | 22 | 22 |  |
@@ -28,7 +28,7 @@
 | uiacc | 98 | 98 |  |
 | utils | 14 | 14 |  |
 | vdisplay | 11 | 11 |  |
-| webui | 17 | 15 | AndroidBrowser.Hide, AndroidBrowser.Show |
+| webui | 17 | 17 |  |
 | yolo | 6 | 6 |  |
 
 ## 2b93586 真机记录
@@ -83,3 +83,9 @@ python android/tests/run_sdk_tests.py --serial 2b93586 --ndk 'D:/Program Files/O
 `console.New()` 和 `hud.New()` 注册到 ImGui 帧循环；初始化渲染器后，可用 `imgui.Run(nil)` 只绘制注册项，也可在主绘制回调之外叠加它们。每帧按主回调、副屏、Console、HUD 的顺序绘制。独立脚本的默认渲染目标为离屏表面，APK 会话可用现有宿主显示链路。`hud.NewForSession` 保留宿主文本消息通道。
 
 使用 `python android/tests/run_sdk_tests.py --serial 2b93586 --ndk <NDK目录> --libs <配套ARM64库目录> ./console` 可验证注册顺序、回调内注销、HUD 红色色块读回、隐藏及销毁，以及脚本 Shell 和图像模板调用。
+
+### 2026-12-03 兼容接口验收
+
+Android ARM64 的严格签名对照通过 6,459 项，覆盖参考源码中的导出函数和方法。新增的 core 入口复用现有设备、输入、截图、视频和副屏实现。FloatwinPatch 经 Android 窗口上下文准备悬浮窗，Android 14 的 root 窗口行为仍待对应设备验证。
+
+2b93586（Android 12，API 31）通过 17 个包的 41 个顶层测试。使用便携 IDE 工具链编译独立脚本后，实测显示信息、应用枚举、副屏创建与销毁、截图回调、H.264 收包与停止、内置 Rhino、自定义 EvalEngine DEX、弹窗回执和系统浏览器访问本机 WebUI。运行层对照表包含内部实现。IDE 的公开包以 AutoGo 初始化项目中的 AutoGo 目录为准，另保留本项目的 video 扩展。core、js、ocr、resource、webui 保留在运行层。

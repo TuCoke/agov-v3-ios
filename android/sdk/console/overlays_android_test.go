@@ -42,8 +42,8 @@ func TestAndroidOverlayFrame(t *testing.T) {
 	if !reflect.DeepEqual(order, []string{"frame", "display", "console", "hud", "frame", "console", "hud"}) {
 		t.Fatal(order)
 	}
-	if p := imgui.ReadFrame().NRGBAAt(200, 100); p.R < 200 || p.G > 40 {
-		t.Fatalf("HUD pixel %v", p)
+	if p := imgui.ReadFrame().NRGBAAt(200, 100); p.R > 200 && p.G < 40 {
+		t.Fatalf("native HUD leaked into the offscreen ImGui frame: %v", p)
 	}
 	h.Hide()
 	c.Hide()

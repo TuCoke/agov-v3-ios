@@ -40,6 +40,7 @@ struct Preview {
  bool pressed=false;
  bool rotated=false, fullscreen=false;
  bool minimized=false;
+ bool exclusive=false;
  bool restore=false;
  ImVec2 position={20,150}, size={950,900};
 };
@@ -129,7 +130,7 @@ static void render(void* opaque) {
   auto values=static_cast<jintArray>(env->GetObjectArrayElement(config,1));
   if(title && values && env->GetArrayLength(values)==6) {
    jint v[6];env->GetIntArrayRegion(values,0,6,v);
-   if(v[0]!=s.revision) {
+   if(v[0]!=s.revision || !s.titleTexture) {
     auto pixels=static_cast<jbyteArray>(env->CallStaticObjectMethod(s.entry,s.titlePixels,title));
     if(pixels) {
      jbyte* data=env->GetByteArrayElements(pixels,nullptr);
@@ -142,6 +143,8 @@ static void render(void* opaque) {
      }
      env->DeleteLocalRef(pixels);
     }
+   }
+   if(v[0]!=s.revision) {
     s.position={float(std::max(0,v[1])),float(std::max(0,v[2]))};
     const ImVec2 screen=s.screenSize;
     s.size={std::min(screen.x-40,float(v[3]>0?v[3]:800)),std::min(screen.y-200,float(v[4]>0?v[4]:700))};
@@ -251,7 +254,12 @@ static void render(void* opaque) {
    if(!s.fullscreen&&!s.minimized){s.position=pos;s.size=win;}
    s.minimized=!s.minimized;s.restore=true;
   }
-  if(s.minimized) s.pressed=false;
+  const bool exclusive=s.fullscreen && !s.minimized;
+ if(exclusive!=s.exclusive){
+  s.exclusive=exclusive;
+  std::puts(exclusive?"preview-exclusive 1":"preview-exclusive 0");std::fflush(stdout);
+ }
+ if(s.minimized) s.pressed=false;
   if(!s.minimized && win.y>headerHeight+1) {
   const float w=float(std::max(1,s.rotated?s.frameHeight:s.frameWidth));
   const float h=float(std::max(1,s.rotated?s.frameWidth:s.frameHeight));
@@ -311,7 +319,8 @@ Java_com_autogov_utils_PreviewRenderer_initialize(JNIEnv* env,jclass entry,jstri
  auto* io=api_igGetIO_Nil();
  io->IniFilename=nullptr;
  io->BackendFlags|=ImGuiBackendFlags_RendererHasTextures;
- state=Preview{};
+ // A hidden SurfaceView may lose EGL. Restore layout and reload both textures.
+ state.texture=0;state.titleTexture=0;state.pressed=false;state.restore=true;
  env->GetJavaVM(&state.vm);
  state.frame=env->GetStaticMethodID(entry,"frame","()[B");
  state.tap=env->GetStaticMethodID(entry,"pointer","(III)V");
@@ -357,7 +366,7 @@ Java_com_autogov_utils_PreviewRenderer_draw(JNIEnv* env,jclass entry,jint left,j
    api_ImTextureData_SetStatus(t,ImTextureStatus_Destroyed);
   }
  }
- glViewport(0,0,w,h);glDisable(GL_SCISSOR_TEST);glClearColor(0,0,0,0);glClear(GL_COLOR_BUFFER_BIT);
+ glViewport(0,0,w,h);glDisable(GL_SCISSOR_TEST);glClearColor(0,0,0,state.exclusive?1.f:0.f);glClear(GL_COLOR_BUFFER_BIT);
  glMatrixMode(GL_PROJECTION);glLoadIdentity();glOrthof(left,left+w,top+h,top,-1,1);
  glMatrixMode(GL_MODELVIEW);glLoadIdentity();
  glEnable(GL_TEXTURE_2D);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);

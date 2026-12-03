@@ -32,3 +32,11 @@ func TestInvalidSize(t *testing.T) {
 		}
 	}
 }
+
+func TestQuartzPremultipliedPixels(t *testing.T) {
+	pixels := []byte{10, 20, 30, 255, 99, 98, 97, 96, 0, 32, 64, 128}
+	BGRAToNRGBA(pixels, 1, 2, 8)
+	if !bytes.Equal(pixels, []byte{30, 20, 10, 255, 99, 98, 97, 96, 128, 64, 0, 128}) {
+		t.Fatal(pixels)
+	}
+}

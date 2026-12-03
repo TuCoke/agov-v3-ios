@@ -185,6 +185,8 @@ func cleanEnv() []string {
 // UnknownReply means bytes were dispatched but execution could not be confirmed.
 const UnknownReply = "err outcome_unknown"
 
+var errLocalBusy = errors.New("previous JNI request is still running")
+
 // Available probes the framework bridge.
 func Available() bool { mu.Lock(); defer mu.Unlock(); return ensure() }
 
@@ -215,6 +217,9 @@ func ExecAt(line string, expect uint32) (string, uint32, bool) {
 	}
 	reply, uncertain, err := exchange(line, timeout)
 	if err != nil {
+		if errors.Is(err, errLocalBusy) {
+			return "err bridge_busy: request not sent", 0, false
+		}
 		if uncertain {
 			return UnknownReply, 0, false
 		}
@@ -227,11 +232,18 @@ func ExecAt(line string, expect uint32) (string, uint32, bool) {
 func exchange(line string, timeout time.Duration) ([]byte, bool, error) {
 	if localExchange != nil {
 		if pendingLocal != nil {
+			started := time.Now()
+			timer := time.NewTimer(timeout)
+			defer timer.Stop()
 			select {
 			case <-pendingLocal:
 				pendingLocal = nil
-			default:
-				return nil, true, errors.New("previous JNI request is still running")
+			case <-timer.C:
+				return nil, false, errLocalBusy
+			}
+			timeout -= time.Since(started)
+			if timeout <= 0 {
+				return nil, false, errLocalBusy
 			}
 		}
 		execute := localExchange

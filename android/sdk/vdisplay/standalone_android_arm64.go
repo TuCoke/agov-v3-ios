@@ -6,7 +6,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
-	"embed"
+	_ "embed"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -15,19 +15,25 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gomaton.dev/sdk/apkctl"
 	"gomaton.dev/sdk/internal/bridge"
 )
 
-//go:embed native/libimgui.so native/helper.dex
-var previewLibraries embed.FS
+//go:embed native/helper.dex
+var previewHelper []byte
 
 type standalonePreview struct{ cancel context.CancelFunc }
 
-func (n *standalonePreview) close() { n.cancel() }
+// Fullscreen belongs to one preview within this script. Closing an older
+// renderer must never clear the newer renderer's claim.
+var fullscreenPreview atomic.Pointer[standalonePreview]
+
+func (n *standalonePreview) close() { n.cancel(); fullscreenPreview.CompareAndSwap(n, nil) }
 
 func (v *Vdisplay) openStandalone() (*standalonePreview, error) {
 	dir, err := os.MkdirTemp("/data/local/tmp", "agov-preview-")
@@ -46,24 +52,14 @@ func (v *Vdisplay) openStandalone() (*standalonePreview, error) {
 	if err = bridge.WriteFrameworkDex(dex); err != nil {
 		return nil, err
 	}
-	for _, name := range []string{"libimgui.so", "helper.dex"} {
-		data, e := previewLibraries.ReadFile("native/" + name)
-		if e != nil {
-			return nil, e
-		}
-		if e = os.WriteFile(filepath.Join(dir, name), data, 0400); e != nil {
-			return nil, e
-		}
-	}
-	renderer := os.Getenv("AGOV_PREVIEW_RENDERER")
-	if !filepath.IsAbs(renderer) {
-		return nil, errors.New("preview renderer missing: build the script with the v3 Android builder")
+	if err = os.WriteFile(filepath.Join(dir, "helper.dex"), previewHelper, 0400); err != nil {
+		return nil, err
 	}
 	input, err := openDisplayInput(ctx, dir, v.id)
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, "/system/bin/app_process", "-Djava.class.path="+dex+":"+filepath.Join(dir, "helper.dex"), "/", "com.autogov.utils.PreviewRenderer", dir, renderer)
+	cmd := exec.CommandContext(ctx, "/system/bin/app_process", "-Djava.class.path="+dex+":"+filepath.Join(dir, "helper.dex"), "/", "com.autogov.utils.DisplayPreviewMain", strconv.Itoa(v.id))
 	stderr := &previewStderr{out: os.Stderr}
 	cmd.Stderr = stderr
 	out, err := cmd.StdoutPipe()
@@ -85,6 +81,16 @@ func (v *Vdisplay) openStandalone() (*standalonePreview, error) {
 		dropGesture := false
 		for scanner.Scan() {
 			line := scanner.Text()
+			switch line {
+			case "preview-exclusive 1":
+				if ctx.Err() == nil {
+					fullscreenPreview.Store(n)
+				}
+				continue
+			case "preview-exclusive 0":
+				fullscreenPreview.CompareAndSwap(n, nil)
+				continue
+			}
 			if line == "AGOV_NATIVE_BACKEND_READY" && !running {
 				running = true
 				ready <- nil
@@ -122,7 +128,7 @@ func (v *Vdisplay) openStandalone() (*standalonePreview, error) {
 				}
 			}
 		}
-		cancel()
+		n.close()
 		frames.Close()
 		e := cmd.Wait()
 		stderr.flush()
@@ -146,17 +152,19 @@ func (v *Vdisplay) openStandalone() (*standalonePreview, error) {
 		return nil, err
 	}
 	started = true
-	go v.sendPreviewFrames(ctx, n, frames)
+	go v.sendPreviewControls(ctx, n, frames)
 	return n, nil
 }
 
-func (v *Vdisplay) sendPreviewFrames(ctx context.Context, n *standalonePreview, pipe io.WriteCloser) {
+func (v *Vdisplay) sendPreviewControls(ctx context.Context, n *standalonePreview, pipe io.WriteCloser) {
 	defer n.close()
 	writer := bufio.NewWriterSize(pipe, 32768)
-	ticker := time.NewTicker(time.Second / 30)
+	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	var prev apkctl.PreviewConfig
 	var oldRotation bool
+	var sentSize uint64
+	visible := true
 	first := true
 	for {
 		select {
@@ -166,11 +174,27 @@ func (v *Vdisplay) sendPreviewFrames(ctx context.Context, n *standalonePreview, 
 		}
 		p := &v.preview
 		p.mu.Lock()
+		percent, revision := p.percent, p.sizeRevision
 		config, rotated, active, positionSet := p.config, p.rotated, p.native == n, p.positionSet
 		p.mu.Unlock()
 		if !active {
 			return
 		}
+		owner := fullscreenPreview.Load()
+		show := owner == nil || owner == n
+		if visible != show {
+			if err := binary.Write(writer, binary.BigEndian, int32(-2)); err != nil {
+				return
+			}
+			if err := binary.Write(writer, binary.BigEndian, show); err != nil {
+				return
+			}
+			if writer.Flush() != nil {
+				return
+			}
+			visible = show
+		}
+
 		if first || prev != config || rotated != oldRotation {
 			title := config.Title
 			if title == "" {
@@ -200,19 +224,13 @@ func (v *Vdisplay) sendPreviewFrames(ctx context.Context, n *standalonePreview, 
 			prev = config
 			oldRotation = rotated
 		}
-		img, err := v.Capture()
-		if err != nil {
-			continue
+		if revision != sentSize {
+			if binary.Write(writer, binary.BigEndian, int32(-3)) != nil || binary.Write(writer, binary.BigEndian, int32(percent)) != nil || writer.Flush() != nil {
+				return
+			}
+			sentSize = revision
 		}
-		binary.Write(writer, binary.BigEndian, int32(8+len(img.Pix)))
-		binary.Write(writer, binary.LittleEndian, int32(img.Bounds().Dx()))
-		binary.Write(writer, binary.LittleEndian, int32(img.Bounds().Dy()))
-		if _, err = writer.Write(img.Pix); err != nil {
-			return
-		}
-		if writer.Flush() != nil {
-			return
-		}
+
 	}
 }
 

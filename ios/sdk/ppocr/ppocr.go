@@ -5,7 +5,7 @@ package ppocr
 /*
 #include "ppocr.h"
 #include <stdlib.h>
-#cgo LDFLAGS: -L../../resources/libs/ios -lppocr -lncnn
+#cgo LDFLAGS: -L${SRCDIR}/../../../out/ios/vision -lagov_ppocr -lncnn -lagov_opencv -lc++ -framework Foundation
 */
 import "C"
 import (
@@ -56,8 +56,8 @@ func New(version string) *Ppocr {
 	return e
 }
 
-func (p *Ppocr) Ocr(x1, y1, x2, y2 int, colorStr string) []Result {
-	return p.ocr(images.CaptureScreen(x1, y1, x2, y2), x1, y1, colorStr)
+func (p *Ppocr) Ocr(x1, y1, x2, y2 int, colorStr string, displayId ...int) []Result {
+	return p.ocr(images.CaptureScreen(x1, y1, x2, y2, displayId...), x1, y1, colorStr)
 }
 
 func (p *Ppocr) OcrFromImage(img *image.NRGBA, colorStr string) []Result {
@@ -76,7 +76,7 @@ func (p *Ppocr) ocr(img *image.NRGBA, x1, y1 int, colorStr string) []Result {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
 
-	if p.handle == nil || img == nil {
+	if p.handle == nil || img == nil || img.Rect.Empty() {
 		return nil
 	}
 
@@ -89,9 +89,20 @@ func (p *Ppocr) ocr(img *image.NRGBA, x1, y1 int, colorStr string) []Result {
 	cColorStr := C.CString(colorStr)
 	defer C.free(unsafe.Pointer(cColorStr))
 
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	if w > 8192 || h > 8192 || w*h > 33554432 {
+		return nil
+	}
+	pixels := img.Pix
+	if img.Stride != w*4 {
+		pixels = make([]byte, w*h*4)
+		for y := 0; y < h; y++ {
+			copy(pixels[y*w*4:(y+1)*w*4], img.Pix[y*img.Stride:y*img.Stride+w*4])
+		}
+	}
 	result := C.ppocr_ocr(
 		p.handle,
-		(*C.uchar)(unsafe.Pointer(&img.Pix[0])),
+		(*C.uchar)(unsafe.Pointer(&pixels[0])),
 		C.int(img.Rect.Dx()),
 		C.int(img.Rect.Dy()),
 		cColorStr,

@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-void *BridgeScreenshotRaw(int *outWidth, int *outHeight, int *outBytesPerRow);
+void *BridgeScreenshotRaw(int *outWidth, int *outHeight, int *outBytesPerRow, int *outRotation);
 
 void BridgeTouchDownFinger(double pixelX, double pixelY, int finger);
 void BridgeTouchMoveFinger(double pixelX, double pixelY, int finger);

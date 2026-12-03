@@ -93,7 +93,7 @@ func TestAndroidPublicNames(t *testing.T) {
 		})
 	}
 	sort.Strings(differences)
-	report := "API\treference declaration\tv3 declaration\n" + strings.Join(differences, "\n") + "\n"
+	report := strings.Join(append([]string{"API\treference declaration\tv3 declaration"}, differences...), "\n") + "\n"
 	const path = "signature-gaps.tsv"
 	if *updateSignatures {
 		if err := os.WriteFile(path, []byte(report), 0644); err != nil {

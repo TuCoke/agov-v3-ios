@@ -16,6 +16,8 @@ import (
 )
 
 type previewState struct {
+	percent       int
+	sizeRevision  uint64
 	positionSet   bool
 	native        *standalonePreview
 	mu            sync.Mutex
@@ -47,11 +49,25 @@ func (v *Vdisplay) previewID() string { return "vdisplay-" + strconv.Itoa(v.id) 
 func (v *Vdisplay) SetTitle(title string) {
 	v.configurePreview(func(c *apkctl.PreviewConfig) { c.Title = title })
 }
-func (v *Vdisplay) SetPreviewWindowSize(w, h int) {
-	if w < 1 || h < 1 || w > 4096 || h > 4096 {
+
+// SetPreviewWindowSize sets a percentage of the source resolution. Values below
+// 10 minimize the preview; values of 100 or above maximize it.
+func (v *Vdisplay) SetPreviewWindowSize(percent int) {
+	if v == nil {
 		return
 	}
-	v.configurePreview(func(c *apkctl.PreviewConfig) { c.Width = w; c.Height = h })
+	p := &v.preview
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.percent = max(0, min(percent, 100))
+	p.sizeRevision++
+	if p.percent >= 10 {
+		p.config.Width = max(1, v.sourceWidth*p.percent/100)
+		p.config.Height = max(1, v.sourceHeight*p.percent/100)
+	}
+	if p.stop != nil {
+		_ = p.session.ConfigurePreview(v.previewID(), p.config)
+	}
 }
 func (v *Vdisplay) SetPreviewWindowPos(x, y int) {
 	if x < 0 || y < 0 || x > 4096 || y > 4096 {
@@ -79,8 +95,8 @@ func (v *Vdisplay) SetTouchCallback(cb func(x, y, action, displayId int)) {
 		v.preview.mu.Unlock()
 	}
 }
-func (v *Vdisplay) ShowPreviewWindow(rotated bool) {
-	if err := v.showPreviewWindow(rotated); err != nil {
+func (v *Vdisplay) ShowPreviewWindow() {
+	if err := v.showPreviewWindow(false); err != nil {
 		log.Printf("vdisplay: preview on primary display for display %d: %v", v.GetDisplayId(), err)
 	}
 }
@@ -220,7 +236,7 @@ func (v *Vdisplay) HandlePreviewEvent(event apkctl.Event) bool {
 	if len(fields) != 3 {
 		return false
 	}
-	action := map[string]int{"down": 0, "up": 1, "move": 2, "cancel": 3}
+	action := map[string]int{"down": ActionDown, "up": ActionUp, "move": ActionMove, "cancel": 3}
 	a, ok := action[fields[0]]
 	x, ex := strconv.Atoi(fields[1])
 	y, ey := strconv.Atoi(fields[2])

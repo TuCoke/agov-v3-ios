@@ -13,6 +13,8 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
+	"image"
 	"math"
 	"math/big"
 	"strconv"
@@ -23,6 +25,7 @@ import (
 	"unsafe"
 
 	"gomaton.dev/sdk/internal/framebuffer"
+	"gomaton.dev/sdk/internal/vdisplayhost"
 )
 
 var screenshotMu sync.Mutex
@@ -30,16 +33,34 @@ var screenshotMu sync.Mutex
 // ScreenshotRaw returns an owned BGRA snapshot including native row padding.
 // Its stride is len(data)/height when a frame is available.
 func ScreenshotRaw() (data []byte, width, height int) {
+	return screenshotRaw(nil)
+}
+
+func screenshotRaw(rotation *C.int) ([]byte, int, int) {
 	screenshotMu.Lock()
 	defer screenshotMu.Unlock()
 	var outW, outH, outBPR C.int
-	ptr := C.BridgeScreenshotRaw(&outW, &outH, &outBPR)
+	ptr := C.BridgeScreenshotRaw(&outW, &outH, &outBPR, rotation)
 	defer C.free(ptr)
 	w, h, stride := int(outW), int(outH), int(outBPR)
 	if ptr == nil || framebuffer.SourceSize(w, h, stride) == 0 || h > math.MaxInt/stride {
 		return nil, 0, 0
 	}
 	return bytes.Clone(unsafe.Slice((*byte)(ptr), stride*h)), w, h
+}
+
+// MainCaptureInfo describes the pixels and rotation of a single capture.
+type MainCaptureInfo struct{ Width, Height, Stride, Rotation int }
+
+func CaptureMainScreen() (*image.NRGBA, MainCaptureInfo, error) {
+	var rotation C.int
+	data, w, h := screenshotRaw(&rotation)
+	if h == 0 {
+		return nil, MainCaptureInfo{}, errors.New("iOS main display returned no pixels")
+	}
+	stride := len(data) / h
+	framebuffer.BGRAToNRGBA(data, w, h, stride)
+	return &image.NRGBA{Pix: data, Stride: stride, Rect: image.Rect(0, 0, w, h)}, MainCaptureInfo{w, h, stride, int(rotation)}, nil
 }
 
 // Toast 显示系统级 Toast
@@ -50,14 +71,21 @@ func Toast(message string, x, y, duration int) {
 }
 
 // AppLaunch 启动应用
-func AppLaunch(packageName string) bool {
+func AppLaunch(packageName string, displayId ...int) bool {
+	if id := vdisplayhost.Target(displayId); id != 0 {
+		return id > 0 && vdisplayhost.AppLaunch(packageName, id)
+	}
+
 	cs := C.CString(packageName)
 	defer C.free(unsafe.Pointer(cs))
 	return C.BridgeOpenApp(cs) != 0
 }
 
 // DeviceGetDisplayInfo 获取屏幕信息
-func DeviceGetDisplayInfo() (width, height int, scale float64, rotation int) {
+func DeviceGetDisplayInfo(displayId ...int) (width, height int, scale float64, rotation int) {
+	if id := vdisplayhost.Target(displayId); id != 0 {
+		return vdisplayhost.Geometry(id)
+	}
 	var w, h C.double
 	C.BridgeNativeSize(&w, &h)
 	rotQ := int(C.BridgeScreenOrientation()) // 0=portrait, 1=landscapeLeft, 2=upsideDown, 3=landscapeRight
@@ -65,23 +93,38 @@ func DeviceGetDisplayInfo() (width, height int, scale float64, rotation int) {
 }
 
 // MotionTouchDown 手指按下
-func MotionTouchDown(x, y, fingerID int) {
+func MotionTouchDown(x, y, fingerID int, displayId ...int) {
+	if id := vdisplayhost.Target(displayId); id != 0 {
+		vdisplayhost.Touch(id, 0, fingerID, x, y)
+		return
+	}
+
 	C.BridgeTouchDownFinger(C.double(x), C.double(y), C.int(fingerID))
 }
 
 // MotionTouchMove 手指移动
-func MotionTouchMove(x, y, fingerID int) {
+func MotionTouchMove(x, y, fingerID int, displayId ...int) {
+	if id := vdisplayhost.Target(displayId); id != 0 {
+		vdisplayhost.Touch(id, 2, fingerID, x, y)
+		return
+	}
+
 	C.BridgeTouchMoveFinger(C.double(x), C.double(y), C.int(fingerID))
 }
 
 // MotionTouchUp 手指弹起
-func MotionTouchUp(x, y, fingerID int) {
+func MotionTouchUp(x, y, fingerID int, displayId ...int) {
+	if id := vdisplayhost.Target(displayId); id != 0 {
+		vdisplayhost.Touch(id, 1, fingerID, x, y)
+		return
+	}
+
 	C.BridgeTouchUpFinger(C.double(x), C.double(y), C.int(fingerID))
 }
 
 // MotionSwipe 线性滑动
-func MotionSwipe(x1, y1, x2, y2, duration, fingerID int) {
-	MotionTouchDown(x1, y1, fingerID)
+func MotionSwipe(x1, y1, x2, y2, duration, fingerID int, displayId ...int) {
+	MotionTouchDown(x1, y1, fingerID, displayId...)
 	dx := float64(x2 - x1)
 	dy := float64(y2 - y1)
 	steps := duration / 10
@@ -98,14 +141,14 @@ func MotionSwipe(x1, y1, x2, y2, duration, fingerID int) {
 		if toNext > 0 {
 			time.Sleep(time.Duration(toNext))
 		}
-		MotionTouchMove(x1+int(stepX*float64(i+1)), y1+int(stepY*float64(i+1)), fingerID)
+		MotionTouchMove(x1+int(stepX*float64(i+1)), y1+int(stepY*float64(i+1)), fingerID, displayId...)
 	}
-	MotionTouchUp(x2, y2, fingerID)
+	MotionTouchUp(x2, y2, fingerID, displayId...)
 }
 
 // MotionSwipe2 贝塞尔曲线滑动（更拟人）
-func MotionSwipe2(x1, y1, x2, y2, duration, fingerID int) {
-	MotionTouchDown(x1, y1, fingerID)
+func MotionSwipe2(x1, y1, x2, y2, duration, fingerID int, displayId ...int) {
+	MotionTouchDown(x1, y1, fingerID, displayId...)
 
 	steps := duration / 10
 	if steps < 1 {
@@ -137,14 +180,19 @@ func MotionSwipe2(x1, y1, x2, y2, duration, fingerID int) {
 		if toNext > 0 {
 			time.Sleep(time.Duration(toNext))
 		}
-		MotionTouchMove(int(bx), int(by), fingerID)
+		MotionTouchMove(int(bx), int(by), fingerID, displayId...)
 	}
-	MotionTouchUp(x2, y2, fingerID)
+	MotionTouchUp(x2, y2, fingerID, displayId...)
 }
 
 // MotionKeyAction 按键操作
 // 3=HOME, 24=VOLUME_UP, 25=VOLUME_DOWN, 26=POWER
-func MotionKeyAction(code int) {
+func MotionKeyAction(code int, displayId ...int) {
+	if id := vdisplayhost.Target(displayId); id != 0 {
+		vdisplayhost.LogE("motion", "targeted key unavailable")
+		return
+	}
+
 	switch code {
 	case 3: // HOME
 		C.BridgePressHome()
@@ -200,7 +248,12 @@ func ImeSetClipText(text string) bool {
 }
 
 // ImeInputText 向当前焦点输入文本
-func ImeInputText(text string) {
+func ImeInputText(text string, displayId ...int) {
+	if id := vdisplayhost.Target(displayId); id != 0 {
+		vdisplayhost.InputText(id, text)
+		return
+	}
+
 	cs := C.CString(text)
 	defer C.free(unsafe.Pointer(cs))
 	C.BridgeInputText(cs)

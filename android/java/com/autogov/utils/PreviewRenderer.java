@@ -86,7 +86,15 @@ public final class PreviewRenderer {
    int revision=0;
    for(;;) {
     int length=in.readInt();
-    if(length==-1) {
+    if(length==-2) {
+     final boolean visible=in.readBoolean();
+     view.post(()->{
+      if(visible) layout.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+      else layout.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+      primaryWindows.updateViewLayout(view,layout);
+      view.setVisibility(visible?android.view.View.VISIBLE:android.view.View.INVISIBLE);
+     });
+    } else if(length==-1) {
      int n=in.readInt();
      if(n<0 || n>65536)throw new java.io.IOException("invalid title");
      byte[] title=new byte[n];in.readFully(title);
@@ -119,7 +127,7 @@ public final class PreviewRenderer {
   view.setZOrderOnTop(true);
   view.setRenderer(new GLSurfaceView.Renderer(){
    private int surfaceWidth, surfaceHeight;
-   public void onSurfaceCreated(GL10 gl,EGLConfig config){initialize(lib);}
+   public void onSurfaceCreated(GL10 gl,EGLConfig config){consumed=null;initialize(lib);}
    public void onSurfaceChanged(GL10 gl,int w,int h){surfaceWidth=w;surfaceHeight=h;}
    public void onDrawFrame(GL10 gl){draw(left,top,surfaceWidth,surfaceHeight);}
   });
