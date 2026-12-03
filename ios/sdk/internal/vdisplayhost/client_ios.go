@@ -113,7 +113,7 @@ func VdisplayCreate(width, height int) int {
 	if captures.disconnected || captures.epoch != result.Epoch {
 		return -1
 	}
-	framebus.Register(result.DisplayId)
+	framebus.RegisterDisplay(result.DisplayId, width, height)
 	return result.DisplayId
 }
 
@@ -210,18 +210,4 @@ func Touch(display, action, finger, x, y int) bool {
 
 func InputText(display int, text string) bool {
 	return display > 0 && vdisplayRequest("input-text", map[string]any{"displayId": display, "text": text}, nil)
-}
-
-// Geometry reads the host's source-scene geometry without sampling its preview.
-func Geometry(id int) (int, int, float64, int) {
-	var target struct {
-		ID            int `json:"displayId"`
-		Width, Height int
-		Scale         float64
-	}
-	if id <= 0 || !vdisplayRequest("capture-target", map[string]any{"displayId": id}, &target) ||
-		target.ID != id || target.Width <= 0 || target.Height <= 0 || !(target.Scale > 0) {
-		return 0, 0, 0, 0
-	}
-	return target.Width, target.Height, target.Scale, 0
 }

@@ -17,6 +17,15 @@ import (
 // sequence and epoch, including when the frame arrives before the JSON reply.
 var captures = captureRegistry{pending: make(map[int]*snapshot)}
 
+func DirectCapture(id int) (*image.NRGBA, int, bool, error) {
+	return captureDirect(id, func(id int) (virtualCaptureTarget, bool) {
+		var t virtualCaptureTarget
+		ok := vdisplayRequest("capture-target", map[string]any{"displayId": id}, &t)
+		return t, ok
+	}, func(t virtualCaptureTarget, img *image.NRGBA) int {
+		return int(C.BridgeCopyLocalDisplay(C.int(t.DisplayID), C.uint64_t(t.Generation), C.int(t.Width), C.int(t.Height), unsafe.Pointer(&img.Pix[0])))
+	})
+}
 func Capture(display int) (*image.NRGBA, error) {
 	if display <= 0 {
 		return nil, errors.New("invalid secondary display ID")

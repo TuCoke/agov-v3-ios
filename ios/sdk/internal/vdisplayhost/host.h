@@ -1,4 +1,6 @@
 #pragma once
+#include <stdint.h>
+int BridgeCopyLocalDisplay(int display,uint64_t generation,int width,int height,void *pixels);
 char *BridgeVdisplayRequest(const char *operation, const char *json, char **error);
 void BridgeVdisplaySetCallback(void);
 
@@ -8,6 +10,7 @@ void BridgeVdisplaySetCallback(void);
 @protocol AGVirtualDisplayHost <NSObject>
 - (NSDictionary *)request:(NSString *)operation parameters:(NSDictionary *)parameters error:(NSError **)error;
 @optional
+- (int)copyDisplay:(int)display generation:(uint64_t)generation width:(int)w height:(int)h into:(void *)pixels;
 // Called on the main thread. The host owns one preview for each live display.
 - (AGDisplayPreview *)previewForDisplay:(int)displayId container:(UIView **)container;
 @end

@@ -24,6 +24,10 @@ go -C ios/sdk test ./internal/framebuffer ./internal/vdisplayhost
 
 同一屏幕成功采集后的 15 毫秒内可复用内部帧；读取缓存不会延长窗口。公开截图返回独立像素。副屏销毁、场景失效和连接断开会撤销对应缓存。当前主屏后端没有提供已验证的 dirty 计数，因此在复用窗口之外会重新取帧。
 
+副屏的 `GetDisplayInfo(id)` 从已登记的创建尺寸返回宽、高、比例 3、旋转 0。销毁或断开后返回四个零。这个比例用于 SDK 查询；宿主布局、预览缩放和触摸坐标继续按各自实际尺寸处理。
+
+`CaptureVirtualScreen` 先查询目标及真实源比例，比例为 3 且本进程宿主提供直接渲染时，将该源绘制到 Go 所有的像素缓冲区，随后复查源标识。源变化返回 -5，目标元数据不完整返回 -2，目标不可用或不支持直接渲染返回 -1。`HasSource` 取自宿主返回的非零源标识。仅当直接取帧返回 -1 且有源时，images 走独立的 `capture-now`/AGVF 宿主快照路径。跨进程客户端没有本地渲染器。
+
 ## 视觉处理
 
 OpenCV 构建 core、imgproc 和 imgcodecs，包含 JPEG、PNG 等编解码；本配置关闭 TIFF、WebP、OpenEXR 和 JPEG 2000。NCNN 使用 CPU 后端。YOLO v5/v8 的后处理和 PPOCR v2/v5 的检测识别复用项目 v2 的 C++ 实现。算法权重属于运行资源，打包时将 `ios/resources/models` 复制为 App bundle 根目录的 `models`。YOLO 从调用者提供的 param、bin 和标签文件加载。vision 示例的可选命令行参数依次为模型版本、param 路径、bin 路径、标签文件路径。

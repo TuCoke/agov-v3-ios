@@ -86,7 +86,7 @@ func AppLaunch(packageName string, displayId ...int) bool {
 // DeviceGetDisplayInfo 获取屏幕信息
 func DeviceGetDisplayInfo(displayId int) (width, height int, scale float64, rotation int) {
 	if displayId != 0 {
-		return vdisplayhost.Geometry(displayId)
+		return framebus.DisplayInfo(displayId)
 	}
 	var w, h C.double
 	C.BridgeNativeSize(&w, &h)
@@ -774,21 +774,13 @@ type VirtualCaptureInfo struct {
 }
 
 func CaptureVirtualScreen(displayID int) (*image.NRGBA, VirtualCaptureInfo, error) {
-	before := framebus.Generation(displayID)
-	if displayID <= 0 || before == nil {
-		return nil, VirtualCaptureInfo{Status: -2}, errors.New("invalid virtual display")
+	img, status, source, err := vdisplayhost.DirectCapture(displayID)
+	if err == nil {
+		virtualRenders.Add(1)
 	}
-	img, err := vdisplayhost.Capture(displayID)
-	if before != framebus.Generation(displayID) {
-		return nil, VirtualCaptureInfo{Status: -5, HasSource: true}, errors.New("virtual display changed during capture")
-	}
-	if err != nil {
-		return nil, VirtualCaptureInfo{Status: -1, HasSource: true}, err
-	}
-	virtualRenders.Add(1)
-	return img, VirtualCaptureInfo{HasSource: true}, nil
+	return img, VirtualCaptureInfo{Status: status, HasSource: source}, err
 }
-func VdisplayCaptureNow(id int) bool { _, _, err := CaptureVirtualScreen(id); return err == nil }
+func VdisplayCaptureNow(id int) bool { _, err := vdisplayhost.Capture(id); return err == nil }
 
 //export goRawFrameCallback
 func goRawFrameCallback(data unsafe.Pointer, width, height, stride C.int) {

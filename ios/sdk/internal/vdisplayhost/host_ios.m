@@ -89,3 +89,15 @@ void AGDeliverVirtualFrame(const uint8_t *rgba, int width, int height, int strid
                            int displayId, uint64_t epoch, uint64_t sequence, int kind) {
     goVirtualDisplayFrame((void *)rgba, width, height, stride, displayId, epoch, sequence, kind);
 }
+
+int BridgeCopyLocalDisplay(int display,uint64_t generation,int w,int h,void *pixels) {
+    @autoreleasepool {
+        id<AGVirtualDisplayHost> host;
+        @synchronized(NSProcessInfo.class) { host=provider; }
+        if (![host respondsToSelector:@selector(copyDisplay:generation:width:height:into:)]) return -1;
+        __block int status=-1;
+        void (^render)(void)=^{ status=[host copyDisplay:display generation:generation width:w height:h into:pixels]; };
+        if (NSThread.isMainThread) render(); else dispatch_sync(dispatch_get_main_queue(),render);
+        return status;
+    }
+}

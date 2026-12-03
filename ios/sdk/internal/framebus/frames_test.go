@@ -50,3 +50,23 @@ func TestPerDisplayGenerationAndPixels(t *testing.T) {
 		t.Fatal("disconnect did not clear display")
 	}
 }
+
+func TestRegisteredGeometry(t *testing.T) {
+	const id = 61
+	check := func(w, h int, scale float64) {
+		t.Helper()
+		x, y, s, r := DisplayInfo(id)
+		if x != w || y != h || s != scale || r != 0 {
+			t.Fatalf("geometry = %d %d %v %d", x, y, s, r)
+		}
+	}
+	RegisterDisplay(id, 720, 1280)
+	check(720, 1280, 3)
+	Reset(id, 1)
+	check(720, 1280, 3)
+	Forget(id)
+	check(0, 0, 0)
+	RegisterDisplay(id, 640, 480)
+	ClearVirtual()
+	check(0, 0, 0)
+}

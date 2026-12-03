@@ -10,6 +10,7 @@
 @property(nonatomic) CGSize pixels;
 @property(nonatomic) CGFloat scale;
 @property(nonatomic) uint64_t sequence;
+@property(nonatomic) uint64_t generation;
 @property(nonatomic, strong) UIViewController *content;
 @property(nonatomic, weak) UIView<UIKeyInput> *textTarget;
 @property(nonatomic, strong) AGDisplayPreview *preview;
@@ -102,22 +103,33 @@
     [_frameCapacity unlock];
 }
 
-- (NSDictionary *)capture:(AGApplicationDisplay *)display identifier:(int)identifier {
+- (BOOL)copyPixels:(AGApplicationDisplay *)display into:(void *)destination {
     UIImage * __attribute__((objc_precise_lifetime)) image = [self render:display];
     CGImageRef frame = image.CGImage;
-    if (!frame) return nil;
+    if (!frame) return NO;
     size_t width = CGImageGetWidth(frame), height = CGImageGetHeight(frame);
-    if (width != display.pixels.width || height != display.pixels.height) return nil;
-    NSMutableData *bytes = [NSMutableData dataWithLength:width * height * 4];
+    if (width != display.pixels.width || height != display.pixels.height) return NO;
     CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
-    CGContextRef context = CGBitmapContextCreate(bytes.mutableBytes,width,height,8,width*4,rgb,
+    CGContextRef context = CGBitmapContextCreate(destination,width,height,8,width*4,rgb,
                                 kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
     CGColorSpaceRelease(rgb);
-    if (!context) return nil;
+    if (!context) return NO;
     CGContextDrawImage(context,CGRectMake(0,0,width,height),frame);
     CGContextRelease(context);
-    uint8_t *pixels = bytes.mutableBytes;
-    for (size_t i=3; i<bytes.length; i+=4) pixels[i]=255;
+    uint8_t *pixels = destination;
+    for (size_t i=3; i<width*height*4; i+=4) pixels[i]=255;
+    return YES;
+}
+- (int)copyDisplay:(int)identifier generation:(uint64_t)generation width:(int)w height:(int)h into:(void *)pixels {
+    AGApplicationDisplay *display=_displays[@(identifier)];
+    if (!display || display.generation!=generation || display.pixels.width!=w || display.pixels.height!=h) return -5;
+    return [self copyPixels:display into:pixels] ? 0 : -1;
+}
+
+- (NSDictionary *)capture:(AGApplicationDisplay *)display identifier:(int)identifier {
+    size_t width=display.pixels.width,height=display.pixels.height;
+    NSMutableData *bytes=[NSMutableData dataWithLength:width*height*4];
+    if (![self copyPixels:display into:bytes.mutableBytes]) return nil;
     uint64_t sequence = ++display.sequence;
     dispatch_async(_media,^{
         [self releaseFrameBytes:bytes.length];
@@ -247,6 +259,7 @@ static UIView<UIKeyInput> *editableView(UIView *view, UIView *root) {
             AGFrameFields reset={key.unsignedIntValue,0,0,0,retiredSequence,1};
             [self->_framePipe send:reset pixels:nil];
         });
+        display.generation++;
         display.content = content;
         if (!display.attached) content.view.frame = (CGRect){CGPointZero,display.pixels};
         [content.view setNeedsLayout];
@@ -281,8 +294,11 @@ static UIView<UIKeyInput> *editableView(UIView *view, UIView *root) {
         [field insertText:p[@"text"]];
     } else if ([op isEqual:@"capture-target"]) {
         if (!display.content) return nil;
-        return @{@"displayId":key,@"width":@(display.pixels.width),@"height":@(display.pixels.height),
-                 @"scale":@(display.scale),@"_connectionEpoch":@1};
+        BOOL live=display.generation && (!display.attached || display.content.viewIfLoaded.window);
+        return @{@"contextId":live ? key : @0, @"sceneId":live ? key.stringValue : @"",
+                 @"bundleId":display.bundleID ?: @"", @"generation":@(display.generation),
+                 @"displayId":key,@"width":@(display.pixels.width),@"height":@(display.pixels.height),
+                 @"scale":@(display.content.view.contentScaleFactor),@"_connectionEpoch":@1};
     } else if ([op isEqual:@"destroy"]) {
         [display.preview hidePreview];
         [_displays removeObjectForKey:key];

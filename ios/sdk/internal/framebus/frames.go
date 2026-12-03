@@ -8,6 +8,7 @@ import (
 )
 
 type generation struct {
+	size     [2]int
 	retired  chan struct{}
 	sequence uint64
 }
@@ -39,7 +40,21 @@ func invalidate(id int, keep bool, seq uint64) {
 	}
 }
 func Register(id int) { mu.Lock(); defer mu.Unlock(); invalidate(id, true, 0) }
-func Forget(id int)   { mu.Lock(); defer mu.Unlock(); invalidate(id, false, 0) }
+func RegisterDisplay(id, w, h int) {
+	mu.Lock()
+	defer mu.Unlock()
+	invalidate(id, true, 0)
+	displays[id].size = [2]int{w, h}
+}
+func DisplayInfo(id int) (int, int, float64, int) {
+	mu.Lock()
+	defer mu.Unlock()
+	if g := displays[id]; id > 0 && g != nil && g.size[0] > 0 {
+		return g.size[0], g.size[1], 3, 0
+	}
+	return 0, 0, 0, 0
+}
+func Forget(id int) { mu.Lock(); defer mu.Unlock(); invalidate(id, false, 0) }
 func ClearVirtual() {
 	mu.Lock()
 	defer mu.Unlock()
@@ -53,7 +68,9 @@ func Reset(id int, seq uint64) {
 	mu.Lock()
 	defer mu.Unlock()
 	if g := displays[id]; g != nil && seq > g.sequence {
+		size := g.size
 		invalidate(id, true, seq)
+		displays[id].size = size
 	}
 }
 
