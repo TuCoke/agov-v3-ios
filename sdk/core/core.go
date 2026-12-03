@@ -13,16 +13,20 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
+	"image"
 	"math"
 	"math/big"
 	"strconv"
 	"strings"
 	"sync"
-
+	"sync/atomic"
 	"time"
 	"unsafe"
 
 	"gomaton.dev/sdk/internal/framebuffer"
+	"gomaton.dev/sdk/internal/framebus"
+	"gomaton.dev/sdk/internal/vdisplayhost"
 )
 
 var screenshotMu sync.Mutex
@@ -30,16 +34,35 @@ var screenshotMu sync.Mutex
 // ScreenshotRaw returns an owned BGRA snapshot including native row padding.
 // Its stride is len(data)/height when a frame is available.
 func ScreenshotRaw() (data []byte, width, height int) {
+	return screenshotRaw(nil)
+}
+
+func screenshotRaw(rotation *C.int) ([]byte, int, int) {
 	screenshotMu.Lock()
 	defer screenshotMu.Unlock()
 	var outW, outH, outBPR C.int
-	ptr := C.BridgeScreenshotRaw(&outW, &outH, &outBPR)
+	ptr := C.BridgeScreenshotRaw(&outW, &outH, &outBPR, rotation)
 	defer C.free(ptr)
 	w, h, stride := int(outW), int(outH), int(outBPR)
 	if ptr == nil || framebuffer.SourceSize(w, h, stride) == 0 || h > math.MaxInt/stride {
 		return nil, 0, 0
 	}
 	return bytes.Clone(unsafe.Slice((*byte)(ptr), stride*h)), w, h
+}
+
+// MainCaptureInfo describes the pixels and rotation of a single capture.
+type MainCaptureInfo struct{ Width, Height, Stride, Rotation int }
+
+func CaptureMainScreen() (*image.NRGBA, MainCaptureInfo, error) {
+	var rotation C.int
+	data, w, h := screenshotRaw(&rotation)
+	if h == 0 {
+		return nil, MainCaptureInfo{}, errors.New("iOS main display returned no pixels")
+	}
+	stride := len(data) / h
+	framebuffer.BGRAToNRGBA(data, w, h, stride)
+	mainRenders.Add(1)
+	return &image.NRGBA{Pix: data, Stride: stride, Rect: image.Rect(0, 0, w, h)}, MainCaptureInfo{w, h, stride, int(rotation)}, nil
 }
 
 // Toast 显示系统级 Toast
@@ -50,14 +73,21 @@ func Toast(message string, x, y, duration int) {
 }
 
 // AppLaunch 启动应用
-func AppLaunch(packageName string) bool {
+func AppLaunch(packageName string, displayId ...int) bool {
+	if id := vdisplayhost.Target(displayId); id != 0 {
+		return id > 0 && vdisplayhost.AppLaunch(packageName, id)
+	}
+
 	cs := C.CString(packageName)
 	defer C.free(unsafe.Pointer(cs))
 	return C.BridgeOpenApp(cs) != 0
 }
 
 // DeviceGetDisplayInfo 获取屏幕信息
-func DeviceGetDisplayInfo() (width, height int, scale float64, rotation int) {
+func DeviceGetDisplayInfo(displayId int) (width, height int, scale float64, rotation int) {
+	if displayId != 0 {
+		return vdisplayhost.Geometry(displayId)
+	}
 	var w, h C.double
 	C.BridgeNativeSize(&w, &h)
 	rotQ := int(C.BridgeScreenOrientation()) // 0=portrait, 1=landscapeLeft, 2=upsideDown, 3=landscapeRight
@@ -65,23 +95,38 @@ func DeviceGetDisplayInfo() (width, height int, scale float64, rotation int) {
 }
 
 // MotionTouchDown 手指按下
-func MotionTouchDown(x, y, fingerID int) {
+func MotionTouchDown(x, y, fingerID int, displayId int) {
+	if displayId != 0 {
+		vdisplayhost.Touch(displayId, 0, fingerID, x, y)
+		return
+	}
+
 	C.BridgeTouchDownFinger(C.double(x), C.double(y), C.int(fingerID))
 }
 
 // MotionTouchMove 手指移动
-func MotionTouchMove(x, y, fingerID int) {
+func MotionTouchMove(x, y, fingerID int, displayId int) {
+	if displayId != 0 {
+		vdisplayhost.Touch(displayId, 2, fingerID, x, y)
+		return
+	}
+
 	C.BridgeTouchMoveFinger(C.double(x), C.double(y), C.int(fingerID))
 }
 
 // MotionTouchUp 手指弹起
-func MotionTouchUp(x, y, fingerID int) {
+func MotionTouchUp(x, y, fingerID int, displayId int) {
+	if displayId != 0 {
+		vdisplayhost.Touch(displayId, 1, fingerID, x, y)
+		return
+	}
+
 	C.BridgeTouchUpFinger(C.double(x), C.double(y), C.int(fingerID))
 }
 
 // MotionSwipe 线性滑动
-func MotionSwipe(x1, y1, x2, y2, duration, fingerID int) {
-	MotionTouchDown(x1, y1, fingerID)
+func MotionSwipe(x1, y1, x2, y2, duration, fingerID int, displayId int) {
+	MotionTouchDown(x1, y1, fingerID, displayId)
 	dx := float64(x2 - x1)
 	dy := float64(y2 - y1)
 	steps := duration / 10
@@ -98,14 +143,14 @@ func MotionSwipe(x1, y1, x2, y2, duration, fingerID int) {
 		if toNext > 0 {
 			time.Sleep(time.Duration(toNext))
 		}
-		MotionTouchMove(x1+int(stepX*float64(i+1)), y1+int(stepY*float64(i+1)), fingerID)
+		MotionTouchMove(x1+int(stepX*float64(i+1)), y1+int(stepY*float64(i+1)), fingerID, displayId)
 	}
-	MotionTouchUp(x2, y2, fingerID)
+	MotionTouchUp(x2, y2, fingerID, displayId)
 }
 
 // MotionSwipe2 贝塞尔曲线滑动（更拟人）
-func MotionSwipe2(x1, y1, x2, y2, duration, fingerID int) {
-	MotionTouchDown(x1, y1, fingerID)
+func MotionSwipe2(x1, y1, x2, y2, duration, fingerID int, displayId int) {
+	MotionTouchDown(x1, y1, fingerID, displayId)
 
 	steps := duration / 10
 	if steps < 1 {
@@ -137,14 +182,19 @@ func MotionSwipe2(x1, y1, x2, y2, duration, fingerID int) {
 		if toNext > 0 {
 			time.Sleep(time.Duration(toNext))
 		}
-		MotionTouchMove(int(bx), int(by), fingerID)
+		MotionTouchMove(int(bx), int(by), fingerID, displayId)
 	}
-	MotionTouchUp(x2, y2, fingerID)
+	MotionTouchUp(x2, y2, fingerID, displayId)
 }
 
 // MotionKeyAction 按键操作
 // 3=HOME, 24=VOLUME_UP, 25=VOLUME_DOWN, 26=POWER
-func MotionKeyAction(code int) {
+func MotionKeyAction(code int, displayId int) {
+	if displayId != 0 {
+		vdisplayhost.LogE("motion", "targeted key unavailable")
+		return
+	}
+
 	switch code {
 	case 3: // HOME
 		C.BridgePressHome()
@@ -199,8 +249,22 @@ func ImeSetClipText(text string) bool {
 	return true
 }
 
-// ImeInputText 向当前焦点输入文本
-func ImeInputText(text string) {
+var imeInputMutex sync.Mutex
+
+// ImeInputText serializes input to the requested display.
+func ImeInputText(text string, displayId int) {
+	id := displayId
+	if id < 0 {
+		vdisplayhost.LogE("AutoGoIme", "expected a nonnegative display ID")
+		return
+	}
+	imeInputMutex.Lock()
+	defer imeInputMutex.Unlock()
+	if id != 0 {
+		vdisplayhost.InputText(id, text)
+		return
+	}
+
 	cs := C.CString(text)
 	defer C.free(unsafe.Pointer(cs))
 	C.BridgeInputText(cs)
@@ -681,36 +745,71 @@ func StopEncoding() {
 
 // ─── Raw Frame Capture ───
 
-var rawFrameMu sync.RWMutex
-var rawFrameCallback func(data []byte, width, height int)
+var mainEpoch, mainRenders, backgroundRenders, virtualRenders atomic.Uint64
+var backgroundActive atomic.Bool
 
-func RawFrameSetCallback(cb func(data []byte, width, height int)) {
-	rawFrameMu.Lock()
-	rawFrameCallback = cb
-	rawFrameMu.Unlock()
+type MainScreenState struct {
+	Geometry                                                 [4]int
+	Dirty, Epoch, Renders, BackgroundRenders, VirtualRenders uint64
+	BackgroundActive, HasDirty, Ready                        bool
+}
+
+func MainCaptureState() MainScreenState {
+	w, h, _, rot := DeviceGetDisplayInfo(0)
+	return MainScreenState{Geometry: [4]int{w, h, w * 4, rot / 90}, Epoch: mainEpoch.Load(), Renders: mainRenders.Load(), BackgroundRenders: backgroundRenders.Load(), VirtualRenders: virtualRenders.Load(), Ready: w > 0 && h > 0, BackgroundActive: backgroundActive.Load()}
+}
+func RawFrameGeneration(id int) <-chan struct{} { return framebus.Generation(id) }
+func RawFrameSetSink(prepare func([]byte, int, int, int, int) func()) {
+	framebus.SetSink(prepare)
+	C.BridgeRawFrameSetCallback()
+}
+func RawFrameSetCallback(cb func([]byte, int, int, int)) {
+	framebus.SetCallback(cb)
 	C.BridgeRawFrameSetCallback()
 }
 
-//export goRawFrameCallback
-func goRawFrameCallback(data unsafe.Pointer, width, height, stride C.int) {
-	rawFrameMu.RLock()
-	cb := rawFrameCallback
-	rawFrameMu.RUnlock()
-	if cb == nil || data == nil {
-		return
-	}
-	w, h, s := int(width), int(height), int(stride)
-	n := framebuffer.SourceSize(w, h, s)
-	if n == 0 {
-		return
-	}
-	cb(framebuffer.Pack(unsafe.Slice((*byte)(data), n), w, h, s), w, h)
+type VirtualCaptureInfo struct {
+	Status    int
+	HasSource bool
 }
 
+func CaptureVirtualScreen(displayID int) (*image.NRGBA, VirtualCaptureInfo, error) {
+	before := framebus.Generation(displayID)
+	if displayID <= 0 || before == nil {
+		return nil, VirtualCaptureInfo{Status: -2}, errors.New("invalid virtual display")
+	}
+	img, err := vdisplayhost.Capture(displayID)
+	if before != framebus.Generation(displayID) {
+		return nil, VirtualCaptureInfo{Status: -5, HasSource: true}, errors.New("virtual display changed during capture")
+	}
+	if err != nil {
+		return nil, VirtualCaptureInfo{Status: -1, HasSource: true}, err
+	}
+	virtualRenders.Add(1)
+	return img, VirtualCaptureInfo{HasSource: true}, nil
+}
+func VdisplayCaptureNow(id int) bool { _, _, err := CaptureVirtualScreen(id); return err == nil }
+
+//export goRawFrameCallback
+func goRawFrameCallback(data unsafe.Pointer, width, height, stride C.int) {
+	w, h, s := int(width), int(height), int(stride)
+	n := framebuffer.SourceSize(w, h, s)
+	if data == nil || n == 0 {
+		return
+	}
+	backgroundRenders.Add(1)
+	if work := framebus.Prepare(unsafe.Slice((*byte)(data), n), w, h, s, 0, 0); work != nil {
+		work()
+	}
+}
 func RawFrameStart() {
+	backgroundActive.Store(true)
 	C.BridgeRawFrameStart()
 }
 
 func RawFrameStop() {
 	C.BridgeRawFrameStop()
+	backgroundActive.Store(false)
+	mainEpoch.Add(1)
+	framebus.Register(0)
 }

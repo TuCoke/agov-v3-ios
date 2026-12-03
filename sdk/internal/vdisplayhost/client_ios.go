@@ -1,0 +1,227 @@
+package vdisplayhost
+
+/*
+#include "host.h"
+#include <stdlib.h>
+*/
+import "C"
+
+import (
+	"encoding/json"
+	"gomaton.dev/sdk/internal/framebus"
+	"log"
+	"sync"
+	"unsafe"
+)
+
+type VdisplayInfo struct {
+	DisplayId  int    `json:"displayId"`
+	TopPackage string `json:"topPackage"`
+}
+
+// LogE writes bridge and host failures to the process error log.
+func LogE(label, message string) {
+	log.Printf("[%s] %s", label, message)
+}
+
+func vdisplayRequest(operation string, parameters map[string]any, result any) bool {
+	if parameters == nil {
+		parameters = map[string]any{}
+	}
+	encoded, err := json.Marshal(parameters)
+	if err != nil {
+		LogE("AutoGoVdisplay", operation+": "+err.Error())
+		return false
+	}
+	op := C.CString(operation)
+	payload := C.CString(string(encoded))
+	defer C.free(unsafe.Pointer(op))
+	defer C.free(unsafe.Pointer(payload))
+	var failure *C.char
+	response := C.BridgeVdisplayRequest(op, payload, &failure)
+	if failure != nil {
+		defer C.free(unsafe.Pointer(failure))
+	}
+	if response == nil {
+		message := "request failed"
+		if failure != nil {
+			message = C.GoString(failure)
+		}
+		LogE("AutoGoVdisplay", operation+": "+message)
+		return false
+	}
+	defer C.free(unsafe.Pointer(response))
+	responseJSON := []byte(C.GoString(response))
+	var connection struct {
+		Epoch uint64 `json:"_connectionEpoch"`
+	}
+	if json.Unmarshal(responseJSON, &connection) == nil && connection.Epoch != 0 {
+		captures.Lock()
+		live := captures.observe(connection.Epoch)
+		captures.Unlock()
+		if !live {
+			return false
+		}
+	}
+	if result != nil {
+		if err := json.Unmarshal(responseJSON, result); err != nil {
+			LogE("AutoGoVdisplay", operation+": invalid host result: "+err.Error())
+			return false
+		}
+	}
+	return true
+}
+
+// VdisplayPrepare probes host readiness asynchronously; it does not start a daemon.
+func VdisplayPrepare() {
+	go func() {
+		var capabilities struct {
+			Ready       *bool `json:"ready"`
+			ManualTouch *bool `json:"manualTouch"`
+		}
+		if !vdisplayRequest("capabilities", nil, &capabilities) {
+			return
+		}
+		if capabilities.Ready == nil || capabilities.ManualTouch == nil {
+			LogE("AutoGoVdisplay", "capabilities: missing ready or manualTouch flag")
+		} else if !*capabilities.Ready {
+			LogE("AutoGoVdisplay", "Virtual display host is not ready")
+		}
+	}()
+}
+
+// VdisplayCreate creates a pixel-sized virtual display and returns -1 on failure.
+func VdisplayCreate(width, height int) int {
+	if width <= 0 || height <= 0 || width > 1<<31-1 || height > 1<<31-1 {
+		LogE("AutoGoVdisplay", "create: width and height must be positive 32-bit pixel dimensions")
+		return -1
+	}
+	var result struct {
+		Epoch     uint64 `json:"_connectionEpoch"`
+		DisplayId int    `json:"displayId"`
+	}
+	if !vdisplayRequest("create", map[string]any{"width": width, "height": height}, &result) {
+		return -1
+	}
+	if result.DisplayId <= 0 || result.DisplayId > 1<<31-1 {
+		LogE("AutoGoVdisplay", "create: host returned an invalid display ID")
+		return -1
+	}
+
+	captures.Lock()
+	defer captures.Unlock()
+	if captures.disconnected || captures.epoch != result.Epoch {
+		return -1
+	}
+	framebus.Register(result.DisplayId)
+	return result.DisplayId
+}
+
+func VdisplayGetList() []VdisplayInfo {
+	var result struct {
+		Displays *[]VdisplayInfo `json:"displays"`
+	}
+	if !vdisplayRequest("list", nil, &result) {
+		return nil
+	}
+	if result.Displays == nil {
+		LogE("AutoGoVdisplay", "list: host omitted the displays array")
+		return nil
+	}
+	for _, display := range *result.Displays {
+		if display.DisplayId <= 0 || display.DisplayId > 1<<31-1 {
+			LogE("AutoGoVdisplay", "list: host returned an invalid display ID")
+			return nil
+		}
+	}
+	return *result.Displays
+}
+
+func AppLaunch(bundleID string, displayID int) bool {
+	if bundleID == "" {
+		LogE("AutoGoVdisplay", "launch: bundle ID must not be empty")
+		return false
+	}
+	return vdisplayRequest("launch", map[string]any{"displayId": displayID, "bundleId": bundleID}, nil)
+}
+
+// VdisplayPreview uses commands 1 show, 2 hide, 3 title, 4 size, 5 position.
+func VdisplayPreview(displayId, command, a, b int, text string) bool {
+	return vdisplayRequest("preview", map[string]any{
+		"displayId": displayId, "command": command, "a": a, "b": b, "text": text,
+	}, nil)
+}
+
+func VdisplayDestroy(displayId int) {
+	if displayId <= 0 {
+		LogE("AutoGoVdisplay", "destroy: display ID must be positive")
+		return
+	}
+
+	captures.retire(displayId)
+	framebus.Forget(displayId)
+	vdisplayRequest("destroy", map[string]any{"displayId": displayId}, nil)
+}
+
+var vdisplayCallbackMu sync.RWMutex
+var vdisplayCallback func(displayId, action, x, y int)
+var vdisplayCallbackOnce sync.Once
+
+// VdisplayPreviewSetCallback observes optional host events. Remote interaction may
+// not emit them. Callbacks execute in order, outside locks, and may issue requests.
+func VdisplayPreviewSetCallback(callback func(displayId, action, x, y int)) {
+	vdisplayCallbackMu.Lock()
+	vdisplayCallback = callback
+	vdisplayCallbackMu.Unlock()
+	vdisplayCallbackOnce.Do(func() { C.BridgeVdisplaySetCallback() })
+}
+
+//export goVdisplayTouchCallback
+func goVdisplayTouchCallback(displayId, action, x, y C.int) {
+	vdisplayCallbackMu.RLock()
+	callback := vdisplayCallback
+	vdisplayCallbackMu.RUnlock()
+	if callback != nil {
+		callback(int(displayId), int(action), int(x), int(y))
+	}
+}
+
+// Target resolves the optional final display argument used by legacy v3 callers.
+func Target(ids []int) int {
+	if len(ids) == 0 {
+		return 0
+	}
+	if len(ids) != 1 {
+		return -1
+	}
+	return ids[0]
+}
+
+func Touch(display, action, finger, x, y int) bool {
+	if display <= 0 || finger < 0 || finger >= 10 {
+		return false
+	}
+	args := map[string]any{"displayId": display, "action": action, "fingerId": finger}
+	if action == 0 || action == 2 {
+		args["x"], args["y"] = x, y
+	}
+	return vdisplayRequest("touch", args, nil)
+}
+
+func InputText(display int, text string) bool {
+	return display > 0 && vdisplayRequest("input-text", map[string]any{"displayId": display, "text": text}, nil)
+}
+
+// Geometry reads the host's source-scene geometry without sampling its preview.
+func Geometry(id int) (int, int, float64, int) {
+	var target struct {
+		ID            int `json:"displayId"`
+		Width, Height int
+		Scale         float64
+	}
+	if id <= 0 || !vdisplayRequest("capture-target", map[string]any{"displayId": id}, &target) ||
+		target.ID != id || target.Width <= 0 || target.Height <= 0 || !(target.Scale > 0) {
+		return 0, 0, 0, 0
+	}
+	return target.Width, target.Height, target.Scale, 0
+}

@@ -32,3 +32,22 @@ func Pack(src []byte, width, height, stride int) []byte {
 	}
 	return dst
 }
+
+// BGRAToNRGBA converts owned premultiplied Quartz pixels in place, skipping row padding.
+func BGRAToNRGBA(p []byte, w, h, stride int) {
+	for y := 0; y < h; y++ {
+		row := p[y*stride : y*stride+w*4]
+		for x := 0; x < len(row); x += 4 {
+			b, g, r, a := row[x], row[x+1], row[x+2], row[x+3]
+			if a == 0 {
+				b, g, r = 0, 0, 0
+			} else if a != 255 {
+				b, g, r = straight(b, a), straight(g, a), straight(r, a)
+			}
+			row[x], row[x+1], row[x+2] = r, g, b
+		}
+	}
+}
+func straight(channel, alpha byte) byte {
+	return byte(min(255, (int(channel)*255+int(alpha)/2)/int(alpha)))
+}

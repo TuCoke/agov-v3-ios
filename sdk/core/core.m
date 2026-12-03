@@ -23,7 +23,7 @@ static id unpack(ag_ios_result result) {
 
 extern int proc_pidpath(int pid, void *buffer, uint32_t buffersize);
 
-void *BridgeScreenshotRaw(int *outWidth, int *outHeight, int *outBytesPerRow) {
+void *BridgeScreenshotRaw(int *outWidth, int *outHeight, int *outBytesPerRow, int *outRotation) {
     @autoreleasepool {
         NSDictionary *info = unpack(AGDisplayInfo());
         int w = [info[@"width"] intValue], h = [info[@"height"] intValue];
@@ -41,6 +41,7 @@ void *BridgeScreenshotRaw(int *outWidth, int *outHeight, int *outBytesPerRow) {
             AGDrawImage(context,image,w,h,rotation);
             CGContextRelease(context);
             *outWidth=w; *outHeight=h; *outBytesPerRow=w*4;
+            if (outRotation) *outRotation = rotation * 90;
         } else { free(pixels); pixels=NULL; }
         CGImageRelease(image);
         return pixels;
