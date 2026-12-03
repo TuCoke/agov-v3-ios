@@ -32,7 +32,7 @@ func New() *HUD {
 	nextID++
 	mu.Unlock()
 
-	width, height, _, _ := core.DeviceGetDisplayInfo()
+	width, height, _, _ := core.DeviceGetDisplayInfo(0)
 
 	core.HudCreate(id)
 	core.HudSetPosition(id, 0, float32(height-50), float32(width), float32(height))

@@ -18,33 +18,186 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"gomaton.dev/sdk/core"
 	"gomaton.dev/sdk/images/bmp"
 	"gomaton.dev/sdk/images/imaging"
 )
 
-var (
-	capMu sync.RWMutex
-	capCb func(img *image.NRGBA)
-)
-
+var capCb func(*image.NRGBA)
 var startCallbackStream sync.Once
 
-func startImageCallbacks() {
-	core.RawFrameSetCallback(func(src []byte, width, height, displayID int) {
-		if displayID != 0 || src == nil {
+type screenCapture struct {
+	img        *image.NRGBA // Immutable after publication; never exposed to callers.
+	fallback   *image.NRGBA // Requested media reply, not yet published by screenImage.
+	main       core.MainScreenState
+	capturedAt time.Time // Successful capture completion; cache reads never extend this window.
+}
+
+const captureReuseWindow = 15 * time.Millisecond
+
+var (
+	capImages = make(map[int]*screenCapture)
+	capMu     sync.RWMutex
+)
+
+func init() {
+	core.RawFrameSetSink(receiveFrame)
+}
+
+// Native delivery is used only for lifecycle events and explicitly requested
+// host fallback images. It never takes the per-display acquisition lock held by the requester.
+func receiveFrame(src []byte, width, height, stride, displayId int) func() {
+	if displayId < 0 {
+		return nil
+	}
+	capMu.Lock()
+	if src == nil || width <= 0 || height <= 0 {
+		delete(capImages, displayId)
+		capMu.Unlock()
+		return nil
+	}
+	if width > len(src)/4 || stride < width*4 || height > len(src)/stride {
+		capMu.Unlock()
+		return nil
+	}
+	if displayId == 0 && capCb == nil {
+		capMu.Unlock()
+		return nil
+	}
+	capture := capImages[displayId]
+	if capture == nil {
+		capture = &screenCapture{}
+		capImages[displayId] = capture
+	}
+	capMu.Unlock()
+	return func() {
+		img := image.NewNRGBA(image.Rect(0, 0, width, height))
+		for row := 0; row < height; row++ {
+			copy(img.Pix[row*img.Stride:(row+1)*img.Stride], src[row*stride:row*stride+img.Stride])
+		}
+		capMu.Lock()
+		if capImages[displayId] != capture {
+			capMu.Unlock()
 			return
 		}
-		capMu.RLock()
-		cb := capCb
-		capMu.RUnlock()
-		if cb != nil {
-			// The core callback already owns a packed copy for this delivery.
-			cb(&image.NRGBA{Pix: src, Stride: width * 4, Rect: image.Rect(0, 0, width, height)})
+		if displayId > 0 {
+			capture.fallback = img
 		}
-	})
-	go core.RawFrameStart()
+		cb := capCb
+		capMu.Unlock()
+		if displayId == 0 && cb != nil {
+			cb(img)
+		}
+	}
+}
+
+// screenImage acquires one consistent frame per operation. Consumers must only
+// read it; subsequent updates replace storage instead of overwriting old pixels.
+func screenImage(displayId int) *image.NRGBA {
+	if displayId < 0 {
+		return nil
+	}
+	core.Mutex.Lock(displayId)
+	defer core.Mutex.Unlock(displayId)
+	var retired <-chan struct{}
+	if displayId > 0 {
+		retired = core.RawFrameGeneration(displayId)
+		if retired == nil {
+			return nil
+		}
+	}
+	capMu.Lock()
+	capture := capImages[displayId]
+	if capture == nil {
+		capture = &screenCapture{}
+		capImages[displayId] = capture
+	}
+	previous, key := capture.img, capture.main
+	// This local fast path does not query native dirty state or remote metadata.
+	// Invalidation still wins; each display owns its own completion timestamp.
+	select {
+	case <-retired:
+		delete(capImages, displayId)
+		capMu.Unlock()
+		return nil
+	default:
+	}
+	if previous != nil && !capture.capturedAt.IsZero() && time.Since(capture.capturedAt) < captureReuseWindow {
+		capMu.Unlock()
+		return previous
+	}
+	capMu.Unlock()
+
+	var img *image.NRGBA
+	var state core.MainScreenState
+	var err error
+	if displayId == 0 {
+		state = core.MainCaptureState()
+		if state.Ready && state.HasDirty && previous != nil && key.HasDirty &&
+			state.Dirty == key.Dirty && state.Epoch == key.Epoch && state.Geometry == key.Geometry {
+			capMu.RLock()
+			current := capImages[0] == capture
+			capMu.RUnlock()
+			if current {
+				return previous
+			}
+			return nil
+		}
+		var m core.MainCaptureInfo
+		img, m, err = core.CaptureMainScreen()
+		// Never bind a post-render dirty count to these pixels. If state changes
+		// during render, the next request will conservatively render again.
+		state.HasDirty = state.Ready && state.HasDirty && state.Geometry == [4]int{m.Width, m.Height, m.Stride, m.Rotation / 90}
+	} else {
+		var m core.VirtualCaptureInfo
+		img, m, err = core.CaptureVirtualScreen(displayId)
+		if err != nil && m.Status == -1 && m.HasSource {
+			core.LogE("AutoGoImages", "direct source capture unsupported; requesting host snapshot fallback")
+			capMu.Lock()
+			capture.fallback = nil
+			capMu.Unlock()
+			if core.VdisplayCaptureNow(displayId) {
+				capMu.Lock()
+				if capImages[displayId] == capture {
+					img = capture.fallback
+					capture.fallback = nil
+				}
+				capMu.Unlock()
+				if img != nil {
+					err = nil
+				}
+			}
+		}
+	}
+	// Compare immutable pixels outside the shared metadata lock so other displays
+	// can read their cache or publish while this display checks a large frame.
+	changed := img != nil && (previous == nil || previous.Rect != img.Rect || !bytes.Equal(previous.Pix, img.Pix))
+	if img != nil && !changed {
+		img = previous
+	}
+	capMu.Lock()
+	defer capMu.Unlock()
+	if capImages[displayId] != capture {
+		return nil
+	}
+	select {
+	case <-retired:
+		delete(capImages, displayId)
+		return nil
+	default:
+	}
+	if err != nil || img == nil {
+		delete(capImages, displayId)
+		if err != nil {
+			core.LogE("AutoGoImages", err.Error())
+		}
+		return nil
+	}
+	capture.img, capture.main, capture.fallback = img, state, nil
+	capture.capturedAt = time.Now()
+	return img
 }
 
 type colorInfo struct {
@@ -73,26 +226,23 @@ func SetCallback(callback func(img *image.NRGBA)) {
 	capCb = callback
 	capMu.Unlock()
 	if callback != nil {
-		startCallbackStream.Do(startImageCallbacks)
+		startCallbackStream.Do(func() { go core.RawFrameStart() })
 	}
 }
 
-func CaptureScreen(x1, y1, x2, y2 int, displayId ...int) *image.NRGBA {
-	if len(displayId) > 1 {
+// CaptureScreen synchronously refreshes the selected screen and returns independent
+// pixels. For 15 ms after a successful capture, each display reuses its internal
+// frame without querying native state. After that, main-screen dirty hits avoid
+// render/readback; virtual screens capture because no change token is verified.
+// Cache reads do not extend the window. Returned pixels are always independent.
+// Failure outside the reuse window returns nil, not old pixels.
+func CaptureScreen(x1, y1, x2, y2, displayId int) *image.NRGBA {
+	capimg := screenImage(displayId)
+	if capimg == nil {
 		return nil
 	}
-	var frame *image.NRGBA
-	var err error
-	if len(displayId) == 0 || displayId[0] == 0 {
-		frame, _, err = core.CaptureMainScreen()
-	} else {
-		frame, _, err = core.CaptureVirtualScreen(displayId[0])
-	}
-	if err != nil {
-		return nil
-	}
-	width1 := frame.Rect.Dx()
-	height1 := frame.Rect.Dy()
+	width1 := capimg.Rect.Dx()
+	height1 := capimg.Rect.Dy()
 	if x2 == 0 || x2 > width1 {
 		x2 = width1
 	}
@@ -105,21 +255,23 @@ func CaptureScreen(x1, y1, x2, y2 int, displayId ...int) *image.NRGBA {
 	}
 
 	if x1 == 0 && y1 == 0 && x2 == width1 && y2 == height1 {
-		return frame
+		img := image.NewNRGBA(capimg.Rect)
+		copy(img.Pix, capimg.Pix)
+		return img
 	}
 	width2 := x2 - x1
 	height2 := y2 - y1
 	img := image.NewNRGBA(image.Rect(0, 0, width2, height2))
 	for y := 0; y < height2; y++ {
-		srcOffset := (y1+y)*frame.Stride + x1*4
+		srcOffset := (y1+y)*capimg.Stride + x1*4
 		destOffset := y * img.Stride
-		copy(img.Pix[destOffset:], frame.Pix[srcOffset:srcOffset+width2*4])
+		copy(img.Pix[destOffset:], capimg.Pix[srcOffset:srcOffset+width2*4])
 	}
 	return img
 }
 
-func Pixel(x, y int, displayId ...int) string {
-	capimg := CaptureScreen(0, 0, 0, 0, displayId...)
+func Pixel(x, y int, displayId int) string {
+	capimg := screenImage(displayId)
 
 	if capimg == nil {
 		return ""
@@ -128,13 +280,13 @@ func Pixel(x, y int, displayId ...int) string {
 	return fmt.Sprintf("%02X%02X%02X", c.R, c.G, c.B)
 }
 
-func CmpColor(x, y int, colorStr string, sim float32, displayId ...int) bool {
+func CmpColor(x, y int, colorStr string, sim float32, displayId int) bool {
 	colorStr = strings.ReplaceAll(colorStr, "[", "")
 	colorStr = strings.ReplaceAll(colorStr, "]", "")
 	colorStr = strings.ReplaceAll(colorStr, "#", "")
 	colorStr = strings.ReplaceAll(colorStr, " ", "")
 	colorStr = strings.ReplaceAll(colorStr, `"`, "")
-	capimg := CaptureScreen(0, 0, 0, 0, displayId...)
+	capimg := screenImage(displayId)
 	if capimg == nil {
 
 		return false
@@ -152,8 +304,8 @@ func CmpColor(x, y int, colorStr string, sim float32, displayId ...int) bool {
 	return false
 }
 
-func FindColor(x1, y1, x2, y2 int, colorStr string, sim float32, dir int, displayId ...int) (int, int) {
-	img := CaptureScreen(x1, y1, x2, y2, displayId...)
+func FindColor(x1, y1, x2, y2 int, colorStr string, sim float32, dir int, displayId int) (int, int) {
+	img := CaptureScreen(x1, y1, x2, y2, displayId)
 	if img == nil {
 		return -1, -1
 	}
@@ -186,13 +338,13 @@ func FindColor(x1, y1, x2, y2 int, colorStr string, sim float32, dir int, displa
 	return -1, -1
 }
 
-func GetColorCountInRegion(x1, y1, x2, y2 int, colorStr string, sim float32, displayId ...int) int {
+func GetColorCountInRegion(x1, y1, x2, y2 int, colorStr string, sim float32, displayId int) int {
 	colorStr = strings.ReplaceAll(colorStr, "[", "")
 	colorStr = strings.ReplaceAll(colorStr, "]", "")
 	colorStr = strings.ReplaceAll(colorStr, "#", "")
 	colorStr = strings.ReplaceAll(colorStr, " ", "")
 	colorStr = strings.ReplaceAll(colorStr, `"`, "")
-	img := CaptureScreen(x1, y1, x2, y2, displayId...)
+	img := CaptureScreen(x1, y1, x2, y2, displayId)
 	if img == nil {
 		return 0
 	}
@@ -220,7 +372,7 @@ func GetColorCountInRegion(x1, y1, x2, y2 int, colorStr string, sim float32, dis
 	return s
 }
 
-func DetectsMultiColors(colors string, sim float32, displayId ...int) bool {
+func DetectsMultiColors(colors string, sim float32, displayId int) bool {
 	colors = strings.ReplaceAll(colors, "[", "")
 	colors = strings.ReplaceAll(colors, "]", "")
 	colors = strings.ReplaceAll(colors, "#", "")
@@ -230,7 +382,7 @@ func DetectsMultiColors(colors string, sim float32, displayId ...int) bool {
 	if len(arr) < 3 || len(arr)%3 != 0 {
 		return false
 	}
-	capimg := CaptureScreen(0, 0, 0, 0, displayId...)
+	capimg := screenImage(displayId)
 	if capimg == nil {
 
 		return false
@@ -267,8 +419,8 @@ func DetectsMultiColorsFromResource(name string) bool {
 	return DetectsMultiColors(p.Colors, p.Sim, p.DisplayID)
 }
 
-func FindMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir int, displayId ...int) (int, int) {
-	points := findMultiColors(x1, y1, x2, y2, colors, sim, dir, 1, displayId...)
+func FindMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir int, displayId int) (int, int) {
+	points := findMultiColors(x1, y1, x2, y2, colors, sim, dir, 1, displayId)
 	if len(points) == 0 {
 		return -1, -1
 	}
@@ -293,11 +445,11 @@ func FindMultiColorsFromResource(name string) (int, int) {
 	return FindMultiColors(p.X1, p.Y1, p.X2, p.Y2, p.Colors, p.Sim, p.Dir, p.DisplayID)
 }
 
-func FindMultiColorsAll(x1, y1, x2, y2 int, colors string, sim float32, dir int, displayId ...int) []Point {
-	return findMultiColors(x1, y1, x2, y2, colors, sim, dir, 0, displayId...)
+func FindMultiColorsAll(x1, y1, x2, y2 int, colors string, sim float32, dir int, displayId int) []Point {
+	return findMultiColors(x1, y1, x2, y2, colors, sim, dir, 0, displayId)
 }
 
-func findMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir, limit int, displayId ...int) []Point {
+func findMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir, limit int, displayId int) []Point {
 	colors = strings.ReplaceAll(colors, "[", "")
 	colors = strings.ReplaceAll(colors, "]", "")
 	colors = strings.ReplaceAll(colors, "#", "")
@@ -313,7 +465,7 @@ func findMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir, limit 
 	infos := parseRemainingColors(arr[1:], sim)
 	minOffsetX, maxOffsetX, minOffsetY, maxOffsetY := calcColorBounds(infos)
 
-	img := CaptureScreen(x1, y1, x2, y2, displayId...)
+	img := CaptureScreen(x1, y1, x2, y2, displayId)
 	if img == nil {
 		return nil
 	}
@@ -769,17 +921,17 @@ func genRange(dir, x1, y1, x2, y2 int) opRange2D {
 }
 
 // FindImage returns the best non-scaled template match in a screen region.
-func FindImage(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayId ...int) (int, int) {
-	return firstMatch(matchImage(CaptureScreen(x1, y1, x2, y2, displayId...), x1, y1, template, isGray, isTransparent, sim, false))
+func FindImage(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayId int) (int, int) {
+	return firstMatch(matchImage(CaptureScreen(x1, y1, x2, y2, displayId), x1, y1, template, isGray, isTransparent, sim, false))
 }
 
 // FindImageFromResource uses the same matcher with a preloaded image resource.
-func FindImageFromResource(x1, y1, x2, y2 int, name string, isGray, isTransparent bool, sim float32, displayId ...int) (int, int) {
+func FindImageFromResource(x1, y1, x2, y2 int, name string, isGray, isTransparent bool, sim float32, displayId int) (int, int) {
 	b := resource.Image(name)
 	if b == nil {
 		return -1, -1
 	}
-	return FindImage(x1, y1, x2, y2, b, isGray, isTransparent, sim, displayId...)
+	return FindImage(x1, y1, x2, y2, b, isGray, isTransparent, sim, displayId)
 }
 
 // FindImageFromImage searches in memory; coordinates are relative to the image origin.
@@ -788,6 +940,6 @@ func FindImageFromImage(img *image.NRGBA, template *[]byte, isGray, isTransparen
 }
 
 // FindImageAll returns non-overlapping matches in descending similarity order.
-func FindImageAll(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayId ...int) []Point {
-	return matchImage(CaptureScreen(x1, y1, x2, y2, displayId...), x1, y1, template, isGray, isTransparent, sim, true)
+func FindImageAll(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayId int) []Point {
+	return matchImage(CaptureScreen(x1, y1, x2, y2, displayId), x1, y1, template, isGray, isTransparent, sim, true)
 }

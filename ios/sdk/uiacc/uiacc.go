@@ -678,7 +678,7 @@ func (n *UiObject) Click() bool {
 	if b.Width <= 0 || b.Height <= 0 {
 		return false
 	}
-	motion.Click(b.CenterX, b.CenterY, 0)
+	motion.Click(b.CenterX, b.CenterY, 0, 0)
 	return true
 }
 

@@ -73,11 +73,11 @@ func goVirtualDisplayFrame(data unsafe.Pointer, w, h, stride, id C.int, epoch, s
 	src := unsafe.Slice((*byte)(data), size)
 	work := framebus.Prepare(src, int(w), int(h), int(stride), int(id), uint64(sequence))
 	captures.Unlock()
+	if work != nil {
+		work()
+	}
 	if s != nil {
 		frame := copyFrame(src, int(w), int(h), int(stride))
 		s.publish(uint64(epoch), uint64(sequence), frame, false)
-	}
-	if work != nil {
-		work()
 	}
 }

@@ -17,6 +17,6 @@ func SetClipText(text string) bool {
 }
 
 // InputText 向当前焦点控件输入文本
-func InputText(text string, displayId ...int) {
-	core.ImeInputText(text, displayId...)
+func InputText(text string, displayId int) {
+	core.ImeInputText(text, displayId)
 }

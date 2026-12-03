@@ -84,9 +84,9 @@ func AppLaunch(packageName string, displayId ...int) bool {
 }
 
 // DeviceGetDisplayInfo 获取屏幕信息
-func DeviceGetDisplayInfo(displayId ...int) (width, height int, scale float64, rotation int) {
-	if id := vdisplayhost.Target(displayId); id != 0 {
-		return vdisplayhost.Geometry(id)
+func DeviceGetDisplayInfo(displayId int) (width, height int, scale float64, rotation int) {
+	if displayId != 0 {
+		return vdisplayhost.Geometry(displayId)
 	}
 	var w, h C.double
 	C.BridgeNativeSize(&w, &h)
@@ -95,9 +95,9 @@ func DeviceGetDisplayInfo(displayId ...int) (width, height int, scale float64, r
 }
 
 // MotionTouchDown 手指按下
-func MotionTouchDown(x, y, fingerID int, displayId ...int) {
-	if id := vdisplayhost.Target(displayId); id != 0 {
-		vdisplayhost.Touch(id, 0, fingerID, x, y)
+func MotionTouchDown(x, y, fingerID int, displayId int) {
+	if displayId != 0 {
+		vdisplayhost.Touch(displayId, 0, fingerID, x, y)
 		return
 	}
 
@@ -105,9 +105,9 @@ func MotionTouchDown(x, y, fingerID int, displayId ...int) {
 }
 
 // MotionTouchMove 手指移动
-func MotionTouchMove(x, y, fingerID int, displayId ...int) {
-	if id := vdisplayhost.Target(displayId); id != 0 {
-		vdisplayhost.Touch(id, 2, fingerID, x, y)
+func MotionTouchMove(x, y, fingerID int, displayId int) {
+	if displayId != 0 {
+		vdisplayhost.Touch(displayId, 2, fingerID, x, y)
 		return
 	}
 
@@ -115,9 +115,9 @@ func MotionTouchMove(x, y, fingerID int, displayId ...int) {
 }
 
 // MotionTouchUp 手指弹起
-func MotionTouchUp(x, y, fingerID int, displayId ...int) {
-	if id := vdisplayhost.Target(displayId); id != 0 {
-		vdisplayhost.Touch(id, 1, fingerID, x, y)
+func MotionTouchUp(x, y, fingerID int, displayId int) {
+	if displayId != 0 {
+		vdisplayhost.Touch(displayId, 1, fingerID, x, y)
 		return
 	}
 
@@ -125,8 +125,8 @@ func MotionTouchUp(x, y, fingerID int, displayId ...int) {
 }
 
 // MotionSwipe 线性滑动
-func MotionSwipe(x1, y1, x2, y2, duration, fingerID int, displayId ...int) {
-	MotionTouchDown(x1, y1, fingerID, displayId...)
+func MotionSwipe(x1, y1, x2, y2, duration, fingerID int, displayId int) {
+	MotionTouchDown(x1, y1, fingerID, displayId)
 	dx := float64(x2 - x1)
 	dy := float64(y2 - y1)
 	steps := duration / 10
@@ -143,14 +143,14 @@ func MotionSwipe(x1, y1, x2, y2, duration, fingerID int, displayId ...int) {
 		if toNext > 0 {
 			time.Sleep(time.Duration(toNext))
 		}
-		MotionTouchMove(x1+int(stepX*float64(i+1)), y1+int(stepY*float64(i+1)), fingerID, displayId...)
+		MotionTouchMove(x1+int(stepX*float64(i+1)), y1+int(stepY*float64(i+1)), fingerID, displayId)
 	}
-	MotionTouchUp(x2, y2, fingerID, displayId...)
+	MotionTouchUp(x2, y2, fingerID, displayId)
 }
 
 // MotionSwipe2 贝塞尔曲线滑动（更拟人）
-func MotionSwipe2(x1, y1, x2, y2, duration, fingerID int, displayId ...int) {
-	MotionTouchDown(x1, y1, fingerID, displayId...)
+func MotionSwipe2(x1, y1, x2, y2, duration, fingerID int, displayId int) {
+	MotionTouchDown(x1, y1, fingerID, displayId)
 
 	steps := duration / 10
 	if steps < 1 {
@@ -182,15 +182,15 @@ func MotionSwipe2(x1, y1, x2, y2, duration, fingerID int, displayId ...int) {
 		if toNext > 0 {
 			time.Sleep(time.Duration(toNext))
 		}
-		MotionTouchMove(int(bx), int(by), fingerID, displayId...)
+		MotionTouchMove(int(bx), int(by), fingerID, displayId)
 	}
-	MotionTouchUp(x2, y2, fingerID, displayId...)
+	MotionTouchUp(x2, y2, fingerID, displayId)
 }
 
 // MotionKeyAction 按键操作
 // 3=HOME, 24=VOLUME_UP, 25=VOLUME_DOWN, 26=POWER
-func MotionKeyAction(code int, displayId ...int) {
-	if id := vdisplayhost.Target(displayId); id != 0 {
+func MotionKeyAction(code int, displayId int) {
+	if displayId != 0 {
 		vdisplayhost.LogE("motion", "targeted key unavailable")
 		return
 	}
@@ -252,10 +252,10 @@ func ImeSetClipText(text string) bool {
 var imeInputMutex sync.Mutex
 
 // ImeInputText serializes input to the requested display.
-func ImeInputText(text string, displayId ...int) {
-	id := vdisplayhost.Target(displayId)
+func ImeInputText(text string, displayId int) {
+	id := displayId
 	if id < 0 {
-		vdisplayhost.LogE("AutoGoIme", "expected at most one nonnegative display ID")
+		vdisplayhost.LogE("AutoGoIme", "expected a nonnegative display ID")
 		return
 	}
 	imeInputMutex.Lock()
@@ -755,8 +755,8 @@ type MainScreenState struct {
 }
 
 func MainCaptureState() MainScreenState {
-	w, h, _, rot := DeviceGetDisplayInfo()
-	return MainScreenState{Geometry: [4]int{w, h, w * 4, rot}, Epoch: mainEpoch.Load(), Renders: mainRenders.Load(), BackgroundRenders: backgroundRenders.Load(), VirtualRenders: virtualRenders.Load(), Ready: w > 0 && h > 0, BackgroundActive: backgroundActive.Load()}
+	w, h, _, rot := DeviceGetDisplayInfo(0)
+	return MainScreenState{Geometry: [4]int{w, h, w * 4, rot / 90}, Epoch: mainEpoch.Load(), Renders: mainRenders.Load(), BackgroundRenders: backgroundRenders.Load(), VirtualRenders: virtualRenders.Load(), Ready: w > 0 && h > 0, BackgroundActive: backgroundActive.Load()}
 }
 func RawFrameGeneration(id int) <-chan struct{} { return framebus.Generation(id) }
 func RawFrameSetSink(prepare func([]byte, int, int, int, int) func()) {

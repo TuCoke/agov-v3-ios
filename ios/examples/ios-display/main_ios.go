@@ -9,7 +9,7 @@ import (
 
 //export AGOVRun
 func AGOVRun() {
-	w, h, scale, rotation := device.GetDisplayInfo()
+	w, h, scale, rotation := device.GetDisplayInfo(0)
 	battery, state := device.GetBattery(), device.GetBatteryStatus()
 	brightness := device.GetBrightness()
 	total, available := device.GetTotalMem(), device.GetAvailMem()

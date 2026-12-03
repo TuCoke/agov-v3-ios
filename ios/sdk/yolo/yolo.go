@@ -74,8 +74,8 @@ func New(version string, cpuThreadNum int, paramPath, binPath, labels string) *Y
 	return &Yolo{pointer: model, labels: names}
 }
 
-func (y *Yolo) Detect(x1, y1, x2, y2 int, displayId ...int) []Result {
-	return y.detect(images.CaptureScreen(x1, y1, x2, y2, displayId...), x1, y1)
+func (y *Yolo) Detect(x1, y1, x2, y2 int, displayId int) []Result {
+	return y.detect(images.CaptureScreen(x1, y1, x2, y2, displayId), x1, y1)
 }
 
 func (y *Yolo) DetectFromImage(img *image.NRGBA) []Result {

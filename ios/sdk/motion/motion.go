@@ -9,58 +9,58 @@ import (
 	"gomaton.dev/sdk/core"
 )
 
-func TouchDown(x, y, fingerID int, displayId ...int) {
-	core.MotionTouchDown(x, y, fingerID, displayId...)
+func TouchDown(x, y, fingerID int, displayId int) {
+	core.MotionTouchDown(x, y, fingerID, displayId)
 }
 
-func TouchMove(x, y, fingerID int, displayId ...int) {
-	core.MotionTouchMove(x, y, fingerID, displayId...)
+func TouchMove(x, y, fingerID int, displayId int) {
+	core.MotionTouchMove(x, y, fingerID, displayId)
 }
 
-func TouchUp(x, y, fingerID int, displayId ...int) {
-	core.MotionTouchUp(x, y, fingerID, displayId...)
+func TouchUp(x, y, fingerID int, displayId int) {
+	core.MotionTouchUp(x, y, fingerID, displayId)
 }
 
-func Click(x, y, fingerID int, displayId ...int) {
-	TouchDown(x, y, fingerID, displayId...)
+func Click(x, y, fingerID int, displayId int) {
+	TouchDown(x, y, fingerID, displayId)
 	sleep(random(10, 20))
-	TouchUp(x, y, fingerID, displayId...)
+	TouchUp(x, y, fingerID, displayId)
 }
 
-func LongClick(x, y, duration, fingerID int, displayId ...int) {
-	TouchDown(x, y, fingerID, displayId...)
+func LongClick(x, y, duration, fingerID int, displayId int) {
+	TouchDown(x, y, fingerID, displayId)
 	sleep(duration + random(1, 20))
-	TouchUp(x, y, fingerID, displayId...)
+	TouchUp(x, y, fingerID, displayId)
 }
 
-func Swipe(x1, y1, x2, y2, duration, fingerID int, displayId ...int) {
-	core.MotionSwipe(x1, y1, x2, y2, duration, fingerID, displayId...)
+func Swipe(x1, y1, x2, y2, duration, fingerID int, displayId int) {
+	core.MotionSwipe(x1, y1, x2, y2, duration, fingerID, displayId)
 }
 
-func Swipe2(x1, y1, x2, y2, duration, fingerID int, displayId ...int) {
-	core.MotionSwipe2(x1, y1, x2, y2, duration, fingerID, displayId...)
+func Swipe2(x1, y1, x2, y2, duration, fingerID int, displayId int) {
+	core.MotionSwipe2(x1, y1, x2, y2, duration, fingerID, displayId)
 }
 
-func Home(displayId ...int) {
-	KeyAction(KEYCODE_HOME, displayId...)
+func Home(displayId int) {
+	KeyAction(KEYCODE_HOME, displayId)
 }
 
-func Recents(displayId ...int) {
-	KeyAction(KEYCODE_HOME, displayId...)
+func Recents(displayId int) {
+	KeyAction(KEYCODE_HOME, displayId)
 	sleep(random(10, 20))
-	KeyAction(KEYCODE_HOME, displayId...)
+	KeyAction(KEYCODE_HOME, displayId)
 }
 
-func VolumeUp(displayId ...int) {
-	KeyAction(KEYCODE_VOLUME_UP, displayId...)
+func VolumeUp(displayId int) {
+	KeyAction(KEYCODE_VOLUME_UP, displayId)
 }
 
-func VolumeDown(displayId ...int) {
-	KeyAction(KEYCODE_VOLUME_DOWN, displayId...)
+func VolumeDown(displayId int) {
+	KeyAction(KEYCODE_VOLUME_DOWN, displayId)
 }
 
-func KeyAction(code int, displayId ...int) {
-	core.MotionKeyAction(code, displayId...)
+func KeyAction(code int, displayId int) {
+	core.MotionKeyAction(code, displayId)
 }
 
 func random(min, max int) int {

@@ -18,6 +18,12 @@ CMake 或 Ninja 不在 PATH 时，通过 `-CMake`、`-Ninja` 指定可执行文�
 go -C ios/sdk test ./internal/framebuffer ./internal/vdisplayhost
 ```
 
+## iOS 2.0.4 的屏幕参数与截图缓存
+
+`motion.Click(x, y, fingerID, displayId)`、`images.CaptureScreen(x1, y1, x2, y2, displayId)` 等接口要求显式选择屏幕。迁移旧脚本时，原先省略的主屏参数填 `0`；操作副屏时传创建得到的 ID。
+
+同一屏幕成功采集后的 15 毫秒内可复用内部帧；读取缓存不会延长窗口。公开截图返回独立像素。副屏销毁、场景失效和连接断开会撤销对应缓存。当前主屏后端没有提供已验证的 dirty 计数，因此在复用窗口之外会重新取帧。
+
 ## 视觉处理
 
 OpenCV 构建 core、imgproc 和 imgcodecs，包含 JPEG、PNG 等编解码；本配置关闭 TIFF、WebP、OpenEXR 和 JPEG 2000。NCNN 使用 CPU 后端。YOLO v5/v8 的后处理和 PPOCR v2/v5 的检测识别复用项目 v2 的 C++ 实现。算法权重属于运行资源，打包时将 `ios/resources/models` 复制为 App bundle 根目录的 `models`。YOLO 从调用者提供的 param、bin 和标签文件加载。vision 示例的可选命令行参数依次为模型版本、param 路径、bin 路径、标签文件路径。

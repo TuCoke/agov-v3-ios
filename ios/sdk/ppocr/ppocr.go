@@ -56,8 +56,8 @@ func New(version string) *Ppocr {
 	return e
 }
 
-func (p *Ppocr) Ocr(x1, y1, x2, y2 int, colorStr string, displayId ...int) []Result {
-	return p.ocr(images.CaptureScreen(x1, y1, x2, y2, displayId...), x1, y1, colorStr)
+func (p *Ppocr) Ocr(x1, y1, x2, y2 int, colorStr string, displayId int) []Result {
+	return p.ocr(images.CaptureScreen(x1, y1, x2, y2, displayId), x1, y1, colorStr)
 }
 
 func (p *Ppocr) OcrFromImage(img *image.NRGBA, colorStr string) []Result {
