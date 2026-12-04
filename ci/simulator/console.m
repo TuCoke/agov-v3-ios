@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import "../../runtime/tests/display_nodes_test.m"
 #include <stdio.h>
+#include <string.h>
 
 // Built only into the simulator fixture so Go stdout and native stderr survive app termination.
 __attribute__((constructor)) static void recordScriptOutput(void) {
@@ -26,8 +27,13 @@ __attribute__((constructor)) static void recordScriptOutput(void) {
                              atomically:YES encoding:NSUTF8StringEncoding error:nil];
                 }];
         }
-        if (getenv("AGOV_DEVICE_RUN")) return;
-        NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"script-console.log"];
+        NSString *file = @"script-console.log";
+        const char *run = getenv("AGOV_DEVICE_RUN");
+        if (run) {
+            if (strlen(run) != 32 || strspn(run, "abcdef0123456789") != 32) return;
+            file = [NSString stringWithFormat:@"sdk-trace-%s.log",run];
+        }
+        NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:file];
         if (freopen(path.fileSystemRepresentation, "a", stdout)) setvbuf(stdout, NULL, _IONBF, 0);
         if (freopen(path.fileSystemRepresentation, "a", stderr)) setvbuf(stderr, NULL, _IONBF, 0);
     }

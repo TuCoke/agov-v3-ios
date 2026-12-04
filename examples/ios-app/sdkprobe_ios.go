@@ -72,6 +72,7 @@ func AGSDKProbe(directory *C.char) {
 	if run != "" && !regexp.MustCompile("^[a-f0-9]{32}$").MatchString(run) {
 		return
 	}
+	fmt.Printf("[SDK] start %s\n", name)
 	result := map[string]string{"case": name, "status": "PASS"}
 	defer func() {
 		if err := recover(); err != nil {
@@ -90,7 +91,7 @@ func AGSDKProbe(directory *C.char) {
 				result["coverageError"] = err.Error()
 			}
 		}
-		saveProbeLog(dir, run, result)
+		fmt.Printf("[SDK] result %v\n", result)
 		raw, _ := json.Marshal(result)
 		if run != "" {
 			name = run

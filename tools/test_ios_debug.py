@@ -25,7 +25,7 @@ class DebugPageTests(unittest.TestCase):
             if args[0] == "developer":
                 self.assertIn("AGOV_SDK_CASE=h264", args)
                 self.assertIn("AGOV_DEVICE_RUN=" + self.request["run"], args)
-            else:
+            elif "sdk-trace-" not in str(args):
                 self.assertIn("tmp/sdk-" + self.request["run"] + ".json", args)
                 Path(args[-1]).write_text(json.dumps({"case":"h264","status":"PASS"}))
             return subprocess.CompletedProcess(args, 0, "", "")
@@ -85,6 +85,7 @@ def device_suite():
                 result = ns["probe_request"]("result",params)
                 if not result.get("pending"):
                     row.update(result)
+                    if row.get("log"):(out/(case+".log")).write_text(row["log"],encoding="utf8")
                     break
                 if time.monotonic() >= deadline:
                     raise TimeoutError("没有设备结果，请检查验收 IPA、开发签名和容器权限。"+result["detail"])

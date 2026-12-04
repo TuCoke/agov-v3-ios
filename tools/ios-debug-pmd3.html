@@ -167,6 +167,15 @@ def probe_request(action, data):
                 if result["status"]=="PASS" and not st["done"]:return {"pending":True}
                 result["decodedFrames"]=st["count"]
                 if st["error"] or st["count"]<2:result.update(status="FAIL",error=st["error"] or "电脑未解码到连续画面")
+            trace=Path(temp)/"trace"
+            try:
+                log=pmd(["apps","pull","--udid",uid,bundle,"tmp/sdk-trace-"+run+".log",str(trace)],timeout=10)
+                if log.returncode==0 and trace.is_file():
+                    with trace.open("rb") as f:
+                        f.seek(max(0,trace.stat().st_size-8192))
+                        result["log"]=f.read().decode("utf8","replace")
+            except (OSError,subprocess.SubprocessError):
+                pass
             return result
         video = dest
         mime = "video/h264"
@@ -435,7 +444,7 @@ el('suite').onclick=async()=>{
  if(Date.now()>=next){result=await call('result',arg);next=Date.now()+2500;}
  }while(result.pending&&Date.now()<end&&!cancelled);
  if(result.pending){row.status=cancelled?'已取消':'无回执';row.error='请确认已安装开发签名的 device-probe IPA，且允许读取 App 容器。 '+(result.detail||'');render();continue;}
- Object.assign(row,result);render();
+ Object.assign(row,result);if(row.log)put([row.log]);render();
  if(['h264','live-h264'].includes(row.case)&&row.status==='PASS'){
  const clip=await call(row.case==='live-h264'?'record':'clip',arg);if(!clip.video)throw Error('已编码，但未取回录像');
  clipUrl=URL.createObjectURL(new Blob([Uint8Array.from(atob(clip.video),c=>c.charCodeAt(0))],{type:clip.mime}));

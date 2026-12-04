@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing/fstest"
@@ -178,10 +177,4 @@ func webProbe() {
 		return e
 	}, func() { hidden = true })
 	require(loaded && hidden && (err == nil || err == context.Canceled), "web UI lifecycle loaded=%t hidden=%t error=%v", loaded, hidden, err)
-}
-
-func saveProbeLog(dir, run string, result map[string]string) {
-	if run != "" {
-		_ = os.WriteFile(filepath.Join(dir, "sdk-"+run+".log"), []byte(fmt.Sprintln(result)), 0600)
-	}
 }
