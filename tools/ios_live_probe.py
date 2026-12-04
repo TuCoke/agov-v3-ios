@@ -99,3 +99,33 @@ def control(uid, run, data):
             if phase == "ping": return
             raise ValueError("视频通道尚未连接")
         state["sock"].sendall(json.dumps(message).encode()+b"\n")
+
+
+def evidence(uid, run, kind):
+    """Fetch one probe-owned artifact over the paired USB device connection."""
+    import http.client
+    from pymobiledevice3.usbmux import select_device
+
+    async def connect():
+        device = await select_device(uid, connection_type="USB")
+        if device is None:
+            raise ConnectionError("USB device disconnected")
+        return await device.connect(48658)
+
+    try:
+        sock = asyncio.run(asyncio.wait_for(connect(), 4))
+    except Exception as exc:
+        raise ConnectionError("验收 App 的 USB 回执端口未连接，请核对新版 IPA 并保持前台：" + str(exc)) from exc
+    with sock:
+        sock.settimeout(20)
+        sock.sendall(f"GET /{kind} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {run}\r\nConnection: close\r\n\r\n".encode("ascii"))
+        with http.client.HTTPResponse(sock) as response:
+            response.begin()
+            if response.status == 404:
+                return None
+            if response.status != 200:
+                raise OSError(f"USB 回执服务返回 HTTP {response.status}")
+            payload = response.read(32*1024*1024+1)
+            if len(payload)>32*1024*1024:
+                raise ValueError("USB 验收文件超出大小限制")
+            return payload

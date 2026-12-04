@@ -101,6 +101,9 @@ func AGSDKProbe(directory *C.char) {
 			_ = os.Rename(path+".tmp", path)
 		}
 	}()
+	if run != "" {
+		require(startEvidence(dir) == nil, "USB evidence listener unavailable")
+	}
 	switch name {
 	case "live-h264":
 		liveProbe(result)

@@ -29,22 +29,25 @@ class DebugPageTests(unittest.TestCase):
                 self.assertIn("tmp/sdk-" + self.request["run"] + ".json", args)
                 Path(args[-1]).write_text(json.dumps({"case":"h264","status":"PASS"}))
             return subprocess.CompletedProcess(args, 0, "", "")
-        with patch.dict(ns, pmd=command):
+        with patch.dict(ns, pmd=command), patch.object(ns["live"],"evidence",side_effect=[b'{"case":"h264","status":"PASS"}',b"log"]):
             self.assertTrue(ns["probe_request"]("probe", self.request)["started"])
             self.assertEqual(ns["probe_request"]("result", self.request)["status"], "PASS")
 
     def test_no_device_result_is_pending(self):
-        with patch.dict(ns, pmd=lambda *args, **kwargs: subprocess.CompletedProcess([], 1, "", "missing")):
+        with patch.object(ns["live"],"evidence",return_value=None):
             self.assertTrue(ns["probe_request"]("result", self.request)["pending"])
 
     def test_resigned_app_and_denied_container(self):
         reply=subprocess.CompletedProcess([],0,json.dumps({"new.bundle":{"CFBundleExecutable":"AGScript"}}),"")
         with patch.dict(ns,pmd=lambda *a,**kw:reply):
             self.assertEqual(ns["resolve_install"]("12345678","dev.gomaton.script"),"new.bundle")
-        refused=subprocess.CompletedProcess([],1,"","InstallationLookupFailed")
-        with patch.dict(ns,pmd=lambda *a,**kw:refused):
-            with self.assertRaises(PermissionError):
-                ns["probe_request"]("result",self.request)
+        for case in ns["CASES"]:
+            reply=json.dumps(dict(case=case,status="FAIL",error="fixture failure")).encode()
+            state=dict(error="",count=0,done=True)
+            with patch.dict(ns["live"].sessions,{self.request["run"]:state}), patch.object(ns["live"],"evidence",side_effect=[reply,b"trace"]), patch.dict(ns,pmd=lambda *a,**kw:self.fail("unexpected container read")):
+                result=ns["probe_request"]("result",dict(self.request,case=case))
+                self.assertEqual(result["status"],"FAIL")
+                self.assertEqual(result["log"],"trace")
 
     def test_interactive_usb_commands(self):
         import socket
@@ -117,7 +120,7 @@ def device_suite():
                     if row.get("log"):(out/(case+".log")).write_text(row["log"],encoding="utf8")
                     break
                 if time.monotonic() >= deadline:
-                    raise TimeoutError("没有设备结果，请检查验收 IPA、开发签名和容器权限。"+result["detail"])
+                    raise TimeoutError("没有设备结果，请检查验收 IPA 和 USB 回执端口。"+result["detail"])
                 time.sleep(2)
             if case in ("h264","live-h264") and row["status"]=="PASS":
                 clip=ns["probe_request"]("record" if case=="live-h264" else "clip",params)

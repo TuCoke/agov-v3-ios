@@ -1,6 +1,7 @@
 <!doctype html><!--
 # -*- coding: utf-8 -*-
 r"""iPhone 脚本调试页(本地)。用法: py -3 -x .\ios-debug-pmd3.html"""
+import zipfile
 import csv
 import io
 import ios_live_probe as live
@@ -138,12 +139,6 @@ def resolve_install(uid, bundle):
     return bundle
 
 
-def container_failure(cmd,bundle):
-    detail=(cmd.stderr or "")+" "+(cmd.stdout or "")
-    if re.search(r"InstallationLookupFailed|ApplicationLookupFailed|PermissionDenied|VendContainer.*denied|refused to open the container",detail,re.I):
-        raise PermissionError("设备拒绝打开 "+bundle+" 的容器。请确认手机已解锁、信任本机，使用含 get-task-allow 的开发签名安装验收 IPA。原始错误："+detail.strip()[-500:])
-
-
 def probe_request(action, data):
     uid, bundle = data.get("udid", ""), data.get("bundle", "")
     if not re.fullmatch(r"[a-fA-F0-9-]{8,64}", uid):
@@ -182,13 +177,14 @@ def probe_request(action, data):
                 raise ValueError(cmd.stderr[-500:] or "测试启动失败")
             if case=="live-h264":live.start(uid,run,interactive)
             return {"started":True}
-        suffix = "h264" if action == "clip" else "json"
-        cmd = pmd(["apps","pull","--udid",uid,bundle,"tmp/sdk-"+run+"."+suffix,str(dest)],timeout=25)
-        if cmd.returncode: container_failure(cmd,bundle)
-        if cmd.returncode or not dest.is_file():
-            return {"pending":True,"detail":(cmd.stderr or cmd.stdout)[-350:]}
+        try:
+            payload=live.evidence(uid,run,action)
+        except ConnectionError as exc:
+            if action=="result":return {"pending":True,"detail":str(exc)}
+            raise
+        if payload is None:return {"pending":True,"detail":"验收 App 尚未生成该项结果"}
         if action == "result":
-            result=json.loads(dest.read_text(encoding="utf8"))
+            result=json.loads(payload)
             if result.get("case") != case or result.get("status") not in ("PASS","FAIL","SKIP","INCONCLUSIVE"):
                 raise ValueError("设备返回了无效结果")
             if case=="live-h264":
@@ -196,16 +192,13 @@ def probe_request(action, data):
                 if result["status"]=="PASS" and not st["done"]:return {"pending":True}
                 result["decodedFrames"]=st["count"]
                 if st["error"] or st["count"]<2:result.update(status="FAIL",error=st["error"] or "电脑未解码到连续画面")
-            trace=Path(temp)/"trace"
             try:
-                log=pmd(["apps","pull","--udid",uid,bundle,"tmp/sdk-trace-"+run+".log",str(trace)],timeout=10)
-                if log.returncode==0 and trace.is_file():
-                    with trace.open("rb") as f:
-                        f.seek(max(0,trace.stat().st_size-8192))
-                        result["log"]=f.read().decode("utf8","replace")
-            except (OSError,subprocess.SubprocessError):
-                pass
+                trace=live.evidence(uid,run,"trace")
+                if trace:result["log"]=trace.decode("utf8","replace")
+            except OSError as exc:
+                result["logError"]=str(exc)
             return result
+        dest.write_bytes(payload)
         video = dest
         mime = "video/h264"
         ffmpeg=shutil.which("ffmpeg")
@@ -233,9 +226,20 @@ def coverage_report(data):
         inputs=[]
         for i in dict.fromkeys(ids):
             folder=Path(tmp)/i
-            r=pmd(["apps","pull","--udid",uid,bundle,"tmp/sdk-coverage-"+i,str(folder)],timeout=45)
-            meta=next(folder.rglob("covmeta.*"),None)
-            if r.returncode or meta is None or not any(meta.parent.glob("covcounters.*")):missing.append(i)
+            try:
+                archive=live.evidence(uid,i,"coverage")
+                if archive:
+                    folder.mkdir()
+                    with zipfile.ZipFile(io.BytesIO(archive)) as z:
+                        if sum(f.file_size for f in z.infolist())>64*1024*1024:raise ValueError("覆盖率归档过大")
+                        for f in z.infolist():
+                            if re.fullmatch(r"cov(?:meta|counters)\.[a-zA-Z0-9.]+",f.filename):
+                                (folder/f.filename).write_bytes(z.read(f))
+            except (OSError,ValueError,zipfile.BadZipFile):
+                missing.append(i)
+                continue
+            meta=next(folder.glob("covmeta.*"),None)
+            if meta is None or not any(folder.glob("covcounters.*")):missing.append(i)
             else:inputs.append(str(meta.parent))
         if inputs:
             r=subprocess.run(files+["-i="+",".join(inputs)],capture_output=True,text=True,errors="replace",timeout=90)
@@ -518,7 +522,7 @@ el('suite').onclick=async()=>{
  if(row.case==='live-h264'){const view=await call('live',arg);if(view.jpeg){el('liveimg').src='data:image/jpeg;base64,'+view.jpeg;el('liveimg').hidden=false;}}
  if(Date.now()>=next){result=await call('result',arg);next=Date.now()+2500;}
  }while(result.pending&&Date.now()<end&&!cancelled);
- if(result.pending){row.status=cancelled?'已取消':'无回执';row.error='请确认已安装开发签名的 device-probe IPA，且允许读取 App 容器。 '+(result.detail||'');render();continue;}
+ if(result.pending){row.status=cancelled?'已取消':'无回执';row.error='请确认已安装本包的验收 IPA，并保持 App 在前台。 '+(result.detail||'');render();continue;}
  Object.assign(row,result);if(row.log)put([row.log]);render();
  if(['h264','live-h264'].includes(row.case)&&row.status==='PASS'){
  const clip=await call(row.case==='live-h264'?'record':'clip',arg);if(!clip.video)throw Error('已编码，但未取回录像');
