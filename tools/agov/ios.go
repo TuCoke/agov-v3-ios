@@ -34,8 +34,8 @@ func iosValue(values ...string) string {
 	return ""
 }
 
-func iosSyncSDK(root string) error {
-	source := filepath.Join(root, "ios", "sdk")
+func iosSyncSDK(root string, standalone bool) error {
+	source := filepath.Join(root, "ios", "ide-sdk")
 	if !fileExists(filepath.Join(source, "go.mod")) {
 		return fmt.Errorf("missing v3 iOS SDK in %s", source)
 	}
@@ -52,6 +52,12 @@ func iosSyncSDK(root string) error {
 	next := filepath.Join(stage, "new")
 	if err = copyTree(source, next, map[string]bool{".git": true}); err != nil {
 		return err
+	}
+	if standalone {
+		// The standalone IPA template embeds its own resource archive.
+		if err = copyTree(filepath.Join(root, "ios", "standalone-ide", "resource"), filepath.Join(next, "resource"), nil); err != nil {
+			return err
+		}
 	}
 	if err = os.WriteFile(filepath.Join(next, ".agov-ios-sdk"), []byte(source), 0644); err != nil {
 		return err
@@ -147,13 +153,93 @@ func packageIOS(cli, payload string) error {
 	return iosExec(cli, args...)
 }
 
+// Use a private modfile for the backend compiler. The project's go.mod stays
+// pointed at the public declarations, including while gopls is indexing it.
+func iosCompilerModule(root string) (func(), error) {
+	runtimeSDK, err := filepath.Abs(filepath.Join(root, "ios", "sdk"))
+	if err != nil {
+		return nil, err
+	}
+	if !fileExists(filepath.Join(runtimeSDK, "go.mod")) {
+		return nil, fmt.Errorf("missing iOS runtime SDK: %s", runtimeSDK)
+	}
+	stage, err := os.MkdirTemp("", "agov-ios-mod-")
+	if err != nil {
+		return nil, err
+	}
+	cleanup := func() { os.RemoveAll(stage) }
+	mod := filepath.Join(stage, "script.mod")
+	for _, ext := range []string{"mod", "sum"} {
+		data, e := os.ReadFile("go." + ext)
+		if ext == "sum" && os.IsNotExist(e) {
+			continue
+		}
+		if e == nil {
+			e = os.WriteFile(filepath.Join(stage, "script."+ext), data, 0600)
+		}
+		if e != nil {
+			cleanup()
+			return nil, e
+		}
+	}
+	goBin := resolveEnv().goBin
+	inspect := exec.Command(goBin, "mod", "edit", "-json", mod)
+	raw, err := inspect.Output()
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+	var m struct {
+		Replace []struct {
+			Old, New struct{ Path, Version string }
+		}
+	}
+	if err = json.Unmarshal(raw, &m); err != nil {
+		cleanup()
+		return nil, err
+	}
+	edits := []string{"mod", "edit", "-replace=gomaton.dev/sdk=" + runtimeSDK}
+	for _, r := range m.Replace {
+		if r.Old.Path == "gomaton.dev/sdk" || r.New.Version != "" || filepath.IsAbs(r.New.Path) {
+			continue
+		}
+		path, e := filepath.Abs(r.New.Path)
+		if e != nil {
+			cleanup()
+			return nil, e
+		}
+		key := r.Old.Path
+		if r.Old.Version != "" {
+			key += "@" + r.Old.Version
+		}
+		edits = append(edits, "-replace="+key+"="+path)
+	}
+	if err = iosExec(goBin, append(edits, mod)...); err != nil {
+		cleanup()
+		return nil, err
+	}
+	flag := "-modfile=" + filepath.ToSlash(mod)
+	if strings.ContainsAny(flag, " \t") {
+		flag = strconv.Quote(flag)
+	}
+	if err = os.Setenv("GOFLAGS", strings.TrimSpace(os.Getenv("GOFLAGS")+" "+flag)); err != nil {
+		cleanup()
+		return nil, err
+	}
+	if err = os.Setenv("GOWORK", "off"); err != nil {
+		cleanup()
+		return nil, err
+	}
+	return cleanup, nil
+}
+
 func cmdIOS(args []string) error {
 	if len(args) == 0 || len(args) > 2 {
 		return fmt.Errorf("usage: agov ios init|sdk|build|ipa|connect|deploy|run|source|prepare|start|stop|dap|usb [host:port]")
 	}
 	mode := args[0]
 	if mode == "sync-sdk" && len(args) == 2 {
-		return iosSyncSDK(args[1])
+		return iosSyncSDK(args[1], true)
 	}
 	if mode == "usb" {
 		a := []string{"-l", "-s", "127.0.0.1"}
@@ -192,19 +278,32 @@ func cmdIOS(args []string) error {
 	if err := os.Setenv("AUTOGO_RESOURCE_ROOT", chain); err != nil {
 		return err
 	}
+	root := iosValue(os.Getenv("AGOV_V3_ROOT"), cfg.SDKRoot, filepath.Join(kit, "platform"))
+	switch mode {
+	case "build", "ipa", "package", "run", "source", "prepare", "dap":
+		cleanup, e := iosCompilerModule(root)
+		if e != nil {
+			return e
+		}
+		defer cleanup()
+	}
 	if mode == "package" && len(args) == 2 {
 		return packageIOS(cli, args[1])
 	}
 	if mode == "init" || mode == "sdk" {
-		root := iosValue(os.Getenv("AGOV_V3_ROOT"), cfg.SDKRoot, filepath.Join(kit, "platform"))
 		if !fileExists(filepath.Join(root, "ios/sdk/go.mod")) {
 			return fmt.Errorf("missing v3 ios/sdk in %s; configure AGOV_V3_ROOT", root)
 		}
 		if mode == "init" {
-			if fileExists("go.mod") {
+			if fileExists("go.mod") || dirExists("AutoGo") {
 				return fmt.Errorf("project already exists")
 			}
 			if err := iosExec(cli, "init", "-t", "ios"); err != nil {
+				return err
+			}
+			// This directory was emitted by the init command immediately above.
+			// Never remove an existing user's directory during an SDK update.
+			if err := os.RemoveAll("AutoGo"); err != nil {
 				return err
 			}
 			data, err := os.ReadFile("main.go")
@@ -215,10 +314,14 @@ func cmdIOS(args []string) error {
 				return err
 			}
 		}
-		if err := iosSyncSDK(root); err != nil {
+		if err := iosSyncSDK(root, false); err != nil {
 			return err
 		}
-		if err := iosExec(resolveEnv().goBin, "mod", "edit", "-require=gomaton.dev/sdk@v0.0.0", "-replace=gomaton.dev/sdk=./sdk"); err != nil {
+		edits := []string{"mod", "edit", "-require=gomaton.dev/sdk@v0.0.0", "-replace=gomaton.dev/sdk=./sdk"}
+		if mode == "init" || !dirExists("AutoGo") {
+			edits = append(edits, "-droprequire=github.com/Dasongzi1366/AutoGo", "-dropreplace=github.com/Dasongzi1366/AutoGo")
+		}
+		if err := iosExec(resolveEnv().goBin, edits...); err != nil {
 			return err
 		}
 		if err := os.MkdirAll(".openidea", 0755); err != nil {
