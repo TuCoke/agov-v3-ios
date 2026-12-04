@@ -6,6 +6,7 @@ package core
 #include "core.h"
 #include <stdlib.h>
 #include <notify.h>
+#cgo CFLAGS: -fno-objc-arc
 #cgo LDFLAGS: -framework ImageIO -framework NetworkExtension -framework CoreGraphics -framework QuartzCore -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework UIKit -framework Foundation
 */
 import "C"
