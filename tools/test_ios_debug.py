@@ -37,6 +37,15 @@ class DebugPageTests(unittest.TestCase):
         with patch.dict(ns, pmd=lambda *args, **kwargs: subprocess.CompletedProcess([], 1, "", "missing")):
             self.assertTrue(ns["probe_request"]("result", self.request)["pending"])
 
+    def test_resigned_app_and_denied_container(self):
+        reply=subprocess.CompletedProcess([],0,json.dumps({"new.bundle":{"CFBundleExecutable":"AGScript"}}),"")
+        with patch.dict(ns,pmd=lambda *a,**kw:reply):
+            self.assertEqual(ns["resolve_install"]("12345678","dev.gomaton.script"),"new.bundle")
+        refused=subprocess.CompletedProcess([],1,"","InstallationLookupFailed")
+        with patch.dict(ns,pmd=lambda *a,**kw:refused):
+            with self.assertRaises(PermissionError):
+                ns["probe_request"]("result",self.request)
+
     def test_invalid_run(self):
         with self.assertRaises(ValueError):
             ns["probe_request"]("result", dict(self.request, run="../old"))
@@ -66,6 +75,8 @@ def device_suite():
     if len(targets) != 1:
         parser.error("请连接一台已信任的 iPhone，或通过 --udid 选择设备")
     device = targets[0]
+    args.bundle=ns["resolve_install"](device["udid"],args.bundle)
+    print("验收 App:",args.bundle,flush=True)
     out = args.output / (time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3))
     out.mkdir(parents=True)
     report = {"model":device["model"], "ios":device["version"], "bundle":args.bundle,
@@ -97,6 +108,7 @@ def device_suite():
                 (out / ("sdk.mp4" if clip["mime"]=="video/mp4" else case+".h264")).write_bytes(base64.b64decode(clip["video"]))
         except (ImportError, ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
             row.update(status="ERROR", error=str(exc))
+            if isinstance(exc,PermissionError):break
         finally:
             (out/"report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
             print(case,row["status"],row.get("error",""),flush=True)

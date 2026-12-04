@@ -121,6 +121,29 @@ def snapshot(since, needle):
 
 CASES = "apkctl app console device dotocr files https hud images ime imgui motion opencv ppocr-v2 ppocr-v5 storages system uiacc utils vdisplay yolo core resource webui h264 live-h264 preview-touch cross-app".split()
 
+def resolve_install(uid, bundle):
+    if not re.fullmatch(r"[0-9a-fA-F-]{8,64}", uid):
+        raise ValueError("请选择 USB 设备")
+    cmd=pmd(["apps","list","--udid",uid,"--type","User"],timeout=30)
+    if cmd.returncode: raise ValueError("无法读取已安装应用：" + (cmd.stderr or cmd.stdout)[-400:])
+    apps=json.loads(cmd.stdout)
+    if not isinstance(apps,dict): raise ValueError("无法解析已安装应用列表")
+    ids={info.get("CFBundleIdentifier",key):info for key,info in apps.items() if isinstance(info,dict)}
+    candidates=[key for key,info in ids.items() if info.get("CFBundleExecutable")=="AGScript"]
+    if bundle not in ids:
+        if len(candidates)!=1: raise ValueError("手机未列出 "+bundle+"；AGScript 候选："+(", ".join(candidates) or "无")+"。请核对安装后的 Bundle ID。")
+        bundle=candidates[0]
+    exe=ids[bundle].get("CFBundleExecutable")
+    if exe and exe!="AGScript": raise ValueError("所选应用的可执行文件为 "+exe+"，请选择 AGScript 验收 App")
+    return bundle
+
+
+def container_failure(cmd,bundle):
+    detail=(cmd.stderr or "")+" "+(cmd.stdout or "")
+    if re.search(r"InstallationLookupFailed|ApplicationLookupFailed|PermissionDenied|VendContainer.*denied|refused to open the container",detail,re.I):
+        raise PermissionError("设备拒绝打开 "+bundle+" 的容器。请确认手机已解锁、信任本机，使用含 get-task-allow 的开发签名安装验收 IPA。原始错误："+detail.strip()[-500:])
+
+
 def probe_request(action, data):
     uid, bundle = data.get("udid", ""), data.get("bundle", "")
     if not re.fullmatch(r"[a-fA-F0-9-]{8,64}", uid):
@@ -156,6 +179,7 @@ def probe_request(action, data):
             return {"started":True}
         suffix = "h264" if action == "clip" else "json"
         cmd = pmd(["apps","pull","--udid",uid,bundle,"tmp/sdk-"+run+"."+suffix,str(dest)],timeout=25)
+        if cmd.returncode: container_failure(cmd,bundle)
         if cmd.returncode or not dest.is_file():
             return {"pending":True,"detail":(cmd.stderr or cmd.stdout)[-350:]}
         if action == "result":
@@ -258,6 +282,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/devices":
                 return self.reply(200, {"devices": devices()})
             if self.path == "/coverage":return self.reply(200,coverage_report(data))
+            if self.path == "/installed":return self.reply(200,{"bundle":resolve_install(data.get("udid",""),data.get("bundle",""))})
             if self.path == "/cases":
                 return self.reply(200, CASES)
             if self.path in ("/screen","/probe","/result","/clip","/live","/record"):
@@ -431,6 +456,7 @@ el('suite').onclick=async()=>{
  if(clipUrl){URL.revokeObjectURL(clipUrl);clipUrl='';}
  cancelled=false;results=[];selection=selected();
  try{
+ const found=await call("installed",selection);selection.bundle=found.bundle;el("bundle").value=found.bundle;
  const cases=el('which').value?[el('which').value]:await call('cases');results=cases.map(name=>({case:name,status:'未运行'}));
  const render=()=>el('results').textContent=results.map(r=>r.case+'  '+r.status+' '+(r.error||'')).join('\n');
  render();
@@ -451,7 +477,7 @@ el('suite').onclick=async()=>{
  const link=el('cliplink');link.href=clipUrl;link.download=clip.mime==='video/mp4'?'sdk.mp4':'sdk.h264';link.hidden=false;
  if(clip.mime==='video/mp4'){el('clipview').src=clipUrl;el('clipview').hidden=false;}
  }
- }catch(e){row.status='ERROR';row.error=e.message;render();}
+ }catch(e){row.status='ERROR';row.error=e.message;render();if(e.message.includes('容器'))break;}
  }
  }catch(e){const active=results.find(r=>r.status==='运行中');if(active){active.status='执行错误';active.error=e.message;}el('results').textContent=results.map(r=>r.case+'  '+r.status+' '+(r.error||'')).join('\n');show(e);}
  finally{el('suite').disabled=false;el('cancel').disabled=true;el('report').disabled=!results.length;}
