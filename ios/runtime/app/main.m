@@ -2,6 +2,9 @@
 #import "worker.h"
 
 extern void AGOVRun(void);
+#ifdef AGOV_PROJECT_RESOURCES
+extern char *AGOVSyncResources(const char *);
+#endif
 extern void AGFinishGroupClient(void);
 extern BOOL AGConnectGroupHost(NSString *);
 extern BOOL AGStartGroupHost(NSString *,UIView *,UIViewController *(^)(NSString *));
@@ -70,6 +73,12 @@ extern void AGScriptLifecycle(NSString *event);
         [share addTarget:self action:@selector(sharePage) forControlEvents:UIControlEventTouchUpInside];
         [controls addArrangedSubview:share];
     }
+#ifdef AGOV_PROJECT_RESOURCES
+    UIButton *sync=[UIButton buttonWithType:UIButtonTypeSystem];
+    [sync setTitle:@"同步资源" forState:UIControlStateNormal];
+    [sync addTarget:self action:@selector(syncResources:) forControlEvents:UIControlEventTouchUpInside];
+    [controls addArrangedSubview:sync];
+#endif
     controls.axis=UILayoutConstraintAxisVertical;
     if ([NSBundle.mainBundle.infoDictionary[@"AGSuperviseScript"] boolValue]) {
         for (NSArray *item in @[@[@"暂停",@"pause"],@[@"恢复",@"resume"],@[@"停止",@"stop"]]) {
@@ -89,6 +98,33 @@ extern void AGScriptLifecycle(NSString *event);
     ]];
 }
 
+#ifdef AGOV_PROJECT_RESOURCES
+- (void)syncResources:(UIButton *)button {
+    UIAlertController *panel=[UIAlertController alertControllerWithTitle:@"同步项目资源" message:@"粘贴电脑构建脚本显示的局域网地址。" preferredStyle:UIAlertControllerStyleAlert];
+    [panel addTextFieldWithConfigurationHandler:^(UITextField *field){
+        field.keyboardType=UIKeyboardTypeURL;
+        field.autocorrectionType=UITextAutocorrectionTypeNo;
+        field.autocapitalizationType=UITextAutocapitalizationTypeNone;
+    }];
+    [panel addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [panel addAction:[UIAlertAction actionWithTitle:@"同步" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        NSString *address=[panel.textFields.firstObject.text copy];
+        button.enabled=NO;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+            char *result=AGOVSyncResources(address.UTF8String);
+            NSString *message=result ? [NSString stringWithUTF8String:result] : @"资源同步失败";
+            free(result);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                button.enabled=YES;
+                UIAlertController *notice=[UIAlertController alertControllerWithTitle:@"同步资源" message:message preferredStyle:UIAlertControllerStyleAlert];
+                [notice addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+                [self presentViewController:notice animated:YES completion:nil];
+            });
+        });
+    }]];
+    [self presentViewController:panel animated:YES completion:nil];
+}
+#endif
 - (void)sharePage {
     AGLogController *page=[AGLogController new];
     page.shared=YES;
@@ -130,7 +166,11 @@ extern void AGScriptLifecycle(NSString *event);
         dispatch_async(dispatch_get_main_queue(), ^{
             AGScriptEndSession();
             if (self.afterRun) self.afterRun();
+            #ifdef AGOV_PROJECT_RESOURCES
+            button.enabled=YES;
+#else
             [button setTitle:@"脚本已返回" forState:UIControlStateDisabled];
+#endif
         });
     });
 }

@@ -1,0 +1,13 @@
+default = "user:ios-ipa"
+
+[[configurations]]
+id = "user:ios-ipa"
+name = "iOS · 构建 IPA"
+command = "powershell.exe"
+args = ["-NoProfile","-ExecutionPolicy","Bypass","-File","build-ios.ps1"]
+
+[[configurations]]
+id = "user:ios-resources"
+name = "iOS · 同步资源"
+command = "powershell.exe"
+args = ["-NoProfile","-ExecutionPolicy","Bypass","-File","build-ios.ps1","-SyncResources"]

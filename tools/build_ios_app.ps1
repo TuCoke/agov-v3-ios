@@ -1,6 +1,10 @@
 param(
     [string]$ToolchainRoot = 'D:/Program Files/OpenIDEA',
     [string]$Archive,
+    [string]$ProjectDir,
+    [switch]$ProjectResources,
+    [ValidatePattern('^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$')][string]$BundleId = "dev.gomaton.ideproject",
+    [string]$AppName = "AutoAgent Script",
     [switch]$SuperviseScript,
     [ValidatePattern('^group\.[a-zA-Z0-9.-]+$')][string]$AppGroup,
     [ValidateSet('host','client')][string]$DisplayRole='host'
@@ -12,13 +16,18 @@ $out = "$PSScriptRoot/../out/ios"
 if ($DisplayRole -eq 'client' -and !$AppGroup) { throw 'Client packaging requires -AppGroup' }
 if ($SuperviseScript -and $DisplayRole -eq 'client') { throw 'The local process supervisor requires the host role' }
 $packageRoot = if ($SuperviseScript -and !$AppGroup) { "$out/supervised" } elseif ($AppGroup) { "$out/group-$DisplayRole" } else { $out }
+if ($ProjectDir) {
+    if ($Archive -or $AppGroup -or $SuperviseScript) { throw 'Project builds require a standalone application' }
+    $ProjectDir = (Resolve-Path -LiteralPath $ProjectDir).Path
+    $packageRoot = Join-Path $ProjectDir 'build/ios'
+}
 $app = "$packageRoot/Payload/AGScript.app"
 New-Item -ItemType Directory -Force $app | Out-Null
 if (!$Archive) {
-    $Archive = [IO.Path]::GetFullPath("$out/app.a")
+    $Archive = [IO.Path]::GetFullPath("$packageRoot/app.a")
     $saved = @{}
     try {
-        foreach ($name in 'GOOS','GOARCH','CGO_ENABLED','CC','CXX') { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+        foreach ($name in 'GOOS','GOARCH','CGO_ENABLED','CC','CXX','PATH') { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
         $env:GOOS='ios'
         $env:GOARCH='arm64'
         $env:CGO_ENABLED='1'
@@ -28,7 +37,14 @@ if (!$Archive) {
         if ($sdkName -eq 'iphonesimulator') {
             $testFlags = @('-tags=sdkprobe','-cover','-covermode=atomic','-coverpkg=gomaton.dev/sdk/...')
         }
-        go -C "$PSScriptRoot/../ios/examples" build @testFlags -ldflags ('-extar "'+$ar+'"') -buildmode=c-archive -o $Archive ./ios-app
+        $moduleDir = "$PSScriptRoot/../ios/examples"
+        $package = "./ios-app"
+        if ($ProjectDir) {
+            $moduleDir = $ProjectDir
+            $package = "."
+        }
+        $env:PATH = (Split-Path $ar) + [IO.Path]::PathSeparator + $env:PATH
+        go -C $moduleDir build @testFlags -ldflags ("-extar="+[IO.Path]::GetFileName($ar)) -buildmode=c-archive -o $Archive $package
         if ($LASTEXITCODE) { throw 'Go App archive compilation failed' }
     } finally {
         foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name,$saved[$name]) }
@@ -36,9 +52,10 @@ if (!$Archive) {
 }
 if (!(Test-Path -LiteralPath $Archive -PathType Leaf)) { throw "Missing script archive $Archive" }
 $objects = foreach ($unit in 'main','display_host','session','uikit_bridge','frame_pipe','control_pipe','group_host','group_client','worker') {
-    $object = "$out/script-app-$unit.o"
+    $object = "$packageRoot/script-app-$unit.o"
     $fixtureFlag = @()
     if ($sdkName -eq 'iphonesimulator') { $fixtureFlag = @('-DAGOV_SIM_FIXTURES') }
+    if ($ProjectResources) { $fixtureFlag += "-DAGOV_PROJECT_RESOURCES" }
     & $clang @fixtureFlag -target $triple -isysroot $sdk "-F$sdk/System/Library/SubFrameworks" "-I$src/../../sdk/internal/vdisplayhost" -fblocks -fobjc-arc -c "$src/$unit.m" -o $object
     if ($LASTEXITCODE) { throw "UIKit compilation failed for $unit" }
     $object
@@ -50,7 +67,7 @@ if ($sdkName -eq 'iphonesimulator') {
     $objects += $probe
 }
 $imguiLibs = @()
-if ($sdkName -eq 'iphonesimulator') {
+if (($ProjectDir -and (Test-Path "$out/imgui/libagov_imgui.a")) -or $sdkName -eq 'iphonesimulator') {
     $imguiLibs = "$out/imgui/libagov_imgui.a", '-framework','Metal','-framework','MetalKit','-framework','AVFoundation'
 }
 $visionDir = "$out/vision"
@@ -68,36 +85,52 @@ Copy-Item -LiteralPath "$src/Info.plist" -Destination "$app/Info.plist"
 import pathlib
 import os
 import hashlib
+import plistlib
 import struct
 import sys
 import zipfile
 
 root = pathlib.Path(sys.argv[1])
 group, role = sys.argv[2:4]
+plist = root / 'Payload/AGScript.app/Info.plist'
+info = plistlib.loads(plist.read_bytes())
+# Version 0.1 (build 1) was the last package before automatic versioning.
+if os.environ.get('AGOV_IOS_BUILD_NUMBER'):
+    number = int(os.environ['AGOV_IOS_BUILD_NUMBER'])
+else:
+    import sqlite3
+    state = pathlib.Path.home() / '.agov'
+    state.mkdir(exist_ok=True)
+    with sqlite3.connect(state / 'ios-builds.sqlite3', timeout=30) as db:
+        db.execute('BEGIN IMMEDIATE')
+        db.execute('CREATE TABLE IF NOT EXISTS sequence (id INTEGER PRIMARY KEY, number INTEGER NOT NULL)')
+        db.execute('INSERT OR IGNORE INTO sequence VALUES (1,1)')
+        db.execute('UPDATE sequence SET number=number+1 WHERE id=1')
+        number = db.execute('SELECT number FROM sequence WHERE id=1').fetchone()[0]
+if number < 2:
+    raise SystemExit('Invalid iOS build number')
+version = f'{number // 10}.{number % 10}'
+info.update(CFBundleShortVersionString=version, CFBundleVersion=str(number))
+if sys.argv[6] == 'True':
+    info.update(CFBundleIdentifier=sys.argv[7], CFBundleDisplayName=sys.argv[8])
 if os.environ.get('AGOV_IOS_SDK') == 'iphonesimulator':
-    import plistlib
-    plist = root / 'Payload/AGScript.app/Info.plist'
-    info = plistlib.loads(plist.read_bytes())
     info['CFBundleSupportedPlatforms'] = ['iPhoneSimulator']
-    plist.write_bytes(plistlib.dumps(info))
 if group != '-':
-    import plistlib
-    info_path = root / 'Payload/AGScript.app/Info.plist'
-    info = plistlib.loads(info_path.read_bytes())
     if role == 'client':
         info['CFBundleIdentifier'] += '.client'
     info.update(AGDisplayGroup=group, AGDisplayRole=role)
-    info_path.write_bytes(plistlib.dumps(info))
     (root / 'app-group.entitlements').write_bytes(plistlib.dumps({'com.apple.security.application-groups':[group]}))
 if sys.argv[5] == 'True':
-    import plistlib
-    path = root / 'Payload/AGScript.app/Info.plist'
-    info = plistlib.loads(path.read_bytes())
     info['AGSuperviseScript'] = True
-    path.write_bytes(plistlib.dumps(info))
+if sys.argv[9] == 'True':
+    info["NSLocalNetworkUsageDescription"] = "Sync the selected project resources from your development computer."
+plist.write_bytes(plistlib.dumps(info))
 import shutil
 models = pathlib.Path(sys.argv[4])
 members = [('AGScript',0o100755),('Info.plist',0o100644)]
+if sys.argv[9] == 'True':
+    shutil.copyfile(root/'project.rc', root/'Payload/AGScript.app/project.rc')
+    members.append(('project.rc',0o100644))
 for folder in ('ocr', 'ocr-v2'):
     files = ['det.param','det.bin','rec.param','rec.bin']
     if folder == 'ocr-v2':
@@ -120,6 +153,9 @@ with zipfile.ZipFile(root / 'AGScript-unsigned.ipa.tmp', 'w') as archive:
         archive.writestr(info, (root / path).read_bytes(), zipfile.ZIP_DEFLATED)
 with zipfile.ZipFile(root/'AGScript-unsigned.ipa.tmp') as archive:
     prefix = 'Payload/AGScript.app/'
+    packaged = plistlib.loads(archive.read(prefix+'Info.plist'))
+    if (packaged['CFBundleShortVersionString'], packaged['CFBundleVersion']) != (version,str(number)):
+        raise SystemExit('IPA version mismatch')
     executable = archive.read(prefix + 'AGScript')
     if struct.unpack_from('<II', executable) != (0xfeedfacf, 0x0100000c):
         raise SystemExit('Expected an arm64 Mach-O executable')
@@ -129,5 +165,6 @@ with zipfile.ZipFile(root/'AGScript-unsigned.ipa.tmp') as archive:
             if hashlib.sha256(archive.read(prefix + member)).digest() != expected:
                 raise SystemExit(f'OCR resource checksum mismatch: {member}')
 (root/'AGScript-unsigned.ipa.tmp').replace(root/'AGScript-unsigned.ipa')
-'@ | python - (Resolve-Path $packageRoot).Path $(if ($AppGroup) { $AppGroup } else { '-' }) $DisplayRole "$PSScriptRoot/../ios/resources/models" $SuperviseScript.IsPresent.ToString()
+print(f'Packaged {version} (build {number})')
+'@ | python - (Resolve-Path $packageRoot).Path $(if ($AppGroup) { $AppGroup } else { '-' }) $DisplayRole "$PSScriptRoot/../ios/resources/models" $SuperviseScript.IsPresent.ToString() ([bool]$ProjectDir).ToString() $BundleId $AppName $ProjectResources.IsPresent.ToString()
 if ($LASTEXITCODE) { throw 'IPA packaging failed' }

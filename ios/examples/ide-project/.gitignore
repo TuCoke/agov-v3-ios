@@ -1,0 +1,5 @@
+/build/
+/.agov/
+/.openidea/settings.toml
+/go.work
+/go.work.sum
