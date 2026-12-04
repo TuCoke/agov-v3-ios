@@ -125,7 +125,7 @@ CASES = "apkctl app console device dotocr files https hud images ime imgui motio
 def resolve_install(uid, bundle):
     if not re.fullmatch(r"[0-9a-fA-F-]{8,64}", uid):
         raise ValueError("请选择 USB 设备")
-    cmd=pmd(["apps","list","--udid",uid,"--type","User"],timeout=30)
+    cmd=pmd(["apps","list","--udid",uid,"--type","Any"],timeout=30)
     if cmd.returncode: raise ValueError("无法读取已安装应用：" + (cmd.stderr or cmd.stdout)[-400:])
     apps=json.loads(cmd.stdout)
     if not isinstance(apps,dict): raise ValueError("无法解析已安装应用列表")
@@ -530,7 +530,7 @@ el('suite').onclick=async()=>{
  const link=el('cliplink');link.href=clipUrl;link.download=clip.mime==='video/mp4'?'sdk.mp4':'sdk.h264';link.hidden=false;
  if(clip.mime==='video/mp4'){el('clipview').src=clipUrl;el('clipview').hidden=false;}
  }
- }catch(e){row.status='ERROR';row.error=e.message;render();if(e.message.includes('容器'))break;}
+ }catch(e){row.status='ERROR';row.error=e.message;render();}
  }
  }catch(e){const active=results.find(r=>r.status==='运行中');if(active){active.status='执行错误';active.error=e.message;}el('results').textContent=results.map(r=>r.case+'  '+r.status+' '+(r.error||'')).join('\n');show(e);}
  finally{el('cast').disabled=false;el('suite').disabled=false;el('cancel').disabled=true;el('report').disabled=!results.length;}

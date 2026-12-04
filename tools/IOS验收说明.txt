@@ -1,5 +1,5 @@
 ﻿Windows 真机验收（同一个开发签名 IPA）
-1. 签名并安装 AGScript-unsigned.ipa；iPhone 解锁、打开开发者模式、信任 Windows 的 Apple Devices。
+1. 在手机上安装本包的 AGScript-unsigned.ipa（使用 TrollStore 的设备可用它更新验收 App）；iPhone 解锁、打开开发者模式、信任 Windows 的 Apple Devices。
 2. 在本目录 PowerShell 运行 py -3 -m pip install pymobiledevice3==11.69.1 av pillow
 3. 双击 启动调试.cmd 或运行 py -3 -x ios-debug-pmd3.html。
 4. 选择设备和安装后的 Bundle ID。首次可挂载开发者镜像。选择一个项目或全部，点击运行。请保持手机解锁并前台运行。
@@ -10,3 +10,5 @@
 9. 页面/脚本与 exe 和 CSV 请保持在同一目录。covdata.exe 是 Go 官方覆盖计数读取工具。报告中的 SKIP / INCONCLUSIVE / 未运行均未通过验收。
 
 交互投屏：安装本包中重新签名的 IPA，解锁并通过 USB 连接，打开调试页，选中设备并点「交互投屏」。鼠标左键点击或按住拖动，松开结束手势。先点一个结果可见的按钮，再拖动可滚动区域。页面帧数表示电脑解码成功，操作以手机上的实际变化为准。再次点击可停止。切换到其他 App 后持续采集和系统级输入取决于 iOS 运行权限与后台调度。
+
+所有 SDK 单项和一键验收从 App 的 USB 回执服务读取结果、日志、录像与覆盖率。请配套更新 IPA 和电脑脚本。保持手机已解锁、信任电脑并保持验收 App 可运行。无回执时检查 USB 连接和应用日志。

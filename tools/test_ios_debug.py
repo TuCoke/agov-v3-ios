@@ -37,7 +37,7 @@ class DebugPageTests(unittest.TestCase):
         with patch.object(ns["live"],"evidence",return_value=None):
             self.assertTrue(ns["probe_request"]("result", self.request)["pending"])
 
-    def test_resigned_app_and_denied_container(self):
+    def test_installed_app_and_all_results_without_container(self):
         reply=subprocess.CompletedProcess([],0,json.dumps({"new.bundle":{"CFBundleExecutable":"AGScript"}}),"")
         with patch.dict(ns,pmd=lambda *a,**kw:reply):
             self.assertEqual(ns["resolve_install"]("12345678","dev.gomaton.script"),"new.bundle")
@@ -129,7 +129,6 @@ def device_suite():
                 (out / ("sdk.mp4" if clip["mime"]=="video/mp4" else case+".h264")).write_bytes(base64.b64decode(clip["video"]))
         except (ImportError, ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
             row.update(status="ERROR", error=str(exc))
-            if isinstance(exc,PermissionError):break
         finally:
             (out/"report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
             print(case,row["status"],row.get("error",""),flush=True)
