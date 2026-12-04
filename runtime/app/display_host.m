@@ -227,9 +227,9 @@ static void collectViewNodes(UIView *view, UIView *root, AGApplicationDisplay *d
                        @"bundle":display.bundleID ?: @"", @"class2":NSStringFromClass(view.class),
                        @"id":view.accessibilityIdentifier ?: @"", @"label":secure ? @"" : (view.accessibilityLabel ?: @""),
                        @"value":secure ? @"" : (view.accessibilityValue ?: @""),
-                       @"enabled":@(!control || control.enabled), @"selected":@(control.selected),
-                       @"clickable":@(control && control.enabled), @"editable":@(field || text.editable),
-                       @"checked":@([view isKindOfClass:UISwitch.class] && ((UISwitch *)view).on),
+                       @"enabled":[NSNumber numberWithBool:(!control || control.enabled)], @"selected":@(control.selected),
+                       @"clickable":[NSNumber numberWithBool:(control && control.enabled)], @"editable":[NSNumber numberWithBool:(field || text.editable)],
+                       @"checked":[NSNumber numberWithBool:([view isKindOfClass:UISwitch.class] && ((UISwitch *)view).on)],
                        @"password":@(secure), @"scrollable":@([view isKindOfClass:UIScrollView.class]),
                        @"indexInParent":@(index), @"childCount":@(view.subviews.count)}];
     if (secure) return;

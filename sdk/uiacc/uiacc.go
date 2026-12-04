@@ -197,9 +197,9 @@ func (u *Uiacc) snapshot() []UiObject {
 func sweepOnce(displayId int) ([]UiObject, error) {
 	if displayId > 0 {
 		var nodes []UiObject
-		token, ok := vdisplayhost.ReadNodes(displayId, &nodes)
-		if !ok {
-			return nil, errors.New("virtual display nodes unavailable")
+		token, err := vdisplayhost.ReadNodes(displayId, &nodes)
+		if err != nil {
+			return nil, err
 		}
 		for i := range nodes {
 			nodes[i].displayId, nodes[i].target = displayId, token

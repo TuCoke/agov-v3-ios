@@ -24,6 +24,9 @@ BOOL AGTestDisplayNodeRouting(void) {
     NSArray *matches=[snapshot[@"nodes"] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"id == %@",@"counter"]];
     if (matches.count!=1 || !snapshot[@"token"]) return NO;
     NSDictionary *node=matches.firstObject;
+    for (NSString *key in @[@"enabled",@"selected",@"clickable",@"editable",@"checked",@"password",@"scrollable"]) {
+        if (!node[key] || CFGetTypeID((__bridge CFTypeRef)node[key]) != CFBooleanGetTypeID()) return NO;
+    }
     NSMutableDictionary *click=[@{@"displayId":screen,@"token":snapshot[@"token"],
         @"x":@([node[@"x"] doubleValue]+[node[@"w"] doubleValue]/2),
         @"y":@([node[@"y"] doubleValue]+[node[@"h"] doubleValue]/2)} mutableCopy];
