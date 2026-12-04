@@ -2,6 +2,7 @@ param(
     [string]$ToolchainRoot = 'D:/Program Files/OpenIDEA',
     [string]$Archive,
     [switch]$SuperviseScript,
+    [switch]$DeviceProbe,
     [ValidatePattern('^group\.[a-zA-Z0-9.-]+$')][string]$AppGroup,
     [ValidateSet('host','client')][string]$DisplayRole='host'
 )
@@ -12,6 +13,7 @@ $out = "$PSScriptRoot/../out/ios"
 if ($DisplayRole -eq 'client' -and !$AppGroup) { throw 'Client packaging requires -AppGroup' }
 if ($SuperviseScript -and $DisplayRole -eq 'client') { throw 'The local process supervisor requires the host role' }
 $packageRoot = if ($SuperviseScript -and !$AppGroup) { "$out/supervised" } elseif ($AppGroup) { "$out/group-$DisplayRole" } else { $out }
+if ($DeviceProbe) { $packageRoot = "$out/device-probe" }
 $app = "$packageRoot/Payload/AGScript.app"
 New-Item -ItemType Directory -Force $app | Out-Null
 if (!$Archive) {
@@ -25,7 +27,7 @@ if (!$Archive) {
         $env:CC = '"' + $clang + '" -target '+$triple+' -isysroot "'+$sdk+'" "-F'+$sdk+'/System/Library/SubFrameworks" "-F'+$sdk+'/System/Library/Frameworks/Accelerate.framework/Frameworks" -fblocks -Wno-deprecated-declarations'
         $env:CXX = $env:CC.Replace($clang,$clangxx)
         $testFlags = @()
-        if ($sdkName -eq 'iphonesimulator') {
+        if ($DeviceProbe -or $sdkName -eq 'iphonesimulator') {
             $testFlags = @('-tags=sdkprobe','-cover','-covermode=atomic','-coverpkg=gomaton.dev/sdk/...')
         }
         go -C "$PSScriptRoot/../ios/examples" build @testFlags -ldflags ('-extar "'+$ar+'"') -buildmode=c-archive -o $Archive ./ios-app
@@ -38,19 +40,19 @@ if (!(Test-Path -LiteralPath $Archive -PathType Leaf)) { throw "Missing script a
 $objects = foreach ($unit in 'main','display_host','session','uikit_bridge','frame_pipe','control_pipe','group_host','group_client','worker') {
     $object = "$out/script-app-$unit.o"
     $fixtureFlag = @()
-    if ($sdkName -eq 'iphonesimulator') { $fixtureFlag = @('-DAGOV_SIM_FIXTURES') }
+    if ($DeviceProbe -or $sdkName -eq 'iphonesimulator') { $fixtureFlag = @('-DAGOV_SIM_FIXTURES') }
     & $clang @fixtureFlag -target $triple -isysroot $sdk "-F$sdk/System/Library/SubFrameworks" "-I$src/../../sdk/internal/vdisplayhost" -fblocks -fobjc-arc -c "$src/$unit.m" -o $object
     if ($LASTEXITCODE) { throw "UIKit compilation failed for $unit" }
     $object
 }
-if ($sdkName -eq 'iphonesimulator') {
+if ($DeviceProbe -or $sdkName -eq 'iphonesimulator') {
     $probe = "$out/simulator-console.o"
     & $clang -target $triple -isysroot $sdk "-F$sdk/System/Library/SubFrameworks" "-I$src/../../sdk/internal/vdisplayhost" -fobjc-arc -fblocks -c "$PSScriptRoot/../ios/ci/simulator/console.m" -o $probe
     if ($LASTEXITCODE) { throw 'Simulator console compilation failed' }
     $objects += $probe
 }
 $imguiLibs = @()
-if ($sdkName -eq 'iphonesimulator') {
+if ($DeviceProbe -or $sdkName -eq 'iphonesimulator') {
     $imguiLibs = "$out/imgui/libagov_imgui.a", '-framework','Metal','-framework','MetalKit','-framework','AVFoundation'
 }
 $visionDir = "$out/vision"

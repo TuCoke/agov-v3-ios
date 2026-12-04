@@ -23,7 +23,6 @@ import (
 	"sync/atomic"
 	"time"
 	"unsafe"
-
 	"gomaton.dev/sdk/internal/framebuffer"
 	"gomaton.dev/sdk/internal/framebus"
 	"gomaton.dev/sdk/internal/vdisplayhost"

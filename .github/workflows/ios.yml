@@ -71,6 +71,20 @@ jobs:
           path: out/ios/AGScript-unsigned.ipa
           if-no-files-found: error
 
+      - name: Build physical-device SDK diagnostic App
+        if: matrix.sdk == 'iphoneos'
+        shell: pwsh
+        run: ./tools/build_ios_app.ps1 -DeviceProbe
+      - uses: actions/upload-artifact@v4
+        if: matrix.sdk == 'iphoneos'
+        with:
+          name: AGScript-device-probe
+          path: |
+            out/ios/device-probe/AGScript-unsigned.ipa
+            ios/tools/ios-debug-pmd3.html
+            ios/tools/test_ios_debug.py
+          if-no-files-found: error
+
       - name: Install and exercise App on iPhone simulator
         if: matrix.sdk == 'iphonesimulator'
         run: bash ios/ci/simulator/run.sh

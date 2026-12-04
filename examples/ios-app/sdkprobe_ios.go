@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"gomaton.dev/sdk/core"
 	"image"
 	"image/color"
 	"io"
@@ -17,8 +18,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime/coverage"
 	"strings"
+	"sync"
 	"time"
 
 	"gomaton.dev/sdk/apkctl"
@@ -65,6 +68,10 @@ func eventually(f func() bool) bool {
 func AGSDKProbe(directory *C.char) {
 	dir := C.GoString(directory)
 	name := os.Getenv("AGOV_SDK_CASE")
+	run := os.Getenv("AGOV_DEVICE_RUN")
+	if run != "" && !regexp.MustCompile("^[a-f0-9]{32}$").MatchString(run) {
+		return
+	}
 	result := map[string]string{"case": name, "status": "PASS"}
 	defer func() {
 		if err := recover(); err != nil {
@@ -81,17 +88,46 @@ func AGSDKProbe(directory *C.char) {
 			}
 		}
 		raw, _ := json.Marshal(result)
+		if run != "" {
+			name = run
+		}
 		path := filepath.Join(dir, "sdk-"+name+".json")
 		if err := os.WriteFile(path+".tmp", raw, 0600); err == nil {
 			_ = os.Rename(path+".tmp", path)
 		}
 	}()
 	switch name {
+	case "h264":
+		require(run != "", "device recording requires run identifier")
+		var mu sync.Mutex
+		var encoded bytes.Buffer
+		var frames int
+		core.H264StreamSetCallback(func(packet []byte) {
+			if len(packet) < 6 || packet[0] != 0 || !bytes.HasPrefix(packet[1:], []byte{0, 0, 0, 1}) {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if encoded.Len()+len(packet)-1 <= 12<<20 {
+				encoded.Write(packet[1:])
+				frames++
+			}
+		})
+		defer core.H264StreamSetCallback(nil)
+		core.SetEncoderParams(720, 1500000, 15)
+		core.StartEncoding()
+		time.Sleep(5 * time.Second)
+		core.StopEncoding()
+		mu.Lock()
+		defer mu.Unlock()
+		require(frames >= 2, "only %d video packets", frames)
+		require(os.WriteFile(filepath.Join(dir, "sdk-"+run+".h264"), encoded.Bytes(), 0600) == nil, "write H.264")
+		result["packets"] = fmt.Sprint(frames)
 	case "apkctl":
 		require(apkctl.Eval("sdk-ci", "var counter=1; ++counter") == "2", "first evaluation")
 		require(apkctl.Eval("sdk-ci", "++counter") == "3", "context persistence")
 	case "app":
-		require(app.SelfPackage() == "dev.gomaton.script", "own bundle: %q", app.SelfPackage())
+		require(app.SelfPackage() != "", "own bundle: %q", app.SelfPackage())
 	case "console":
 		c := console.New()
 		defer c.Destroy()
@@ -250,7 +286,7 @@ func exerciseDisplay(name string) {
 	require(v != nil, "create")
 	defer v.Destroy()
 	id := v.GetDisplayId()
-	require(id > 0 && v.LaunchApp("dev.gomaton.script"), "launch %d", id)
+	require(id > 0 && v.LaunchApp(app.SelfPackage()), "launch %d", id)
 	switch name {
 	case "vdisplay":
 		found := func() bool {
@@ -289,14 +325,14 @@ func exerciseDisplay(name string) {
 		case "uiacc":
 			selection := u.TextContains("er").TextStartsWith("ze").TextEndsWith("ro").TextMatches("^zero$").
 				IdContains("ount").IdStartsWith("cou").IdEndsWith("ter").IdMatches("^counter$").
-				ClassName(counter.GetClassName()).ClassNameContains("Button").PackageName("dev.gomaton.script").
+				ClassName(counter.GetClassName()).ClassNameContains("Button").PackageName(app.SelfPackage()).
 				Clickable(true).Enabled(true).Selected(false).Checked(false).Password(false)
 			found := selection.Find()
 			require(len(found) == 1 && found[0].GetText() == "zero", "selector chain matched %d nodes; counter: %s", len(found), counter.ToString())
-			require(counter.GetEnabled() && !counter.GetSelected() && !counter.GetChecked() && !counter.GetPassword() && counter.GetPackageName() == "dev.gomaton.script" && counter.GetBoundsInParent().Width > 0, "node attributes")
+			require(counter.GetEnabled() && !counter.GetSelected() && !counter.GetChecked() && !counter.GetPassword() && counter.GetPackageName() == app.SelfPackage() && counter.GetBoundsInParent().Width > 0, "node attributes")
 			require(counter.GetId() == "counter" && counter.GetClickable() && counter.Click(), "node click")
 			require(u.Text("one").WaitFor(2000) != nil, "click callback")
-			require(v.LaunchApp("dev.gomaton.script") && !counter.Click(), "stale node accepted")
+			require(v.LaunchApp(app.SelfPackage()) && !counter.Click(), "stale node accepted")
 		case "motion":
 			rect := counter.GetBounds()
 			motion.Click(rect.CenterX, rect.CenterY, 0, id)

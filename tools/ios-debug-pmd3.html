@@ -1,0 +1,406 @@
+<!doctype html><!--
+# -*- coding: utf-8 -*-
+r"""iPhone 脚本调试页(本地)。用法: py -3 -x .\ios-debug-pmd3.html"""
+import base64
+import tempfile
+import shutil
+from pathlib import Path
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import webbrowser
+from collections import deque
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+TOKEN = secrets.token_urlsafe(32)
+RAW = deque(maxlen=8000)
+LOCK = threading.Lock()
+SEQ = 0
+SYSLOG = None
+PID = ""
+AUTHORITY = ""
+
+
+def pmd(args, timeout=120):
+    return subprocess.run(
+        [sys.executable, "-u", "-m", "pymobiledevice3"] + args,
+        capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=timeout)
+
+
+def devices():
+    r = pmd(["usbmux", "list"], timeout=25)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout).strip()[-400:] or "usbmux list 失败")
+    data = json.loads(r.stdout.strip() or "[]")
+    return [{
+        "udid": d.get("UniqueDeviceID") or d.get("Identifier", ""),
+        "name": d.get("DeviceName") or "iPhone",
+        "version": d.get("ProductVersion", ""),
+        "model": d.get("ProductType", ""),
+    } for d in data]
+
+
+def append(text):
+    global SEQ
+    with LOCK:
+        SEQ += 1
+        RAW.append((SEQ, text))
+
+
+def pump(proc):
+    try:
+        for line in proc.stdout:
+            append(line.rstrip("\n"))
+    except Exception as exc:  # noqa: BLE001
+        append("[控制台] 日志流中断: %s" % exc)
+    finally:
+        try:
+            proc.wait(timeout=3)
+        except Exception:  # noqa: BLE001
+            pass
+        if proc.poll() not in (None, 0):
+            append("[控制台] 日志流已退出，退出码 %s" % proc.returncode)
+
+
+def stop_stream():
+    global SYSLOG, PID
+    if SYSLOG is not None and SYSLOG.poll() is None:
+        try:
+            SYSLOG.terminate()
+        except Exception:  # noqa: BLE001
+            pass
+    SYSLOG = None
+    PID = ""
+
+
+def start(udid, bundle, procname, scope):
+    global SYSLOG, PID
+    stop_stream()
+    with LOCK:
+        RAW.clear()
+    args = [sys.executable, "-u", "-m", "pymobiledevice3", "syslog", "live", "--udid", udid]
+    if scope == "app" and procname:
+        args += ["--process-name", procname]
+    SYSLOG = subprocess.Popen(
+        args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace", bufsize=1)
+    threading.Thread(target=pump, args=(SYSLOG,), daemon=True).start()
+    append("[控制台] 日志流已连接 (%s)" % ("本 App: " + procname if scope == "app" else "全部系统日志"))
+    if not bundle:
+        return "log-only"
+    r = pmd(["developer", "dvt", "launch", "--udid", udid, "--kill-existing", bundle], timeout=90)
+    text = ((r.stdout or "") + (r.stderr or "")).strip()
+    if r.returncode != 0:
+        append("[控制台] 启动失败: " + text[-500:])
+        return "launch-failed"
+    match = re.search(r"pid (\d+)", text)
+    PID = match.group(1) if match else ""
+    append("[控制台] " + (text.splitlines()[-1] if text else "已发送启动请求"))
+    return "launched"
+
+
+def snapshot(since, needle):
+    with LOCK:
+        top = RAW[-1][0] if RAW else 0
+        items = [pair for pair in RAW if pair[0] > since]
+    if needle:
+        low = needle.lower()
+        items = [pair for pair in items if low in pair[1].lower()]
+    if len(items) > 800:
+        items = items[-800:]
+    return {"lines": [t for _, t in items], "next": top}
+
+
+CASES = "apkctl app console device dotocr files https hud images ime imgui motion opencv ppocr-v2 ppocr-v5 storages system uiacc utils vdisplay yolo h264".split()
+
+def probe_request(action, data):
+    uid, bundle = data.get("udid", ""), data.get("bundle", "")
+    if not re.fullmatch(r"[a-fA-F0-9-]{8,64}", uid):
+        raise ValueError("请选择 USB 设备")
+    if not re.fullmatch(r"[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+", bundle):
+        raise ValueError("Bundle ID 格式不对")
+    with tempfile.TemporaryDirectory() as temp:
+        dest = Path(temp) / "capture"
+        if action == "screen":
+            cmd = pmd(["developer","dvt","screenshot","--udid",uid,str(dest)], timeout=20)
+            if cmd.returncode or not dest.is_file():
+                raise ValueError(cmd.stderr[-500:] or "USB 截图失败")
+            return {"png":base64.b64encode(dest.read_bytes()).decode()}
+        case, run = data.get("case"), data.get("run","")
+        if case not in CASES or not re.fullmatch(r"[0-9a-f]{32}",run):
+            raise ValueError("测试编号错误")
+        if action == "probe":
+            cmd = pmd(["developer","dvt","launch","--udid",uid,"--kill-existing",
+                       "--env","AGOV_DEVICE_RUN="+run,"--env","AGOV_SDK_CASE="+case,bundle], timeout=35)
+            if cmd.returncode:
+                raise ValueError(cmd.stderr[-500:] or "测试启动失败")
+            return {"started":True}
+        suffix = "h264" if action == "clip" else "json"
+        cmd = pmd(["apps","pull","--udid",uid,bundle,"tmp/sdk-"+run+"."+suffix,str(dest)],timeout=25)
+        if cmd.returncode or not dest.is_file():
+            return {"pending":True,"detail":(cmd.stderr or cmd.stdout)[-350:]}
+        if action == "result":
+            result=json.loads(dest.read_text(encoding="utf8"))
+            if result.get("case") != case or result.get("status") not in ("PASS","FAIL"):
+                raise ValueError("设备返回了无效结果")
+            return result
+        video = dest
+        mime = "video/h264"
+        ffmpeg=shutil.which("ffmpeg")
+        if ffmpeg:
+            mp4=Path(temp)/"capture.mp4"
+            proc=subprocess.run([ffmpeg,"-v","error","-framerate","15","-f","h264","-i",str(dest),
+                "-c:v","copy","-movflags","+faststart",str(mp4)],capture_output=True,timeout=30)
+            if proc.returncode==0:
+                mime,video="video/mp4",mp4
+        return {"mime":mime,"video":base64.b64encode(video.read_bytes()).decode()}
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code, body, mime="application/json"):
+        if isinstance(body, (bytes, bytearray)):
+            data = bytes(body)
+        elif mime == "text/html":
+            data = body.encode()
+        else:
+            data = json.dumps(body, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "DENY")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/" and self.headers.get("Host") == AUTHORITY:
+            self.reply(200, page[3:].replace("LOCAL_TOKEN", TOKEN), "text/html")
+        elif self.path == "/favicon.ico":
+            self.reply(204, b"", "image/x-icon")
+        else:
+            self.reply(404, {})
+
+    def do_POST(self):
+        if self.headers.get("Host") != AUTHORITY or self.headers.get("X-Debug-Token") != TOKEN:
+            return self.reply(403, {})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 <= length <= 4096:
+                raise ValueError("请求过长")
+            data = json.loads(self.rfile.read(length) or b"{}")
+            if self.path == "/devices":
+                return self.reply(200, {"devices": devices()})
+            if self.path == "/cases":
+                return self.reply(200, CASES)
+            if self.path in ("/screen","/probe","/result","/clip"):
+                return self.reply(200, probe_request(self.path[1:], data))
+            if self.path == "/mount":
+                r = pmd(["mounter", "auto-mount","--udid",str(data["udid"])], timeout=300)
+                text = ((r.stdout or "") + (r.stderr or "")).strip()[-300:]
+                return self.reply(200, {"ok": r.returncode == 0, "message": text or "已挂载"})
+            if self.path == "/start":
+                udid = str(data.get("udid", ""))
+                if not re.fullmatch(r"[0-9A-Fa-f-]{8,}", udid):
+                    raise ValueError("请先选择设备")
+                bundle = str(data.get("bundle", "")).strip()
+                if bundle and not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", bundle):
+                    raise ValueError("Bundle ID 格式不对")
+                scope = "app" if data.get("scope") == "app" else "all"
+                return self.reply(200, {"result": start(udid, bundle, str(data.get("procname", "")), scope)})
+            if self.path == "/stop":
+                stop_stream()
+                append("[控制台] 日志流已停止")
+                return self.reply(200, {"ok": True})
+            if self.path != "/status":
+                return self.reply(404, {})
+            body = snapshot(int(data.get("since", 0)), str(data.get("filter", "")).strip())
+            body["running"] = SYSLOG is not None and SYSLOG.poll() is None
+            body["pid"] = PID
+            self.reply(200, body)
+        except (ValueError, RuntimeError, KeyError, OSError, subprocess.SubprocessError) as exc:
+            self.reply(400, {"error": str(exc)})
+
+
+page = r"""-->
+<html lang="zh-CN"><meta charset="utf-8"><title>iPhone 脚本调试</title>
+<style>
+body{font:15px system-ui;background:#f2f5f9;color:#16263a;max-width:1000px;margin:3vh auto;padding:0 16px 40px}
+h1{font-size:20px;margin:0 0 12px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:#fff;border:1px solid #dbe3ec;border-radius:10px;padding:12px;margin-bottom:10px}
+label{color:#43566d}
+input,select,button{font:inherit;padding:6px 9px;border:1px solid #c8d3e0;border-radius:7px;background:#fff}
+button{cursor:pointer}button:disabled{opacity:.45;cursor:not-allowed}
+button.primary{background:#1f6feb;border-color:#1f6feb;color:#fff}
+button.warn{background:#b3261e;border-color:#b3261e;color:#fff}
+#badge{font-weight:600}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#9aa7b6;margin-right:6px}
+.dot.on{background:#1a9d4b}.dot.off{background:#b3261e}
+pre{background:#0f1b2d;color:#dbe7f5;padding:14px;border-radius:10px;height:58vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.55 ui-monospace,Consolas,monospace;margin:0}
+#msg{color:#8a4b08;min-height:1.2em;font-size:13px}
+.row2{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.hint{color:#68788c;font-size:12.5px}
+</style>
+<h1>iPhone 脚本调试</h1>
+<div class="bar">
+  <label>设备</label><select id="dev" style="min-width:300px"></select>
+  <button id="refresh">刷新设备</button>
+  <button id="mount">挂载开发者镜像</button>
+  <span id="badge"><span id="dot" class="dot"></span><span id="state">未连接</span></span>
+</div>
+<div class="bar row2">
+  <label>Bundle ID</label><input id="bundle" value="dev.gomaton.script" style="width:210px">
+  <label>进程名</label><input id="procname" value="AGScript" style="width:120px">
+  <label>日志范围</label>
+  <select id="scope"><option value="app">只看该 App</option><option value="all">全部系统日志</option></select>
+  <button id="launch" class="primary">启动 App</button>
+  <button id="logonly">只抓日志</button>
+  <button id="stop" class="warn">停止</button>
+</div>
+<div class="bar row2">
+  <label>过滤</label><input id="filter" placeholder="只显示包含此文本的行，留空显示全部" style="width:300px">
+  <button id="clear">清空</button>
+  <button id="save">导出日志</button>
+  <span class="hint">PID: <b id="pid">-</b></span>
+</div>
+<div id="msg" role="status"></div>
+<section><button id="preview">查看手机画面（USB 截图）</button>
+<button id="suite">运行 SDK 验收（将重启 App）</button><button id="cancel" disabled>取消后续测试</button>
+<button id="report" disabled>导出 SDK 报告</button><pre id="results"></pre>
+<img id="screenimg" style="max-height:420px;max-width:100%" hidden alt="iPhone USB 截图">
+<video id="clipview" controls hidden style="max-height:420px;max-width:100%"></video>
+<a id="cliplink" hidden>下载 SDK 编码录像</a></section>
+<pre id="logs"></pre>
+<script>
+const el = id => document.getElementById(id);
+let seq = 0, timer = null, lastFilter = "";
+const call = async (path, data = {}) => {
+  const res = await fetch('/' + path, {method:'POST', headers:{'X-Debug-Token':'LOCAL_TOKEN'}, body:JSON.stringify(data)});
+  const body = await res.json();
+  if(!res.ok) throw Error(body.error || '请求失败');
+  return body;
+};
+const show = e => { el('msg').textContent = e.message || String(e); };
+const nearBottom = () => el('logs').scrollHeight - el('logs').scrollTop - el('logs').clientHeight < 120;
+const put = lines => {
+  if(!lines.length) return;
+  const stick = nearBottom();
+  el('logs').textContent += (el('logs').textContent ? '\n' : '') + lines.join('\n');
+  const all = el('logs').textContent.split('\n');
+  if(all.length > 4000) el('logs').textContent = all.slice(-4000).join('\n');
+  if(stick) el('logs').scrollTop = el('logs').scrollHeight;
+};
+async function refresh(){
+  const r = await call('devices');
+  el('dev').replaceChildren(...r.devices.map(d => new Option(`${d.name} · iOS ${d.version} · ${d.udid.slice(0,8)}…`, d.udid)));
+  el('msg').textContent = r.devices.length ? '' : '未发现 iPhone：检查数据线、解锁手机、点「信任」。';
+}
+async function poll(){
+  try{
+    const r = await call('status', {since: seq, filter: el('filter').value.trim()});
+    put(r.lines); seq = r.next;
+    const running = r.running;
+    el('dot').className = 'dot ' + (running ? 'on' : 'off');
+    el('state').textContent = running ? '日志流已连接' : '未连接';
+    el('pid').textContent = r.pid || '-';
+    el('stop').disabled = !running;
+  }catch(e){ el('dot').className='dot off'; el('state').textContent='连接中断'; }
+  timer = setTimeout(poll, 900);
+}
+async function begin(mode){
+  const udid = el('dev').value;
+  if(!udid) return show(Error('请先刷新设备并选择一台'));
+  el('logs').textContent = ''; seq = 0;
+  const r = await call('start', {
+    udid, scope: el('scope').value, procname: el('procname').value.trim(),
+    bundle: mode === 'launch' ? el('bundle').value.trim() : ''
+  });
+  if(r.result === 'launch-failed') show(Error('启动失败，先点「挂载开发者镜像」再试；权限不足时会提示 get-task-allow。'));
+  else el('msg').textContent = '';
+}
+el('refresh').onclick = () => refresh().catch(show);
+el('mount').onclick = async () => {
+  el('msg').textContent = '正在挂载…';
+  try{ const r = await call('mount',{udid:el('dev').value}); el('msg').textContent = r.message; }catch(e){ show(e); }
+};
+el('launch').onclick = () => begin('launch').catch(show);
+el('logonly').onclick = () => begin('log').catch(show);
+el('stop').onclick = () => call('stop').then(() => { el('state').textContent = '已停止'; el('dot').className='dot off'; }).catch(show);
+el('clear').onclick = () => { el('logs').textContent = ''; };
+el('save').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([el('logs').textContent], {type:'text/plain;charset=utf-8'}));
+  a.download = 'ios-debug-' + new Date().toISOString().replace(/[:.]/g,'-') + '.log';
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+el('filter').oninput = () => {
+  if(el('filter').value === lastFilter) return;
+  lastFilter = el('filter').value; seq = 0; el('logs').textContent = '';
+};
+const selected=()=>({udid:el('dev').value,bundle:el('bundle').value.trim()});
+let watching=false, cancelled=false, results=[], selection={}, clipUrl='';
+el('preview').onclick=async()=>{
+ if(watching){watching=false;return;}
+ watching=true;const device=selected();el('preview').textContent='停止 USB 预览';
+ try{while(watching){const r=await call('screen',device);el('screenimg').src='data:image/png;base64,'+r.png;el('screenimg').hidden=false;
+ await new Promise(r=>setTimeout(r,500));}}catch(e){show(e)}finally{watching=false;el('preview').textContent='查看手机画面（USB 截图）';}
+};
+el('cancel').onclick=()=>{cancelled=true;};
+el('report').onclick=()=>{
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({bundle:selection.bundle,results},null,2)],{type:'application/json'}));
+ a.download='ios-sdk-results.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+el('suite').onclick=async()=>{
+ el('suite').disabled=true;el('cancel').disabled=false;el('report').disabled=true;
+ el('clipview').hidden=el('cliplink').hidden=true;
+ if(clipUrl){URL.revokeObjectURL(clipUrl);clipUrl='';}
+ cancelled=false;results=[];selection=selected();
+ try{
+ const cases=await call('cases');results=cases.map(name=>({case:name,status:'未运行'}));
+ const render=()=>el('results').textContent=results.map(r=>r.case+'  '+r.status+' '+(r.error||'')).join('\n');
+ render();
+ for(const row of results){
+ if(cancelled)break;
+ const arg={...selection,case:row.case,run:crypto.randomUUID().replaceAll('-','')};
+ row.status='运行中';render();await call('probe',arg);const end=Date.now()+75000;let result;
+ do{await new Promise(r=>setTimeout(r,2000));result=await call('result',arg);}while(result.pending&&Date.now()<end&&!cancelled);
+ if(result.pending){row.status=cancelled?'已取消':'无回执';row.error='请确认已安装开发签名的 device-probe IPA，且允许读取 App 容器。 '+(result.detail||'');render();break;}
+ Object.assign(row,result);render();
+ if(row.case==='h264'&&row.status==='PASS'){
+ const clip=await call('clip',arg);if(!clip.video)throw Error('已编码，但未取回录像');
+ clipUrl=URL.createObjectURL(new Blob([Uint8Array.from(atob(clip.video),c=>c.charCodeAt(0))],{type:clip.mime}));
+ const link=el('cliplink');link.href=clipUrl;link.download=clip.mime==='video/mp4'?'sdk.mp4':'sdk.h264';link.hidden=false;
+ if(clip.mime==='video/mp4'){el('clipview').src=clipUrl;el('clipview').hidden=false;}
+ }
+ }
+ }catch(e){const active=results.find(r=>r.status==='运行中');if(active){active.status='执行错误';active.error=e.message;}el('results').textContent=results.map(r=>r.case+'  '+r.status+' '+(r.error||'')).join('\n');show(e);}
+ finally{el('suite').disabled=false;el('cancel').disabled=true;el('report').disabled=!results.length;}
+};
+if(location.protocol === 'file:'){
+  el('msg').textContent = '请在本文件所在目录打开 PowerShell，运行：py -3 -x .\\ios-debug-pmd3.html';
+}else{
+  refresh().catch(show);
+  poll();
+}
+</script></html><!--"""
+
+if __name__ == "__main__":
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        AUTHORITY = "127.0.0.1:" + str(server.server_port)
+        url = "http://" + AUTHORITY
+        print(url, flush=True)
+        if os.environ.get("IPHONE_DEBUG_NO_BROWSER") != "1":
+            webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            stop_stream()
+# -->

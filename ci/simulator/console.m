@@ -26,6 +26,7 @@ __attribute__((constructor)) static void recordScriptOutput(void) {
                              atomically:YES encoding:NSUTF8StringEncoding error:nil];
                 }];
         }
+        if (getenv("AGOV_DEVICE_RUN")) return;
         NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"script-console.log"];
         if (freopen(path.fileSystemRepresentation, "a", stdout)) setvbuf(stdout, NULL, _IONBF, 0);
         if (freopen(path.fileSystemRepresentation, "a", stderr)) setvbuf(stderr, NULL, _IONBF, 0);
