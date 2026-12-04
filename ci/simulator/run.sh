@@ -36,6 +36,16 @@ collect() {
     exit "$result"
 }
 trap collect EXIT
+container=$(xcrun simctl get_app_container "$udid" dev.gomaton.script data)
+SIMCTL_CHILD_AGOV_TEST_NODES=1 xcrun simctl launch "$udid" dev.gomaton.script
+for attempt in {1..30}; do
+    [[ -s "$container/tmp/node-routing.txt" ]] && break
+    sleep 1
+done
+node_result=$(cat "$container/tmp/node-routing.txt" 2>/dev/null || echo "NO RESULT")
+echo "$node_result" | tee evidence/node-routing.txt
+xcrun simctl terminate "$udid" dev.gomaton.script || true
 xcodebuild test -project ios/ci/simulator/SimulatorChecks.xcodeproj -scheme SimulatorChecks \
   -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO \
   -resultBundlePath evidence/UI.xcresult -derivedDataPath "$RUNNER_TEMP/ui-derived"
+[[ "$node_result" == PASS ]]

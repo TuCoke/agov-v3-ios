@@ -39,7 +39,7 @@ $objects = foreach ($unit in 'main','display_host','session','uikit_bridge','fra
 }
 if ($sdkName -eq 'iphonesimulator') {
     $probe = "$out/simulator-console.o"
-    & $clang -target $triple -isysroot $sdk -fobjc-arc -c "$PSScriptRoot/../ios/ci/simulator/console.m" -o $probe
+    & $clang -target $triple -isysroot $sdk "-F$sdk/System/Library/SubFrameworks" "-I$src/../../sdk/internal/vdisplayhost" -fobjc-arc -fblocks -c "$PSScriptRoot/../ios/ci/simulator/console.m" -o $probe
     if ($LASTEXITCODE) { throw 'Simulator console compilation failed' }
     $objects += $probe
 }

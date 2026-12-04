@@ -31,13 +31,13 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           echo "XCODE_BUILD=$(xcodebuild -version | tail -1 | awk '{print $NF}')" >> "$GITHUB_ENV"
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: native
         with:
           path: |
             out/ios/vision
             out/ios/imgui
-          key: ${{ matrix.sdk }}-arm64-${{ env.XCODE_BUILD }}-${{ hashFiles('ios/tools/*.ps1', 'ios/native/**', 'ios/imgui/**', 'ios/sdk/imgui/includes/**', 'ios/sdk/opencv/include-ios/**') }}
+          key: ${{ matrix.sdk }}-arm64-${{ env.XCODE_BUILD }}-${{ hashFiles('ios/tools/ios_toolchain.ps1', 'ios/tools/build_ios_vision.ps1', 'ios/tools/package_ios_vision.ps1', 'ios/tools/build_ios_imgui.ps1', 'ios/native/**', 'ios/imgui/**', 'ios/sdk/imgui/includes/**', 'ios/sdk/opencv/include-ios/**') }}
       - name: Build native archives from source
         if: steps.native.outputs.cache-hit != 'true'
         shell: pwsh
@@ -45,6 +45,13 @@ jobs:
           ./tools/build_ios_vision.ps1 -Library opencv
           ./tools/build_ios_vision.ps1 -Library ncnn
           ./tools/build_ios_imgui.ps1
+      - uses: actions/cache/save@v4
+        if: steps.native.outputs.cache-hit != 'true'
+        with:
+          path: |
+            out/ios/vision
+            out/ios/imgui
+          key: ${{ steps.native.outputs.cache-primary-key }}
       - name: Compile all iOS SDK packages for iPhone
         run: |
           SDK="$(xcrun --sdk "$AGOV_IOS_SDK" --show-sdk-path)"
