@@ -46,6 +46,24 @@ class DebugPageTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 ns["probe_request"]("result",self.request)
 
+    def test_interactive_usb_commands(self):
+        import socket
+        import threading
+        sender, receiver = socket.socketpair()
+        state = dict(uid=self.request["udid"], interactive=True, done=False, sock=sender, lock=threading.Lock())
+        run = self.request["run"]
+        with sender, receiver, receiver.makefile("rb") as wire, patch.dict(ns["live"].sessions, {run:state}):
+            for phase in ("down", "move", "up", "stop"):
+                args = dict(self.request,phase=phase,x=.25,y=.75,width=720,height=400)
+                self.assertTrue(ns["probe_request"]("control",args)["sent"])
+                event = json.loads(wire.readline())
+                self.assertEqual(event["Phase"],phase)
+                if phase != "stop":
+                    self.assertEqual((event["X"],event["Y"],event["Width"],event["Height"]),(.25,.75,720,400))
+            for bad in (dict(x=2),dict(udid="deadbeef"),dict(phase="unknown")):
+                with self.assertRaises(ValueError):
+                    ns["probe_request"]("control",dict(args,**({"phase":"down"}|bad)))
+
     def test_invalid_run(self):
         with self.assertRaises(ValueError):
             ns["probe_request"]("result", dict(self.request, run="../old"))

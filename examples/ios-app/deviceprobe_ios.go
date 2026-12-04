@@ -109,10 +109,7 @@ func readControls(conn net.Conn, reader *bufio.Reader) {
 		if event.X < 0 || event.X > 1 || event.Y < 0 || event.Y > 1 {
 			return
 		}
-		w, h, _, rot := core.DeviceGetDisplayInfo(0)
-		if rot == 90 || rot == 270 {
-			w, h = h, w
-		}
+		w, h, _, _ := core.DeviceGetDisplayInfo(0)
 		if w <= 0 || h <= 0 || event.Width <= 0 || event.Height <= 0 || (event.Width > event.Height) != (w > h) {
 			return
 		}
