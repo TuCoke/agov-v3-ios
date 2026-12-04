@@ -1,0 +1,10 @@
+﻿Windows 真机验收（同一个开发签名 IPA）
+1. 签名并安装 AGScript-unsigned.ipa；iPhone 解锁、打开开发者模式、信任 Windows 的 Apple Devices。
+2. 在本目录 PowerShell 运行 py -3 -m pip install pymobiledevice3==11.69.1 av pillow
+3. 双击 启动调试.cmd 或运行 py -3 -x ios-debug-pmd3.html。
+4. 选择设备和安装后的 Bundle ID。首次可挂载开发者镜像。选择一个项目或全部，点击运行。请保持手机解锁并前台运行。
+5. live-h264：15 秒 SDK 屏幕帧经 VideoToolbox、USB 发到电脑，由 PyAV 解码展示；可下载原始 H.264。h264 为独立的短录像测试。USB 截图走另外的通道。
+6. preview-touch：看到副屏后在预览内容内按住、移动并松手。cross-app：提供获授权的目标 Bundle ID、进程名、已打开页面上的唯一文字。目标须事先运行。系统权限或宿主不支持时报告实际结果；普通签名不能保证接管其他 App。
+7. 可分别导出日志、JSON 和本轮逐 API 执行覆盖 CSV。命中函数体仅表示执行过，不代表所有行为均通过。
+8. 命令行：py -3 test_ios_debug.py --device；单项加 --case live-h264；多设备加 --udid。跨 App 参数为 --target --process --marker。报告及录像保存在 ios-evidence。
+9. 页面/脚本与 exe 和 CSV 请保持在同一目录。covdata.exe 是 Go 官方覆盖计数读取工具。报告中的 SKIP / INCONCLUSIVE / 未运行均未通过验收。

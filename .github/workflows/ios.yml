@@ -75,14 +75,21 @@ jobs:
         if: matrix.sdk == 'iphoneos'
         shell: pwsh
         run: ./tools/build_ios_app.ps1 -DeviceProbe
+      - name: Assemble Windows acceptance kit
+        if: matrix.sdk == 'iphoneos'
+        run: |
+          mkdir -p out/acceptance
+          cp out/ios/device-probe/AGScript-unsigned.ipa out/acceptance/
+          cp ios/tools/{ios-debug-pmd3.html,ios_live_probe.py,test_ios_debug.py,IOS验收说明.txt,启动调试.cmd} out/acceptance/
+          go run ios/ci/simulator/api_inventory.go ios/sdk all > out/acceptance/sdk-public-api.csv
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o out/acceptance/covdata.exe cmd/covdata
+          cp "$(go env GOROOT)/LICENSE" out/acceptance/Go-LICENSE.txt
+          PYTHONDONTWRITEBYTECODE=1 python3 out/acceptance/test_ios_debug.py
       - uses: actions/upload-artifact@v4
         if: matrix.sdk == 'iphoneos'
         with:
           name: AGScript-device-probe
-          path: |
-            out/ios/device-probe/AGScript-unsigned.ipa
-            ios/tools/ios-debug-pmd3.html
-            ios/tools/test_ios_debug.py
+          path: out/acceptance/
           if-no-files-found: error
 
       - name: Install and exercise App on iPhone simulator

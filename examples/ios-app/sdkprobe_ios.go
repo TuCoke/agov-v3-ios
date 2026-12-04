@@ -79,6 +79,9 @@ func AGSDKProbe(directory *C.char) {
 			result["error"] = fmt.Sprint(err)
 		}
 		dest := filepath.Join(dir, "sdk-coverage")
+		if run != "" {
+			dest += "-" + run
+		}
 		if err := os.MkdirAll(dest, 0700); err == nil {
 			if err = coverage.WriteMetaDir(dest); err == nil {
 				err = coverage.WriteCountersDir(dest)
@@ -87,6 +90,7 @@ func AGSDKProbe(directory *C.char) {
 				result["coverageError"] = err.Error()
 			}
 		}
+		saveProbeLog(dir, run, result)
 		raw, _ := json.Marshal(result)
 		if run != "" {
 			name = run
@@ -97,6 +101,20 @@ func AGSDKProbe(directory *C.char) {
 		}
 	}()
 	switch name {
+	case "live-h264":
+		liveProbe(result)
+	case "preview-touch":
+		previewTouch(result)
+	case "cross-app":
+		crossApp(result)
+	case "resource":
+		resourceProbe()
+	case "webui":
+		webProbe()
+	case "core":
+		w, h, scale, _ := core.DeviceGetDisplayInfo(0)
+		require(w > 0 && h > 0 && scale > 0, "primary display")
+		result["display"] = fmt.Sprintf("%dx%d", w, h)
 	case "h264":
 		require(run != "", "device recording requires run identifier")
 		var mu sync.Mutex

@@ -1,6 +1,9 @@
 <!doctype html><!--
 # -*- coding: utf-8 -*-
 r"""iPhone 脚本调试页(本地)。用法: py -3 -x .\ios-debug-pmd3.html"""
+import csv
+import io
+import ios_live_probe as live
 import base64
 import tempfile
 import shutil
@@ -116,7 +119,7 @@ def snapshot(since, needle):
     return {"lines": [t for _, t in items], "next": top}
 
 
-CASES = "apkctl app console device dotocr files https hud images ime imgui motion opencv ppocr-v2 ppocr-v5 storages system uiacc utils vdisplay yolo h264".split()
+CASES = "apkctl app console device dotocr files https hud images ime imgui motion opencv ppocr-v2 ppocr-v5 storages system uiacc utils vdisplay yolo core resource webui h264 live-h264 preview-touch cross-app".split()
 
 def probe_request(action, data):
     uid, bundle = data.get("udid", ""), data.get("bundle", "")
@@ -134,11 +137,22 @@ def probe_request(action, data):
         case, run = data.get("case"), data.get("run","")
         if case not in CASES or not re.fullmatch(r"[0-9a-f]{32}",run):
             raise ValueError("测试编号错误")
+        if action in ("live","record"):
+            st=live.sessions[run]
+            if action=="record":return {"video":base64.b64encode(st["raw"]).decode(),"mime":"video/h264"}
+            return {k:st[k] for k in ("jpeg","count","error","done")}
         if action == "probe":
+            extra=[]
+            if case=="cross-app":
+                for key,var in (("target","AGOV_TARGET_APP"),("process","AGOV_TARGET_PROCESS"),("marker","AGOV_TARGET_TEXT")):
+                    extra+=["--env",var+"="+str(data.get(key,""))[:250]]
+            if case=="live-h264":live.prepare()
+
             cmd = pmd(["developer","dvt","launch","--udid",uid,"--kill-existing",
-                       "--env","AGOV_DEVICE_RUN="+run,"--env","AGOV_SDK_CASE="+case,bundle], timeout=35)
+                       "--env","AGOV_DEVICE_RUN="+run,"--env","AGOV_SDK_CASE="+case,*extra,bundle], timeout=35)
             if cmd.returncode:
                 raise ValueError(cmd.stderr[-500:] or "测试启动失败")
+            if case=="live-h264":live.start(uid,run)
             return {"started":True}
         suffix = "h264" if action == "clip" else "json"
         cmd = pmd(["apps","pull","--udid",uid,bundle,"tmp/sdk-"+run+"."+suffix,str(dest)],timeout=25)
@@ -146,8 +160,13 @@ def probe_request(action, data):
             return {"pending":True,"detail":(cmd.stderr or cmd.stdout)[-350:]}
         if action == "result":
             result=json.loads(dest.read_text(encoding="utf8"))
-            if result.get("case") != case or result.get("status") not in ("PASS","FAIL"):
+            if result.get("case") != case or result.get("status") not in ("PASS","FAIL","SKIP","INCONCLUSIVE"):
                 raise ValueError("设备返回了无效结果")
+            if case=="live-h264":
+                st=live.sessions[run]
+                if result["status"]=="PASS" and not st["done"]:return {"pending":True}
+                result["decodedFrames"]=st["count"]
+                if st["error"] or st["count"]<2:result.update(status="FAIL",error=st["error"] or "电脑未解码到连续画面")
             return result
         video = dest
         mime = "video/h264"
@@ -159,6 +178,38 @@ def probe_request(action, data):
             if proc.returncode==0:
                 mime,video="video/mp4",mp4
         return {"mime":mime,"video":base64.b64encode(video.read_bytes()).decode()}
+
+def coverage_report(data):
+    ids=data.get("runs",[])
+    uid,bundle=data["udid"],data["bundle"]
+    if not re.fullmatch(r"[0-9a-fA-F-]{8,64}",uid) or not re.fullmatch(r"[A-Za-z0-9.-]+",bundle):
+        raise ValueError("设备或 Bundle ID 无效")
+    if not isinstance(ids,list) or len(ids)>len(CASES) or not all(re.fullmatch("[0-9a-f]{32}",i) for i in ids):
+        raise ValueError("无效运行清单")
+    base=Path(live.__file__).parent
+    files=[base/"covdata.exe","func"]
+    output=io.StringIO()
+    writer=csv.writer(output);writer.writerow(["package","API","statementCoverage","executionEvidence"])
+    seen={};missing=[]
+    with tempfile.TemporaryDirectory() as tmp:
+        inputs=[]
+        for i in dict.fromkeys(ids):
+            folder=Path(tmp)/i
+            r=pmd(["apps","pull","--udid",uid,bundle,"tmp/sdk-coverage-"+i,str(folder)],timeout=45)
+            meta=next(folder.rglob("covmeta.*"),None)
+            if r.returncode or meta is None or not any(meta.parent.glob("covcounters.*")):missing.append(i)
+            else:inputs.append(str(meta.parent))
+        if inputs:
+            r=subprocess.run(files+["-i="+",".join(inputs)],capture_output=True,text=True,errors="replace",timeout=90)
+            if r.returncode:raise ValueError(r.stderr[-600:])
+            for line in r.stdout.splitlines():
+                m=re.match(r"^\s*(.+?\.go):(\d+):?\s+\S+\s+([\d.]+)%",line)
+                if m:seen[m.group(1),m.group(2)]=m.group(3)
+        with (base/"sdk-public-api.csv").open(encoding="utf8") as f:
+            for row in csv.DictReader(f):
+                value=seen.get((row["file"],row["line"]))
+                writer.writerow([row["package"],row["api"],value,"executed" if value and float(value)>0 else "no execution recorded"])
+    return {"csv":output.getvalue(),"missingRuns":missing}
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -197,9 +248,10 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(length) or b"{}")
             if self.path == "/devices":
                 return self.reply(200, {"devices": devices()})
+            if self.path == "/coverage":return self.reply(200,coverage_report(data))
             if self.path == "/cases":
                 return self.reply(200, CASES)
-            if self.path in ("/screen","/probe","/result","/clip"):
+            if self.path in ("/screen","/probe","/result","/clip","/live","/record"):
                 return self.reply(200, probe_request(self.path[1:], data))
             if self.path == "/mount":
                 r = pmd(["mounter", "auto-mount","--udid",str(data["udid"])], timeout=300)
@@ -224,7 +276,7 @@ class Handler(BaseHTTPRequestHandler):
             body["running"] = SYSLOG is not None and SYSLOG.poll() is None
             body["pid"] = PID
             self.reply(200, body)
-        except (ValueError, RuntimeError, KeyError, OSError, subprocess.SubprocessError) as exc:
+        except (ImportError, ValueError, RuntimeError, KeyError, OSError, subprocess.SubprocessError) as exc:
             self.reply(400, {"error": str(exc)})
 
 
@@ -271,8 +323,10 @@ pre{background:#0f1b2d;color:#dbe7f5;padding:14px;border-radius:10px;height:58vh
 </div>
 <div id="msg" role="status"></div>
 <section><button id="preview">查看手机画面（USB 截图）</button>
-<button id="suite">运行 SDK 验收（将重启 App）</button><button id="cancel" disabled>取消后续测试</button>
-<button id="report" disabled>导出 SDK 报告</button><pre id="results"></pre>
+<select id="which"><option value="">全部项目</option></select>
+<details><summary>跨 App 接管参数</summary>先打开授权测试 App，在原页面留下唯一文字。<input id="target" placeholder="Bundle ID"><input id="process" placeholder="进程名"><input id="marker" placeholder="原页面唯一文字"></details>
+<p>preview-touch：请在手机副屏预览内按住并滑动后松手。live-h264：电脑实时解码 15 秒。</p><img id="liveimg" hidden style="max-height:420px" alt="SDK 实时 H.264"><button id="suite">运行 SDK 验收（将重启 App）</button><button id="cancel" disabled>取消后续测试</button>
+<button id="coverage">导出本轮逐 API 覆盖 CSV</button><button id="report" disabled>导出 SDK 报告</button><pre id="results"></pre>
 <img id="screenimg" style="max-height:420px;max-width:100%" hidden alt="iPhone USB 截图">
 <video id="clipview" controls hidden style="max-height:420px;max-width:100%"></video>
 <a id="cliplink" hidden>下载 SDK 编码录像</a></section>
@@ -352,32 +406,43 @@ el('preview').onclick=async()=>{
  await new Promise(r=>setTimeout(r,500));}}catch(e){show(e)}finally{watching=false;el('preview').textContent='查看手机画面（USB 截图）';}
 };
 el('cancel').onclick=()=>{cancelled=true;};
+el('coverage').onclick=async()=>{
+ try{el('coverage').disabled=true;const r=await call('coverage',{...selection,runs:results.filter(v=>v.run).map(v=>v.run)});
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([r.csv],{type:'text/csv;charset=utf-8'}));a.download='sdk-api-coverage.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+ el('msg').textContent='缺少覆盖计数的用例：'+r.missingRuns.length;
+ }catch(e){show(e)}finally{el('coverage').disabled=false;}
+};
 el('report').onclick=()=>{
  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({bundle:selection.bundle,results},null,2)],{type:'application/json'}));
  a.download='ios-sdk-results.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 };
 el('suite').onclick=async()=>{
- el('suite').disabled=true;el('cancel').disabled=false;el('report').disabled=true;
+ el('liveimg').hidden=true;el('suite').disabled=true;el('cancel').disabled=false;el('report').disabled=true;
  el('clipview').hidden=el('cliplink').hidden=true;
  if(clipUrl){URL.revokeObjectURL(clipUrl);clipUrl='';}
  cancelled=false;results=[];selection=selected();
  try{
- const cases=await call('cases');results=cases.map(name=>({case:name,status:'未运行'}));
+ const cases=el('which').value?[el('which').value]:await call('cases');results=cases.map(name=>({case:name,status:'未运行'}));
  const render=()=>el('results').textContent=results.map(r=>r.case+'  '+r.status+' '+(r.error||'')).join('\n');
  render();
  for(const row of results){
  if(cancelled)break;
- const arg={...selection,case:row.case,run:crypto.randomUUID().replaceAll('-','')};
- row.status='运行中';render();await call('probe',arg);const end=Date.now()+75000;let result;
- do{await new Promise(r=>setTimeout(r,2000));result=await call('result',arg);}while(result.pending&&Date.now()<end&&!cancelled);
- if(result.pending){row.status=cancelled?'已取消':'无回执';row.error='请确认已安装开发签名的 device-probe IPA，且允许读取 App 容器。 '+(result.detail||'');render();break;}
+ const arg={...selection,case:row.case,target:el('target').value,process:el('process').value,marker:el('marker').value,run:crypto.randomUUID().replaceAll('-','')};
+ try{row.run=arg.run;row.status='运行中';render();await call('probe',arg);const end=Date.now()+75000;let result;
+ let next=0;
+ do{await new Promise(r=>setTimeout(r,row.case==='live-h264'?200:1500));
+ if(row.case==='live-h264'){const view=await call('live',arg);if(view.jpeg){el('liveimg').src='data:image/jpeg;base64,'+view.jpeg;el('liveimg').hidden=false;}}
+ if(Date.now()>=next){result=await call('result',arg);next=Date.now()+2500;}
+ }while(result.pending&&Date.now()<end&&!cancelled);
+ if(result.pending){row.status=cancelled?'已取消':'无回执';row.error='请确认已安装开发签名的 device-probe IPA，且允许读取 App 容器。 '+(result.detail||'');render();continue;}
  Object.assign(row,result);render();
- if(row.case==='h264'&&row.status==='PASS'){
- const clip=await call('clip',arg);if(!clip.video)throw Error('已编码，但未取回录像');
+ if(['h264','live-h264'].includes(row.case)&&row.status==='PASS'){
+ const clip=await call(row.case==='live-h264'?'record':'clip',arg);if(!clip.video)throw Error('已编码，但未取回录像');
  clipUrl=URL.createObjectURL(new Blob([Uint8Array.from(atob(clip.video),c=>c.charCodeAt(0))],{type:clip.mime}));
  const link=el('cliplink');link.href=clipUrl;link.download=clip.mime==='video/mp4'?'sdk.mp4':'sdk.h264';link.hidden=false;
  if(clip.mime==='video/mp4'){el('clipview').src=clipUrl;el('clipview').hidden=false;}
  }
+ }catch(e){row.status='ERROR';row.error=e.message;render();}
  }
  }catch(e){const active=results.find(r=>r.status==='运行中');if(active){active.status='执行错误';active.error=e.message;}el('results').textContent=results.map(r=>r.case+'  '+r.status+' '+(r.error||'')).join('\n');show(e);}
  finally{el('suite').disabled=false;el('cancel').disabled=true;el('report').disabled=!results.length;}
@@ -386,6 +451,7 @@ if(location.protocol === 'file:'){
   el('msg').textContent = '请在本文件所在目录打开 PowerShell，运行：py -3 -x .\\ios-debug-pmd3.html';
 }else{
   refresh().catch(show);
+  call('cases').then(c=>c.forEach(k=>el('which').add(new Option(k,k)))).catch(show);
   poll();
 }
 </script></html><!--"""

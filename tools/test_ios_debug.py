@@ -56,6 +56,10 @@ def device_suite():
     parser.add_argument("--udid")
     parser.add_argument("--bundle", default="dev.gomaton.script")
     parser.add_argument("--output", type=Path, default=Path("ios-evidence"))
+    parser.add_argument("--case",choices=ns["CASES"])
+    parser.add_argument("--target",default="")
+    parser.add_argument("--process",default="")
+    parser.add_argument("--marker",default="")
     args = parser.parse_args()
     devices = ns["devices"]()
     targets = [d for d in devices if not args.udid or d["udid"] == args.udid]
@@ -65,14 +69,19 @@ def device_suite():
     out = args.output / (time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3))
     out.mkdir(parents=True)
     report = {"model":device["model"], "ios":device["version"], "bundle":args.bundle,
-              "results":[{"case":name, "status":"NOT RUN"} for name in ns["CASES"]]}
+              "results":[{"case":name, "status":"NOT RUN"} for name in ([args.case] if args.case else ns["CASES"])]}
     for row in report["results"]:
         case = row["case"]
-        params = dict(udid=device["udid"], bundle=args.bundle, case=case, run=secrets.token_hex(16))
+        params = dict(udid=device["udid"], bundle=args.bundle, case=case,target=args.target,process=args.process,marker=args.marker, run=secrets.token_hex(16))
+        row["run"]=params["run"]
         try:
             ns["probe_request"]("probe",params)
+            print("Running",case,flush=True)
             deadline = time.monotonic()+75
             while True:
+                if case=="live-h264":
+                    view=ns["probe_request"]("live",params)
+                    if view["jpeg"]:(out/"live-latest.jpg").write_bytes(base64.b64decode(view["jpeg"]))
                 result = ns["probe_request"]("result",params)
                 if not result.get("pending"):
                     row.update(result)
@@ -80,18 +89,24 @@ def device_suite():
                 if time.monotonic() >= deadline:
                     raise TimeoutError("没有设备结果，请检查验收 IPA、开发签名和容器权限。"+result["detail"])
                 time.sleep(2)
-            if case=="h264" and row["status"]=="PASS":
-                clip=ns["probe_request"]("clip",params)
+            if case in ("h264","live-h264") and row["status"]=="PASS":
+                clip=ns["probe_request"]("record" if case=="live-h264" else "clip",params)
                 if "video" not in clip:
                     raise ValueError("设备录像未取回")
-                (out / ("sdk.mp4" if clip["mime"]=="video/mp4" else "sdk.h264")).write_bytes(base64.b64decode(clip["video"]))
-        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                (out / ("sdk.mp4" if clip["mime"]=="video/mp4" else case+".h264")).write_bytes(base64.b64decode(clip["video"]))
+        except (ImportError, ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
             row.update(status="ERROR", error=str(exc))
         finally:
             (out/"report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
             print(case,row["status"],row.get("error",""),flush=True)
-        if row["status"]=="ERROR":
-            break
+
+    try:
+        coverage=ns["coverage_report"](dict(udid=device["udid"],bundle=args.bundle,runs=[r["run"] for r in report["results"] if "run" in r]))
+        (out/"sdk-api-coverage.csv").write_text(coverage["csv"],encoding="utf-8-sig")
+        report["missingCoverage"]=coverage["missingRuns"]
+    except (ValueError,OSError,subprocess.SubprocessError) as exc:
+        report["coverageError"]=str(exc)
+    (out/"report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
     print(out.resolve())
     return int(any(r["status"]!="PASS" for r in report["results"]))
 
