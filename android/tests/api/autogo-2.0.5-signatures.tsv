@@ -1,0 +1,38 @@
+app/Launch	func(string) bool
+device/GetDisplayInfo	func() (int, int, int, int)
+dotocr/FindStr	func(int, int, int, int, string, string, float32, int, ...int) (int, int)
+dotocr/Ocr	func(int, int, int, int, string, float32, bool, int, ...int) string
+images/CaptureScreen	func(int, int, int, int, ...int) *image.NRGBA
+images/CmpColor	func(int, int, string, float32, ...int) bool
+images/DetectsMultiColors	func(string, float32, ...int) bool
+images/DetectsMultiColorsFromResource	func(string, ...int) bool
+images/FindColor	func(int, int, int, int, string, float32, int, ...int) (int, int)
+images/FindImage	func(int, int, int, int, *[]byte, bool, bool, float32, ...int) (int, int)
+images/FindImageAll	func(int, int, int, int, *[]byte, bool, bool, float32, ...int) []Point
+images/FindImageFromResource	func(int, int, int, int, string, bool, bool, float32, ...int) (int, int)
+images/FindMultiColors	func(int, int, int, int, string, float32, int, ...int) (int, int)
+images/FindMultiColorsAll	func(int, int, int, int, string, float32, int, ...int) []Point
+images/FindMultiColorsFromResource	func(string, ...int) (int, int)
+images/GetColorCountInRegion	func(int, int, int, int, string, float32, ...int) int
+images/Pixel	func(int, int, ...int) string
+ime/InputText	func(string, ...int)
+motion/Back	func(...int)
+motion/Click	func(int, int, int, ...int)
+motion/Home	func()
+motion/KeyAction	func(int, ...int)
+motion/KeyActionDown	func(int, ...int)
+motion/KeyActionUp	func(int, ...int)
+motion/LongClick	func(int, int, int, int, ...int)
+motion/Recents	func()
+motion/Swipe	func(int, int, int, int, int, int, ...int)
+motion/Swipe2	func(int, int, int, int, int, int, ...int)
+motion/TouchDown	func(int, int, int, ...int)
+motion/TouchMove	func(int, int, int, ...int)
+motion/TouchUp	func(int, int, int, ...int)
+motion/VolumeDown	func()
+motion/VolumeUp	func()
+ppocr/Ppocr.Ocr	(*) func(int, int, int, int, string, ...int) []Result
+uiacc/New	func(...int) *Uiacc
+vdisplay/Vdisplay.SetPreviewWindowSize	(*) func(int)
+vdisplay/Vdisplay.ShowPreviewWindow	(*) func()
+yolo/Yolo.Detect	(*) func(int, int, int, int, ...int) []Result

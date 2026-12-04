@@ -84,11 +84,8 @@ func Swipe2(x1, y1, x2, y2, duration, fingerID int, displayIDs ...int) {
 
 }
 
-// Home 模拟按下 Home 键。
-// 参数:
-//
-//	displayId: 屏幕ID。
-func Home(displayIDs ...int) {
+// Home 在主屏幕按下 Home 键。
+func Home() {
 
 }
 
@@ -100,11 +97,8 @@ func Back(displayIDs ...int) {
 
 }
 
-// Recents 显示最近任务。
-// 参数:
-//
-//	displayId: 屏幕ID。
-func Recents(displayIDs ...int) {
+// Recents 在主屏幕显示最近任务。
+func Recents() {
 
 }
 
@@ -123,19 +117,13 @@ func QuickSettings() {
 
 }
 
-// VolumeUp 按下音量上键。
-// 参数:
-//
-//	displayId: 屏幕ID。
-func VolumeUp(displayIDs ...int) {
+// VolumeUp 在主屏幕按下音量上键。
+func VolumeUp() {
 
 }
 
-// VolumeDown 按下音量下键。
-// 参数:
-//
-//	displayId: 屏幕ID。
-func VolumeDown(displayIDs ...int) {
+// VolumeDown 在主屏幕按下音量下键。
+func VolumeDown() {
 
 }
 

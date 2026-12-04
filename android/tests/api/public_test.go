@@ -52,6 +52,23 @@ func TestAndroidPublicNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	ref := filepath.Join(root, "third_party", "autogo-reference", "android", "sdk", "AutoGo")
+	// Retain the legacy coverage, with public declarations from the 2.0.5 Android SDK.
+	overrides, err := os.ReadFile("autogo-2.0.5-signatures.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	declarations := map[string]map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(overrides)), "\n") {
+		path, signature, ok := strings.Cut(strings.TrimSpace(line), "\t")
+		pkg, name, qualified := strings.Cut(path, "/")
+		if !ok || !qualified || signature == "" {
+			t.Fatalf("invalid reference declaration: %q", line)
+		}
+		if declarations[pkg] == nil {
+			declarations[pkg] = map[string]string{}
+		}
+		declarations[pkg][name] = signature
+	}
 	dirs, err := os.ReadDir(ref)
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +80,9 @@ func TestAndroidPublicNames(t *testing.T) {
 		pkg := dir.Name()
 		t.Run(pkg, func(t *testing.T) {
 			reference := symbols(t, filepath.Join(ref, pkg))
+			for name, sig := range declarations[pkg] {
+				reference[name] = sig
+			}
 			actual := symbols(t, filepath.Join(root, "android", "sdk", pkg))
 			for name := range reference {
 				t.Run(name, func(t *testing.T) {

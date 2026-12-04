@@ -41,12 +41,11 @@ func CurrentActivity() string {
 // 参数:
 //
 //	packageName: 应用包名。
-//	displayId: 屏幕ID。
 //
 // 返回:
 //
 //	bool: 是否成功启动应用。
-func Launch(packageName string, displayId int) bool {
+func Launch(packageName string) bool {
 	return false
 }
 

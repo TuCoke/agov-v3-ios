@@ -2,7 +2,7 @@ package main
 
 import (
 	"fmt"
-	"gomaton.dev/sdk/device"
+	"gomaton.dev/sdk/core"
 	"gomaton.dev/sdk/images"
 	"gomaton.dev/sdk/opencv"
 	"gomaton.dev/sdk/vdisplay"
@@ -25,12 +25,12 @@ func main() {
 	id := d.GetDisplayId()
 	func() {
 		defer d.Destroy()
-		w, h, dpi, _ := device.GetDisplayInfo(id)
+		w, h, dpi, _ := core.DeviceGetDisplayInfo(id)
 		if w != 640 || h != 360 || dpi != 160 {
 			panic("virtual display geometry mismatch")
 		}
 	}()
-	w, h, _, _ := device.GetDisplayInfo(id)
+	w, h, _, _ := core.DeviceGetDisplayInfo(id)
 	if w != 0 || h != 0 {
 		panic("virtual display still exists")
 	}

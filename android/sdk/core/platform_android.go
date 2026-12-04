@@ -7,6 +7,7 @@ import (
 	"gomaton.dev/sdk/app"
 	"gomaton.dev/sdk/device"
 	"gomaton.dev/sdk/ime"
+	"gomaton.dev/sdk/internal/bridge"
 	"gomaton.dev/sdk/motion"
 	"gomaton.dev/sdk/rhino"
 	"gomaton.dev/sdk/utils"
@@ -86,10 +87,16 @@ func Random(min, max int) int {
 	}
 	return utils.Random(min, max)
 }
-func AppLaunch(packageName string, displayId int) bool { return app.Launch(packageName, displayId) }
-func AppGetIcon(packageName string) []byte             { return app.GetIcon(packageName) }
+func AppLaunch(packageName string, displayId int) bool {
+	if displayId == 0 {
+		return app.Launch(packageName)
+	}
+	v := vdisplay.Lookup(displayId)
+	return v != nil && v.LaunchApp(packageName)
+}
+func AppGetIcon(packageName string) []byte { return app.GetIcon(packageName) }
 func DeviceGetDisplayInfo(displayId int) (int, int, int, int) {
-	return device.GetDisplayInfo(displayId)
+	return bridge.DisplayInfo(displayId)
 }
 func DeviceSetDisplayPower(on bool)                 { device.SetDisplayPower(on) }
 func ImeGetClipText() string                        { return ime.GetClipText() }

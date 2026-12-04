@@ -49,7 +49,7 @@ func main() {
 }
 
 func testVirtualDisplay(ctx context.Context) error {
-	w, h, _, _ := device.GetDisplayInfo(0)
+	w, h, _, _ := device.GetDisplayInfo()
 	log.Printf("设备 %s %s，API %d，主屏 %d × %d", device.Brand, device.Model, device.SdkInt, w, h)
 	screen := vdisplay.Create(width, height, dpi)
 	if screen == nil {

@@ -22,17 +22,12 @@ import (
 	"time"
 
 	"gomaton.dev/sdk/internal/dev"
-	"gomaton.dev/sdk/vdisplay"
 )
 
 func q(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // Launch 按包名启动应用(桌面入口)。
-func Launch(pkg string, displayId int) bool {
-	if displayId != 0 {
-		display := vdisplay.Lookup(displayId)
-		return display != nil && display.LaunchApp(pkg)
-	}
+func Launch(pkg string) bool {
 	if pkg == "" {
 		return false
 	}

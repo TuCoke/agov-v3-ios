@@ -405,7 +405,7 @@ import (
 )
 
 func main() {
-	width, height, dpi, rotation := device.GetDisplayInfo(0)
+	width, height, dpi, rotation := device.GetDisplayInfo()
 	fmt.Printf("v3 SDK：%s %s，Android %s (API %d)\n", device.Brand, device.Model, device.Release, device.SdkInt)
 	fmt.Printf("主屏：%d × %d，DPI %d，旋转 %d\n", width, height, dpi, rotation)
 }

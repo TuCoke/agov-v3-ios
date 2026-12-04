@@ -5,7 +5,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"gomaton.dev/sdk/device"
+	"gomaton.dev/sdk/core"
 	"gomaton.dev/sdk/images"
 	"gomaton.dev/sdk/motion"
 	"gomaton.dev/sdk/uiacc"
@@ -79,7 +79,7 @@ func run() error {
 		id = d.GetDisplayId()
 	}
 	fmt.Println("display", id)
-	w, h, dpi, _ := device.GetDisplayInfo(id)
+	w, h, dpi, _ := core.DeviceGetDisplayInfo(id)
 	if w <= 0 || h <= 0 || (!*primary && (w != 1080 || h != 1920 || dpi != 320)) {
 		return fmt.Errorf("invalid geometry %dx%d dpi %d", w, h, dpi)
 	}

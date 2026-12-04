@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
-	"gomaton.dev/sdk/app"
 	"gomaton.dev/sdk/images"
 	"gomaton.dev/sdk/resource"
 	"gomaton.dev/sdk/uiacc"
@@ -23,7 +22,7 @@ func main() {
 	}
 	defer d.Destroy()
 	id := d.GetDisplayId()
-	if !app.Launch("com.android.settings/.MiuiSettings", id) {
+	if !d.LaunchApp("com.android.settings/.MiuiSettings") {
 		panic("launch failed")
 	}
 	var input *uiacc.UiObject

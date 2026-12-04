@@ -36,15 +36,13 @@ func Back(displayIDs ...int) {
 }
 
 // Home 主页键。
-func Home(displayIDs ...int) {
-	displayId := displayid.First(displayIDs)
-	KeyAction(KeyHome, displayId)
+func Home() {
+	KeyAction(KeyHome, 0)
 }
 
 // Recents 最近任务。
-func Recents(displayIDs ...int) {
-	displayId := displayid.First(displayIDs)
-	KeyAction(KeyAppSwitch, displayId)
+func Recents() {
+	KeyAction(KeyAppSwitch, 0)
 }
 
 // Menu 菜单键。
@@ -54,15 +52,13 @@ func Menu() { Key(KeyMenu) }
 func Enter() { Key(KeyEnter) }
 
 // VolumeUp 音量加。
-func VolumeUp(displayIDs ...int) {
-	displayId := displayid.First(displayIDs)
-	KeyAction(KeyVolumeUp, displayId)
+func VolumeUp() {
+	KeyAction(KeyVolumeUp, 0)
 }
 
 // VolumeDown 音量减。
-func VolumeDown(displayIDs ...int) {
-	displayId := displayid.First(displayIDs)
-	KeyAction(KeyVolumeDown, displayId)
+func VolumeDown() {
+	KeyAction(KeyVolumeDown, 0)
 }
 
 // Power 电源键(亮/灭屏)。

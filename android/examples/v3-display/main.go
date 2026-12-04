@@ -2,15 +2,16 @@ package main
 
 import (
 	"fmt"
+	"gomaton.dev/sdk/core"
 	"gomaton.dev/sdk/device"
 	"os"
 	"strconv"
 )
 
 func main() {
-	w, h, d, r := device.GetDisplayInfo(0)
+	w, h, d, r := device.GetDisplayInfo()
 	fmt.Printf("display=0 width=%d height=%d dpi=%d rotation=%d\n", w, h, d, r)
-	a, b, c, e := device.GetDisplayInfo(2147483647)
+	a, b, c, e := core.DeviceGetDisplayInfo(2147483647)
 	fmt.Printf("absent display: %d %d %d %d\n", a, b, c, e)
 	total, available := device.GetTotalMem(), device.GetAvailMem()
 	fmt.Printf("memory KiB: total=%d available=%d\n", total, available)
@@ -24,7 +25,7 @@ func main() {
 		if errID != nil || errW != nil || errH != nil {
 			os.Exit(2)
 		}
-		dw, dh, dd, dr := device.GetDisplayInfo(id)
+		dw, dh, dd, dr := core.DeviceGetDisplayInfo(id)
 		fmt.Printf("display=%d width=%d height=%d dpi=%d rotation=%d\n", id, dw, dh, dd, dr)
 		if dw != width || dh != height {
 			os.Exit(1)

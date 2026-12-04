@@ -44,7 +44,7 @@ func main() {
 	}
 
 	// 给状态栏、预览标题栏和底部导航留出空间。
-	w, h, _, _ := device.GetDisplayInfo(0)
+	w, h, _, _ := device.GetDisplayInfo()
 	if w <= 0 || h <= 0 {
 		w, h = 1080, 2400
 	}

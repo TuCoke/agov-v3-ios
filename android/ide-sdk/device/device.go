@@ -29,8 +29,8 @@ type Notification struct {
 	Text        string // 内容
 }
 
-// GetDisplayInfo 获取设备分辨率信息。
-func GetDisplayInfo(displayIDs ...int) (width, height, dpi, rotation int) {
+// GetDisplayInfo 获取主屏幕的分辨率、DPI 和旋转角度。
+func GetDisplayInfo() (width, height, dpi, rotation int) {
 	return 0, 0, 0, 0
 }
 

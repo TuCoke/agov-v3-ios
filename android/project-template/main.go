@@ -6,6 +6,6 @@ import (
 )
 
 func main() {
-	w, h, dpi, rotation := device.GetDisplayInfo(0)
+	w, h, dpi, rotation := device.GetDisplayInfo()
 	fmt.Println(w, h, dpi, rotation)
 }
