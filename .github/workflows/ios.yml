@@ -4,6 +4,13 @@ permissions:
   contents: read
 jobs:
   build:
+    name: ${{ matrix.sdk }}
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [iphoneos, iphonesimulator]
+    env:
+      AGOV_IOS_SDK: ${{ matrix.sdk }}
     runs-on: macos-15
     timeout-minutes: 150
     steps:
@@ -15,7 +22,7 @@ jobs:
           go-version: '1.25.x'
           cache-dependency-path: ios/sdk/go.sum
       - name: SDK unit tests
-        run: go -C ios/sdk test -count=1 ./apkctl ./internal/framebus ./internal/framebuffer ./internal/vdisplayhost
+        run: go -C ios/sdk test -count=1 ./apkctl ./internal/displayid ./internal/framebus ./internal/framebuffer ./internal/vdisplayhost
       - name: Prepare build tools
         run: |
           cp -R ios/tools tools
@@ -30,7 +37,7 @@ jobs:
           path: |
             out/ios/vision
             out/ios/imgui
-          key: iphone-arm64-${{ env.XCODE_BUILD }}-${{ hashFiles('ios/tools/*.ps1', 'ios/native/**', 'ios/imgui/**', 'ios/sdk/imgui/includes/**', 'ios/sdk/opencv/include-ios/**') }}
+          key: ${{ matrix.sdk }}-arm64-${{ env.XCODE_BUILD }}-${{ hashFiles('ios/tools/*.ps1', 'ios/native/**', 'ios/imgui/**', 'ios/sdk/imgui/includes/**', 'ios/sdk/opencv/include-ios/**') }}
       - name: Build native archives from source
         if: steps.native.outputs.cache-hit != 'true'
         shell: pwsh
@@ -40,16 +47,29 @@ jobs:
           ./tools/build_ios_imgui.ps1
       - name: Compile all iOS SDK packages for iPhone
         run: |
-          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          SDK="$(xcrun --sdk "$AGOV_IOS_SDK" --show-sdk-path)"
+          target=arm64-apple-ios13.0
+          if [[ "$AGOV_IOS_SDK" == iphonesimulator ]]; then target+=-simulator; fi
           export GOOS=ios GOARCH=arm64 CGO_ENABLED=1
-          export CC="clang -target arm64-apple-ios13.0 -isysroot $SDK -F$SDK/System/Library/SubFrameworks -fblocks"
-          export CXX="clang++ -target arm64-apple-ios13.0 -isysroot $SDK -F$SDK/System/Library/SubFrameworks -fblocks"
+          export CC="clang -target $target -isysroot $SDK -F$SDK/System/Library/SubFrameworks -fblocks"
+          export CXX="clang++ -target $target -isysroot $SDK -F$SDK/System/Library/SubFrameworks -fblocks"
           go -C ios/sdk build ./...
       - name: Link UIKit host and verify IPA payload
         shell: pwsh
         run: ./tools/build_ios_app.ps1
       - uses: actions/upload-artifact@v4
+        if: matrix.sdk == 'iphoneos'
         with:
           name: AGScript-unsigned-arm64
           path: out/ios/AGScript-unsigned.ipa
           if-no-files-found: error
+
+      - name: Install and exercise App on iPhone simulator
+        if: matrix.sdk == 'iphonesimulator'
+        run: bash ios/ci/simulator/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.sdk == 'iphonesimulator'
+        with:
+          name: simulator-test-evidence
+          path: evidence/
+          if-no-files-found: warn

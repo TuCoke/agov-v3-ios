@@ -2,6 +2,8 @@
 
 package ppocr
 
+import "gomaton.dev/sdk/internal/displayid"
+
 /*
 #include "ppocr.h"
 #include <stdlib.h>
@@ -56,7 +58,8 @@ func New(version string) *Ppocr {
 	return e
 }
 
-func (p *Ppocr) Ocr(x1, y1, x2, y2 int, colorStr string, displayId int) []Result {
+func (p *Ppocr) Ocr(x1, y1, x2, y2 int, colorStr string, displayIDs ...int) []Result {
+	displayId := displayid.First(displayIDs)
 	return p.ocr(images.CaptureScreen(x1, y1, x2, y2, displayId), x1, y1, colorStr)
 }
 

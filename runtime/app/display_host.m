@@ -6,6 +6,7 @@
 
 @interface AGApplicationDisplay : NSObject
 @property(nonatomic, copy) NSString *bundleID;
+@property(nonatomic, copy) NSString *nodeToken;
 @property(nonatomic) BOOL attached;
 @property(nonatomic) CGSize pixels;
 @property(nonatomic) CGFloat scale;
@@ -205,6 +206,37 @@ static UIView<UIKeyInput> *editableView(UIView *view, UIView *root) {
     return YES;
 }
 
+// Project host view coordinates into the same pixel grid used by touch routing.
+static void collectViewNodes(UIView *view, UIView *root, AGApplicationDisplay *display,
+                             NSInteger index, NSMutableArray *nodes) {
+    if (view.hidden || view.alpha <= 0.01 || nodes.count >= 4096) return;
+    CGRect bounds = [view convertRect:view.bounds toView:root];
+    if (!CGRectIntersectsRect(bounds, root.bounds)) return;
+    CGFloat sx = display.pixels.width / root.bounds.size.width;
+    CGFloat sy = display.pixels.height / root.bounds.size.height;
+    UIControl *control = [view isKindOfClass:UIControl.class] ? (UIControl *)view : nil;
+    UITextField *field = [view isKindOfClass:UITextField.class] ? (UITextField *)view : nil;
+    UITextView *text = [view isKindOfClass:UITextView.class] ? (UITextView *)view : nil;
+    BOOL secure = field.secureTextEntry || text.secureTextEntry;
+    CGRect local = view.frame;
+    [nodes addObject:@{@"x":@((bounds.origin.x-root.bounds.origin.x)*sx),
+                       @"y":@((bounds.origin.y-root.bounds.origin.y)*sy),
+                       @"w":@(bounds.size.width*sx), @"h":@(bounds.size.height*sy),
+                       @"bpx":@(local.origin.x*sx), @"bpy":@(local.origin.y*sy),
+                       @"bpw":@(local.size.width*sx), @"bph":@(local.size.height*sy),
+                       @"bundle":display.bundleID ?: @"", @"class2":NSStringFromClass(view.class),
+                       @"id":view.accessibilityIdentifier ?: @"", @"label":secure ? @"" : (view.accessibilityLabel ?: @""),
+                       @"value":secure ? @"" : (view.accessibilityValue ?: @""),
+                       @"enabled":@(!control || control.enabled), @"selected":@(control.selected),
+                       @"clickable":@(control && control.enabled), @"editable":@(field || text.editable),
+                       @"checked":@([view isKindOfClass:UISwitch.class] && ((UISwitch *)view).on),
+                       @"password":@(secure), @"scrollable":@([view isKindOfClass:UIScrollView.class]),
+                       @"indexInParent":@(index), @"childCount":@(view.subviews.count)}];
+    if (secure) return;
+    NSInteger childIndex=0;
+    for (UIView *child in view.subviews) collectViewNodes(child,root,display,childIndex++,nodes);
+}
+
 - (NSDictionary *)perform:(NSString *)op parameters:(NSDictionary *)p {
     NSNumber *key = p[@"displayId"];
     AGApplicationDisplay *display = key ? _displays[key] : nil;
@@ -260,6 +292,7 @@ static UIView<UIKeyInput> *editableView(UIView *view, UIView *root) {
             [self->_framePipe send:reset pixels:nil];
         });
         display.generation++;
+        display.nodeToken=NSUUID.UUID.UUIDString;
         display.content = content;
         if (!display.attached) content.view.frame = (CGRect){CGPointZero,display.pixels};
         [content.view setNeedsLayout];
@@ -285,6 +318,22 @@ static UIView<UIKeyInput> *editableView(UIView *view, UIView *root) {
         }];
         NSData *jpeg=UIImageJPEGRepresentation(image,0.72);
         return jpeg ? @{@"jpeg":[jpeg base64EncodedStringWithOptions:0]} : nil;
+    } else if ([op isEqual:@"nodes"] || [op isEqual:@"node-click"]) {
+        UIView *root=display.content.view;
+        if (!display.nodeToken || CGRectIsEmpty(root.bounds) || (display.attached && !root.window)) return nil;
+        if ([op isEqual:@"nodes"]) {
+            [root layoutIfNeeded];
+            NSMutableArray *nodes=[NSMutableArray array];
+            collectViewNodes(root,root,display,-1,nodes);
+            return @{@"token":display.nodeToken,@"nodes":nodes,@"_connectionEpoch":@1};
+        }
+        // Verify identity and dispatch on the same main-thread request.
+        if (![display.nodeToken isEqual:p[@"token"]] || !p[@"x"] || !p[@"y"]) return nil;
+        NSMutableDictionary *event=[p mutableCopy];
+        event[@"fingerId"]=@0; event[@"action"]=@0;
+        if (![self touch:event display:display]) return nil;
+        event[@"action"]=@1;
+        if (![self touch:event display:display]) return nil;
     } else if ([op isEqual:@"touch"]) {
         if (![self touch:p display:display]) return nil;
     } else if ([op isEqual:@"input-text"]) {
@@ -328,7 +377,7 @@ static UIView<UIKeyInput> *editableView(UIView *view, UIView *root) {
     for (NSString *key in @[@"displayId",@"width",@"height",@"command",@"a",@"b",@"action",@"fingerId",@"x",@"y"]) {
         if (p[key] && ![p[key] isKindOfClass:NSNumber.class]) return nil;
     }
-    for (NSString *key in @[@"text",@"bundleId"]) {
+    for (NSString *key in @[@"text",@"bundleId",@"token"]) {
         if (p[key] && ![p[key] isKindOfClass:NSString.class]) return nil;
     }
     __block NSDictionary *result;

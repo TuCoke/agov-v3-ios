@@ -7,7 +7,7 @@ $core = "$native/dearimgui"
 $binding = "$root/ios/sdk/imgui"
 $out = "$root/out/ios/imgui"
 [IO.Directory]::CreateDirectory($out) | Out-Null
-$flags = @('-target','arm64-apple-ios13.0','-isysroot',$sdk,"-I$sdk/usr/include/c++/v1", "-F$sdk/System/Library/SubFrameworks",'-std=c++17','-O2','-DIMGUI_USE_WCHAR32',"-I$core","-I$binding/includes")
+$flags = @('-target',$triple,'-isysroot',$sdk,"-I$sdk/usr/include/c++/v1", "-F$sdk/System/Library/SubFrameworks",'-std=c++17','-O2','-DIMGUI_USE_WCHAR32',"-I$core","-I$binding/includes")
 $sources = @('imgui.cpp','imgui_draw.cpp','imgui_tables.cpp','imgui_widgets.cpp','imgui_demo.cpp','imgui_impl_metal.mm') | ForEach-Object { "$core/$_" }
 $sources += "$native/cimgui.cpp","$native/renderer.mm","$native/bindings/wrapper.cpp","$native/bindings/util.cpp","$native/bindings/structs_accessor.cpp"
 $objects = foreach ($source in $sources) {

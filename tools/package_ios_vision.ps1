@@ -30,7 +30,7 @@ if ($Library -eq 'opencv') {
     return
 }
 $src = "$repo/ios/native/vision"
-$flags = @('-target','arm64-apple-ios13.0','-isysroot',$sdk,'-std=c++17','-O2','-fPIC',
+$flags = @('-target',$triple,'-isysroot',$sdk,'-std=c++17','-O2','-fPIC',
     "-I$BuildRoot/ncnn-src/src","-I$build/src","-I$repo/ios/sdk/opencv/include-ios")
 foreach ($file in 'yolo.cpp','ppocrv5.cpp','ppocr_ios.mm') {
     & $clangxx @flags -c "$src/$file" -o "$build/$file.o"
