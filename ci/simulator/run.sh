@@ -61,6 +61,9 @@ for suite in apkctl app console device dotocr files https hud images ime imgui m
         printf '{"case":"%s","status":"FAIL","error":"no result before deadline; see app logs"}\n' "$suite" >"evidence/sdk/$suite.json"
     fi
     cat "evidence/sdk/$suite.json"; echo
+    if [[ "$suite" == app ]]; then
+        python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["bundle"] == "dev.gomaton.script"' "evidence/sdk/$suite.json" || sdk_failed=1
+    fi
     grep -q '"status":"PASS"' "evidence/sdk/$suite.json" || sdk_failed=1
     xcrun simctl terminate "$udid" dev.gomaton.script || true
 done

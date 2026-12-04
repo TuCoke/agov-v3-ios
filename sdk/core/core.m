@@ -373,13 +373,12 @@ char *BridgeGetAppList(int includeSystem) {
 
 char *BridgeSelfBundleID(void) {
     @autoreleasepool {
-        NSString *bid = nil;
+        NSString *bid = [NSBundle bundleWithPath:AGApplicationBundlePath()].bundleIdentifier;
+        if (bid.length) return strdup(bid.UTF8String);
+        // Legacy standalone scripts may run from the host data container.
         char pathBuf[4096] = {0};
-        proc_pidpath(getpid(), pathBuf, sizeof(pathBuf));
-        NSString *binPath = @(pathBuf);
-        // binPath: <AppBundle>/Runtime/debug
-        // 向上找到 /var/mobile/Containers/Data/Application/<UUID>/
-        NSString *dir = binPath;
+        if (proc_pidpath(getpid(), pathBuf, sizeof(pathBuf)) <= 0) return strdup("");
+        NSString *dir = [NSString stringWithUTF8String:pathBuf];
         while (dir.length > 1) {
             dir = [dir stringByDeletingLastPathComponent];
             NSString *metaPath = [dir stringByAppendingPathComponent:

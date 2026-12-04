@@ -165,7 +165,9 @@ func probeCase(dir, name, run string, local bool, target, process, marker string
 		require(apkctl.Eval("sdk-ci", "var counter=1; ++counter") == "2", "first evaluation")
 		require(apkctl.Eval("sdk-ci", "++counter") == "3", "context persistence")
 	case "app":
-		require(app.SelfPackage() != "", "own bundle: %q", app.SelfPackage())
+		bundle := app.SelfPackage()
+		require(bundle != "", "host bundle ID unavailable")
+		result["bundle"] = bundle
 	case "console":
 		c := console.New()
 		defer c.Destroy()
@@ -324,7 +326,10 @@ func exerciseDisplay(name string) {
 	require(v != nil, "create")
 	defer v.Destroy()
 	id := v.GetDisplayId()
-	require(id > 0 && v.LaunchApp(app.SelfPackage()), "launch %d", id)
+	require(id > 0, "invalid virtual display ID: %d", id)
+	bundle := app.SelfPackage()
+	require(bundle != "", "display %d: host bundle ID unavailable", id)
+	require(v.LaunchApp(bundle), "display %d: unable to launch %q", id, bundle)
 	switch name {
 	case "vdisplay":
 		found := func() bool {
