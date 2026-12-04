@@ -45,7 +45,13 @@ if ($sdkName -eq 'iphonesimulator') {
 }
 $visionDir = "$out/vision"
 $visionLibs = @('libagov_ppocr.a','libagov_yolo.a','libncnn.a','libagov_opencv.a') | ForEach-Object { "$visionDir/$_" } | Where-Object { Test-Path -LiteralPath $_ }
-& $linker -export_dynamic -arch arm64 -platform_version $platform 13.0 $sdkVersion -syslibroot $sdk -o "$app/AGScript" @objects $Archive @visionLibs -lc++ -framework JavaScriptCore -framework ImageIO -lSystem -lobjc -framework Foundation -framework UIKit -framework CoreFoundation -framework CoreGraphics -framework QuartzCore -framework IOKit -framework Security -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework Accelerate -framework IOSurface -framework NetworkExtension
+if ($IsMacOS) {
+    $linker = $clangxx
+    $linkFlags = @('-target', $triple, '-isysroot', $sdk, '-Wl,-export_dynamic')
+} else {
+    $linkFlags = @('-export_dynamic','-arch','arm64','-platform_version',$platform,'13.0',$sdkVersion,'-syslibroot',$sdk)
+}
+& $linker @linkFlags -o "$app/AGScript" @objects $Archive @visionLibs -lc++ -framework JavaScriptCore -framework ImageIO -lSystem -lobjc -framework Foundation -framework UIKit -framework CoreFoundation -framework CoreGraphics -framework QuartzCore -framework IOKit -framework Security -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework Accelerate -framework IOSurface -framework NetworkExtension
 if ($LASTEXITCODE) { throw 'UIKit launcher link failed' }
 Copy-Item -LiteralPath "$src/Info.plist" -Destination "$app/Info.plist"
 @'
