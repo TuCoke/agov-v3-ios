@@ -110,8 +110,7 @@ public final class PreviewRenderer {
  }
  public static void main(String[] args)throws Exception {
   Looper.prepareMainLooper();
-  Context shell=Utils.ctx();
-  Class.forName("com.genymobile.scrcpy.Workarounds").getMethod("apply").invoke(null);
+  Context shell = PreviewEnvironment.initialize();
   Context pkg=shell.createPackageContext("com.android.shell",0);
   Display display=((DisplayManager)pkg.getSystemService(Context.DISPLAY_SERVICE)).getDisplay(Display.DEFAULT_DISPLAY);
   if(display==null) throw new IllegalStateException("Primary display unavailable");

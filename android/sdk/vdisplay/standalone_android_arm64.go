@@ -6,7 +6,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
-	_ "embed"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -23,9 +22,6 @@ import (
 	"gomaton.dev/sdk/apkctl"
 	"gomaton.dev/sdk/internal/bridge"
 )
-
-//go:embed native/helper.dex
-var previewHelper []byte
 
 type standalonePreview struct{ cancel context.CancelFunc }
 
@@ -52,14 +48,11 @@ func (v *Vdisplay) openStandalone() (*standalonePreview, error) {
 	if err = bridge.WriteFrameworkDex(dex); err != nil {
 		return nil, err
 	}
-	if err = os.WriteFile(filepath.Join(dir, "helper.dex"), previewHelper, 0400); err != nil {
-		return nil, err
-	}
 	input, err := openDisplayInput(ctx, dir, v.id)
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, "/system/bin/app_process", "-Djava.class.path="+dex+":"+filepath.Join(dir, "helper.dex"), "/", "com.autogov.utils.DisplayPreviewMain", strconv.Itoa(v.id))
+	cmd := exec.CommandContext(ctx, "/system/bin/app_process", "-Djava.class.path="+dex, "/", "com.autogov.utils.DisplayPreviewMain", strconv.Itoa(v.id))
 	stderr := &previewStderr{out: os.Stderr}
 	cmd.Stderr = stderr
 	out, err := cmd.StdoutPipe()

@@ -15,7 +15,7 @@ Remove-Item Env:GO111MODULE
 
 ## 2. 干净构建与外部项目验证
 
-在干净检出目录从一个新的 Go 模块导入公开 SDK。保留上个版本的消费方源码原样编译，再编译使用新增接口的用例。固定 Go、JDK、NDK、Android SDK、D8 与第三方库版本，记录哈希。先构建基本脚本，再分别构建使用 OpenCV、OCR、YOLO、ImGui 的脚本。记录 ELF 架构、动态依赖、JNI 符号、DEX 入口和最终启动命令。逐一移除所需库或换成错误 ABI，要求构建或启动失败时明确指出哪项依赖缺失。预览 JNI 必须由 android/native/preview/window.cpp 重新编译。单独核验 helper.dex、libimgui.so、Rhino 和外部推理库的来源、版本及对应的源码构建路径；未能复建的依赖单列。
+在干净检出目录从一个新的 Go 模块导入公开 SDK。保留上个版本的消费方源码原样编译，再编译使用新增接口的用例。固定 Go、JDK、NDK、Android SDK、D8 与第三方库版本，记录哈希。先构建基本脚本，再分别构建使用 OpenCV、OCR、YOLO、ImGui 的脚本。记录 ELF 架构、动态依赖、JNI 符号、DEX 入口和最终启动命令。逐一移除所需库或换成错误 ABI，要求构建或启动失败时明确指出哪项依赖缺失。预览 JNI 必须由 android/native/preview/window.cpp 重新编译。确认预览入口和输入处理类随 classes.dex 从 Java 源码生成；单独核验旧版 libimgui.so、Rhino 和外部推理库的来源、版本及对应的源码构建路径；未能复建的依赖单列。
 
 正式构建命令示例（预先配置 ANDROID_NDK_HOME、JAVA_HOME、ANDROID_JAR 和 D8_JAR）：
 ```powershell
@@ -48,3 +48,14 @@ python android/tests/run_sdk_tests.py --serial 2b93586 --ndk "$env:ANDROID_NDK_H
 运行中拔 USB、停止桥、销毁副屏、拒绝权限、替换不匹配的原生库，再恢复连接。记录恢复时间和是否出现重复输入或泄漏。在同一设备跑 100 次创建/销毁及 30 分钟连续采集，记录前后进程、FD、内存、帧率和延迟，与上个可用版本同条件比较。
 
 发布前用上一版 IDE 项目执行构建、部署、运行、停止，再切回旧版工具链验证回滚。每次升级分别归档源码版本、工具链和外部库清单、逐 API 结果、设备日志和遗留差距。对外声称支持的组合必须通过运行验收；缺设备、缺权限、只有签名或只有链接证据的项保持各自状态。
+
+
+### 从源码构建 Android 原生库
+
+Windows ARM64 目标使用 NDK r27c、解压的 ncnn-20250503-android（内含 arm64-v8a/include/ncnn 和 arm64-v8a/lib/libncnn.a）和 OpenCV 4.11 Android 库目录（内含 arm64-v8a/libopencv_java4.so）。OpenCV 头文件已随 SDK 提供。在仓库根目录运行：
+
+```powershell
+./tools/build_android_native.ps1 -Ndk $ndk -Ncnn $ncnn -OpenCvLibs $opencvLibs -Output ./out/source-native
+```
+
+将生成的 `out/source-native/arm64-v8a` 目录作为 `tools/build_android.py --libs` 的参数，分别编译 `android/examples/v3-browser` 和 `android/examples/v3-native`。前者覆盖预览脚本打包，后者链接 PPOCR、YOLO、ImGui 和 OpenCV。模型结果、窗口显示与触摸回调另行真机验收。

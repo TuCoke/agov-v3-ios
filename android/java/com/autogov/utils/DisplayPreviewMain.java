@@ -11,8 +11,7 @@ import com.autogo.server.vdisplay.DisplayPreview;
 public final class DisplayPreviewMain {
     public static void main(String[] args) throws Exception {
         Looper.prepareMainLooper();
-        Context shell = Utils.ctx();
-        Class.forName("com.genymobile.scrcpy.Workarounds").getMethod("apply").invoke(null);
+        Context shell = PreviewEnvironment.initialize();
         Context pkg = shell.createPackageContext("com.android.shell", 0);
         DisplayManager manager = (DisplayManager) pkg.getSystemService(Context.DISPLAY_SERVICE);
         Context ctx = pkg.createDisplayContext(manager.getDisplay(Display.DEFAULT_DISPLAY));
