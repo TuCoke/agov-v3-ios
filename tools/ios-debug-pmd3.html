@@ -160,6 +160,9 @@ def probe_request(action, data):
         case, run = data.get("case"), data.get("run","")
         if case not in CASES or not re.fullmatch(r"[0-9a-f]{32}",run):
             raise ValueError("测试编号错误")
+        if action=="control":
+            live.control(uid,run,data)
+            return {"sent":True}
         if action in ("live","record"):
             st=live.sessions[run]
             if action=="record":return {"video":base64.b64encode(st["raw"]).decode(),"mime":"video/h264"}
@@ -169,13 +172,15 @@ def probe_request(action, data):
             if case=="cross-app":
                 for key,var in (("target","AGOV_TARGET_APP"),("process","AGOV_TARGET_PROCESS"),("marker","AGOV_TARGET_TEXT")):
                     extra+=["--env",var+"="+str(data.get(key,""))[:250]]
+            interactive=case=="live-h264" and data.get("interactive") is True
+            if interactive:extra+=["--env","AGOV_INTERACTIVE=1"]
             if case=="live-h264":live.prepare()
 
             cmd = pmd(["developer","dvt","launch","--udid",uid,"--kill-existing",
                        "--env","AGOV_DEVICE_RUN="+run,"--env","AGOV_SDK_CASE="+case,*extra,bundle], timeout=35)
             if cmd.returncode:
                 raise ValueError(cmd.stderr[-500:] or "测试启动失败")
-            if case=="live-h264":live.start(uid,run)
+            if case=="live-h264":live.start(uid,run,interactive)
             return {"started":True}
         suffix = "h264" if action == "clip" else "json"
         cmd = pmd(["apps","pull","--udid",uid,bundle,"tmp/sdk-"+run+"."+suffix,str(dest)],timeout=25)
@@ -285,7 +290,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/installed":return self.reply(200,{"bundle":resolve_install(data.get("udid",""),data.get("bundle",""))})
             if self.path == "/cases":
                 return self.reply(200, CASES)
-            if self.path in ("/screen","/probe","/result","/clip","/live","/record"):
+            if self.path in ("/screen","/probe","/result","/clip","/live","/record","/control"):
                 return self.reply(200, probe_request(self.path[1:], data))
             if self.path == "/mount":
                 r = pmd(["mounter", "auto-mount","--udid",str(data["udid"])], timeout=300)
@@ -356,7 +361,7 @@ pre{background:#0f1b2d;color:#dbe7f5;padding:14px;border-radius:10px;height:58vh
   <span class="hint">PID: <b id="pid">-</b></span>
 </div>
 <div id="msg" role="status"></div>
-<section><button id="preview">查看手机画面（USB 截图）</button>
+<section><button id="cast">交互投屏</button><span id="caststate" role="status"></span><div><img id="castframe" hidden draggable="false" style="max-height:72vh;max-width:100%;touch-action:none;user-select:none;cursor:crosshair" alt="可点击、拖动的 iPhone 实时画面"></div><button id="preview">查看手机画面（USB 截图）</button>
 <select id="which"><option value="">全部项目</option></select>
 <details><summary>跨 App 接管参数</summary>先打开授权测试 App，在原页面留下唯一文字。<input id="target" placeholder="Bundle ID"><input id="process" placeholder="进程名"><input id="marker" placeholder="原页面唯一文字"></details>
 <p>preview-touch：请在手机副屏预览内按住并滑动后松手。live-h264：电脑实时解码 15 秒。</p><img id="liveimg" hidden style="max-height:420px" alt="SDK 实时 H.264"><button id="suite">运行 SDK 验收（将重启 App）</button><button id="cancel" disabled>取消后续测试</button>
@@ -433,6 +438,49 @@ el('filter').oninput = () => {
 };
 const selected=()=>({udid:el('dev').value,bundle:el('bundle').value.trim()});
 let watching=false, cancelled=false, results=[], selection={}, clipUrl='';
+let cast=null;
+const frame=el('castframe');
+function finishCast(c,text){
+ if(cast!==c)return;
+ cast=null;frame.hidden=true;frame.removeAttribute('src');el('suite').disabled=false;
+ el('cast').textContent='交互投屏';el('caststate').textContent=text;
+}
+function sendEvent(c,e){
+ if(e.phase==='move' && c.queue.at(-1)?.phase==='move')c.queue.pop();
+ c.queue.push(e);
+ if(c.sending)return;
+ c.sending=true;
+ (async()=>{try{while(c.queue.length && cast===c)await call('control',{...c.arg,...c.queue.shift()});}
+ catch(err){finishCast(c,err.message);}finally{c.sending=false;}})();
+}
+el('cast').onclick=async()=>{
+ if(cast){const c=cast;try{await call('control',{...c.arg,phase:'stop'});}catch(err){show(err);}finally{finishCast(c,'投屏已停止');}return;}
+ const c={arg:{...selected(),case:'live-h264',interactive:true,run:crypto.randomUUID().replaceAll('-','')},queue:[],finger:null};
+ cast=c;el('cast').disabled=true;el('suite').disabled=true;el('caststate').textContent='正在连接 iPhone…';
+ try{
+ c.arg.bundle=(await call('installed',c.arg)).bundle;
+ await call('probe',c.arg);el('cast').disabled=false;el('cast').textContent='停止交互投屏';
+ let beat=0;
+ while(cast===c){
+ const v=await call('live',c.arg);if(cast!==c)break;
+ if(v.done)throw Error(v.error||'手机已结束视频流');
+ if(Date.now()-beat>1000){sendEvent(c,{phase:'ping'});beat=Date.now();}
+ if(v.jpeg){frame.src='data:image/jpeg;base64,'+v.jpeg;frame.hidden=false;el('caststate').textContent='H.264 · 已解码 '+v.count+' 帧';}
+ await new Promise(r=>setTimeout(r,65));
+ }
+ }catch(err){finishCast(c,err.message);}finally{el('cast').disabled=false;}
+};
+function pointer(ev,phase){
+ const c=cast;if(!c||!frame.naturalWidth)return;
+ if(phase==='down'){if(c.finger!==null||ev.button!==0)return;c.finger=ev.pointerId;frame.setPointerCapture(ev.pointerId);}
+ else if(c.finger!==ev.pointerId)return;
+ const b=frame.getBoundingClientRect(),clamp=n=>Math.max(0,Math.min(1,n));
+ sendEvent(c,{phase,x:clamp((ev.clientX-b.left)/b.width),y:clamp((ev.clientY-b.top)/b.height),width:frame.naturalWidth,height:frame.naturalHeight});
+ if(phase==='up')c.finger=null;
+ ev.preventDefault();
+}
+frame.onpointerdown=e=>pointer(e,'down');frame.onpointermove=e=>pointer(e,'move');
+frame.onpointerup=frame.onpointercancel=frame.onlostpointercapture=e=>pointer(e,'up');
 el('preview').onclick=async()=>{
  if(watching){watching=false;return;}
  watching=true;const device=selected();el('preview').textContent='停止 USB 预览';
@@ -451,6 +499,7 @@ el('report').onclick=()=>{
  a.download='ios-sdk-results.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 };
 el('suite').onclick=async()=>{
+ el('cast').disabled=true;
  el('liveimg').hidden=true;el('suite').disabled=true;el('cancel').disabled=false;el('report').disabled=true;
  el('clipview').hidden=el('cliplink').hidden=true;
  if(clipUrl){URL.revokeObjectURL(clipUrl);clipUrl='';}
@@ -480,7 +529,7 @@ el('suite').onclick=async()=>{
  }catch(e){row.status='ERROR';row.error=e.message;render();if(e.message.includes('容器'))break;}
  }
  }catch(e){const active=results.find(r=>r.status==='运行中');if(active){active.status='执行错误';active.error=e.message;}el('results').textContent=results.map(r=>r.case+'  '+r.status+' '+(r.error||'')).join('\n');show(e);}
- finally{el('suite').disabled=false;el('cancel').disabled=true;el('report').disabled=!results.length;}
+ finally{el('cast').disabled=false;el('suite').disabled=false;el('cancel').disabled=true;el('report').disabled=!results.length;}
 };
 if(location.protocol === 'file:'){
   el('msg').textContent = '请在本文件所在目录打开 PowerShell，运行：py -3 -x .\\ios-debug-pmd3.html';

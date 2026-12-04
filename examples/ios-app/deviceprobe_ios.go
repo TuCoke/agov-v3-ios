@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -37,8 +38,9 @@ func liveProbe(result map[string]string) {
 	require(err == nil, "USB receiver: %v", err)
 	defer conn.Close()
 	conn.SetReadDeadline(time.Now().Add(4 * time.Second))
-	token, err := bufio.NewReader(io.LimitReader(conn, 40)).ReadString('\n')
-	require(err == nil && strings.TrimSpace(token) == os.Getenv("AGOV_DEVICE_RUN"), "USB session mismatch")
+	reader := bufio.NewReaderSize(conn, 1024)
+	token, err := reader.ReadSlice('\n')
+	require(err == nil && strings.TrimSpace(string(token)) == os.Getenv("AGOV_DEVICE_RUN"), "USB session mismatch")
 	var mu sync.Mutex
 	frames := 0
 	var sendErr error
@@ -64,12 +66,79 @@ func liveProbe(result map[string]string) {
 	defer core.H264StreamSetCallback(nil)
 	core.SetEncoderParams(720, 1500000, 15)
 	core.StartEncoding()
-	time.Sleep(15 * time.Second)
+	if os.Getenv("AGOV_INTERACTIVE") == "1" {
+		readControls(conn, reader)
+	} else {
+		time.Sleep(15 * time.Second)
+	}
 	core.StopEncoding()
 	mu.Lock()
 	defer mu.Unlock()
 	require(frames >= 2 && sendErr == nil, "frames=%d USB error=%v", frames, sendErr)
 	result["sentFrames"] = fmt.Sprint(frames)
+}
+
+func readControls(conn net.Conn, reader *bufio.Reader) {
+	pressed := false
+	x, y := 0, 0
+	defer func() {
+		if pressed {
+			core.MotionTouchUp(x, y, 0, 0)
+		}
+	}()
+	for {
+		conn.SetReadDeadline(time.Now().Add(6 * time.Second))
+		line, err := reader.ReadSlice('\n')
+		if err != nil {
+			return
+		}
+		var event struct {
+			Phase         string
+			X, Y          float64
+			Width, Height int
+		}
+		if json.Unmarshal(line, &event) != nil {
+			return
+		}
+		switch event.Phase {
+		case "stop":
+			return
+		case "ping":
+			continue
+		}
+		if event.X < 0 || event.X > 1 || event.Y < 0 || event.Y > 1 {
+			return
+		}
+		w, h, _, rot := core.DeviceGetDisplayInfo(0)
+		if rot == 90 || rot == 270 {
+			w, h = h, w
+		}
+		if w <= 0 || h <= 0 || event.Width <= 0 || event.Height <= 0 || (event.Width > event.Height) != (w > h) {
+			return
+		}
+		x, y = int(event.X*float64(w-1)), int(event.Y*float64(h-1))
+		switch event.Phase {
+		case "down":
+			if pressed {
+				return
+			}
+			pressed = true
+			core.MotionTouchDown(x, y, 0, 0)
+		case "move":
+			if !pressed {
+				return
+			}
+			core.MotionTouchMove(x, y, 0, 0)
+		case "up":
+			if !pressed {
+				return
+			}
+			core.MotionTouchUp(x, y, 0, 0)
+			pressed = false
+		default:
+			return
+		}
+	}
 }
 
 func previewTouch(result map[string]string) {
