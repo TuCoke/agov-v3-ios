@@ -1,5 +1,10 @@
 """Run workstation checks: python test_ios_debug.py. No iPhone is required."""
+import argparse
+import base64
 import json
+import secrets
+import sys
+import time
 from pathlib import Path
 import subprocess
 import unittest
@@ -45,5 +50,53 @@ class DebugPageTests(unittest.TestCase):
             self.assertEqual(ns["probe_request"]("screen", self.request)["png"], "cG5n")
 
 
+def device_suite():
+    parser = argparse.ArgumentParser(description="Windows USB iPhone SDK 验收")
+    parser.add_argument("--device", action="store_true")
+    parser.add_argument("--udid")
+    parser.add_argument("--bundle", default="dev.gomaton.script")
+    parser.add_argument("--output", type=Path, default=Path("ios-evidence"))
+    args = parser.parse_args()
+    devices = ns["devices"]()
+    targets = [d for d in devices if not args.udid or d["udid"] == args.udid]
+    if len(targets) != 1:
+        parser.error("请连接一台已信任的 iPhone，或通过 --udid 选择设备")
+    device = targets[0]
+    out = args.output / (time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3))
+    out.mkdir(parents=True)
+    report = {"model":device["model"], "ios":device["version"], "bundle":args.bundle,
+              "results":[{"case":name, "status":"NOT RUN"} for name in ns["CASES"]]}
+    for row in report["results"]:
+        case = row["case"]
+        params = dict(udid=device["udid"], bundle=args.bundle, case=case, run=secrets.token_hex(16))
+        try:
+            ns["probe_request"]("probe",params)
+            deadline = time.monotonic()+75
+            while True:
+                result = ns["probe_request"]("result",params)
+                if not result.get("pending"):
+                    row.update(result)
+                    break
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("没有设备结果，请检查验收 IPA、开发签名和容器权限。"+result["detail"])
+                time.sleep(2)
+            if case=="h264" and row["status"]=="PASS":
+                clip=ns["probe_request"]("clip",params)
+                if "video" not in clip:
+                    raise ValueError("设备录像未取回")
+                (out / ("sdk.mp4" if clip["mime"]=="video/mp4" else "sdk.h264")).write_bytes(base64.b64decode(clip["video"]))
+        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            row.update(status="ERROR", error=str(exc))
+        finally:
+            (out/"report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
+            print(case,row["status"],row.get("error",""),flush=True)
+        if row["status"]=="ERROR":
+            break
+    print(out.resolve())
+    return int(any(r["status"]!="PASS" for r in report["results"]))
+
+
 if __name__ == "__main__":
+    if "--device" in sys.argv:
+        sys.exit(device_suite())
     unittest.main()
