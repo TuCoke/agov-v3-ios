@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"gomaton.dev/sdk/internal/displayid"
 	"image"
 	"image/draw"
 	_ "image/gif"
@@ -68,7 +69,8 @@ func NewWithError(version string) (*Ppocr, error) {
 	return &Ppocr{}, nil
 }
 
-func (p *Ppocr) Ocr(x1, y1, x2, y2 int, color string, displayID int) []Result {
+func (p *Ppocr) Ocr(x1, y1, x2, y2 int, color string, displayIDs ...int) []Result {
+	displayID := displayid.First(displayIDs)
 	if p == nil || p.closed.Load() {
 		return nil
 	}

@@ -5,6 +5,7 @@ package images
 
 import (
 	"encoding/base64"
+	"gomaton.dev/sdk/internal/displayid"
 	"image"
 	"image/color"
 	"math"
@@ -122,7 +123,8 @@ func ApplyAdaptiveThreshold(img *image.NRGBA, maxValue float64, adaptiveMethod, 
 }
 
 // GetColorCountInRegion 区域内命中该颜色的像素数（CountColor 的直白别名）。
-func GetColorCountInRegion(x1, y1, x2, y2 int, color string, sim float32, displayId int) int {
+func GetColorCountInRegion(x1, y1, x2, y2 int, color string, sim float32, displayIDs ...int) int {
+	displayId := displayid.First(displayIDs)
 	rgb, w, h, err := frame.DisplayRGB(displayId)
 	if err != nil {
 		return 0

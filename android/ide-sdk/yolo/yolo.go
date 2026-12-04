@@ -51,7 +51,7 @@ func (y *Yolo) SetImage(img *image.NRGBA) {
 // 返回:
 //
 //	[]Result: 检测结果列表。如果检测失败或没有检测到任何结果，则返回 nil。
-func (y *Yolo) Detect(x1, y1, x2, y2, displayId int) []Result {
+func (y *Yolo) Detect(x1, y1, x2, y2 int, displayIDs ...int) []Result {
 	return nil
 }
 

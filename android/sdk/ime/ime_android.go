@@ -11,8 +11,13 @@
 package ime
 
 import (
+	"context"
 	"encoding/base64"
+	"gomaton.dev/sdk/internal/displayid"
+	"os/exec"
+	"strconv"
 	"strings"
+	"time"
 
 	"gomaton.dev/sdk/internal/bridge"
 	"gomaton.dev/sdk/internal/dev"
@@ -75,8 +80,18 @@ func SetCurrentIMEWithError(imeID string) error {
 	return dev.Run("ime enable " + imeID + "; ime set " + imeID)
 }
 
-func InputText(text string) {
-	InputTextWithStatus(text)
+func InputText(text string, displayIDs ...int) {
+	id := displayid.First(displayIDs)
+	if id == 0 {
+		InputTextWithStatus(text)
+		return
+	}
+	if id < 0 || text == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = exec.CommandContext(ctx, "/system/bin/input", "-d", strconv.Itoa(id), "text", text).Run()
 }
 
 func SetCurrentIME(imeID string) {

@@ -39,7 +39,7 @@ func New(version string) *Ppocr {
 // 返回:
 //
 //	[]Result: 检测结果列表。如果检测失败或没有检测到任何结果，则返回 nil。
-func (p *Ppocr) Ocr(x1, y1, x2, y2 int, colorStr string, displayId int) []Result {
+func (p *Ppocr) Ocr(x1, y1, x2, y2 int, color string, displayIDs ...int) []Result {
 	return nil
 }
 

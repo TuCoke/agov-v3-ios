@@ -3,6 +3,7 @@
 package images
 
 import (
+	"gomaton.dev/sdk/internal/displayid"
 	"gomaton.dev/sdk/resource"
 	"image"
 
@@ -18,7 +19,8 @@ func SetCallback(callback func(img *image.NRGBA, displayId int)) {
 
 // CaptureScreen captures a region of the selected display. Zero is the main
 // screen. Unknown or destroyed virtual displays return nil.
-func CaptureScreen(x1, y1, x2, y2, displayId int) *image.NRGBA {
+func CaptureScreen(x1, y1, x2, y2 int, displayIDs ...int) *image.NRGBA {
+	displayId := displayid.First(displayIDs)
 	img := frame.Screen(displayId)
 	if img == nil {
 		return nil
@@ -45,17 +47,20 @@ func CaptureScreen(x1, y1, x2, y2, displayId int) *image.NRGBA {
 	return out
 }
 
-func FindImage(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayId int) (int, int) {
+func FindImage(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayIDs ...int) (int, int) {
+	displayId := displayid.First(displayIDs)
 	return firstMatch(matchImage(CaptureScreen(x1, y1, x2, y2, displayId), max(0, x1), max(0, y1), template, isGray, isTransparent, sim, false))
 }
 func FindImageFromImage(img *image.NRGBA, template *[]byte, isGray, isTransparent bool, sim float32) (int, int) {
 	return firstMatch(matchImage(img, 0, 0, template, isGray, isTransparent, sim, false))
 }
 
-func FindImageAll(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayId int) []Point {
+func FindImageAll(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayIDs ...int) []Point {
+	displayId := displayid.First(displayIDs)
 	return matchImage(CaptureScreen(x1, y1, x2, y2, displayId), max(0, x1), max(0, y1), template, isGray, isTransparent, sim, true)
 }
-func FindImageFromResource(x1, y1, x2, y2 int, name string, isGray, isTransparent bool, sim float32, displayId int) (int, int) {
+func FindImageFromResource(x1, y1, x2, y2 int, name string, isGray, isTransparent bool, sim float32, displayIDs ...int) (int, int) {
+	displayId := displayid.First(displayIDs)
 	tpl := resource.Image(name)
 	if tpl == nil {
 		return -1, -1

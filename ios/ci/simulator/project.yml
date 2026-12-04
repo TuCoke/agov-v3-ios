@@ -1,0 +1,28 @@
+name: SimulatorChecks
+settings:
+  IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+targets:
+  TestHost:
+    type: application
+    platform: iOS
+    sources: [Host]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: dev.gomaton.testhost
+      GENERATE_INFOPLIST_FILE: YES
+  AppTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: TestHost
+    settings:
+      TEST_TARGET_NAME: TestHost
+      PRODUCT_BUNDLE_IDENTIFIER: dev.gomaton.apptests
+      GENERATE_INFOPLIST_FILE: YES
+schemes:
+  SimulatorChecks:
+    build:
+      targets:
+        TestHost: all
+    test:
+      targets: [AppTests]

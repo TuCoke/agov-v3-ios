@@ -2,6 +2,8 @@
 
 package yolo
 
+import "gomaton.dev/sdk/internal/displayid"
+
 /*
 #include "model.h"
 #include <stdlib.h>
@@ -74,7 +76,8 @@ func New(version string, cpuThreadNum int, paramPath, binPath, labels string) *Y
 	return &Yolo{pointer: model, labels: names}
 }
 
-func (y *Yolo) Detect(x1, y1, x2, y2 int, displayId int) []Result {
+func (y *Yolo) Detect(x1, y1, x2, y2 int, displayIDs ...int) []Result {
+	displayId := displayid.First(displayIDs)
 	return y.detect(images.CaptureScreen(x1, y1, x2, y2, displayId), x1, y1)
 }
 

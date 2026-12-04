@@ -25,15 +25,14 @@ if (!(Test-Path "$source/.git")) {
 }
 $head = git -C $source rev-parse HEAD
 if ($head -ne $commit) { throw "Unexpected $Library revision $head in $source" }
-$bin = "$ToolchainRoot/android/ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin"
-$sdk = "$ToolchainRoot/ios/sdk/iPhoneOS.sdk"
+. "$PSScriptRoot/ios_toolchain.ps1"
 $ninjaPath = (Get-Command $Ninja).Source
 $flags = @(
     '-G','Ninja',"-DCMAKE_MAKE_PROGRAM=$ninjaPath",'-DCMAKE_SYSTEM_NAME=Generic',
     '-DCMAKE_SYSTEM_PROCESSOR=aarch64','-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY',
-    "-DCMAKE_C_COMPILER=$bin/clang.exe","-DCMAKE_CXX_COMPILER=$bin/clang++.exe",
-    '-DCMAKE_C_COMPILER_TARGET=arm64-apple-ios13.0','-DCMAKE_CXX_COMPILER_TARGET=arm64-apple-ios13.0',
-    "-DCMAKE_SYSROOT=$sdk","-DCMAKE_AR=$bin/llvm-ar.exe","-DCMAKE_RANLIB=$bin/llvm-ranlib.exe",
+    "-DCMAKE_C_COMPILER=$clang","-DCMAKE_CXX_COMPILER=$clangxx",
+    "-DCMAKE_C_COMPILER_TARGET=$triple","-DCMAKE_CXX_COMPILER_TARGET=$triple",
+    "-DCMAKE_SYSROOT=$sdk","-DCMAKE_AR=$ar","-DCMAKE_RANLIB=$ranlib",
     '-DCMAKE_BUILD_TYPE=Release','-DBUILD_SHARED_LIBS=OFF'
 )
 if ($Library -eq 'opencv') {

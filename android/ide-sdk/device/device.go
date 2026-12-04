@@ -30,7 +30,7 @@ type Notification struct {
 }
 
 // GetDisplayInfo 获取设备分辨率信息。
-func GetDisplayInfo(displayId int) (width, height, dpi, rotation int) {
+func GetDisplayInfo(displayIDs ...int) (width, height, dpi, rotation int) {
 	return 0, 0, 0, 0
 }
 

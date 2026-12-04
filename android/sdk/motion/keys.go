@@ -3,6 +3,8 @@
 //agov:shared
 package motion
 
+import "gomaton.dev/sdk/internal/displayid"
+
 // Android KeyEvent 键码(常用子集)。
 const (
 	KeyHome         = 3
@@ -28,13 +30,22 @@ const (
 )
 
 // Back 返回键。
-func Back(displayId int) { KeyAction(KeyBack, displayId) }
+func Back(displayIDs ...int) {
+	displayId := displayid.First(displayIDs)
+	KeyAction(KeyBack, displayId)
+}
 
 // Home 主页键。
-func Home(displayId int) { KeyAction(KeyHome, displayId) }
+func Home(displayIDs ...int) {
+	displayId := displayid.First(displayIDs)
+	KeyAction(KeyHome, displayId)
+}
 
 // Recents 最近任务。
-func Recents(displayId int) { KeyAction(KeyAppSwitch, displayId) }
+func Recents(displayIDs ...int) {
+	displayId := displayid.First(displayIDs)
+	KeyAction(KeyAppSwitch, displayId)
+}
 
 // Menu 菜单键。
 func Menu() { Key(KeyMenu) }
@@ -43,10 +54,16 @@ func Menu() { Key(KeyMenu) }
 func Enter() { Key(KeyEnter) }
 
 // VolumeUp 音量加。
-func VolumeUp(displayId int) { KeyAction(KeyVolumeUp, displayId) }
+func VolumeUp(displayIDs ...int) {
+	displayId := displayid.First(displayIDs)
+	KeyAction(KeyVolumeUp, displayId)
+}
 
 // VolumeDown 音量减。
-func VolumeDown(displayId int) { KeyAction(KeyVolumeDown, displayId) }
+func VolumeDown(displayIDs ...int) {
+	displayId := displayid.First(displayIDs)
+	KeyAction(KeyVolumeDown, displayId)
+}
 
 // Power 电源键(亮/灭屏)。
 func Power() { Key(KeyPower) }

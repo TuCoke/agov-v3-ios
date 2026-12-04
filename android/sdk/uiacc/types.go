@@ -3,6 +3,9 @@
 //agov:shared
 package uiacc
 
+import "gomaton.dev/sdk/internal/displayid"
+import "gomaton.dev/sdk/device"
+
 import "gomaton.dev/sdk/internal/bridge"
 
 import "fmt"
@@ -99,7 +102,15 @@ type Uiacc struct {
 }
 
 // New 新建选择器(对标 AutoGo uiacc.New)。
-func New(displayId int) *Uiacc {
+func New(displayIDs ...int) *Uiacc {
+	displayId := displayid.First(displayIDs)
+	if displayId > 0 && device.SdkInt < 30 {
+		return nil
+	}
+	if displayId < 0 {
+		displayId = 0
+	}
+
 	return &Uiacc{displayID: displayId, released: new(atomic.Bool)}
 }
 

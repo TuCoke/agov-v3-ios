@@ -7,8 +7,8 @@
 //
 // 工作方式：
 //
-//   - New() 第一次调用时启动一个后台 goroutine，循环调 C 层
-//     AXSweepNodesJSON 抓全屏节点 → 解成 []UiObject → 覆盖缓存，
+//   - New(displayId) 为对应屏幕启动或复用后台 goroutine，循环调 C 层
+//     抓取目标应用节点 → 按源屏幕像素转换 → 覆盖该屏缓存，
 //     之后 sleep 100ms 继续抓。
 //
 //   - FindOnce / Find 只在缓存上做纯 Go 匹配，返回的 *UiObject 直接
@@ -38,6 +38,8 @@ import (
 	"time"
 	"unsafe"
 
+	"gomaton.dev/sdk/internal/displayid"
+	"gomaton.dev/sdk/internal/vdisplayhost"
 	"gomaton.dev/sdk/motion"
 )
 
@@ -47,6 +49,9 @@ import (
 
 // UiObject 是一个屏幕节点的全部属性快照。坐标单位：物理像素。
 type UiObject struct {
+	displayId int
+	lease     *sessionLease
+	target    string
 	// 几何（物理像素）
 	X float32 `json:"x"`
 	Y float32 `json:"y"`
@@ -108,127 +113,101 @@ type Rect struct {
 // 后台缓存 + 刷新循环
 // ======================================================================
 
-var (
+type displayState struct {
 	cache atomic.Pointer[[]UiObject]
+	refs  int
+	stop  chan struct{}
+	alive chan struct{}
+	first chan struct{}
+}
 
-	loopMu     sync.Mutex
-	loopRefs   int
-	loopStop   chan struct{}
-	loopAlive  chan struct{}
-	firstFrame chan struct{}
+// 根选择器、派生选择器与节点共享一次租用，Release 可重复调用。
+type sessionLease struct {
+	released atomic.Bool
+	state    *displayState
+}
+
+var (
+	loopMu  sync.Mutex
+	loops   = make(map[int]*displayState)
+	sweepMu sync.Mutex // AX runtime queries are serialized; caches remain per display.
 )
 
-func loopAcquire() {
+func loopAcquire(displayId int) *sessionLease {
 	loopMu.Lock()
 	defer loopMu.Unlock()
-
-	loopRefs++
-	if loopRefs > 1 {
-		return
+	state := loops[displayId]
+	if state == nil {
+		state = &displayState{stop: make(chan struct{}), alive: make(chan struct{}), first: make(chan struct{})}
+		loops[displayId] = state
+		go state.refresh(displayId)
 	}
+	state.refs++
+	return &sessionLease{state: state}
+}
 
-	// 同步走一次 AX 子系统 bootstrap（dispatch_once 兜底，多次调用只付一次
-	// 代价）：dlopen 私有框架 + 触发 FullKeyboardAccess 0→1→0 跳变等 AUS
-	// 就绪。放在这里而不是塞进 sweep 的第一帧，是为了让 New() 返回时 AX
-	// 就已经可用，waitFirstFrame 只需等一次真 sweep (~500ms) 而不是 boot
-	// + sweep (~3s)。
-	if rc := C.AXBootstrap(); rc != 0 {
-		fmt.Fprintf(os.Stderr, "uiacc: AXBootstrap failed rc=%d (AccessibilityUI 加载失败?)\n", rc)
-	}
-
-	loopStop = make(chan struct{})
-	loopAlive = make(chan struct{})
-	firstFrame = make(chan struct{})
-
-	stop := loopStop
-	alive := loopAlive
-	first := firstFrame
-
-	go func() {
-		defer close(alive)
-		sawFirst := false
-		var lastErr string
-		errStreak := 0
-		for {
-			t0 := time.Now()
-			nodes, err := sweepOnce()
-			cost := time.Since(t0)
-			if err == nil {
-				list := nodes
-				cache.Store(&list)
-				if !sawFirst {
-					sawFirst = true
-					close(first)
-				}
-				errStreak = 0
-			} else {
-				// 连续失败或错误信息变化时在 stderr 打一行，方便排查
-				// ("屏幕锁了 / AX 没亮" 这类短暂失败会自动静默后消失)
-				errStreak++
-				msg := err.Error()
-				if errStreak == 1 || errStreak%20 == 0 || msg != lastErr {
-					fmt.Fprintf(os.Stderr, "uiacc: sweep failed (#%d), cost=%s: %s\n",
-						errStreak, cost, msg)
-					lastErr = msg
-				}
+func (state *displayState) refresh(displayId int) {
+	defer close(state.alive)
+	sawFirst := false
+	var lastErr string
+	errStreak := 0
+	for {
+		select {
+		case <-state.stop:
+			return
+		default:
+		}
+		nodes, err := sweepOnce(displayId)
+		if err == nil {
+			state.cache.Store(&nodes)
+			if !sawFirst {
+				sawFirst = true
+				close(state.first)
 			}
-
-			select {
-			case <-stop:
-				return
-			case <-time.After(100 * time.Millisecond):
+			errStreak = 0
+		} else {
+			// Never retain nodes from a destroyed screen or the previous application.
+			state.cache.Store(nil)
+			errStreak++
+			msg := err.Error()
+			if errStreak == 1 || errStreak%20 == 0 || msg != lastErr {
+				fmt.Fprintf(os.Stderr, "uiacc: display=%d sweep failed (#%d): %s\n", displayId, errStreak, msg)
+				lastErr = msg
 			}
 		}
-	}()
-}
-
-func loopRelease() {
-	loopMu.Lock()
-	if loopRefs == 0 {
-		loopMu.Unlock()
-		return
-	}
-	loopRefs--
-	if loopRefs > 0 {
-		loopMu.Unlock()
-		return
-	}
-	stop := loopStop
-	alive := loopAlive
-	loopStop = nil
-	loopAlive = nil
-	firstFrame = nil
-	loopMu.Unlock()
-
-	close(stop)
-	<-alive
-	cache.Store(nil)
-}
-
-func waitFirstFrame(timeout time.Duration) bool {
-	loopMu.Lock()
-	ch := firstFrame
-	loopMu.Unlock()
-	if ch == nil {
-		return false
-	}
-	select {
-	case <-ch:
-		return true
-	case <-time.After(timeout):
-		return false
+		select {
+		case <-state.stop:
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 }
 
-func snapshot() []UiObject {
-	p := cache.Load()
+func (u *Uiacc) snapshot() []UiObject {
+	if u == nil || u.lease == nil || u.lease.released.Load() {
+		return nil
+	}
+	p := u.lease.state.cache.Load()
 	if p == nil {
 		return nil
 	}
 	return *p
 }
 
-func sweepOnce() ([]UiObject, error) {
+func sweepOnce(displayId int) ([]UiObject, error) {
+	if displayId > 0 {
+		var nodes []UiObject
+		token, err := vdisplayhost.ReadNodes(displayId, &nodes)
+		if err != nil {
+			return nil, err
+		}
+		for i := range nodes {
+			nodes[i].displayId, nodes[i].target = displayId, token
+		}
+		return nodes, nil
+	}
+	sweepMu.Lock()
+	defer sweepMu.Unlock()
 	var errBuf [256]C.char
 	cstr := C.AXSweepNodesJSON(&errBuf[0], C.size_t(len(errBuf)))
 	if cstr == nil {
@@ -310,14 +289,16 @@ type predicate struct {
 // Uiacc 是选择器链。每次调用 Text/Id/... 返回带上新谓词的新链；
 // 不可变，同一个 Uiacc 对象可并发复用。
 type Uiacc struct {
-	preds []predicate
+	preds     []predicate
+	displayId int
+	lease     *sessionLease
 }
 
 func (u *Uiacc) add(p predicate) *Uiacc {
 	np := make([]predicate, len(u.preds), len(u.preds)+1)
 	copy(np, u.preds)
 	np = append(np, p)
-	return &Uiacc{preds: np}
+	return &Uiacc{preds: np, displayId: u.displayId, lease: u.lease}
 }
 
 func (u *Uiacc) match(n *UiObject) bool {
@@ -400,20 +381,40 @@ func evalStr(p *predicate, got string) bool {
 // ----- 生命周期 -----
 
 // New 创建一个新的 Accessibility 对象。
-// iOS 无虚拟屏概念，无需 displayId 参数。
-func New() *Uiacc {
-	loopAcquire()
-	// loopAcquire 已经同步付掉 AX bootstrap 的开销，这里只等一次 sweep
-	// (~500ms)。给 2s 兜底。超时也不报错：调用方拿到的 cache 为空，后续
-	// FindOnce 照常返回 nil，sweep loop 还会继续 100ms 重试。
-	_ = waitFirstFrame(2 * time.Second)
-	return &Uiacc{}
+// displayId 省略或为 0 时查询主屏，正数查询对应虚拟屏；负数按 0 处理。
+// 节点坐标为目标屏幕的物理像素，不受预览窗口大小与位置影响。
+func New(displayId ...int) *Uiacc {
+	id := displayid.First(displayId)
+	if id < 0 {
+		id = 0
+	}
+	lease := loopAcquire(id)
+	select {
+	case <-lease.state.first:
+	case <-time.After(2 * time.Second):
+	}
+	return &Uiacc{displayId: id, lease: lease}
 }
 
 // Release 释放当前 Uiacc 对象持有的引用。
 // 当所有 Uiacc 对象都调用 Release 后，才真正关闭后台扫描循环。
 func (u *Uiacc) Release() {
-	loopRelease()
+	if u == nil || u.lease == nil || u.lease.released.Swap(true) {
+		return
+	}
+	state := u.lease.state
+	loopMu.Lock()
+	state.refs--
+	last := state.refs == 0
+	if last {
+		delete(loops, u.displayId)
+		close(state.stop)
+	}
+	loopMu.Unlock()
+	if last {
+		<-state.alive
+		state.cache.Store(nil)
+	}
 }
 
 // ----- 选择器：字符串类 -----
@@ -635,6 +636,9 @@ func (u *Uiacc) Click(text string) bool {
 func (u *Uiacc) WaitFor(timeout int) *UiObject {
 	start := time.Now()
 	for {
+		if u == nil || u.lease == nil || u.lease.released.Load() {
+			return nil
+		}
 		if n := u.FindOnce(); n != nil {
 			return n
 		}
@@ -649,10 +653,11 @@ func (u *Uiacc) WaitFor(timeout int) *UiObject {
 // 后台缓存每 100ms 整份替换，返回的 *UiObject 与缓存解耦，想拿最新状态请
 // 重新 FindOnce。
 func (u *Uiacc) FindOnce() *UiObject {
-	nodes := snapshot()
+	nodes := u.snapshot()
 	for i := range nodes {
 		if u.match(&nodes[i]) {
 			n := nodes[i]
+			n.lease = u.lease
 			return &n
 		}
 	}
@@ -661,11 +666,12 @@ func (u *Uiacc) FindOnce() *UiObject {
 
 // Find 查找所有符合条件的节点，返回它们在查询瞬间的属性快照数组。
 func (u *Uiacc) Find() []*UiObject {
-	nodes := snapshot()
+	nodes := u.snapshot()
 	var out []*UiObject
 	for i := range nodes {
 		if u.match(&nodes[i]) {
 			n := nodes[i]
+			n.lease = u.lease
 			out = append(out, &n)
 		}
 	}
@@ -674,11 +680,17 @@ func (u *Uiacc) Find() []*UiObject {
 
 // Click 点击该控件，并返回是否点击成功
 func (n *UiObject) Click() bool {
+	if n == nil || (n.lease != nil && n.lease.released.Load()) {
+		return false
+	}
 	b := n.GetBounds()
 	if b.Width <= 0 || b.Height <= 0 {
 		return false
 	}
-	motion.Click(b.CenterX, b.CenterY, 0, 0)
+	if n.displayId > 0 {
+		return vdisplayhost.ClickNode(n.displayId, n.target, b.CenterX, b.CenterY)
+	}
+	motion.Click(b.CenterX, b.CenterY, 0, n.displayId)
 	return true
 }
 

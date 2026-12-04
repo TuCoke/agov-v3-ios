@@ -46,7 +46,7 @@ func SetDictFromResource(filename string) int {
 // 返回值：
 //
 //	识别结果字符串（纯文本或 JSON 格式）
-func Ocr(x1, y1, x2, y2 int, threshold string, sim float32, asJSON bool, dictHandle int, displayId int) string {
+func Ocr(x1, y1, x2, y2 int, threshold string, sim float32, asJSON bool, dictHandle int, displayIDs ...int) string {
 	return ""
 }
 
@@ -116,7 +116,7 @@ func OcrFromPath(path, threshold string, sim float32, asJSON bool, dictHandle in
 // 返回值：
 //
 //	找到时返回字符串第一个字符的坐标 (x, y)，未找到返回 (-1, -1)
-func FindStr(x1, y1, x2, y2 int, text, threshold string, sim float32, dictHandle int, displayId int) (int, int) {
+func FindStr(x1, y1, x2, y2 int, text, threshold string, sim float32, dictHandle int, displayIDs ...int) (int, int) {
 	return -1, -1
 }
 

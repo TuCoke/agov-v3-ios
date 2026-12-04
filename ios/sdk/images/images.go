@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"gomaton.dev/sdk/internal/displayid"
 	"gomaton.dev/sdk/resource"
 	"image"
 	"image/color"
@@ -236,7 +237,8 @@ func SetCallback(callback func(img *image.NRGBA)) {
 // render/readback; virtual screens capture because no change token is verified.
 // Cache reads do not extend the window. Returned pixels are always independent.
 // Failure outside the reuse window returns nil, not old pixels.
-func CaptureScreen(x1, y1, x2, y2, displayId int) *image.NRGBA {
+func CaptureScreen(x1, y1, x2, y2 int, displayIDs ...int) *image.NRGBA {
+	displayId := displayid.First(displayIDs)
 	capimg := screenImage(displayId)
 	if capimg == nil {
 		return nil
@@ -270,7 +272,8 @@ func CaptureScreen(x1, y1, x2, y2, displayId int) *image.NRGBA {
 	return img
 }
 
-func Pixel(x, y int, displayId int) string {
+func Pixel(x, y int, displayIDs ...int) string {
+	displayId := displayid.First(displayIDs)
 	capimg := screenImage(displayId)
 
 	if capimg == nil {
@@ -280,7 +283,8 @@ func Pixel(x, y int, displayId int) string {
 	return fmt.Sprintf("%02X%02X%02X", c.R, c.G, c.B)
 }
 
-func CmpColor(x, y int, colorStr string, sim float32, displayId int) bool {
+func CmpColor(x, y int, colorStr string, sim float32, displayIDs ...int) bool {
+	displayId := displayid.First(displayIDs)
 	colorStr = strings.ReplaceAll(colorStr, "[", "")
 	colorStr = strings.ReplaceAll(colorStr, "]", "")
 	colorStr = strings.ReplaceAll(colorStr, "#", "")
@@ -304,7 +308,8 @@ func CmpColor(x, y int, colorStr string, sim float32, displayId int) bool {
 	return false
 }
 
-func FindColor(x1, y1, x2, y2 int, colorStr string, sim float32, dir int, displayId int) (int, int) {
+func FindColor(x1, y1, x2, y2 int, colorStr string, sim float32, dir int, displayIDs ...int) (int, int) {
+	displayId := displayid.First(displayIDs)
 	img := CaptureScreen(x1, y1, x2, y2, displayId)
 	if img == nil {
 		return -1, -1
@@ -338,7 +343,8 @@ func FindColor(x1, y1, x2, y2 int, colorStr string, sim float32, dir int, displa
 	return -1, -1
 }
 
-func GetColorCountInRegion(x1, y1, x2, y2 int, colorStr string, sim float32, displayId int) int {
+func GetColorCountInRegion(x1, y1, x2, y2 int, colorStr string, sim float32, displayIDs ...int) int {
+	displayId := displayid.First(displayIDs)
 	colorStr = strings.ReplaceAll(colorStr, "[", "")
 	colorStr = strings.ReplaceAll(colorStr, "]", "")
 	colorStr = strings.ReplaceAll(colorStr, "#", "")
@@ -372,7 +378,8 @@ func GetColorCountInRegion(x1, y1, x2, y2 int, colorStr string, sim float32, dis
 	return s
 }
 
-func DetectsMultiColors(colors string, sim float32, displayId int) bool {
+func DetectsMultiColors(colors string, sim float32, displayIDs ...int) bool {
+	displayId := displayid.First(displayIDs)
 	colors = strings.ReplaceAll(colors, "[", "")
 	colors = strings.ReplaceAll(colors, "]", "")
 	colors = strings.ReplaceAll(colors, "#", "")
@@ -411,15 +418,16 @@ func DetectsMultiColors(colors string, sim float32, displayId int) bool {
 //
 // 颜色坐标和相似度使用保存的资源参数，匹配逻辑与 DetectsMultiColors 一致。
 // 使用资源记录中的屏幕 ID。
-func DetectsMultiColorsFromResource(name string) bool {
+func DetectsMultiColorsFromResource(name string, displayIDs ...int) bool {
 	p, ok := resource.CompareColors(name)
 	if !ok {
 		return false
 	}
-	return DetectsMultiColors(p.Colors, p.Sim, p.DisplayID)
+	return DetectsMultiColors(p.Colors, p.Sim, displayIDs...)
 }
 
-func FindMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir int, displayId int) (int, int) {
+func FindMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir int, displayIDs ...int) (int, int) {
+	displayId := displayid.First(displayIDs)
 	points := findMultiColors(x1, y1, x2, y2, colors, sim, dir, 1, displayId)
 	if len(points) == 0 {
 		return -1, -1
@@ -437,15 +445,16 @@ func FindMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir int, di
 //
 // 查找范围、颜色序列、相似度和方向均使用保存的资源参数，匹配逻辑与 FindMultiColors 一致。
 // 使用资源记录中的屏幕 ID。
-func FindMultiColorsFromResource(name string) (int, int) {
+func FindMultiColorsFromResource(name string, displayIDs ...int) (int, int) {
 	p, ok := resource.FindColors(name)
 	if !ok {
 		return -1, -1
 	}
-	return FindMultiColors(p.X1, p.Y1, p.X2, p.Y2, p.Colors, p.Sim, p.Dir, p.DisplayID)
+	return FindMultiColors(p.X1, p.Y1, p.X2, p.Y2, p.Colors, p.Sim, p.Dir, displayIDs...)
 }
 
-func FindMultiColorsAll(x1, y1, x2, y2 int, colors string, sim float32, dir int, displayId int) []Point {
+func FindMultiColorsAll(x1, y1, x2, y2 int, colors string, sim float32, dir int, displayIDs ...int) []Point {
+	displayId := displayid.First(displayIDs)
 	return findMultiColors(x1, y1, x2, y2, colors, sim, dir, 0, displayId)
 }
 
@@ -921,12 +930,14 @@ func genRange(dir, x1, y1, x2, y2 int) opRange2D {
 }
 
 // FindImage returns the best non-scaled template match in a screen region.
-func FindImage(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayId int) (int, int) {
+func FindImage(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayIDs ...int) (int, int) {
+	displayId := displayid.First(displayIDs)
 	return firstMatch(matchImage(CaptureScreen(x1, y1, x2, y2, displayId), x1, y1, template, isGray, isTransparent, sim, false))
 }
 
 // FindImageFromResource uses the same matcher with a preloaded image resource.
-func FindImageFromResource(x1, y1, x2, y2 int, name string, isGray, isTransparent bool, sim float32, displayId int) (int, int) {
+func FindImageFromResource(x1, y1, x2, y2 int, name string, isGray, isTransparent bool, sim float32, displayIDs ...int) (int, int) {
+	displayId := displayid.First(displayIDs)
 	b := resource.Image(name)
 	if b == nil {
 		return -1, -1
@@ -940,6 +951,7 @@ func FindImageFromImage(img *image.NRGBA, template *[]byte, isGray, isTransparen
 }
 
 // FindImageAll returns non-overlapping matches in descending similarity order.
-func FindImageAll(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayId int) []Point {
+func FindImageAll(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayIDs ...int) []Point {
+	displayId := displayid.First(displayIDs)
 	return matchImage(CaptureScreen(x1, y1, x2, y2, displayId), x1, y1, template, isGray, isTransparent, sim, true)
 }

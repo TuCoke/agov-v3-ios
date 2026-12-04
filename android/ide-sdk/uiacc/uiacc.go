@@ -18,7 +18,7 @@ type Rect struct {
 }
 
 // New 创建一个新的 Accessibility 对象,安卓11开始才支持操作虚拟屏节点
-func New(displayId int) *Uiacc {
+func New(displayIDs ...int) *Uiacc {
 	return nil
 }
 

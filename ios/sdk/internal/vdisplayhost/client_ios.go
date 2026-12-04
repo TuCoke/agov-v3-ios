@@ -8,6 +8,7 @@ import "C"
 
 import (
 	"encoding/json"
+	"fmt"
 	"gomaton.dev/sdk/internal/framebus"
 	"log"
 	"sync"
@@ -210,4 +211,29 @@ func Touch(display, action, finger, x, y int) bool {
 
 func InputText(display int, text string) bool {
 	return display > 0 && vdisplayRequest("input-text", map[string]any{"displayId": display, "text": text}, nil)
+}
+
+// ReadNodes binds one snapshot to the content installed by the host.
+func ReadNodes(display int, nodes any) (string, error) {
+	var result struct {
+		Token string
+		Nodes json.RawMessage
+	}
+	if !vdisplayRequest("nodes", map[string]any{"displayId": display}, &result) {
+		return "", fmt.Errorf("display %d: node request failed", display)
+	}
+	if result.Token == "" {
+		return "", fmt.Errorf("display %d: node snapshot missing page token", display)
+	}
+	if len(result.Nodes) == 0 || string(result.Nodes) == "null" {
+		return "", fmt.Errorf("display %d: missing node array", display)
+	}
+	if err := json.Unmarshal(result.Nodes, nodes); err != nil {
+		return "", fmt.Errorf("display %d: decode node snapshot: %w", display, err)
+	}
+	return result.Token, nil
+}
+
+func ClickNode(display int, token string, x, y int) bool {
+	return token != "" && vdisplayRequest("node-click", map[string]any{"displayId": display, "token": token, "x": x, "y": y}, nil)
 }

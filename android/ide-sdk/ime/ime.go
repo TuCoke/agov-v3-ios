@@ -16,7 +16,7 @@ func KeyAction(code int) {
 }
 
 // InputText 输入文本
-func InputText(text string) {
+func InputText(text string, displayIDs ...int) {
 
 }
 

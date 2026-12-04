@@ -10,6 +10,8 @@
 // 不链接 OpenCV、不经过 libagovkit —— 与 AutoGo 2.x 的 images 包一致。
 package images
 
+import "gomaton.dev/sdk/internal/displayid"
+
 /*
 #cgo CFLAGS: -O3 -fvisibility=hidden
 #cgo LDFLAGS: -lm
@@ -42,7 +44,8 @@ func Capture(x1, y1, x2, y2 int) *image.NRGBA {
 }
 
 // Pixel 取 (x,y) 像素颜色 "RRGGBB";越界返回 ""。
-func Pixel(x, y int, displayId int) string {
+func Pixel(x, y int, displayIDs ...int) string {
+	displayId := displayid.First(displayIDs)
 	rgb, w, h, err := frame.DisplayRGB(displayId)
 	if err != nil || x < 0 || y < 0 || x >= w || y >= h {
 		return ""
@@ -52,7 +55,8 @@ func Pixel(x, y int, displayId int) string {
 }
 
 // CmpColor 判断 (x,y) 是否与 color 相似。
-func CmpColor(x, y int, color string, sim float32, displayId int) bool {
+func CmpColor(x, y int, color string, sim float32, displayIDs ...int) bool {
+	displayId := displayid.First(displayIDs)
 	rgb, w, h, err := frame.DisplayRGB(displayId)
 	if err != nil {
 		return false
@@ -61,7 +65,8 @@ func CmpColor(x, y int, color string, sim float32, displayId int) bool {
 }
 
 // FindColor 区域内找第一个相似像素,返回像素坐标;找不到 (-1,-1)。
-func FindColor(x1, y1, x2, y2 int, color string, sim float32, dir, displayId int) (int, int) {
+func FindColor(x1, y1, x2, y2 int, color string, sim float32, dir int, displayIDs ...int) (int, int) {
+	displayId := displayid.First(displayIDs)
 	rgb, w, h, err := frame.DisplayRGB(displayId)
 	if err != nil {
 		return -1, -1
@@ -79,7 +84,8 @@ func CountColor(x1, y1, x2, y2 int, color string, sim float64) int {
 }
 
 // DetectsMultiColors 绝对多点比色:所有点都命中各自颜色才为 true。
-func DetectsMultiColors(colors string, sim float32, displayId int) bool {
+func DetectsMultiColors(colors string, sim float32, displayIDs ...int) bool {
+	displayId := displayid.First(displayIDs)
 	rgb, w, h, err := frame.DisplayRGB(displayId)
 	if err != nil {
 		return false
@@ -98,7 +104,8 @@ func DetectsMultiColors(colors string, sim float32, displayId int) bool {
 }
 
 // FindMultiColors 相对多点找色:找锚点且各偏移点命中 → 返回锚点像素坐标;找不到 (-1,-1)。
-func FindMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir, displayId int) (int, int) {
+func FindMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir int, displayIDs ...int) (int, int) {
+	displayId := displayid.First(displayIDs)
 	rgb, w, h, err := frame.DisplayRGB(displayId)
 	if err != nil {
 		return -1, -1
@@ -108,7 +115,8 @@ func FindMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir, displa
 }
 
 // FindMultiColorsAll 相对多点找色找全部,返回所有命中锚点。
-func FindMultiColorsAll(x1, y1, x2, y2 int, colors string, sim float32, dir, displayId int) []Point {
+func FindMultiColorsAll(x1, y1, x2, y2 int, colors string, sim float32, dir int, displayIDs ...int) []Point {
+	displayId := displayid.First(displayIDs)
 	rgb, w, h, err := frame.DisplayRGB(displayId)
 	if err != nil {
 		return nil

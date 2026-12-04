@@ -8,6 +8,7 @@ package motion
 import (
 	"encoding/base64"
 	"fmt"
+	"gomaton.dev/sdk/internal/displayid"
 	"log"
 	"os"
 	"strings"
@@ -49,18 +50,28 @@ func LongPress(x, y, durMs int) {
 }
 
 // Swipe slides between two points in duration milliseconds. Display 0 is the main screen.
-func Swipe(x1, y1, x2, y2, duration, fingerID, displayId int) {
+func Swipe(x1, y1, x2, y2, duration, fingerID int, displayIDs ...int) {
+	displayId := displayid.First(displayIDs)
 	_ = swipe(x1, y1, x2, y2, duration, fingerID, displayId)
 }
 
 // TouchDown starts a pointer on displayId. Display 0 selects the main screen.
-func TouchDown(x, y, fingerID, displayId int) { touch("d", x, y, fingerID, displayId) }
+func TouchDown(x, y, fingerID int, displayIDs ...int) {
+	displayId := displayid.First(displayIDs)
+	touch("d", x, y, fingerID, displayId)
+}
 
 // TouchMove moves an active pointer on the selected display.
-func TouchMove(x, y, fingerID, displayId int) { touch("m", x, y, fingerID, displayId) }
+func TouchMove(x, y, fingerID int, displayIDs ...int) {
+	displayId := displayid.First(displayIDs)
+	touch("m", x, y, fingerID, displayId)
+}
 
 // TouchUp releases an active pointer on the selected display.
-func TouchUp(x, y, fingerID, displayId int) { touch("u", x, y, fingerID, displayId) }
+func TouchUp(x, y, fingerID int, displayIDs ...int) {
+	displayId := displayid.First(displayIDs)
+	touch("u", x, y, fingerID, displayId)
+}
 
 func touch(action string, x, y, fingerID, displayId int) bool {
 	if x < 0 || y < 0 || fingerID < 0 || fingerID > 9 || displayId < 0 {

@@ -5,6 +5,7 @@ package dotocr
 import (
 	"encoding/base64"
 	"encoding/json"
+	"gomaton.dev/sdk/internal/displayid"
 	"image"
 	"image/draw"
 	_ "image/gif"
@@ -82,7 +83,8 @@ func dictionaryFor(id int, threshold string) *Dictionary {
 	return &copyOf
 }
 
-func FindStr(x1, y1, x2, y2 int, text, threshold string, sim float32, dictHandle, displayId int) (int, int) {
+func FindStr(x1, y1, x2, y2 int, text, threshold string, sim float32, dictHandle int, displayIDs ...int) (int, int) {
+	displayId := displayid.First(displayIDs)
 	img := images.CaptureScreen(x1, y1, x2, y2, displayId)
 	x, y := FindStrFromImage(img, text, threshold, sim, dictHandle)
 	if x >= 0 {
@@ -128,7 +130,8 @@ func decodePath(path string) *image.NRGBA {
 	return dst
 }
 
-func Ocr(x1, y1, x2, y2 int, threshold string, sim float32, asJSON bool, dictHandle, displayId int) string {
+func Ocr(x1, y1, x2, y2 int, threshold string, sim float32, asJSON bool, dictHandle int, displayIDs ...int) string {
+	displayId := displayid.First(displayIDs)
 	img := images.CaptureScreen(x1, y1, x2, y2, displayId)
 	return outputOCR(dictionaryFor(dictHandle, threshold), threshold, img, float64(sim), asJSON, image.Pt(max(x1, 0), max(y1, 0)))
 }

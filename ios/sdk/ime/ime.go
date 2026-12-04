@@ -4,6 +4,7 @@ package ime
 
 import (
 	"gomaton.dev/sdk/core"
+	"gomaton.dev/sdk/internal/displayid"
 )
 
 // GetClipText 获取剪贴板内容
@@ -17,6 +18,7 @@ func SetClipText(text string) bool {
 }
 
 // InputText 向当前焦点控件输入文本
-func InputText(text string, displayId int) {
+func InputText(text string, displayIDs ...int) {
+	displayId := displayid.First(displayIDs)
 	core.ImeInputText(text, displayId)
 }

@@ -5,6 +5,8 @@
 // 模型为 ncnn 的 .param/.bin;放项目 resources/models/yolo/,用 files.Path 取路径。
 package yolo
 
+import "gomaton.dev/sdk/internal/displayid"
+
 /*
 #include <stdlib.h>
 #cgo LDFLAGS: -lyolo
@@ -159,7 +161,8 @@ func (y *Yolo) detectRGB(rgb []byte, w, h int) []Result {
 }
 
 // Detect 在屏幕像素区域内检测(x2/y2<=0 到边;坐标换算回全屏)。
-func (y *Yolo) Detect(x1, y1, x2, y2, displayId int) []Result {
+func (y *Yolo) Detect(x1, y1, x2, y2 int, displayIDs ...int) []Result {
+	displayId := displayid.First(displayIDs)
 	if y == nil {
 		return nil
 	}

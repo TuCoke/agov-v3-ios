@@ -32,7 +32,7 @@ func SetCallback(callback func(img *image.NRGBA, displayId int)) {
 //
 // 返回值：
 // - *image.NRGBA: 返回截取区域的 image.NRGBA 指针。
-func CaptureScreen(x1, y1, x2, y2, displayId int) *image.NRGBA {
+func CaptureScreen(x1, y1, x2, y2 int, displayIDs ...int) *image.NRGBA {
 	return nil
 }
 
@@ -44,7 +44,7 @@ func CaptureScreen(x1, y1, x2, y2, displayId int) *image.NRGBA {
 //
 // 返回值：
 // - string: 表示颜色值的 "RRGGBB" 格式字符串。
-func Pixel(x, y, displayId int) string {
+func Pixel(x, y int, displayIDs ...int) string {
 	return ""
 }
 
@@ -58,7 +58,7 @@ func Pixel(x, y, displayId int) string {
 //
 // 返回值：
 // - bool: true 表示颜色匹配，false 表示颜色不匹配。
-func CmpColor(x, y int, colorStr string, sim float32, displayId int) bool {
+func CmpColor(x, y int, color string, sim float32, displayIDs ...int) bool {
 	return false
 }
 
@@ -79,7 +79,7 @@ func CmpColor(x, y int, colorStr string, sim float32, displayId int) bool {
 //
 // 返回值：
 //   - (int, int): 返回找到颜色的坐标，如果未找到则返回 (-1, -1)。
-func FindColor(x1, y1, x2, y2 int, colorStr string, sim float32, dir, displayId int) (int, int) {
+func FindColor(x1, y1, x2, y2 int, color string, sim float32, dir int, displayIDs ...int) (int, int) {
 	return 0, 0
 }
 
@@ -96,7 +96,7 @@ func FindColor(x1, y1, x2, y2 int, colorStr string, sim float32, dir, displayId 
 //
 // 返回值：
 // - 返回符合条件的颜色像素数量，如果未找到符合条件的像素，则返回 0。
-func GetColorCountInRegion(x1, y1, x2, y2 int, colorStr string, sim float32, displayId int) int {
+func GetColorCountInRegion(x1, y1, x2, y2 int, color string, sim float32, displayIDs ...int) int {
 	return 0
 }
 
@@ -111,7 +111,7 @@ func GetColorCountInRegion(x1, y1, x2, y2 int, colorStr string, sim float32, dis
 //
 // 返回值：
 //   - bool: true 表示比对成功，false 表示比对失败。
-func DetectsMultiColors(colors string, sim float32, displayId int) bool {
+func DetectsMultiColors(colors string, sim float32, displayIDs ...int) bool {
 	return false
 }
 
@@ -125,7 +125,7 @@ func DetectsMultiColors(colors string, sim float32, displayId int) bool {
 //
 // 颜色坐标和相似度使用保存的资源参数，匹配逻辑与 DetectsMultiColors 一致。
 // 屏幕 ID 同样使用资源参数。
-func DetectsMultiColorsFromResource(name string) bool { return false }
+func DetectsMultiColorsFromResource(name string, displayIDs ...int) bool { return false }
 
 // FindMultiColors 在指定区域内查找匹配的多点颜色序列(多点找色)。
 //
@@ -146,7 +146,7 @@ func DetectsMultiColorsFromResource(name string) bool { return false }
 //
 // 返回值：
 //   - (int, int): 返回匹配的首个颜色点的屏幕坐标。如果未找到匹配的颜色序列，则返回 (-1, -1)。
-func FindMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir, displayId int) (int, int) {
+func FindMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir int, displayIDs ...int) (int, int) {
 	return 0, 0
 }
 
@@ -160,7 +160,7 @@ func FindMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir, displa
 //
 // 查找范围、颜色序列、相似度和方向均使用保存的资源参数，匹配逻辑与 FindMultiColors 一致。
 // 屏幕 ID 同样使用资源参数。
-func FindMultiColorsFromResource(name string) (int, int) { return -1, -1 }
+func FindMultiColorsFromResource(name string, displayIDs ...int) (int, int) { return -1, -1 }
 
 // FindMultiColorsAll 在指定区域内查找匹配的多点颜色序列并返回所有符合条件的坐标。
 //
@@ -181,7 +181,7 @@ func FindMultiColorsFromResource(name string) (int, int) { return -1, -1 }
 //
 // 返回值：
 //   - (int, int): 返回匹配的首个颜色点的屏幕坐标。如果未找到匹配的颜色序列，则返回 (-1, -1)。
-func FindMultiColorsAll(x1, y1, x2, y2 int, colors string, sim float32, dir, displayId int) []Point {
+func FindMultiColorsAll(x1, y1, x2, y2 int, colors string, sim float32, dir int, displayIDs ...int) []Point {
 	return nil
 }
 
@@ -362,5 +362,17 @@ func ApplyAdaptiveThreshold(img *image.NRGBA, maxValue float64, adaptiveMethod s
 // 返回值:
 // - 二值化处理后的image.Gray对象。
 func ApplyBinarization(img *image.NRGBA, threshold int) *image.Gray {
+	return nil
+}
+
+func FindImage(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayIDs ...int) (int, int) {
+	return -1, -1
+}
+
+func FindImageFromResource(x1, y1, x2, y2 int, name string, isGray, isTransparent bool, sim float32, displayIDs ...int) (int, int) {
+	return -1, -1
+}
+
+func FindImageAll(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayIDs ...int) []Point {
 	return nil
 }

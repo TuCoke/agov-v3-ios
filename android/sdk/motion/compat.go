@@ -4,6 +4,7 @@ package motion
 
 import (
 	"fmt"
+	"gomaton.dev/sdk/internal/displayid"
 
 	"gomaton.dev/sdk/internal/bridge"
 	"gomaton.dev/sdk/internal/dev"
@@ -11,7 +12,10 @@ import (
 )
 
 // Click taps the selected display. Check ClickWithError when the result matters.
-func Click(x, y, fingerID, displayId int) { _ = ClickWithError(x, y, fingerID, displayId) }
+func Click(x, y, fingerID int, displayIDs ...int) {
+	displayId := displayid.First(displayIDs)
+	_ = ClickWithError(x, y, fingerID, displayId)
+}
 
 // ClickWithError uses display 0 for the main screen and an owned display ID for a virtual screen.
 func ClickWithError(x, y, fingerID, displayId int) error {
@@ -39,7 +43,8 @@ func ClickWithError(x, y, fingerID, displayId int) error {
 }
 
 // LongClick holds a single finger on the selected display for duration milliseconds.
-func LongClick(x, y, duration, fingerID, displayId int) {
+func LongClick(x, y, duration, fingerID int, displayIDs ...int) {
+	displayId := displayid.First(displayIDs)
 	if fingerID < 0 || fingerID > 9 || displayId < 0 || x < 0 || y < 0 {
 		return
 	}
@@ -90,7 +95,8 @@ func swipe(x1, y1, x2, y2, duration, fingerID, displayId int) error {
 }
 
 // Swipe2 uses an eased cubic Bézier trajectory on the selected display.
-func Swipe2(x1, y1, x2, y2, duration, fingerID, displayId int) {
+func Swipe2(x1, y1, x2, y2, duration, fingerID int, displayIDs ...int) {
+	displayId := displayid.First(displayIDs)
 	if fingerID < 0 || fingerID > 9 || displayId < 0 || x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0 {
 		return
 	}
@@ -114,10 +120,19 @@ func Swipe2(x1, y1, x2, y2, duration, fingerID, displayId int) {
 }
 
 // KeyAction presses and releases a key on the selected display.
-func KeyAction(code, displayId int) { keyAction("k", code, displayId) }
+func KeyAction(code int, displayIDs ...int) {
+	displayId := displayid.First(displayIDs)
+	keyAction("k", code, displayId)
+}
 
-func KeyActionDown(code, displayId int) { keyAction("kd", code, displayId) }
-func KeyActionUp(code, displayId int)   { keyAction("ku", code, displayId) }
+func KeyActionDown(code int, displayIDs ...int) {
+	displayId := displayid.First(displayIDs)
+	keyAction("kd", code, displayId)
+}
+func KeyActionUp(code int, displayIDs ...int) {
+	displayId := displayid.First(displayIDs)
+	keyAction("ku", code, displayId)
+}
 
 func keyAction(phase string, code, displayId int) {
 	if code <= 0 || displayId < 0 {

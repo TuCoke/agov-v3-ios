@@ -7,7 +7,7 @@ package motion
 //	y: 触摸点的 Y 坐标。
 //	fingerID: 触摸点的指针 ID（0-9）。
 //	displayId: 屏幕ID。
-func TouchDown(x, y, fingerID, displayId int) {
+func TouchDown(x, y, fingerID int, displayIDs ...int) {
 
 }
 
@@ -18,7 +18,7 @@ func TouchDown(x, y, fingerID, displayId int) {
 //	y: 移动到的 Y 坐标。
 //	fingerID: 触摸点的指针 ID（0-9）。
 //	displayId: 屏幕ID。
-func TouchMove(x, y, fingerID, displayId int) {
+func TouchMove(x, y, fingerID int, displayIDs ...int) {
 
 }
 
@@ -29,7 +29,7 @@ func TouchMove(x, y, fingerID, displayId int) {
 //	y: 抬起点的 Y 坐标。
 //	fingerID: 触摸点的指针 ID（0-9）。
 //	displayId: 屏幕ID。
-func TouchUp(x, y, fingerID, displayId int) {
+func TouchUp(x, y, fingerID int, displayIDs ...int) {
 
 }
 
@@ -40,7 +40,7 @@ func TouchUp(x, y, fingerID, displayId int) {
 //	y: 单击点的 Y 坐标。
 //	fingerID: 触摸点的指针 ID（0-9）。
 //	displayId: 屏幕ID。
-func Click(x, y, fingerID, displayId int) {
+func Click(x, y, fingerID int, displayIDs ...int) {
 
 }
 
@@ -52,7 +52,7 @@ func Click(x, y, fingerID, displayId int) {
 //	duration: 长按持续时间（毫秒）。
 //	fingerID: 触摸点的指针 ID（0-9）。
 //	displayId: 屏幕ID。
-func LongClick(x, y, duration, fingerID, displayId int) {
+func LongClick(x, y, duration, fingerID int, displayIDs ...int) {
 
 }
 
@@ -66,7 +66,7 @@ func LongClick(x, y, duration, fingerID, displayId int) {
 //	duration: 滑动持续时间（毫秒）。
 //	fingerID: 触摸点的指针 ID（0-9）。
 //	displayId: 屏幕ID。
-func Swipe(x1, y1, x2, y2, duration, fingerID, displayId int) {
+func Swipe(x1, y1, x2, y2, duration, fingerID int, displayIDs ...int) {
 
 }
 
@@ -80,7 +80,7 @@ func Swipe(x1, y1, x2, y2, duration, fingerID, displayId int) {
 //	duration: 滑动持续时间（毫秒）。
 //	fingerID: 触摸点的指针 ID（0-9）。
 //	displayId: 屏幕ID。
-func Swipe2(x1, y1, x2, y2, duration, fingerID, displayId int) {
+func Swipe2(x1, y1, x2, y2, duration, fingerID int, displayIDs ...int) {
 
 }
 
@@ -88,7 +88,7 @@ func Swipe2(x1, y1, x2, y2, duration, fingerID, displayId int) {
 // 参数:
 //
 //	displayId: 屏幕ID。
-func Home(displayId int) {
+func Home(displayIDs ...int) {
 
 }
 
@@ -96,7 +96,7 @@ func Home(displayId int) {
 // 参数:
 //
 //	displayId: 屏幕ID。
-func Back(displayId int) {
+func Back(displayIDs ...int) {
 
 }
 
@@ -104,7 +104,7 @@ func Back(displayId int) {
 // 参数:
 //
 //	displayId: 屏幕ID。
-func Recents(displayId int) {
+func Recents(displayIDs ...int) {
 
 }
 
@@ -127,7 +127,7 @@ func QuickSettings() {
 // 参数:
 //
 //	displayId: 屏幕ID。
-func VolumeUp(displayId int) {
+func VolumeUp(displayIDs ...int) {
 
 }
 
@@ -135,7 +135,7 @@ func VolumeUp(displayId int) {
 // 参数:
 //
 //	displayId: 屏幕ID。
-func VolumeDown(displayId int) {
+func VolumeDown(displayIDs ...int) {
 
 }
 
@@ -148,7 +148,7 @@ func Camera() {
 // 参数:
 //
 //	displayId: 屏幕ID。
-func KeyAction(code, displayId int) {
+func KeyAction(code int, displayIDs ...int) {
 
 }
 
@@ -156,7 +156,7 @@ func KeyAction(code, displayId int) {
 // 参数:
 //
 //	displayId: 屏幕ID。
-func KeyActionDown(code, displayId int) {
+func KeyActionDown(code int, displayIDs ...int) {
 
 }
 
@@ -164,6 +164,6 @@ func KeyActionDown(code, displayId int) {
 // 参数:
 //
 //	displayId: 屏幕ID。
-func KeyActionUp(code, displayId int) {
+func KeyActionUp(code int, displayIDs ...int) {
 
 }
