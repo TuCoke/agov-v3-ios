@@ -25,6 +25,8 @@ jobs:
         run: go -C ios/sdk test -count=1 ./apkctl ./resource ./webui ./internal/displayid ./internal/framebus ./internal/framebuffer ./internal/vdisplayhost
       - name: Prepare build tools
         run: |
+          # Workflow run 22 shipped version 0.1 (build 1).
+          echo "AGOV_IOS_BUILD_NUMBER=$((GITHUB_RUN_NUMBER - 21))" >> "$GITHUB_ENV"
           cp -R ios/tools tools
           command -v pwsh
           command -v ninja || brew install ninja
