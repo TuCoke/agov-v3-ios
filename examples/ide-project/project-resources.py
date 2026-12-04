@@ -13,14 +13,14 @@ import time
 import zipfile
 
 ROOT = Path(__file__).resolve().parent
-OUT = ROOT / "build" / "ios" / "project.rc"
 
-def pack():
+
+def pack(output):
     source = ROOT / "resources"
     if not source.is_dir():
         raise SystemExit("Missing project resources/")
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=OUT.parent, delete=False) as f:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as f:
         temp = Path(f.name)
     try:
         files = sorted(item for item in source.rglob("*") if item.is_file() and ".git" not in item.relative_to(source).parts)
@@ -34,11 +34,11 @@ def pack():
                 archive.write(item, name.as_posix())
         if temp.stat().st_size > 64 << 20:
             raise SystemExit("Compressed resources exceed 64 MiB")
-        os.replace(temp, OUT)
+        os.replace(temp, output)
     finally:
         temp.unlink(missing_ok=True)
 
-def serve(address):
+def serve(address, snapshot):
     if not address:
         for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
             if ipaddress.ip_address(ip).is_private and not ipaddress.ip_address(ip).is_loopback:
@@ -46,7 +46,7 @@ def serve(address):
                 break
     if not address or not ipaddress.ip_address(address).is_private:
         raise SystemExit("Pass -BindAddress with this computer's LAN IPv4 address")
-    data = OUT.read_bytes()
+    data = snapshot.read_bytes()
     path = "/" + secrets.token_urlsafe(18)
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args): pass
@@ -95,6 +95,8 @@ if __name__ == "__main__":
     if sys.argv[1]=="settings":
         settings(os.environ["AGOV_EDITOR_CC"],os.environ["AGOV_EDITOR_CXX"])
     else:
-        pack()
+        directory = "resource-sync" if sys.argv[1] == "serve" else "ios"
+        snapshot = ROOT / "build" / directory / "project.rc"
+        pack(snapshot)
         if sys.argv[1]=="serve":
-            serve(sys.argv[2] if len(sys.argv)>2 else None)
+            serve(sys.argv[2] if len(sys.argv)>2 else None, snapshot)
