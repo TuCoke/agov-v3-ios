@@ -8,6 +8,18 @@ final class AppTests: XCTestCase {
         add(attachment)
     }
 
+    func testStandaloneAcceptance() throws {
+        let app = XCUIApplication(bundleIdentifier: "dev.gomaton.script")
+        app.launchEnvironment["AGOV_LOCAL_PROBE"] = "1"
+        app.launch()
+        let row = app.cells["probe-apkctl"]
+        XCTAssertTrue(row.waitForExistence(timeout: 25))
+        row.tap()
+        let passed = row.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "PASS")).firstMatch
+        XCTAssertTrue(passed.waitForExistence(timeout: 25), app.debugDescription)
+        screenshot("standalone-apkctl-pass")
+    }
+
     func testScriptRoundTrip() throws {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "dev.gomaton.script")

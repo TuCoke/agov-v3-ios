@@ -1,3 +1,5 @@
+手机独立验收：在 TrollStore 中安装本包的 AGScript-unsigned.ipa，直接点开 AGScript。点一行运行单项，点「全测」依次运行，点「分享报告」保存 JSON。手机本地 h264 检查实际编码数据；live-h264 的电脑端解码需要另一端，独立运行会显示 SKIP。preview-touch 需要手动在预览中滑动；cross-app 可在单项入口指定目标。
+
 ﻿Windows 真机验收（同一个开发签名 IPA）
 1. 在手机上安装本包的 AGScript-unsigned.ipa（使用 TrollStore 的设备可用它更新验收 App）；iPhone 解锁、打开开发者模式、信任 Windows 的 Apple Devices。
 2. 在本目录 PowerShell 运行 py -3 -m pip install pymobiledevice3==11.69.1 av pillow
