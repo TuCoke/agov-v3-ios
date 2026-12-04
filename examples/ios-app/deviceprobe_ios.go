@@ -186,8 +186,7 @@ func previewTouch(result map[string]string) {
 	}
 }
 
-func crossApp(result map[string]string) {
-	target, process, marker := os.Getenv("AGOV_TARGET_APP"), os.Getenv("AGOV_TARGET_PROCESS"), os.Getenv("AGOV_TARGET_TEXT")
+func crossApp(result map[string]string, target, process, marker string) {
 	if target == "" || process == "" || marker == "" {
 		result["status"] = "SKIP"
 		result["error"] = "请预先打开授权测试 App，提供 Bundle ID、进程名和当前页面特有的文字"

@@ -152,9 +152,24 @@ extern void AGScriptLifecycle(NSString *event);
     NSDictionary *info=NSBundle.mainBundle.infoDictionary;
     if ([info[@"AGDisplayRole"] isEqual:@"client"]) return YES;
     UIView *container=controller.view;
+#ifdef AGOV_SIM_FIXTURES
+    BOOL localProbe=getenv("AGOV_LOCAL_PROBE")!=NULL;
+#ifdef AGOV_DEVICE_PROBE
+    localProbe=!getenv("AGOV_SDK_CASE");
+#endif
+    if(localProbe){
+        extern UIViewController *AGLocalProbePage(void);
+        UIViewController *panel=AGLocalProbePage();
+        [controller addChildViewController:panel];
+        panel.view.frame=container.bounds;
+        panel.view.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+        [container addSubview:panel.view];
+        [panel didMoveToParentViewController:controller];
+    }
+#endif
     UIViewController *(^factory)(NSString *)=^UIViewController *(NSString *bundleID) {
 #ifdef AGOV_SIM_FIXTURES
-        if (getenv("AGOV_SDK_CASE")) {
+        if (localProbe || getenv("AGOV_SDK_CASE")) {
             extern UIViewController *AGSDKFixture(void);
             return AGSDKFixture();
         }

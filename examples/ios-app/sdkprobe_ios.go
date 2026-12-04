@@ -66,9 +66,15 @@ func eventually(f func() bool) bool {
 
 //export AGSDKProbe
 func AGSDKProbe(directory *C.char) {
-	dir := C.GoString(directory)
-	name := os.Getenv("AGOV_SDK_CASE")
-	run := os.Getenv("AGOV_DEVICE_RUN")
+	probeCase(C.GoString(directory), os.Getenv("AGOV_SDK_CASE"), os.Getenv("AGOV_DEVICE_RUN"), false, "", "", "")
+}
+
+//export AGSDKLocalProbe
+func AGSDKLocalProbe(directory, name, run, target, process, marker *C.char) {
+	probeCase(C.GoString(directory), C.GoString(name), C.GoString(run), true, C.GoString(target), C.GoString(process), C.GoString(marker))
+}
+
+func probeCase(dir, name, run string, local bool, target, process, marker string) {
 	if run != "" && !regexp.MustCompile("^[a-f0-9]{32}$").MatchString(run) {
 		return
 	}
@@ -83,12 +89,14 @@ func AGSDKProbe(directory *C.char) {
 		if run != "" {
 			dest += "-" + run
 		}
-		if err := os.MkdirAll(dest, 0700); err == nil {
-			if err = coverage.WriteMetaDir(dest); err == nil {
-				err = coverage.WriteCountersDir(dest)
-			}
-			if err != nil {
-				result["coverageError"] = err.Error()
+		if !local {
+			if err := os.MkdirAll(dest, 0700); err == nil {
+				if err = coverage.WriteMetaDir(dest); err == nil {
+					err = coverage.WriteCountersDir(dest)
+				}
+				if err != nil {
+					result["coverageError"] = err.Error()
+				}
 			}
 		}
 		fmt.Printf("[SDK] result %v\n", result)
@@ -101,16 +109,24 @@ func AGSDKProbe(directory *C.char) {
 			_ = os.Rename(path+".tmp", path)
 		}
 	}()
-	if run != "" {
+	if run != "" && !local {
 		require(startEvidence(dir) == nil, "USB evidence listener unavailable")
 	}
 	switch name {
 	case "live-h264":
-		liveProbe(result)
+		if local {
+			result["status"] = "SKIP"
+			result["error"] = "电脑接收和解码需要另一端。手机本地编码请运行 h264。"
+		} else {
+			liveProbe(result)
+		}
 	case "preview-touch":
 		previewTouch(result)
 	case "cross-app":
-		crossApp(result)
+		if !local {
+			target, process, marker = os.Getenv("AGOV_TARGET_APP"), os.Getenv("AGOV_TARGET_PROCESS"), os.Getenv("AGOV_TARGET_TEXT")
+		}
+		crossApp(result, target, process, marker)
 	case "resource":
 		resourceProbe()
 	case "webui":

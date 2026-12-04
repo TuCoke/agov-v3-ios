@@ -41,6 +41,7 @@ $objects = foreach ($unit in 'main','display_host','session','uikit_bridge','fra
     $object = "$out/script-app-$unit.o"
     $fixtureFlag = @()
     if ($DeviceProbe -or $sdkName -eq 'iphonesimulator') { $fixtureFlag = @('-DAGOV_SIM_FIXTURES') }
+    if ($DeviceProbe) { $fixtureFlag += "-DAGOV_DEVICE_PROBE" }
     & $clang @fixtureFlag -target $triple -isysroot $sdk "-F$sdk/System/Library/SubFrameworks" "-I$src/../../sdk/internal/vdisplayhost" -fblocks -fobjc-arc -c "$src/$unit.m" -o $object
     if ($LASTEXITCODE) { throw "UIKit compilation failed for $unit" }
     $object
