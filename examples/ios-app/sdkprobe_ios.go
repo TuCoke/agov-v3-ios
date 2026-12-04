@@ -292,7 +292,7 @@ func exerciseDisplay(name string) {
 				ClassName(counter.GetClassName()).ClassNameContains("Button").PackageName("dev.gomaton.script").
 				Clickable(true).Enabled(true).Selected(false).Checked(false).Password(false)
 			found := selection.Find()
-			require(len(found) == 1 && found[0].GetText() == "zero", "selector chain matched %d nodes", len(found))
+			require(len(found) == 1 && found[0].GetText() == "zero", "selector chain matched %d nodes; counter: %s", len(found), counter.ToString())
 			require(counter.GetEnabled() && !counter.GetSelected() && !counter.GetChecked() && !counter.GetPassword() && counter.GetPackageName() == "dev.gomaton.script" && counter.GetBoundsInParent().Width > 0, "node attributes")
 			require(counter.GetId() == "counter" && counter.GetClickable() && counter.Click(), "node click")
 			require(u.Text("one").WaitFor(2000) != nil, "click callback")

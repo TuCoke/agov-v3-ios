@@ -218,6 +218,14 @@ static void collectViewNodes(UIView *view, UIView *root, AGApplicationDisplay *d
     UITextField *field = [view isKindOfClass:UITextField.class] ? (UITextField *)view : nil;
     UITextView *text = [view isKindOfClass:UITextView.class] ? (UITextView *)view : nil;
     BOOL secure = field.secureTextEntry || text.secureTextEntry;
+    // Detached UIKit views can have a title/text before AX publishes a label or value.
+    NSString *label = secure ? nil : view.accessibilityLabel;
+    NSString *value = secure ? nil : view.accessibilityValue;
+    if (!secure && !label.length) {
+        if ([view isKindOfClass:UIButton.class]) label = [(UIButton *)view currentTitle];
+        else if ([view isKindOfClass:UILabel.class]) label = [(UILabel *)view text];
+    }
+    if (!secure && !value.length) value = field ? field.text : text.text;
     CGRect local = view.frame;
     [nodes addObject:@{@"x":@((bounds.origin.x-root.bounds.origin.x)*sx),
                        @"y":@((bounds.origin.y-root.bounds.origin.y)*sy),
@@ -225,8 +233,8 @@ static void collectViewNodes(UIView *view, UIView *root, AGApplicationDisplay *d
                        @"bpx":@(local.origin.x*sx), @"bpy":@(local.origin.y*sy),
                        @"bpw":@(local.size.width*sx), @"bph":@(local.size.height*sy),
                        @"bundle":display.bundleID ?: @"", @"class2":NSStringFromClass(view.class),
-                       @"id":view.accessibilityIdentifier ?: @"", @"label":secure ? @"" : (view.accessibilityLabel ?: @""),
-                       @"value":secure ? @"" : (view.accessibilityValue ?: @""),
+                       @"id":view.accessibilityIdentifier ?: @"", @"label":label ?: @"",
+                       @"value":value ?: @"",
                        @"enabled":[NSNumber numberWithBool:(!control || control.enabled)], @"selected":@(control.selected),
                        @"clickable":[NSNumber numberWithBool:(control && control.enabled)], @"editable":[NSNumber numberWithBool:(field || text.editable)],
                        @"checked":[NSNumber numberWithBool:([view isKindOfClass:UISwitch.class] && ((UISwitch *)view).on)],
