@@ -49,6 +49,13 @@ func main() {
 		usage()
 		os.Exit(2)
 	}
+	if os.Args[1] == "ios" {
+		if err := cmdIOS(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "agov:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if os.Args[1] == "run" || os.Args[1] == "debug" {
 		fmt.Println("正在编译…")
 		progress = io.Discard
@@ -127,6 +134,7 @@ func usage() {
   agov setup                    准备环境(检查并自动下载缺失的 go/ndk/adb)
   agov nodes  [-s dev]          节点助手(浏览器里看控件树+截图,点击定位)
   agov doctor [-t abi]          自检
+  agov ios <action>             iOS 初始化、编译与真机运行
   agov version
 `)
 }

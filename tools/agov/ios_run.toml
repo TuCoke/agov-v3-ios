@@ -1,0 +1,70 @@
+default = "user:ios-run"
+
+[[configurations]]
+id = "user:ios-run"
+name = "iOS · 在 iPhone 上运行"
+command = "agov"
+args = ["ios","run"]
+stop-command = "agov ios stop"
+debug-adapter = "autogo-ios"
+
+[[configurations]]
+id = "user:ios-connect"
+name = "iOS · 连接 iPhone"
+command = "agov"
+args = ["ios","connect"]
+
+[[configurations]]
+id = "user:ios-usb"
+name = "iOS · USB 端口转发"
+command = "agov"
+args = ["ios","usb"]
+
+[[configurations]]
+id = "user:ios-deploy"
+name = "iOS · 同步资源"
+command = "agov"
+args = ["ios","deploy"]
+
+[[configurations]]
+id = "user:ios-build"
+name = "iOS · 编译原生程序"
+command = "agov"
+args = ["ios","build"]
+
+[[configurations]]
+id = "user:ios-ipa"
+name = "iOS · 构建宿主 IPA"
+command = "agov"
+args = ["ios","ipa"]
+
+[[configurations]]
+id = "user:ios-source"
+name = "iOS · 源码运行"
+command = "agov"
+args = ["ios","source"]
+stop-command = "agov ios stop"
+
+[[configurations]]
+id = "user:ios-prepare"
+name = "iOS · 上传程序"
+command = "agov"
+args = ["ios","prepare"]
+
+[[configurations]]
+id = "user:ios-start"
+name = "iOS · 启动已上传程序"
+command = "agov"
+args = ["ios","start"]
+
+[[configurations]]
+id = "user:ios-stop"
+name = "iOS · 停止手机脚本"
+command = "agov"
+args = ["ios","stop"]
+
+[[configurations]]
+id = "user:ios-sdk"
+name = "iOS · 更新 SDK"
+command = "agov"
+args = ["ios","sdk"]
