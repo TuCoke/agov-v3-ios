@@ -153,6 +153,12 @@ extern void AGScriptLifecycle(NSString *event);
     if ([info[@"AGDisplayRole"] isEqual:@"client"]) return YES;
     UIView *container=controller.view;
     UIViewController *(^factory)(NSString *)=^UIViewController *(NSString *bundleID) {
+#ifdef AGOV_SIM_FIXTURES
+        if (getenv("AGOV_SDK_CASE")) {
+            extern UIViewController *AGSDKFixture(void);
+            return AGSDKFixture();
+        }
+#endif
         return [[AGLogController alloc] init];
     };
     AGApplicationDisplayHost *host=[[AGApplicationDisplayHost alloc] initWithContainer:container factory:factory];

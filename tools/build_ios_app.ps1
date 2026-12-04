@@ -24,7 +24,11 @@ if (!$Archive) {
         $env:CGO_ENABLED='1'
         $env:CC = '"' + $clang + '" -target '+$triple+' -isysroot "'+$sdk+'" "-F'+$sdk+'/System/Library/SubFrameworks" "-F'+$sdk+'/System/Library/Frameworks/Accelerate.framework/Frameworks" -fblocks -Wno-deprecated-declarations'
         $env:CXX = $env:CC.Replace($clang,$clangxx)
-        go -C "$PSScriptRoot/../ios/examples" build -ldflags ('-extar "'+$ar+'"') -buildmode=c-archive -o $Archive ./ios-app
+        $testFlags = @()
+        if ($sdkName -eq 'iphonesimulator') {
+            $testFlags = @('-tags=sdkprobe','-cover','-covermode=atomic','-coverpkg=gomaton.dev/sdk/...')
+        }
+        go -C "$PSScriptRoot/../ios/examples" build @testFlags -ldflags ('-extar "'+$ar+'"') -buildmode=c-archive -o $Archive ./ios-app
         if ($LASTEXITCODE) { throw 'Go App archive compilation failed' }
     } finally {
         foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name,$saved[$name]) }
@@ -33,7 +37,9 @@ if (!$Archive) {
 if (!(Test-Path -LiteralPath $Archive -PathType Leaf)) { throw "Missing script archive $Archive" }
 $objects = foreach ($unit in 'main','display_host','session','uikit_bridge','frame_pipe','control_pipe','group_host','group_client','worker') {
     $object = "$out/script-app-$unit.o"
-    & $clang -target $triple -isysroot $sdk "-F$sdk/System/Library/SubFrameworks" "-I$src/../../sdk/internal/vdisplayhost" -fblocks -fobjc-arc -c "$src/$unit.m" -o $object
+    $fixtureFlag = @()
+    if ($sdkName -eq 'iphonesimulator') { $fixtureFlag = @('-DAGOV_SIM_FIXTURES') }
+    & $clang @fixtureFlag -target $triple -isysroot $sdk "-F$sdk/System/Library/SubFrameworks" "-I$src/../../sdk/internal/vdisplayhost" -fblocks -fobjc-arc -c "$src/$unit.m" -o $object
     if ($LASTEXITCODE) { throw "UIKit compilation failed for $unit" }
     $object
 }
@@ -43,6 +49,10 @@ if ($sdkName -eq 'iphonesimulator') {
     if ($LASTEXITCODE) { throw 'Simulator console compilation failed' }
     $objects += $probe
 }
+$imguiLibs = @()
+if ($sdkName -eq 'iphonesimulator') {
+    $imguiLibs = "$out/imgui/libagov_imgui.a", '-framework','Metal','-framework','MetalKit','-framework','AVFoundation'
+}
 $visionDir = "$out/vision"
 $visionLibs = @('libagov_ppocr.a','libagov_yolo.a','libncnn.a','libagov_opencv.a') | ForEach-Object { "$visionDir/$_" } | Where-Object { Test-Path -LiteralPath $_ }
 if ($IsMacOS) {
@@ -51,7 +61,7 @@ if ($IsMacOS) {
 } else {
     $linkFlags = @('-export_dynamic','-arch','arm64','-platform_version',$platform,'13.0',$sdkVersion,'-syslibroot',$sdk)
 }
-& $linker @linkFlags -o "$app/AGScript" @objects $Archive @visionLibs -lc++ -framework JavaScriptCore -framework ImageIO -lSystem -lobjc -framework Foundation -framework UIKit -framework CoreFoundation -framework CoreGraphics -framework QuartzCore -framework IOKit -framework Security -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework Accelerate -framework IOSurface -framework NetworkExtension
+& $linker @linkFlags -o "$app/AGScript" @objects $Archive @visionLibs @imguiLibs -lc++ -framework JavaScriptCore -framework ImageIO -lSystem -lobjc -framework Foundation -framework UIKit -framework CoreFoundation -framework CoreGraphics -framework QuartzCore -framework IOKit -framework Security -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework Accelerate -framework IOSurface -framework NetworkExtension
 if ($LASTEXITCODE) { throw 'UIKit launcher link failed' }
 Copy-Item -LiteralPath "$src/Info.plist" -Destination "$app/Info.plist"
 @'

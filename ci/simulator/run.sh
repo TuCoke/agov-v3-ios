@@ -45,7 +45,36 @@ done
 node_result=$(cat "$container/tmp/node-routing.txt" 2>/dev/null || echo "NO RESULT")
 echo "$node_result" | tee evidence/node-routing.txt
 xcrun simctl terminate "$udid" dev.gomaton.script || true
+sdk_failed=0
+mkdir -p evidence/sdk
+for suite in apkctl app console device dotocr files https hud images ime imgui motion opencv ppocr-v2 ppocr-v5 storages system uiacc utils vdisplay yolo; do
+    result_path="$container/tmp/sdk-$suite.json"
+    if SIMCTL_CHILD_AGOV_SDK_CASE="$suite" xcrun simctl launch "$udid" dev.gomaton.script; then
+        for attempt in {1..40}; do
+            [[ -s "$result_path" ]] && break
+            sleep 1
+        done
+    fi
+    if [[ -s "$result_path" ]]; then
+        cp "$result_path" "evidence/sdk/$suite.json"
+    else
+        printf '{"case":"%s","status":"FAIL","error":"no result before deadline; see app logs"}\n' "$suite" >"evidence/sdk/$suite.json"
+    fi
+    cat "evidence/sdk/$suite.json"; echo
+    grep -q '"status":"PASS"' "evidence/sdk/$suite.json" || sdk_failed=1
+    xcrun simctl terminate "$udid" dev.gomaton.script || true
+done
+if [[ -d "$container/tmp/sdk-coverage" ]]; then
+    go tool covdata func -i="$container/tmp/sdk-coverage" >evidence/sdk-function-coverage.txt || sdk_failed=1
+    go tool covdata percent -i="$container/tmp/sdk-coverage" >evidence/sdk-package-coverage.txt || sdk_failed=1
+else
+    echo "Missing SDK runtime coverage" >&2
+    sdk_failed=1
+fi
+go run ios/ci/simulator/api_inventory.go ios/sdk > evidence/sdk-public-api.csv
+python3 ios/ci/simulator/report.py evidence
+cat evidence/sdk-results.md >> "$GITHUB_STEP_SUMMARY"
 xcodebuild test -project ios/ci/simulator/SimulatorChecks.xcodeproj -scheme SimulatorChecks \
   -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO \
   -resultBundlePath evidence/UI.xcresult -derivedDataPath "$RUNNER_TEMP/ui-derived"
-[[ "$node_result" == PASS ]]
+[[ "$node_result" == PASS && "$sdk_failed" == 0 ]]
