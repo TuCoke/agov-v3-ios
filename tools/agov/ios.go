@@ -259,10 +259,10 @@ func cmdIOS(args []string) error {
 	exe, _ := os.Executable()
 	kit := filepath.Clean(filepath.Join(filepath.Dir(exe), "../.."))
 	lookup, _ := exec.LookPath("autogo.exe")
-	cli := iosValue(os.Getenv("AUTOGO_CLI"), cfg.CLI, lookup)
+	cli := iosValue(os.Getenv("AUTOGO_CLI"), cfg.CLI)
 	chain := iosValue(os.Getenv("AUTOGO_RESOURCE_ROOT"), cfg.ResourceRoot, os.Getenv("AGOV_IOS_TOOLCHAIN_ROOT"))
 	if chain == "" {
-		for _, p := range []string{filepath.Join(kit, "toolchains"), filepath.Join(filepath.Dir(cli), "../.."), filepath.Join(os.Getenv("ProgramFiles"), "OpenIDEA"), "D:/Program Files/OpenIDEA"} {
+		for _, p := range []string{filepath.Join(kit, "toolchains", "iphone"), filepath.Join(kit, "toolchains"), filepath.Join(filepath.Dir(cli), "../.."), filepath.Join(os.Getenv("ProgramFiles"), "OpenIDEA"), "D:/Program Files/OpenIDEA"} {
 			if dirExists(filepath.Join(p, "ios/sdk/iPhoneOS.sdk")) {
 				chain = p
 				break
@@ -274,6 +274,9 @@ func cmdIOS(args []string) error {
 	}
 	if cli == "" {
 		cli = filepath.Join(chain, "autogo/bin/autogo.exe")
+		if !fileExists(cli) && lookup != "" {
+			cli = lookup
+		}
 	}
 	if err := os.Setenv("AUTOGO_RESOURCE_ROOT", chain); err != nil {
 		return err

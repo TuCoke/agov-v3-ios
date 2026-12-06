@@ -12,7 +12,8 @@
 
 static id unpack(ag_ios_result result) {
     if (result.code) {
-        NSLog(@"AGOV native error %d: %.*s", result.code, (int)result.length, result.data ?: (uint8_t *)"");
+        NSString *reason = result.data ? [[[NSString alloc] initWithBytes:result.data length:result.length encoding:NSUTF8StringEncoding] autorelease] : nil;
+        NSLog(@"AGOV native error %d: %@", result.code, reason ?: @"Unknown native error");
         free(result.data);
         return nil;
     }

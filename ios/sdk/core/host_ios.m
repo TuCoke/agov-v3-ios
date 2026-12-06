@@ -209,15 +209,42 @@ static void AGCompleteAlert(AGAlertWait *state,NSInteger index,NSString *text) {
     [state->alert release];state->alert=nil;
 }
 
+// The device script may have no UIApplication window of its own.
+@protocol AGSystemToastProvider
++ (void)showSystemToast:(NSString *)message x:(CGFloat)x y:(CGFloat)y durationMs:(NSInteger)duration;
+@end
+
+static UIWindow *AGToastWindow(void) {
+    UIApplication *app = UIApplication.sharedApplication;
+    if (@available(iOS 13.0, *)) {
+        for (UIScene *scene in app.connectedScenes) {
+            if (![scene isKindOfClass:UIWindowScene.class] || scene.activationState != UISceneActivationStateForegroundActive) continue;
+            UIWindow *visible = nil;
+            for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+                if (window.hidden || window.alpha <= 0) continue;
+                if (window.isKeyWindow) return window;
+                if (!visible && window.windowLevel == UIWindowLevelNormal) visible = window;
+            }
+            if (visible) return visible;
+        }
+    }
+    return app.keyWindow;
+}
+
 ag_ios_result AGUtils(NSString *op, NSDictionary *args) {
     if ([op isEqualToString:@"utils.toast"]) {
         NSString *message = args[@"message"] ?: @"";
         double duration = [args[@"duration"] doubleValue];
         if (duration <= 0 || duration > 60000) duration = 1500;
-        __block ag_ios_result result = AGJSON(@{@"submitted":@YES});
-        AGRunOnMainAndWait(^{
-            UIWindow *window = UIApplication.sharedApplication.keyWindow;
-            if (!window) { result = AGError(3,@"没有可用的窗口"); return; }
+        return AGOnMain(^ag_ios_result{
+            Class<AGSystemToastProvider> provider = (Class<AGSystemToastProvider>)NSClassFromString(@"STKit");
+            CGFloat x = [args[@"x"] doubleValue], y = [args[@"y"] doubleValue];
+            if ([(Class)provider respondsToSelector:@selector(showSystemToast:x:y:durationMs:)]) {
+                [provider showSystemToast:message x:x y:y durationMs:[args[@"duration"] integerValue]];
+                return AGJSON(@{@"submitted":@YES});
+            }
+            UIWindow *window = AGToastWindow();
+            if (!window) return AGError(3, @"Toast：当前进程没有系统 Toast 服务或前台窗口");
             UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
             label.text = message;
             label.font = [UIFont systemFontOfSize:15];
@@ -228,7 +255,6 @@ ag_ios_result AGUtils(NSString *op, NSDictionary *args) {
             [label sizeToFit];
             CGRect frame = label.frame;
             frame.size.width += 24; frame.size.height += 16;
-            CGFloat x = [args[@"x"] doubleValue], y = [args[@"y"] doubleValue];
             frame.origin = CGPointMake(x > 0 ? x : (window.bounds.size.width - frame.size.width) / 2,
                                        y > 0 ? y : window.bounds.size.height * 0.7);
             label.frame = frame;
@@ -237,8 +263,8 @@ ag_ios_result AGUtils(NSString *op, NSDictionary *args) {
             [window addSubview:label];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(duration * NSEC_PER_MSEC)),
                            dispatch_get_main_queue(), ^{ [label removeFromSuperview]; [label release]; });
+            return AGJSON(@{@"submitted":@YES});
         });
-        return result;
     }
 
     if ([op isEqualToString:@"utils.alert"] || [op isEqualToString:@"utils.input_alert"]) {
