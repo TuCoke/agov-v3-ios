@@ -1,3 +1,4 @@
+#import "script_service.h"
 #import <UIKit/UIKit.h>
 #import "worker.h"
 
@@ -189,6 +190,7 @@ extern void AGScriptLifecycle(NSString *event);
     self.window.rootViewController=[NSBundle.mainBundle.infoDictionary[@"AGSuperviseScript"] boolValue] ?
         [[UINavigationController alloc] initWithRootViewController:controller] : controller;
     [self.window makeKeyAndVisible];
+    AGScriptStartPushService(18920);
     NSDictionary *info=NSBundle.mainBundle.infoDictionary;
     if ([info[@"AGDisplayRole"] isEqual:@"client"]) return YES;
     UIView *container=controller.view;
