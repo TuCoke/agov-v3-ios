@@ -26,3 +26,6 @@ func GetCpuUsage(pid int) float64 {
 func RestartSelf() {
 	os.Exit(123)
 }
+
+// SetBootStart is Android-only in the unified SDK.
+func SetBootStart(enable bool) {}

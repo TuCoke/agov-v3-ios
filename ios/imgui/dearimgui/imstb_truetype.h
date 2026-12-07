@@ -1473,6 +1473,12 @@ static int stbtt_InitFont_internal(stbtt_fontinfo *info, unsigned char *data, in
    info->index_map = 0;
    for (i=0; i < numTables; ++i) {
       stbtt_uint32 encoding_record = cmap + 4 + 8 * i;
+      // A Unicode variation-selector subtable (format 14) may follow the
+      // primary map in iOS fonts. Only select formats handled by FindGlyphIndex.
+      stbtt_uint32 subtable = cmap + ttULONG(data+encoding_record+4);
+      stbtt_uint16 format = ttUSHORT(data+subtable);
+      if (format != 0 && format != 4 && format != 6 && format != 12 && format != 13)
+         continue;
       // find an encoding we understand:
       switch(ttUSHORT(data+encoding_record)) {
          case STBTT_PLATFORM_ID_MICROSOFT:

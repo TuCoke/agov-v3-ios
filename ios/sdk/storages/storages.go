@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	_ "gomaton.dev/sdk/storages/sqlite3"
@@ -19,7 +20,18 @@ var (
 func db() *sql.DB {
 	once.Do(func() {
 		var err error
-		database, err = sql.Open("sqlite3", filepath.Dir(os.Args[0])+"/storages.db")
+		dir := filepath.Dir(os.Args[0])
+		if strings.HasSuffix(dir, ".app") {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				panic("failed to locate app data directory: " + err.Error())
+			}
+			dir = filepath.Join(home, "Library", "Application Support", "gomaton")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				panic("failed to create storage directory: " + err.Error())
+			}
+		}
+		database, err = sql.Open("sqlite3", filepath.Join(dir, "storages.db"))
 		if err != nil {
 			panic("failed to open database: " + err.Error())
 		}

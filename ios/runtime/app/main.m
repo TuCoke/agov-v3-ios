@@ -1,5 +1,14 @@
 #import <UIKit/UIKit.h>
 #import "worker.h"
+#import "system_overlay.h"
+#import "overlay_runner.h"
+#import "host_ui.h"
+#import <TargetConditionals.h>
+#include <dlfcn.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char **environ;
 
 extern void AGOVRun(void);
 #ifdef AGOV_PROJECT_RESOURCES
@@ -10,6 +19,44 @@ extern BOOL AGConnectGroupHost(NSString *);
 extern BOOL AGStartGroupHost(NSString *,UIView *,UIViewController *(^)(NSString *));
 extern void AGScriptEndSession(void);
 extern void AGScriptLifecycle(NSString *event);
+
+#ifdef AGOV_DEVICE_PROBE
+static void AGProbeRootFrontBoard(void) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
+        int (*persona)(posix_spawnattr_t *,uid_t,uint32_t)=dlsym(RTLD_DEFAULT,"posix_spawnattr_set_persona_np");
+        int (*uid)(posix_spawnattr_t *,uid_t)=dlsym(RTLD_DEFAULT,"posix_spawnattr_set_persona_uid_np");
+        int (*gid)(posix_spawnattr_t *,gid_t)=dlsym(RTLD_DEFAULT,"posix_spawnattr_set_persona_gid_np");
+        if (!persona || !uid || !gid) { NSLog(@"[FrontBoard bootstrap] persona API unavailable"); return; }
+        posix_spawnattr_t attributes;
+        int status=posix_spawnattr_init(&attributes);
+        if (status) { NSLog(@"[FrontBoard bootstrap] spawnattr init=%d",status); return; }
+        const char *stage="persona";
+        status=persona(&attributes,99,1);
+        if (!status) { stage="uid"; status=uid(&attributes,0); }
+        if (!status) { stage="gid"; status=gid(&attributes,0); }
+        pid_t child=0;
+        const char *executable=NSBundle.mainBundle.executablePath.fileSystemRepresentation;
+        char *arguments[]={(char *)executable,NULL};
+        size_t count=0;
+        while (environ[count]) count++;
+        char **environment=calloc(count+2,sizeof(char *));
+        if (!environment) { posix_spawnattr_destroy(&attributes); return; }
+        for (size_t i=0;i<count;i++) environment[i]=environ[i];
+        environment[count]="AGOV_FRONTBOARD_BOOTSTRAP_CHILD=1";
+        NSLog(@"[FrontBoard bootstrap] parent uid=%d executable access=%d",getuid(),access(executable,X_OK));
+        if (!status) { stage="spawn"; status=posix_spawn(&child,executable,NULL,&attributes,arguments,environment); }
+        free(environment);
+        posix_spawnattr_destroy(&attributes);
+        if (status) { NSLog(@"[FrontBoard bootstrap] root start failed stage=%s errno=%d",stage,status); return; }
+        int result=0;
+        pid_t waited;
+        do { waited=waitpid(child,&result,0); } while (waited<0 && errno==EINTR);
+        NSLog(@"[FrontBoard bootstrap] child=%d wait=%d exit=%d signal=%d",child,waited,
+            waited>0 && WIFEXITED(result) ? WEXITSTATUS(result) : -1,
+            waited>0 && WIFSIGNALED(result) ? WTERMSIG(result) : 0);
+    });
+}
+#endif
 
 @interface AGLogController : UIViewController
 @property(nonatomic) BOOL shared;
@@ -57,6 +104,8 @@ extern void AGScriptLifecycle(NSString *event);
 @interface AGScriptController : UIViewController
 @property(nonatomic,weak) AGLogController *sharedPage;
 @property(nonatomic,copy) void (^afterRun)(void);
+@property(nonatomic) BOOL overlayScriptRunning;
+@property(nonatomic,strong) UIButton *runButton;
 @end
 
 @implementation AGScriptController
@@ -64,6 +113,7 @@ extern void AGScriptLifecycle(NSString *event);
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.systemBackgroundColor;
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.runButton=button;
     [button setTitle:@"运行脚本" forState:UIControlStateNormal];
     [button addTarget:self action:@selector(run:) forControlEvents:UIControlEventTouchUpInside];
     UIStackView *controls=[[UIStackView alloc] initWithArrangedSubviews:@[button]];
@@ -138,6 +188,28 @@ extern void AGScriptLifecycle(NSString *event);
     });
 }
 - (void)run:(UIButton *)button {
+    NSDictionary *configuration=NSBundle.mainBundle.infoDictionary;
+    if ([configuration[@"AGFrontBoardHost"] boolValue] &&
+        ![configuration[@"AGSuperviseScript"] boolValue] &&
+        ![configuration[@"AGDisplayRole"] isEqual:@"client"]) {
+        if (self.overlayScriptRunning) {
+            AGStopOverlayHost();
+            self.overlayScriptRunning=NO;
+            [button setTitle:@"运行脚本" forState:UIControlStateNormal];
+            return;
+        }
+        button.enabled=NO;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            NSError *error=nil;
+            BOOL ready=AGStartOverlayHost(&error);
+            dispatch_async(dispatch_get_main_queue(),^{
+                self.overlayScriptRunning=ready;
+                button.enabled=YES;
+                [button setTitle:ready ? @"停止脚本" : (error.localizedDescription ?: @"启动失败") forState:UIControlStateNormal];
+            });
+        });
+        return;
+    }
     if ([NSBundle.mainBundle.infoDictionary[@"AGSuperviseScript"] boolValue]) {
         NSError *error=nil;
         button.enabled=NO;
@@ -178,12 +250,23 @@ extern void AGScriptLifecycle(NSString *event);
 
 @interface AGScriptApp : UIResponder <UIApplicationDelegate>
 @property(nonatomic,strong) UIWindow *window;
+@property(nonatomic,strong) AGSystemOverlay *overlay;
 @end
 
 @implementation AGScriptApp
 - (void)applicationDidEnterBackground:(UIApplication *)app { AGScriptLifecycle(@"pause"); }
 - (void)applicationWillEnterForeground:(UIApplication *)app { AGScriptLifecycle(@"resume"); }
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
+#ifdef AGOV_DEVICE_PROBE
+    if (getenv("AGOV_PROBE_ROOT_FRONTBOARD")) AGProbeRootFrontBoard();
+    if (getenv("AGOV_TEST_OVERLAY_HOME")) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,12*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+            extern void BridgePressHome(void);
+            NSLog(@"[system-overlay test] requesting Home");
+            BridgePressHome();
+        });
+    }
+#endif
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     AGScriptController *controller=[AGScriptController new];
     self.window.rootViewController=[NSBundle.mainBundle.infoDictionary[@"AGSuperviseScript"] boolValue] ?
@@ -191,10 +274,28 @@ extern void AGScriptLifecycle(NSString *event);
     [self.window makeKeyAndVisible];
     NSDictionary *info=NSBundle.mainBundle.infoDictionary;
     if ([info[@"AGDisplayRole"] isEqual:@"client"]) return YES;
-    UIView *container=controller.view;
+    BOOL systemPreview=[info[@"AGSystemOverlayHost"] boolValue];
+#ifdef AGOV_DEVICE_PROBE
+    systemPreview=systemPreview || getenv("AGOV_SYSTEM_OVERLAY")!=NULL;
+#endif
+    if (systemPreview) {
+        self.overlay=[AGSystemOverlay new];
+        NSError *error=nil;
+        if (![self.overlay start:&error]) {
+            NSLog(@"[system-overlay] start failed: %@",error.localizedDescription);
+            self.overlay=nil;
+        }
+    }
+    UIView *container=self.overlay ? self.overlay.container : self.window;
+#ifdef AGOV_SIM_FIXTURES
+    BOOL localProbe=getenv("AGOV_LOCAL_PROBE")!=NULL;
+#ifdef AGOV_DEVICE_PROBE
+    localProbe=!getenv("AGOV_SDK_CASE");
+#endif
+#endif
     UIViewController *(^factory)(NSString *)=^UIViewController *(NSString *bundleID) {
 #ifdef AGOV_SIM_FIXTURES
-        if (getenv("AGOV_SDK_CASE")) {
+        if (localProbe || getenv("AGOV_SDK_CASE")) {
             extern UIViewController *AGSDKFixture(void);
             return AGSDKFixture();
         }
@@ -203,11 +304,29 @@ extern void AGScriptLifecycle(NSString *event);
     };
     AGApplicationDisplayHost *host=[[AGApplicationDisplayHost alloc] initWithContainer:container factory:factory];
     if (!AGInstallVirtualDisplayHost(host)) return NO;
+    BOOL developmentHost=dlsym(RTLD_DEFAULT,"AGStartDevService")!=NULL;
+    if (developmentHost && !getenv("AGOV_DEV_TOKEN")) {
+        NSString *token=[[[NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""] lowercaseString]
+            stringByAppendingString:[[NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""] lowercaseString]];
+        setenv("AGOV_DEV_TOKEN",token.UTF8String,1);
+    }
+    if (developmentHost && !TARGET_OS_SIMULATOR && getenv("AGOV_DEV_TOKEN")) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
+        NSError *error=nil;
+        if (!AGStartDevelopmentHost(&error)) NSLog(@"Development host: %@",error.localizedDescription);
+    });
     controller.afterRun=^{ [host closeDisplays]; };
     if (info[@"AGDisplayGroup"] && !AGStartGroupHost(info[@"AGDisplayGroup"],container,^UIViewController *(NSString *bundle){ return controller.sharedPage.viewIfLoaded.window ? controller.sharedPage : nil; })) {
         NSLog(@"Could not open the configured App Group virtual display endpoint");
         return NO;
     }
+    UIViewController *tests=nil;
+#ifdef AGOV_SIM_FIXTURES
+    if (localProbe) { extern UIViewController *AGLocalProbePage(void); tests=AGLocalProbePage(); }
+#endif
+    if (developmentHost) self.window.rootViewController=AGHostInterface(controller,tests);
+    if (!developmentHost && [info[@"AGAutoRun"] boolValue]) dispatch_async(dispatch_get_main_queue(),^{
+        [controller loadViewIfNeeded];[controller run:controller.runButton];
+    });
     return YES;
 }
 @end
@@ -215,6 +334,27 @@ extern void AGScriptLifecycle(NSString *event);
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc==2 && strcmp(argv[1],"--ag-script-worker")==0) return AGRunWorker();
+        if (argc>=2 && strcmp(argv[1],"--ag-overlay-host")==0) return AGRunOverlayHost();
+#ifdef AGOV_DEVICE_PROBE
+        if (getenv("AGOV_STOP_OVERLAY")) { AGStopOverlayHost(); return 0; }
+        if (getenv("AGOV_DETACHED_OVERLAY")) {
+            NSError *error=nil;
+            if (!AGStartOverlayHost(&error)) NSLog(@"[overlay-host] launch failed: %@",error.localizedDescription);
+            setenv("AGOV_OVERLAY_CONTROLLER","1",1);
+            unsetenv("AGOV_SDK_CASE");
+            unsetenv("AGOV_SYSTEM_OVERLAY");
+        }
+#endif
+
+        if ([NSBundle.mainBundle.infoDictionary[@"AGFrontBoardSystemShell"] boolValue]) {
+            void *framework=dlopen("/System/Library/PrivateFrameworks/FrontBoard.framework/FrontBoard",RTLD_NOW|RTLD_GLOBAL);
+            void (*initializeShell)(id)=framework ? (void(*)(id))dlsym(framework,"FBSystemShellInitialize") : NULL;
+            if (!initializeShell) {
+                NSLog(@"FrontBoard system shell initialization is unavailable");
+                return 78;
+            }
+            initializeShell(nil);
+        }
         return UIApplicationMain(argc, argv, nil, NSStringFromClass(AGScriptApp.class));
     }
 }

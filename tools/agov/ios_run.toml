@@ -6,7 +6,6 @@ name = "iOS · 在 iPhone 上运行"
 command = "agov"
 args = ["ios","run"]
 stop-command = "agov ios stop"
-debug-adapter = "autogo-ios"
 
 [[configurations]]
 id = "user:ios-connect"

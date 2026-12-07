@@ -290,3 +290,47 @@ func (n *UiObject) GetPackageName() string { return "" }
 func (n *UiObject) GetClassName() string { return "" }
 
 func (n *UiObject) ToString() string { return "" }
+
+func (a *Uiacc) Checkable(value bool) (r0 *Uiacc) { return }
+
+func (a *Uiacc) MultiLine(value bool) (r0 *Uiacc) { return }
+
+func (a *Uiacc) Visible(value bool) (r0 *Uiacc) { return }
+
+func (u *UiObject) IsValid() (r0 bool) { return }
+
+func (u *UiObject) ClickCenter() (r0 bool) { return }
+
+func (u *UiObject) ClickLongClick() (r0 bool) { return }
+
+func (u *UiObject) Copy() (r0 bool) { return }
+
+func (u *UiObject) Cut() (r0 bool) { return }
+
+func (u *UiObject) Paste() (r0 bool) { return }
+
+func (u *UiObject) ScrollForward() (r0 bool) { return }
+
+func (u *UiObject) ScrollBackward() (r0 bool) { return }
+
+func (u *UiObject) Show() (r0 bool) { return }
+
+func (u *UiObject) SetSelection(start, end int) (r0 bool) { return }
+
+func (u *UiObject) SetText(str string) (r0 bool) { return }
+
+func (u *UiObject) GetCheckable() (r0 bool) { return }
+
+func (u *UiObject) GetMultiLine() (r0 bool) { return }
+
+func (u *UiObject) GetVisible() (r0 bool) { return }
+
+func (u *UiObject) GetAccessibilityFocused() (r0 bool) { return }
+
+func (u *UiObject) GetParent() (r0 *UiObject) { return }
+
+func (u *UiObject) GetChild(index int) (r0 *UiObject) { return }
+
+func (u *UiObject) GetChildren() (r0 []*UiObject) { return }
+
+func (u *UiObject) GetSiblings() (r0 []*UiObject) { return }

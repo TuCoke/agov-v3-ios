@@ -537,6 +537,19 @@ func calcColorBounds(infos []colorInfo) (minX, maxX, minY, maxY int) {
 	return minX, maxX, minY, maxY
 }
 
+// ReadFromResource 从资源读取图片，返回独立副本；名称可省略扩展名。
+func ReadFromResource(name string) *image.NRGBA {
+	img := resource.ImageNRGBA(name)
+	if img == nil {
+		return nil
+	}
+	return &image.NRGBA{
+		Pix:    append([]byte(nil), img.Pix...),
+		Stride: img.Stride,
+		Rect:   img.Rect,
+	}
+}
+
 func ReadFromPath(path string) *image.NRGBA {
 	file, err := os.Open(path)
 	if err != nil {
@@ -938,11 +951,11 @@ func FindImage(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool,
 // FindImageFromResource uses the same matcher with a preloaded image resource.
 func FindImageFromResource(x1, y1, x2, y2 int, name string, isGray, isTransparent bool, sim float32, displayIDs ...int) (int, int) {
 	displayId := displayid.First(displayIDs)
-	b := resource.Image(name)
-	if b == nil {
+	t := resource.ImageNRGBA(name)
+	if t == nil {
 		return -1, -1
 	}
-	return FindImage(x1, y1, x2, y2, b, isGray, isTransparent, sim, displayId)
+	return firstMatch(matchDecodedImage(CaptureScreen(x1, y1, x2, y2, displayId), x1, y1, t, isGray, isTransparent, sim, false))
 }
 
 // FindImageFromImage searches in memory; coordinates are relative to the image origin.

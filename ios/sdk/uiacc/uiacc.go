@@ -1,9 +1,6 @@
 //go:build ios
 
-// Package uiacc 提供 iOS 版 Accessibility 节点扫描与查询能力，
-// API 向 Android 版 uiacc 看齐：方法签名与名称保持一致；Android 有
-// 而 iOS 无法实现或没有等价概念的（LongClickable / Dismissable /
-// Copy / Paste / ScrollForward / GetParent ... 等）一律省略。
+// Package uiacc provides iOS accessibility queries and host-owned UIKit node actions.
 //
 // 工作方式：
 //
@@ -49,9 +46,15 @@ import (
 
 // UiObject 是一个屏幕节点的全部属性快照。坐标单位：物理像素。
 type UiObject struct {
-	displayId int
-	lease     *sessionLease
-	target    string
+	displayId   int
+	lease       *sessionLease
+	target      string
+	tree        []UiObject
+	row         int
+	nodeKey     string
+	ParentIndex int  `json:"parentIndex"`
+	Visible     bool `json:"visible"`
+	MultiLine   bool `json:"multiLine"`
 	// 几何（物理像素）
 	X float32 `json:"x"`
 	Y float32 `json:"y"`
@@ -95,6 +98,20 @@ type UiObject struct {
 	// 结构位置
 	ChildCount    int `json:"childCount"`
 	IndexInParent int `json:"indexInParent"`
+}
+
+func (n *UiObject) UnmarshalJSON(data []byte) error {
+	type raw UiObject
+	row := struct {
+		*raw
+		Key string `json:"nodeKey"`
+	}{raw: (*raw)(n)}
+	n.ParentIndex = -1
+	if err := json.Unmarshal(data, &row); err != nil {
+		return err
+	}
+	n.nodeKey = row.Key
+	return nil
 }
 
 // Rect 与 Android 版字段完全对齐。单位：物理像素。
@@ -204,6 +221,10 @@ func sweepOnce(displayId int) ([]UiObject, error) {
 		for i := range nodes {
 			nodes[i].displayId, nodes[i].target = displayId, token
 		}
+		for i := range nodes {
+			nodes[i].row = i
+			nodes[i].tree = nodes
+		}
 		return nodes, nil
 	}
 	sweepMu.Lock()
@@ -228,6 +249,10 @@ func sweepOnce(displayId int) ([]UiObject, error) {
 		if nodes[i].Password {
 			nodes[i].Label, nodes[i].Value = "", ""
 		}
+	}
+	for i := range nodes {
+		nodes[i].row = i
+		nodes[i].tree = nodes
 	}
 	return nodes, nil
 }
@@ -260,6 +285,9 @@ const (
 	fClass
 	fPackage
 
+	fCheckable
+	fVisible
+	fMultiLine
 	fClickable
 	fEnabled
 	fSelected
@@ -327,6 +355,12 @@ func evalPred(p *predicate, n *UiObject) bool {
 	case fPackage:
 		return evalStr(p, n.Bundle)
 
+	case fCheckable:
+		return n.GetCheckable() == p.b
+	case fVisible:
+		return n.GetVisible() == p.b
+	case fMultiLine:
+		return n.GetMultiLine() == p.b
 	case fClickable:
 		return p.op == opBool && n.Clickable == p.b
 	case fEnabled:
@@ -792,3 +826,108 @@ func (n *UiObject) ToString() string {
 		n.GetChildCount(), n.GetIndex(),
 	)
 }
+
+func (u *Uiacc) Checkable(v bool) *Uiacc {
+	return u.add(predicate{field: fCheckable, op: opBool, b: v})
+}
+func (u *Uiacc) Visible(v bool) *Uiacc { return u.add(predicate{field: fVisible, op: opBool, b: v}) }
+func (u *Uiacc) MultiLine(v bool) *Uiacc {
+	return u.add(predicate{field: fMultiLine, op: opBool, b: v})
+}
+func (n *UiObject) GetCheckable() bool { return n != nil && n.Toggle }
+func (n *UiObject) GetVisible() bool {
+	return n != nil && (n.Visible || n.displayId == 0 && n.W > 0 && n.H > 0)
+}
+func (n *UiObject) GetMultiLine() bool { return n != nil && (n.MultiLine || n.Class2 == "UITextView") }
+func (n *UiObject) action(name, text string, start, end int) bool {
+	if n == nil || n.lease == nil || n.lease.released.Load() {
+		return false
+	}
+	if n.displayId == 0 {
+		return n.IsValid() && vdisplayhost.PrimaryNodeAction(n.Bundle, n.ID, name, text, start, end)
+	}
+	return vdisplayhost.NodeAction(n.displayId, n.target, n.nodeKey, name, text, start, end)
+}
+func (n *UiObject) IsValid() bool {
+	if n == nil || n.lease == nil || n.lease.released.Load() {
+		return false
+	}
+	if n.displayId > 0 {
+		return n.action("valid", "", 0, 0)
+	}
+	latest := n.lease.state.cache.Load()
+	if latest == nil || n.row < 0 || n.row >= len(*latest) {
+		return false
+	}
+	v := (*latest)[n.row]
+	return v.ID == n.ID && v.Bundle == n.Bundle && v.Class2 == n.Class2 && v.ParentIndex == n.ParentIndex && v.IndexInParent == n.IndexInParent && v.GetBounds() == n.GetBounds()
+}
+func (n *UiObject) relative(row int) *UiObject {
+	if row < 0 || row >= len(n.tree) {
+		return nil
+	}
+	v := n.tree[row]
+	v.lease = n.lease
+	return &v
+}
+func (n *UiObject) GetParent() *UiObject {
+	if !n.IsValid() {
+		return nil
+	}
+	return n.relative(n.ParentIndex)
+}
+func (n *UiObject) GetChild(index int) *UiObject {
+	if !n.IsValid() || index < 0 {
+		return nil
+	}
+	for i, v := range n.tree {
+		if v.ParentIndex == n.row && v.IndexInParent == index {
+			return n.relative(i)
+		}
+	}
+	return nil
+}
+func (n *UiObject) GetChildren() []*UiObject {
+	if !n.IsValid() {
+		return nil
+	}
+	var out []*UiObject
+	for i, v := range n.tree {
+		if v.ParentIndex == n.row {
+			out = append(out, n.relative(i))
+		}
+	}
+	return out
+}
+func (n *UiObject) GetSiblings() []*UiObject {
+	if !n.IsValid() || n.ParentIndex < 0 {
+		return nil
+	}
+	var out []*UiObject
+	for i, v := range n.tree {
+		if i != n.row && v.ParentIndex == n.ParentIndex {
+			out = append(out, n.relative(i))
+		}
+	}
+	return out
+}
+func (n *UiObject) ClickCenter() bool { return n.IsValid() && n.Click() }
+func (n *UiObject) ClickLongClick() bool {
+	if !n.IsValid() || !n.GetVisible() || n.displayId != 0 {
+		return false
+	}
+	r := n.GetBounds()
+	motion.LongClick(r.CenterX, r.CenterY, 500, 0, 0)
+	return true
+}
+func (n *UiObject) SetText(text string) bool { return n.action("setText", text, 0, 0) }
+func (n *UiObject) SetSelection(start, end int) bool {
+	return start >= 0 && end >= start && n.action("selection", "", start, end)
+}
+func (n *UiObject) GetAccessibilityFocused() bool { return n.action("focused", "", 0, 0) }
+func (n *UiObject) Copy() bool                    { return n.action("copy", "", 0, 0) }
+func (n *UiObject) Cut() bool                     { return n.action("cut", "", 0, 0) }
+func (n *UiObject) Paste() bool                   { return n.action("paste", "", 0, 0) }
+func (n *UiObject) ScrollForward() bool           { return n.action("scrollForward", "", 0, 0) }
+func (n *UiObject) ScrollBackward() bool          { return n.action("scrollBackward", "", 0, 0) }
+func (n *UiObject) Show() bool                    { return n.action("show", "", 0, 0) }

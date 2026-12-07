@@ -1,0 +1,11 @@
+当前验收和开发统一使用 Go CLI，不需要 Python。
+
+1. 安装配套 AGScript IPA，手机解锁并信任电脑。
+2. 使用便携版 toolchains/agov 中的 agov.exe 和 ios.exe（原生 Go USB 工具）。单独的 CI 验收包需要把 go-ios 的 ios.exe 放在 agov.exe 同目录，或配置 AGOV_IOS_DEVICE_TOOL。
+3. 在项目目录执行 agov ios connect；多个设备可执行 agov ios connect <UDID>。
+4. agov ios status 查看宿主和脚本状态；agov ios logs 读取脚本日志。
+5. agov ios init 初始化本地公开 SDK；agov ios run 编译、上传资源并启动；agov ios stop 停止脚本。编译需要便携版提供的工具链。
+6. 手机的 UIKit 验收页提供逐项和全测入口，日志页可分享日志。请分别记录 PASS、FAIL、SKIP 和未运行，不把编译成功视为真机通过。
+7. 双击 启动调试.cmd 调用同一套 Go CLI，连接后输出状态和日志。旧 Python HTML 调试器已停用，不再进入新验收包。
+
+Android 的构建、Java/Dex、原生依赖打包和启动也由 agov 实现。Go CLI 会调用 Go、JDK、Clang 等平台工具，不使用 Python 构建器。

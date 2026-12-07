@@ -1,12 +1,17 @@
 #import "display_host.h"
+#import "frontboard_scene.h"
+#import "virtual_digitizer.h"
 #import "preview.h"
 #import "frame_pipe.h"
 #import "control_pipe.h"
 #import <QuartzCore/QuartzCore.h>
+#include <dlfcn.h>
 
 @interface AGApplicationDisplay : NSObject
 @property(nonatomic, copy) NSString *bundleID;
 @property(nonatomic, copy) NSString *nodeToken;
+@property(nonatomic,strong) NSMapTable<NSString *,UIView *> *nodeViews;
+@property(nonatomic,strong) NSMapTable<UIView *,NSString *> *nodeKeys;
 @property(nonatomic) BOOL attached;
 @property(nonatomic) CGSize pixels;
 @property(nonatomic) CGFloat scale;
@@ -33,6 +38,9 @@
     AGFramePipe *_framePipe;
     AGControlPipe *_controlPipe;
     NSUInteger _pendingFrames, _pendingBytes;
+    BOOL _holdingIdleTimer, _previousIdleTimer;
+    uint32_t _displaySleepAssertion;
+    BOOL _hasDisplaySleepAssertion;
 }
 
 - (instancetype)initWithContainer:(UIView *)container factory:(UIViewController *(^)(NSString *))factory {
@@ -60,6 +68,9 @@
 }
 
 - (UIImage *)render:(AGApplicationDisplay *)display {
+    // Remote compositor layers must be acquired from their scene context.
+    // UIKit layer snapshots do not contain their pixels.
+    if ([display.content isKindOfClass:AGFrontBoardScene.class]) return nil;
     UIView *view = display.content.view;
     if (!view || (display.attached && !view.window) || CGRectIsEmpty(view.bounds)) return nil;
     [view layoutIfNeeded];
@@ -76,7 +87,7 @@
 
 - (void)refreshVisibleDisplays {
     for (AGApplicationDisplay *display in _displays.allValues) {
-        if (display.content && display.preview.window && !display.preview.hidden) {
+        if (display.content && display.preview.window && display.preview.wantsFrame) {
             @autoreleasepool { [display.preview presentImage:[self render:display].CGImage]; }
         }
     }
@@ -182,7 +193,9 @@ static UIView<UIKeyInput> *editableView(UIView *view, UIView *root) {
         [display.lastPoints removeObjectForKey:finger];
         return NO;
     }
-    if (action==2 && [target isKindOfClass:UIScrollView.class]) {
+    // Older clients omit the release coordinates. Preserve their last move.
+    if (action==1 && (!p[@"x"] || !p[@"y"])) point=last;
+    if ((action==2 || action==1) && [target isKindOfClass:UIScrollView.class]) {
         UIScrollView *scroll=(UIScrollView *)target;
         UIEdgeInsets insets=scroll.adjustedContentInset;
         CGPoint offset=scroll.contentOffset;
@@ -196,10 +209,10 @@ static UIView<UIKeyInput> *editableView(UIView *view, UIView *root) {
         [display.lastPoints removeObjectForKey:finger];
         if (action==1) {
             UIView<UIKeyInput> *field=editableView(target,root);
-            display.textTarget=field && CGRectContainsPoint(field.bounds,[field convertPoint:last fromView:root]) ? field:nil;
+            display.textTarget=field && CGRectContainsPoint(field.bounds,[field convertPoint:point fromView:root]) ? field:nil;
         }
         if (action==1 && [target isKindOfClass:UIControl.class] && [(UIControl *)target isEnabled] &&
-            CGRectContainsPoint(target.bounds,[target convertPoint:last fromView:root])) {
+            CGRectContainsPoint(target.bounds,[target convertPoint:point fromView:root])) {
             [(UIControl *)target sendActionsForControlEvents:UIControlEventTouchUpInside];
         }
     } else return NO;
@@ -208,7 +221,7 @@ static UIView<UIKeyInput> *editableView(UIView *view, UIView *root) {
 
 // Project host view coordinates into the same pixel grid used by touch routing.
 static void collectViewNodes(UIView *view, UIView *root, AGApplicationDisplay *display,
-                             NSInteger index, NSMutableArray *nodes) {
+                             NSInteger index, NSInteger parent, NSMutableArray *nodes) {
     if (view.hidden || view.alpha <= 0.01 || nodes.count >= 4096) return;
     CGRect bounds = [view convertRect:view.bounds toView:root];
     if (!CGRectIntersectsRect(bounds, root.bounds)) return;
@@ -227,7 +240,16 @@ static void collectViewNodes(UIView *view, UIView *root, AGApplicationDisplay *d
     }
     if (!secure && !value.length) value = field ? field.text : text.text;
     CGRect local = view.frame;
-    [nodes addObject:@{@"x":@((bounds.origin.x-root.bounds.origin.x)*sx),
+    NSString *nodeKey=[display.nodeKeys objectForKey:view];
+    if (!nodeKey) {
+        nodeKey=NSUUID.UUID.UUIDString;
+        [display.nodeKeys setObject:nodeKey forKey:view];
+        [display.nodeViews setObject:view forKey:nodeKey];
+    }
+    NSInteger row=nodes.count;
+    [nodes addObject:@{@"parentIndex":@(parent),@"nodeKey":nodeKey,@"visible":@YES,
+                       @"multiLine":[NSNumber numberWithBool:text != nil],
+                       @"toggle":@([view isKindOfClass:UISwitch.class]),@"x":@((bounds.origin.x-root.bounds.origin.x)*sx),
                        @"y":@((bounds.origin.y-root.bounds.origin.y)*sy),
                        @"w":@(bounds.size.width*sx), @"h":@(bounds.size.height*sy),
                        @"bpx":@(local.origin.x*sx), @"bpy":@(local.origin.y*sy),
@@ -242,10 +264,64 @@ static void collectViewNodes(UIView *view, UIView *root, AGApplicationDisplay *d
                        @"indexInParent":@(index), @"childCount":@(view.subviews.count)}];
     if (secure) return;
     NSInteger childIndex=0;
-    for (UIView *child in view.subviews) collectViewNodes(child,root,display,childIndex++,nodes);
+    for (UIView *child in view.subviews) collectViewNodes(child,root,display,childIndex++,row,nodes);
 }
 
-- (NSDictionary *)perform:(NSString *)op parameters:(NSDictionary *)p {
+// Only route actions to an unambiguous control owned by this host window.
+static NSArray<UIView *> *viewsWithID(UIView *root, NSString *identifier) {
+    NSMutableArray *matches=[NSMutableArray array];
+    NSMutableArray *pending=[NSMutableArray arrayWithObject:root];
+    while (pending.count && matches.count<2) {
+        UIView *view=pending.lastObject;
+        [pending removeLastObject];
+        if (view.hidden || view.alpha<=0.01) continue;
+        if ([view.accessibilityIdentifier isEqual:identifier]) [matches addObject:view];
+        [pending addObjectsFromArray:view.subviews];
+    }
+    return matches;
+}
+
+static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
+        NSString *action=p[@"action"];
+        UITextField *field=[v isKindOfClass:UITextField.class] ? (UITextField *)v : nil;
+        UITextView *text=[v isKindOfClass:UITextView.class] ? (UITextView *)v : nil;
+        if ([action isEqual:@"valid"]) return YES;
+        if ([action isEqual:@"focused"]) return v.accessibilityElementIsFocused;
+        if ([action isEqual:@"setText"]) {
+            if (!(field.enabled || text.editable) || ![p[@"text"] isKindOfClass:NSString.class]) return NO;
+            if (field) {field.text=p[@"text"]; [field sendActionsForControlEvents:UIControlEventEditingChanged];}
+            else {text.text=p[@"text"]; [NSNotificationCenter.defaultCenter postNotificationName:UITextViewTextDidChangeNotification object:text];}
+        } else if ([action isEqual:@"selection"]) {
+            id<UITextInput> input=(id<UITextInput>)(field ?: (UIView *)text);
+            NSInteger start=[p[@"start"] integerValue], end=[p[@"end"] integerValue];
+            if (!input || start<0 || end<start || end>[input offsetFromPosition:input.beginningOfDocument toPosition:input.endOfDocument]) return NO;
+            UITextPosition *a=[input positionFromPosition:input.beginningOfDocument offset:start];
+            UITextPosition *b=[input positionFromPosition:input.beginningOfDocument offset:end];
+            if (!a || !b) return NO;
+            input.selectedTextRange=[input textRangeFromPosition:a toPosition:b];
+        } else if ([action isEqual:@"copy"] || [action isEqual:@"cut"] || [action isEqual:@"paste"]) {
+            if ((!field && !text) || field.secureTextEntry || text.secureTextEntry) return NO;
+            SEL sel=NSSelectorFromString([action stringByAppendingString:@":"]);
+            if (![v canPerformAction:sel withSender:nil]) return NO;
+            if ([action isEqual:@"copy"]) [v copy:nil]; else if ([action isEqual:@"cut"]) [v cut:nil]; else [v paste:nil];
+        } else if ([action isEqual:@"scrollForward"] || [action isEqual:@"scrollBackward"] || [action isEqual:@"show"]) {
+            UIView *ancestor=[action isEqual:@"show"] ? v.superview : v;
+            while (ancestor && ![ancestor isKindOfClass:UIScrollView.class] && ancestor!=root) ancestor=ancestor.superview;
+            if (![ancestor isKindOfClass:UIScrollView.class] || (ancestor!=root && ![ancestor isDescendantOfView:root])) return NO;
+            UIScrollView *scroll=(UIScrollView *)ancestor;
+            if ([action isEqual:@"show"]) [scroll scrollRectToVisible:[v convertRect:v.bounds toView:scroll] animated:NO];
+            else {
+                CGPoint p=scroll.contentOffset; UIEdgeInsets insets=scroll.adjustedContentInset;
+                CGFloat y=MAX(-insets.top,MIN(scroll.contentSize.height+insets.bottom-scroll.bounds.size.height,
+                    p.y+([action isEqual:@"scrollForward"]?1:-1)*scroll.bounds.size.height));
+                if (y==p.y) return NO;
+                [scroll setContentOffset:CGPointMake(p.x,y) animated:NO];
+            }
+        } else return NO;
+    return YES;
+}
+
+- (NSDictionary *)perform:(NSString *)op parameters:(NSDictionary *)p error:(NSError **)error {
     NSNumber *key = p[@"displayId"];
     AGApplicationDisplay *display = key ? _displays[key] : nil;
     if ([op isEqual:@"capabilities"]) return @{@"ready":@(_framePipe.connected),@"manualTouch":@NO,@"_connectionEpoch":@1};
@@ -269,11 +345,21 @@ static void collectViewNodes(UIView *view, UIView *root, AGApplicationDisplay *d
         display.scale = 1;
         display.preview = [[AGDisplayPreview alloc] initWithDisplayId:key.intValue sourcePixels:display.pixels];
         if (!display.preview) return nil;
+        display.preview.scriptCancelHandler=^{ AGCancelVirtualTouches(key.intValue); };
         if (_remote) {
             AGFramePipe *pipe=_framePipe;
             dispatch_queue_t queue=_media;
             display.preview.touchHandler=^(int displayId,int action,int x,int y) {
                 dispatch_async(queue,^{ [pipe sendTouch:displayId action:action x:x y:y]; });
+            };
+        } else {
+            __weak AGApplicationDisplayHost *weakHost=self;
+            __weak AGApplicationDisplay *weakDisplay=display;
+            display.preview.touchHandler=^(int identifier,int action,int x,int y) {
+                AGApplicationDisplay *source=weakDisplay;
+                if (!source) return;
+                [weakHost touch:@{@"fingerId":@0,@"action":@(action),@"x":@(x),@"y":@(y)} display:source];
+                AGDeliverPreviewTouch(identifier,action,x,y);
             };
         }
         display.content=[UIViewController new];
@@ -282,15 +368,37 @@ static void collectViewNodes(UIView *view, UIView *root, AGApplicationDisplay *d
         _displays[key]=display;
         return @{@"displayId":key,@"_connectionEpoch":@1};
     }
+    if ([op isEqual:@"primary-node-action"]) {
+        NSString *identifier=p[@"identifier"];
+        UIWindow *window=_container.window;
+        if (!window || !window.isKeyWindow || ![p[@"bundle"] isEqual:NSBundle.mainBundle.bundleIdentifier] ||
+            ![identifier isKindOfClass:NSString.class] || !identifier.length) return nil;
+        NSArray *matches=viewsWithID(window,identifier);
+        if (matches.count!=1 || !applyNodeAction(matches.firstObject,window,p)) return nil;
+        return @{};
+    }
     if (!display) return nil;
     if ([op isEqual:@"launch"]) {
         NSString *bundle = p[@"bundleId"];
-        if (![bundle isEqual:NSBundle.mainBundle.bundleIdentifier]) return nil;
-        UIViewController *content = _factory(bundle);
+        BOOL external=![bundle isEqual:NSBundle.mainBundle.bundleIdentifier];
+        if (external && _remote) {
+            if (error) *error=[NSError errorWithDomain:@"dev.gomaton.display" code:3 userInfo:@{
+                NSLocalizedDescriptionKey:@"External scene presentation requires the local host"}];
+            return nil;
+        }
+        // A detached page belongs to this display. Reopening it should keep
+        // its navigation and control state. An attached page is supplied by
+        // the host, which may have switched its currently shared controller.
+        UIViewController *content = (!display.attached && [display.bundleID isEqual:bundle])
+            ? display.content : (external ?
+                [AGFrontBoardScene connectBundle:bundle size:display.pixels error:error] : _factory(bundle));
         if (!content) return nil;
-        [display.preview hidePreview];
+        BOOL reused = display.generation && content == display.content;
+        if (reused) [display.preview presentThumbnail:nil];
+        else [display.preview hidePreview];
         display.attached=content.viewIfLoaded.window!=nil;
         display.bundleID=bundle;
+        display.scale=external ? 3 : 1;
         display.textTarget=nil;
         [display.contacts removeAllObjects];
         [display.lastPoints removeAllObjects];
@@ -301,20 +409,53 @@ static void collectViewNodes(UIView *view, UIView *root, AGApplicationDisplay *d
         });
         display.generation++;
         display.nodeToken=NSUUID.UUID.UUIDString;
+        display.nodeViews=[NSMapTable strongToWeakObjectsMapTable];
+        display.nodeKeys=[NSMapTable weakToStrongObjectsMapTable];
+        if (display.content != content && [display.content isKindOfClass:AGFrontBoardScene.class])
+            [(AGFrontBoardScene *)display.content disconnect];
         display.content = content;
-        if (!display.attached) content.view.frame = (CGRect){CGPointZero,display.pixels};
+        [display.preview setHostedView:external ? content.view : nil];
+        if (external) {
+            NSError *digitizerError=nil;
+            if (!AGPrepareVirtualDigitizer(&digitizerError))
+                NSLog(@"[digitizer] preparation: %@",digitizerError.localizedDescription);
+            // Native remote views receive physical UIKit touches themselves.
+            // Callbacks observe them without reinjecting into the local view tree.
+            display.preview.touchHandler=^(int identifier,int action,int x,int y) {
+                AGDeliverPreviewTouch(identifier,action,x,y);
+            };
+        } else {
+            __weak AGApplicationDisplayHost *host=self;
+            __weak AGApplicationDisplay *source=display;
+            display.preview.touchHandler=^(int identifier,int action,int x,int y) {
+                if (source) [host touch:@{@"fingerId":@0,@"action":@(action),@"x":@(x),@"y":@(y)} display:source];
+                AGDeliverPreviewTouch(identifier,action,x,y);
+            };
+        }
+        if (!display.attached && !external) content.view.frame = (CGRect){CGPointZero,display.pixels};
         [content.view setNeedsLayout];
+        if (external) {
+            __weak AGFrontBoardScene *scene=(AGFrontBoardScene *)content;
+            for (NSNumber *delay in @[@0.5,@2,@5]) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay.doubleValue*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+                    AGFrontBoardScene *live=scene;
+                    if (live) NSLog(@"[FrontBoard] display=%@ source=%@",key,[live sourceInfo]);
+                });
+            }
+            return @{@"sourceReused":@(reused), @"source":[(AGFrontBoardScene *)content sourceInfo], @"_connectionEpoch":@1};
+        }
+        return @{@"sourceReused":@(reused), @"_connectionEpoch":@1};
     } else if ([op isEqual:@"preview"]) {
         int command = [p[@"command"] intValue];
         if (![display.preview applyCommand:command a:[p[@"a"] intValue] b:[p[@"b"] intValue]
                                       text:p[@"text"] inContainer:_container]) return nil;
-        if (command==1 && !_refresh) {
+        if (command==1 && !_refresh && ![display.content isKindOfClass:AGFrontBoardScene.class]) {
             _refresh=[CADisplayLink displayLinkWithTarget:self selector:@selector(refreshVisibleDisplays)];
             _refresh.preferredFramesPerSecond=15;
             [_refresh addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         }
     } else if ([op isEqual:@"preview-image"]) {
-        if (!display.attached || !display.content.viewIfLoaded.window) return nil;
+        if (!display.generation || (display.attached && !display.content.viewIfLoaded.window)) return nil;
         UIView *v=display.content.view;
         if (CGRectIsEmpty(v.bounds)) return nil;
         CGFloat ratio=MIN(1,640.0/MAX(display.pixels.width,display.pixels.height));
@@ -325,14 +466,20 @@ static void collectViewNodes(UIView *view, UIView *root, AGApplicationDisplay *d
             [v.layer renderInContext:c.CGContext];
         }];
         NSData *jpeg=UIImageJPEGRepresentation(image,0.72);
-        return jpeg ? @{@"jpeg":[jpeg base64EncodedStringWithOptions:0]} : nil;
+        return jpeg ? @{@"displayId":key, @"token":display.nodeToken, @"jpeg":[jpeg base64EncodedStringWithOptions:0]} : nil;
+    } else if ([op isEqual:@"node-action"]) {
+        UIView *root=display.content.view;
+        UIView *v=[display.nodeViews objectForKey:p[@"nodeKey"]];
+        if (![display.nodeToken isEqual:p[@"token"]] || !v || (v!=root && ![v isDescendantOfView:root]) ||
+            (display.attached && !root.window)) return nil;
+        if (!applyNodeAction(v,root,p)) return nil;
     } else if ([op isEqual:@"nodes"] || [op isEqual:@"node-click"]) {
         UIView *root=display.content.view;
         if (!display.nodeToken || CGRectIsEmpty(root.bounds) || (display.attached && !root.window)) return nil;
         if ([op isEqual:@"nodes"]) {
             [root layoutIfNeeded];
             NSMutableArray *nodes=[NSMutableArray array];
-            collectViewNodes(root,root,display,-1,nodes);
+            collectViewNodes(root,root,display,-1,-1,nodes);
             return @{@"token":display.nodeToken,@"nodes":nodes,@"_connectionEpoch":@1};
         }
         // Verify identity and dispatch on the same main-thread request.
@@ -343,6 +490,12 @@ static void collectViewNodes(UIView *view, UIView *root, AGApplicationDisplay *d
         event[@"action"]=@1;
         if (![self touch:event display:display]) return nil;
     } else if ([op isEqual:@"touch"]) {
+        if ([display.content isKindOfClass:AGFrontBoardScene.class]) {
+            if (!AGVirtualTouch(display.preview,key.intValue,[p[@"action"] intValue],
+                [p[@"fingerId"] intValue],[p[@"x"] intValue],[p[@"y"] intValue],error)) return nil;
+            return @{@"submitted":@YES,@"_connectionEpoch":@1};
+        }
+        if (p[@"token"] && ![display.nodeToken isEqual:p[@"token"]]) return nil;
         if (![self touch:p display:display]) return nil;
     } else if ([op isEqual:@"input-text"]) {
         UIView<UIKeyInput> *field=display.textTarget;
@@ -351,19 +504,52 @@ static void collectViewNodes(UIView *view, UIView *root, AGApplicationDisplay *d
         [field insertText:p[@"text"]];
     } else if ([op isEqual:@"capture-target"]) {
         if (!display.content) return nil;
-        BOOL live=display.generation && (!display.attached || display.content.viewIfLoaded.window);
+        if ([display.content isKindOfClass:AGFrontBoardScene.class]) {
+            NSMutableDictionary *source=[[(AGFrontBoardScene *)display.content sourceInfo] mutableCopy];
+            [source addEntriesFromDictionary:@{@"displayId":key, @"generation":@(display.generation),
+                @"width":@(display.pixels.width),@"height":@(display.pixels.height),
+                @"scale":@(display.scale),@"_connectionEpoch":@1}];
+            return source;
+        }
+        BOOL live=display.generation &&
+            (!display.attached || display.content.viewIfLoaded.window);
         return @{@"contextId":live ? key : @0, @"sceneId":live ? key.stringValue : @"",
                  @"bundleId":display.bundleID ?: @"", @"generation":@(display.generation),
                  @"displayId":key,@"width":@(display.pixels.width),@"height":@(display.pixels.height),
                  @"scale":@(display.content.view.contentScaleFactor),@"_connectionEpoch":@1};
     } else if ([op isEqual:@"destroy"]) {
         [display.preview hidePreview];
+        [display.preview setHostedView:nil];
+        if ([display.content isKindOfClass:AGFrontBoardScene.class])
+            [(AGFrontBoardScene *)display.content disconnect];
         [_displays removeObjectForKey:key];
         uint64_t finalSequence=++display.sequence;
         dispatch_async(_media,^{ AGFrameFields f={key.unsignedIntValue,0,0,0,finalSequence,1}; [self->_framePipe send:f pixels:nil]; });
     } else return nil;
-    BOOL visible = NO;
-    for (AGApplicationDisplay *d in _displays.allValues) if (d.preview.superview) {visible=YES;break;}
+    BOOL visible = NO, shown=NO;
+    for (AGApplicationDisplay *d in _displays.allValues) {
+        visible=visible || d.preview.wantsFrame;
+        shown=shown || (d.preview.superview && !d.preview.hidden);
+    }
+    if (shown && !_holdingIdleTimer) {
+        _previousIdleTimer=UIApplication.sharedApplication.idleTimerDisabled;
+        UIApplication.sharedApplication.idleTimerDisabled=YES;
+        _holdingIdleTimer=YES;
+        if (getenv("AGOV_OVERLAY_HOST")) {
+            int (*create)(CFStringRef,uint32_t,CFStringRef,uint32_t *)=dlsym(RTLD_DEFAULT,"IOPMAssertionCreateWithName");
+            int status=create ? create(CFSTR("PreventUserIdleDisplaySleep"),255,CFSTR("AGOV visible virtual display"),&_displaySleepAssertion) : -1;
+            _hasDisplaySleepAssertion=status==0;
+            NSLog(@"[overlay-host] display idle assertion status=0x%x",status);
+        }
+    } else if (!shown && _holdingIdleTimer) {
+        UIApplication.sharedApplication.idleTimerDisabled=_previousIdleTimer;
+        _holdingIdleTimer=NO;
+        if (_hasDisplaySleepAssertion) {
+            int (*release)(uint32_t)=dlsym(RTLD_DEFAULT,"IOPMAssertionRelease");
+            if (release) release(_displaySleepAssertion);
+            _hasDisplaySleepAssertion=NO;
+        }
+    }
     if (!visible) { [_refresh invalidate]; _refresh=nil; }
     return @{@"_connectionEpoch":@1};
 }
@@ -371,7 +557,7 @@ static void collectViewNodes(UIView *view, UIView *root, AGApplicationDisplay *d
 - (void)closeDisplays {
     NSCAssert(NSThread.isMainThread,@"Close displays on the UIKit thread");
     for (NSNumber *identifier in _displays.allKeys) {
-        [self perform:@"destroy" parameters:@{@"displayId":identifier}];
+        [self perform:@"destroy" parameters:@{@"displayId":identifier} error:NULL];
     }
     [_refresh invalidate];
     _refresh=nil;
@@ -382,13 +568,16 @@ static void collectViewNodes(UIView *view, UIView *root, AGApplicationDisplay *d
 }
 
 - (NSDictionary *)localRequest:(NSString *)op parameters:(NSDictionary *)p error:(NSError **)error {
-    for (NSString *key in @[@"displayId",@"width",@"height",@"command",@"a",@"b",@"action",@"fingerId",@"x",@"y"]) {
+    for (NSString *key in @[@"displayId",@"width",@"height",@"command",@"a",@"b",@"fingerId",@"x",@"y"]) {
         if (p[key] && ![p[key] isKindOfClass:NSNumber.class]) return nil;
     }
+    BOOL nodeAction = [op isEqual:@"node-action"] || [op isEqual:@"primary-node-action"];
+    if (p[@"action"] && ![p[@"action"] isKindOfClass:(nodeAction ? NSString.class : NSNumber.class)]) return nil;
     for (NSString *key in @[@"text",@"bundleId",@"token"]) {
         if (p[key] && ![p[key] isKindOfClass:NSString.class]) return nil;
     }
     __block NSDictionary *result;
+    __block NSError *reason=nil;
     if ([op isEqual:@"capture-now"]) {
         NSNumber *identifier = p[@"displayId"];
         __block AGApplicationDisplay *display;
@@ -404,13 +593,13 @@ static void collectViewNodes(UIView *view, UIView *root, AGApplicationDisplay *d
             if (!result) [self releaseFrameBytes:size];
         }
     } else {
-        void (^work)(void)=^{result=[self perform:op parameters:p];};
+        void (^work)(void)=^{result=[self perform:op parameters:p error:&reason];};
         if (NSThread.isMainThread) work(); else dispatch_sync(dispatch_get_main_queue(),work);
     }
     if (!result && error) {
         NSString *message=[NSString stringWithFormat:@"Application display host could not perform %@ for display %@ (bundle %@)",
                            op,p[@"displayId"] ?: @"-",p[@"bundleId"] ?: @"-"];
-        *error=[NSError errorWithDomain:@"dev.gomaton.display" code:1 userInfo:@{NSLocalizedDescriptionKey:message}];
+        *error=reason ?: [NSError errorWithDomain:@"dev.gomaton.display" code:1 userInfo:@{NSLocalizedDescriptionKey:message}];
     }
     return result;
 }

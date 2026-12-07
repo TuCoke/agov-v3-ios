@@ -95,6 +95,8 @@ static id invokeTyped(id receiver, NSString *name, NSArray<JSValue *> *args) {
         AG_SCALAR("d",double,doubleValue)
 #undef AG_SCALAR
 #define AG_STRUCT(type,expr) if (!strcmp(t,@encode(type)) && v.isObject) { type value=(expr); [inv setArgument:&value atIndex:slot]; continue; }
+        AG_STRUCT(CGAffineTransform,CGAffineTransformMake([v[@"a"] toDouble],[v[@"b"] toDouble],
+            [v[@"c"] toDouble],[v[@"d"] toDouble],[v[@"tx"] toDouble],[v[@"ty"] toDouble]))
         AG_STRUCT(CGRect,v.toRect)
         AG_STRUCT(CGSize,v.toSize)
         AG_STRUCT(CGPoint,v.toPoint)
@@ -133,6 +135,8 @@ static id invokeTyped(id receiver, NSString *name, NSArray<JSValue *> *args) {
     AG_RESULT(float,"f",@(x))
     AG_RESULT(double,"d",@(x))
     AG_RESULT(SEL,":",NSStringFromSelector(x))
+    AG_RESULT(CGAffineTransform,@encode(CGAffineTransform),(@{@"a":@(x.a),@"b":@(x.b),
+        @"c":@(x.c),@"d":@(x.d),@"tx":@(x.tx),@"ty":@(x.ty)}))
     AG_RESULT(CGRect,@encode(CGRect),[JSValue valueWithRect:x inContext:JSContext.currentContext])
     AG_RESULT(CGPoint,@encode(CGPoint),[JSValue valueWithPoint:x inContext:JSContext.currentContext])
     AG_RESULT(CGSize,@encode(CGSize),[JSValue valueWithSize:x inContext:JSContext.currentContext])
@@ -148,6 +152,13 @@ static id call(id receiver, NSString *selector, NSArray<JSValue *> *args) {
             AGObjectAllocation *allocation=[AGObjectAllocation new];
             allocation.objectClass=native;
             return allocation;
+        }
+        if (native==UIView.class && [selector isEqual:@"performWithoutAnimation:"] && args.count==1) {
+            JSValue *function=args[0];
+            if (!function.isObject || ![function isInstanceOf:JSContext.currentContext[@"Function"]])
+                return fail(@"Expected a JavaScript function");
+            [UIView performWithoutAnimation:^{ [function callWithArguments:@[]]; }];
+            return nil;
         }
         if (native==UIButton.class && [selector isEqual:@"buttonWithType:"] && args.count==1)
             return [UIButton buttonWithType:args[0].toInt32];
@@ -177,6 +188,10 @@ static id call(id receiver, NSString *selector, NSArray<JSValue *> *args) {
         Class cls=[(AGObjectAllocation *)receiver objectClass];
         if ([cls isSubclassOfClass:UIView.class] && [selector isEqual:@"initWithFrame:"] && args.count==1 && args[0].isObject)
             return [[cls alloc] initWithFrame:rect(args[0].toDictionary)];
+        if ([selector isEqual:@"initWithString:"] && args.count==1 && args[0].isString) {
+            if ([cls isSubclassOfClass:NSString.class]) return [(NSString *)[cls alloc] initWithString:args[0].toString];
+            if ([cls isSubclassOfClass:NSAttributedString.class]) return [(NSAttributedString *)[cls alloc] initWithString:args[0].toString];
+        }
         if ([selector isEqual:@"init"] && !args.count) return [[cls alloc] init];
         return fail(@"Unsupported initializer for this class");
     } else if ([receiver isKindOfClass:UIView.class]) {

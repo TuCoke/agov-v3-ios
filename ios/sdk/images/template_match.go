@@ -33,8 +33,11 @@ func matchImage(img *image.NRGBA, ox, oy int, b *[]byte, gray, key bool, sim flo
 	if !matchLayout(img) || b == nil || len(*b) == 0 || math.IsNaN(float64(sim)) {
 		return nil
 	}
-	t := ReadFromBytes(*b)
-	if !matchLayout(t) {
+	return matchDecodedImage(img, ox, oy, ReadFromBytes(*b), gray, key, sim, all)
+}
+
+func matchDecodedImage(img *image.NRGBA, ox, oy int, t *image.NRGBA, gray, key bool, sim float32, all bool) []Point {
+	if !matchLayout(img) || math.IsNaN(float64(sim)) || !matchLayout(t) {
 		return nil
 	}
 	w, h, tw, th := img.Rect.Dx(), img.Rect.Dy(), t.Rect.Dx(), t.Rect.Dy()

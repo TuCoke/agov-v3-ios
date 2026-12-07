@@ -13,8 +13,7 @@
 // iOS 侧属于私有框架）。所以这里不 import 头文件，自己在本地声明类型与函数，
 // 并且全部用 dlsym 解析，避免链接期依赖私有框架（AGSymbol 在 runtime_ios.m 里）。
 //
-// 键名同样不能用 kIOSurfaceWidth 这些私有常量，改用同名字符串字面量：
-// CFDictionary 以 CFString 的值做键比较，CFSTR("IOSurfaceWidth") 与私有常量等价。
+// Resolve exported CFString constants rather than assuming their string values.
 typedef struct __IOSurface *IOSurfaceRef;
 
 typedef IOSurfaceRef (*AGIOSurfaceCreate)(CFDictionaryRef);
@@ -24,6 +23,11 @@ typedef size_t (*AGIOSurfaceGetBytesPerRow)(IOSurfaceRef);
 typedef void *(*AGIOSurfaceGetBaseAddress)(IOSurfaceRef);
 
 enum { AGIOSurfaceLockReadOnly = 1 };
+
+static id AGSurfaceKey(const char *name) {
+    CFStringRef *key=(CFStringRef *)AGSymbol(name);
+    return key && *key ? (id)*key : nil;
+}
 
 typedef int (*RenderDisplay)(uint32_t, CFStringRef, IOSurfaceRef, uint32_t, uint32_t);
 static BOOL AGRenderSucceeded(int result) {
@@ -72,6 +76,7 @@ void AGReleaseCaptureSurface(void) {
 CGImageRef AGCopyScreenImage(int width, int height, NSString **error) {
     RenderDisplay render = AGSymbol("CARenderServerRenderDisplay");
     if (!render) { *error = @"屏幕渲染接口不可用"; return NULL; }
+    if (!AGSurfaceKey("kIOSurfaceWidth") || !AGSurfaceKey("kIOSurfaceHeight") || !AGSurfaceKey("kIOSurfaceBytesPerElement") || !AGSurfaceKey("kIOSurfaceBytesPerRow") || !AGSurfaceKey("kIOSurfaceAllocSize") || !AGSurfaceKey("kIOSurfacePixelFormat")) { *error = @"IOSurface 属性接口不可用"; return NULL; }
     if (!AGScreenSurfaceReady()) { *error = @"IOSurface 接口不可用"; return NULL; }
     if (width <= 0 || height <= 0 || width > 8192 || height > 8192 || (uint64_t)width * height * 4 > 64 * 1024 * 1024) { *error = @"原生屏幕尺寸无效或超过内存限制"; return NULL; }
     pthread_mutex_lock(&captureMutex);
@@ -81,12 +86,12 @@ CGImageRef AGCopyScreenImage(int width, int height, NSString **error) {
             if (surface) { CFRelease(surface); surface = NULL; }
             size_t stride = ((size_t)width * 4 + 63) & ~(size_t)63;
             NSDictionary *attributes = @{
-                (id)CFSTR("IOSurfaceWidth"): @(width),
-                (id)CFSTR("IOSurfaceHeight"): @(height),
-                (id)CFSTR("IOSurfaceBytesPerElement"): @4,
-                (id)CFSTR("IOSurfaceBytesPerRow"): @(stride),
-                (id)CFSTR("IOSurfaceAllocSize"): @(stride * height),
-                (id)CFSTR("IOSurfacePixelFormat"): @((uint32_t)0x42475241)
+                AGSurfaceKey("kIOSurfaceWidth"): @(width),
+                AGSurfaceKey("kIOSurfaceHeight"): @(height),
+                AGSurfaceKey("kIOSurfaceBytesPerElement"): @4,
+                AGSurfaceKey("kIOSurfaceBytesPerRow"): @(stride),
+                AGSurfaceKey("kIOSurfaceAllocSize"): @(stride * height),
+                AGSurfaceKey("kIOSurfacePixelFormat"): @((uint32_t)0x42475241)
             };
             surface = surfaceCreate((CFDictionaryRef)attributes); surfaceW = width; surfaceH = height;
         }

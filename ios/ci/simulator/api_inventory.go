@@ -35,7 +35,31 @@ func main() {
 	if err := out.Write([]string{"package", "file", "line", "api"}); err != nil {
 		panic(err)
 	}
-	for _, pkg := range strings.Fields("apkctl app console device dotocr files https hud images ime imgui motion opencv ppocr storages system uiacc utils vdisplay yolo") {
+	packages := "apkctl app console device dotocr files https hud images ime imgui motion opencv ppocr storages system uiacc utils vdisplay yolo"
+	if len(os.Args) > 2 && os.Args[2] == "all" {
+		var names []string
+		err := filepath.WalkDir(os.Args[1], func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() {
+				return nil
+			}
+			if d.Name() == "internal" || d.Name() == "testdata" || strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			rel, err := filepath.Rel(os.Args[1], path)
+			if err == nil && rel != "." {
+				names = append(names, filepath.ToSlash(rel))
+			}
+			return err
+		})
+		if err != nil {
+			panic(err)
+		}
+		packages = strings.Join(names, " ")
+	}
+	for _, pkg := range strings.Fields(packages) {
 		dir := filepath.Join(os.Args[1], pkg)
 		files, err := os.ReadDir(dir)
 		if err != nil {

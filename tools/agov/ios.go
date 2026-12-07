@@ -1,15 +1,13 @@
 package main
 
 import (
-	"bytes"
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"image/png"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -94,65 +92,6 @@ type iosBuildOptions struct {
 	Icon       string
 }
 
-func packageIOS(cli, payload string) error {
-	var opts iosBuildOptions
-	if err := json.Unmarshal([]byte(payload), &opts); err != nil {
-		return err
-	}
-	switch opts.Target {
-	case "ios", "ipa", "deb":
-	default:
-		return fmt.Errorf("invalid iOS build target %q", opts.Target)
-	}
-	if strings.TrimSpace(opts.AppName) == "" || strings.TrimSpace(opts.AppPackage) == "" {
-		return fmt.Errorf("missing app name or identifier")
-	}
-	var icon []byte
-	if opts.Icon != "" {
-		var err error
-		icon, err = os.ReadFile(opts.Icon)
-		if err != nil {
-			return err
-		}
-		if _, err = png.DecodeConfig(bytes.NewReader(icon)); err != nil {
-			return fmt.Errorf("invalid PNG icon: %w", err)
-		}
-	}
-	command := exec.Command(cli, "configure")
-	command.Stderr = os.Stderr
-	current, err := command.Output()
-	if err != nil {
-		return err
-	}
-	var settings map[string]any
-	if err = json.Unmarshal(current, &settings); err != nil {
-		return err
-	}
-	build, ok := settings["build"].(map[string]any)
-	if !ok {
-		return fmt.Errorf("missing build configuration")
-	}
-	settings["appName"], settings["appPackage"], settings["autoRun"] = opts.AppName, opts.AppPackage, opts.AutoRun
-	build["target"], build["outputType"], build["obfuscate"] = opts.Target, opts.Target, opts.Obfuscate
-	encoded, err := json.Marshal(settings)
-	if err != nil {
-		return err
-	}
-	if err = iosExec(cli, "configure", "-set", string(encoded)); err != nil {
-		return err
-	}
-	if icon != nil {
-		if err = os.WriteFile("resources/META-INF/appicon.png", icon, 0644); err != nil {
-			return err
-		}
-	}
-	args := []string{"build", "-t", opts.Target}
-	if opts.Obfuscate {
-		args = append(args, "-g")
-	}
-	return iosExec(cli, args...)
-}
-
 // Use a private modfile for the backend compiler. The project's go.mod stays
 // pointed at the public declarations, including while gopls is indexing it.
 func iosCompilerModule(root string) (func(), error) {
@@ -167,7 +106,21 @@ func iosCompilerModule(root string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	cleanup := func() { os.RemoveAll(stage) }
+	oldFlags, flagsPresent := os.LookupEnv("GOFLAGS")
+	oldWork, workPresent := os.LookupEnv("GOWORK")
+	cleanup := func() {
+		os.RemoveAll(stage)
+		if flagsPresent {
+			os.Setenv("GOFLAGS", oldFlags)
+		} else {
+			os.Unsetenv("GOFLAGS")
+		}
+		if workPresent {
+			os.Setenv("GOWORK", oldWork)
+		} else {
+			os.Unsetenv("GOWORK")
+		}
+	}
 	mod := filepath.Join(stage, "script.mod")
 	for _, ext := range []string{"mod", "sum"} {
 		data, e := os.ReadFile("go." + ext)
@@ -235,18 +188,32 @@ func iosCompilerModule(root string) (func(), error) {
 
 func cmdIOS(args []string) error {
 	if len(args) == 0 || len(args) > 2 {
-		return fmt.Errorf("usage: agov ios init|sdk|build|ipa|connect|deploy|run|source|prepare|start|stop|dap|usb [host:port]")
+		return fmt.Errorf("usage: agov ios init|sdk|build|ipa|connect|deploy|run|source|prepare|start|stop|dap|usb [usb|UDID]")
 	}
 	mode := args[0]
+	if mode == "source" {
+		mode = "run"
+	}
+	if mode == "dap" {
+		return fmt.Errorf("the own iOS runtime does not yet provide a DAP endpoint")
+	}
+
 	if mode == "sync-sdk" && len(args) == 2 {
 		return iosSyncSDK(args[1], true)
 	}
 	if mode == "usb" {
-		a := []string{"-l", "-s", "127.0.0.1"}
-		if id := os.Getenv("AGOV_IOS_UDID"); id != "" {
-			a = append(a, "-u", id)
+		tool, err := deviceTool()
+		if err != nil {
+			return err
 		}
-		return iosExec("iproxy", append(a, "18820:8820")...)
+		id, err := selectIOSDevice(tool, os.Getenv("AGOV_IOS_UDID"))
+		if err != nil {
+			return err
+		}
+		return iosExec(tool, "forward", "18820", "8820", "--udid="+id)
+	}
+	if mode == "connect" || mode == "start" || mode == "stop" || mode == "deploy" || mode == "prepare" || mode == "status" || mode == "logs" {
+		return cmdNativeIOS(mode, "", "", args)
 	}
 	cfg := iosConfig{}
 	if data, err := os.ReadFile("autogo.local.json"); err == nil {
@@ -258,11 +225,9 @@ func cmdIOS(args []string) error {
 	}
 	exe, _ := os.Executable()
 	kit := filepath.Clean(filepath.Join(filepath.Dir(exe), "../.."))
-	lookup, _ := exec.LookPath("autogo.exe")
-	cli := iosValue(os.Getenv("AUTOGO_CLI"), cfg.CLI)
-	chain := iosValue(os.Getenv("AUTOGO_RESOURCE_ROOT"), cfg.ResourceRoot, os.Getenv("AGOV_IOS_TOOLCHAIN_ROOT"))
+	chain := iosValue(os.Getenv("AGOV_IOS_TOOLCHAIN_ROOT"), cfg.ResourceRoot, os.Getenv("AUTOGO_RESOURCE_ROOT"))
 	if chain == "" {
-		for _, p := range []string{filepath.Join(kit, "toolchains", "iphone"), filepath.Join(kit, "toolchains"), filepath.Join(filepath.Dir(cli), "../.."), filepath.Join(os.Getenv("ProgramFiles"), "OpenIDEA"), "D:/Program Files/OpenIDEA"} {
+		for _, p := range []string{filepath.Join(kit, "toolchains", "iphone"), filepath.Join(kit, "toolchains"), filepath.Join(os.Getenv("ProgramFiles"), "OpenIDEA"), "D:/Program Files/OpenIDEA"} {
 			if dirExists(filepath.Join(p, "ios/sdk/iPhoneOS.sdk")) {
 				chain = p
 				break
@@ -270,28 +235,53 @@ func cmdIOS(args []string) error {
 		}
 	}
 	if chain == "" {
+		if runtime.GOOS == "darwin" {
+			chain = "xcode"
+		}
+	}
+	if chain == "" {
 		return fmt.Errorf("set AGOV_IOS_TOOLCHAIN_ROOT to the iOS toolchain directory")
 	}
-	if cli == "" {
-		cli = filepath.Join(chain, "autogo/bin/autogo.exe")
-		if !fileExists(cli) && lookup != "" {
-			cli = lookup
-		}
-	}
-	if err := os.Setenv("AUTOGO_RESOURCE_ROOT", chain); err != nil {
-		return err
-	}
 	root := iosValue(os.Getenv("AGOV_V3_ROOT"), cfg.SDKRoot, filepath.Join(kit, "platform"))
-	switch mode {
-	case "build", "ipa", "package", "run", "source", "prepare", "dap":
-		cleanup, e := iosCompilerModule(root)
-		if e != nil {
-			return e
+	if os.Getenv("AGOV_V3_ROOT") == "" && cfg.SDKRoot == "" {
+		candidate := filepath.Clean(filepath.Join(filepath.Dir(exe), ".."))
+		if fileExists(filepath.Join(candidate, "ios", "sdk", "go.mod")) {
+			root = candidate
 		}
-		defer cleanup()
+	}
+	if mode == "build" || mode == "ipa" {
+		fmt.Println("正在编译 iOS…")
+		return buildNativeIOS(root, chain)
+	}
+	if mode == "host" {
+		host := iosHostOptions{FrontBoard: true, Role: "host"}
+		if len(args) == 2 {
+			if err := json.Unmarshal([]byte(args[1]), &host); err != nil {
+				return err
+			}
+		}
+		if host.Role != "host" && host.Role != "client" {
+			return fmt.Errorf("invalid display role")
+		}
+		if host.Role == "client" && host.AppGroup == "" {
+			return fmt.Errorf("client requires an App Group")
+		}
+		fmt.Println("正在编译 iOS 宿主…")
+		return compileIOSNative(root, chain, "", nil, host, false)
 	}
 	if mode == "package" && len(args) == 2 {
-		return packageIOS(cli, args[1])
+		var options iosBuildOptions
+		if err := json.Unmarshal([]byte(args[1]), &options); err != nil {
+			return err
+		}
+		if err := validateIOSBuildOptions(options); err != nil {
+			return err
+		}
+		fmt.Println("正在编译 iOS…")
+		return buildNativeIOSOptions(root, chain, &options)
+	}
+	if mode == "connect" || mode == "run" || mode == "start" || mode == "stop" || mode == "deploy" || mode == "prepare" || mode == "status" || mode == "logs" {
+		return cmdNativeIOS(mode, root, chain, args)
 	}
 	if mode == "init" || mode == "sdk" {
 		if !fileExists(filepath.Join(root, "ios/sdk/go.mod")) {
@@ -301,21 +291,17 @@ func cmdIOS(args []string) error {
 			if fileExists("go.mod") || dirExists("AutoGo") {
 				return fmt.Errorf("project already exists")
 			}
-			if err := iosExec(cli, "init", "-t", "ios"); err != nil {
+			if err := initNativeIOS(); err != nil {
 				return err
 			}
-			// This directory was emitted by the init command immediately above.
-			// Never remove an existing user's directory during an SDK update.
-			if err := os.RemoveAll("AutoGo"); err != nil {
-				return err
+			if len(args) == 2 {
+				if err := iosExec(resolveEnv().goBin, "mod", "edit", "-module="+args[1]); err != nil {
+					return err
+				}
 			}
-			data, err := os.ReadFile("main.go")
-			if err != nil {
-				return err
-			}
-			if err = os.WriteFile("main.go", []byte(strings.ReplaceAll(string(data), "github.com/Dasongzi1366/AutoGo/", "gomaton.dev/sdk/")), 0644); err != nil {
-				return err
-			}
+		}
+		if err := ensureIOSProjectMetadata(); err != nil {
+			return err
 		}
 		if err := iosSyncSDK(root, false); err != nil {
 			return err
@@ -331,11 +317,15 @@ func cmdIOS(args []string) error {
 			return err
 		}
 		if !fileExists(".openidea/settings.toml") {
+			toolchain, err := resolveIOSToolchain(chain)
+			if err != nil {
+				return err
+			}
 			settings := "[languages.go.buildTags]\nos = \"ios\"\narch = \"arm64\"\ncgo = \"1\"\n[languages.go.modules.env]\n"
-			sys := filepath.ToSlash(filepath.Join(chain, "ios/sdk/iPhoneOS.sdk"))
-			for _, item := range [][2]string{{"CC", "clang.exe"}, {"CXX", "clang++.exe"}} {
-				cc := filepath.ToSlash(filepath.Join(chain, "android/ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin", item[1]))
-				flags := fmt.Sprintf("\"%s\" -target arm64-apple-ios13.0 -isysroot \"%s\" \"-F%s/System/Library/SubFrameworks\" \"-F%s/System/Library/Frameworks/Accelerate.framework/Frameworks\" -fblocks", cc, sys, sys, sys)
+			sys := filepath.ToSlash(toolchain.sdk)
+			for _, item := range [][2]string{{"CC", toolchain.clang}, {"CXX", toolchain.clangxx}} {
+				cc := filepath.ToSlash(item[1])
+				flags := fmt.Sprintf("\"%s\" -target %s -isysroot \"%s\" \"-F%s/System/Library/SubFrameworks\" \"-F%s/System/Library/Frameworks/Accelerate.framework/Frameworks\" -fblocks", cc, toolchain.triple, sys, sys, sys)
 				settings += item[0] + " = " + strconv.Quote(flags) + "\n"
 			}
 			if err := os.WriteFile(".openidea/settings.toml", []byte(settings), 0644); err != nil {
@@ -347,43 +337,5 @@ func cmdIOS(args []string) error {
 		}
 		return nil
 	}
-	if mode == "build" || mode == "ipa" {
-		if !fileExists("sdk/go.mod") {
-			return fmt.Errorf("run agov ios sdk first")
-		}
-		target := "ios"
-		if mode == "ipa" {
-			target = "ipa"
-		}
-		return iosExec(cli, "build", "-t", target)
-	}
-	actions := map[string]string{"connect": "connect", "run": "run", "source": "run", "dap": "debug-adapter", "prepare": "prepare-run", "start": "start", "stop": "stop", "deploy": "deploy"}
-	action, ok := actions[mode]
-	if !ok {
-		return fmt.Errorf("unknown iOS action %q", mode)
-	}
-	saved, err := os.ReadFile("device.local.txt")
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	addr := iosValue(os.Getenv("AUTOGO_IOS_DEVICE"), strings.TrimSpace(string(saved)))
-	if len(args) == 2 {
-		addr = args[1]
-	}
-	host, port, err := net.SplitHostPort(addr)
-	n, _ := strconv.Atoi(port)
-	if err != nil || host == "" || strings.HasPrefix(host, "-") || n < 1 || n > 65535 {
-		return fmt.Errorf("connect an iPhone first with agov ios connect host:port")
-	}
-	if mode == "connect" {
-		if err := iosExec(cli, action, addr); err != nil {
-			return err
-		}
-		return os.WriteFile("device.local.txt", []byte(addr), 0600)
-	}
-	a := []string{action}
-	if mode == "source" {
-		a = append(a, "-d")
-	}
-	return iosExec(cli, append(a, "-s", addr)...)
+	return fmt.Errorf("unknown own iOS action %q", mode)
 }

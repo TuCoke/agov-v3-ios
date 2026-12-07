@@ -1,6 +1,29 @@
 # iOS 源码构建和验收
 
+Android 和 iOS 的构建、资源处理、签名、IPA 打包及设备启动统一由 `tools/agov` 的 Go CLI 执行，不依赖 Python。`agov ios package` 打包当前项目，`agov ios host` 构建手机宿主；保留的 `tools/build_ios_app.ps1` 仅用于引导编译并调用同一 Go CLI。便携版由 `agov kit package` 构建并验证包内的 Android、iOS 编译链路。
+
+## UIKit 手机宿主与 IDE
+
+手机宿主界面源码为 `runtime/app/host_ui.h` 和 `host_ui.m`，由 `main.m` 组装。页面采用原生 UIKit 的 `UITabBarController`、`UINavigationController`、`UITableViewController`、`UISearchController` 和 `UITextView`。不依赖网页渲染。
+
+- 运行页显示设备、宿主版本、连接状态和脚本进程，提供启动上传项目、停止与运行内置脚本。
+- 日志页读取实际脚本输出，支持分享。
+- App 选择页通过 SDK 获取安装列表，按名称或 Bundle ID 搜索，再请求独立副屏预览。该操作会替换当前测试脚本，不承诺保留目标 App 页面。
+- 验收构建增加 SDK 验收页，保留逐包测试、结果清单与分享报告。未测试、跳过与失败分别记录。
+
+Windows 端用自有 `tools/agov/ios_native.go` 构建程序、`ios_device.go` 通过 go-ios 建立 USB 通道。项目 `sdk` 仍是公开声明，构建时使用私有 modfile 指向 `ios/sdk`，不会把原生实现复制进项目。`ios/examples/ios-app/devserver_ios.go` 为已认证的上传、运行、日志及预览提供宿主内部协议，不增加 SDK 对外 API。
+
+手机打开宿主后启动独立控制进程，切换前台 App 不依赖普通 App 的后台存活时间。上传程序保留 `.app` 目录和 `Info.plist`，避免独立 UIKit 进程因 Bundle 元数据缺失而中止。手机运行仍需相应系统权限；UIKit 页面和编译通过不代表所有跨 App 能力均已验收。
+
+`agov ios init` 创建 iOS 项目标识、公开 SDK 壳子及 `resources/META-INF/ios.toml`。旧项目执行 `agov ios sdk` 可补建缺失配置，已有配置保留。`source` 和 `run` 使用同一个自有编译与上传链路；`usb` 使用 go-ios 转发，不调用 iproxy。多部 iPhone 同时连接时必须指定 UDID。
+
+自有 IPA 打包支持应用名称、标识、PNG 图标和自动运行。图标从 180～4096 像素的正方形 PNG 生成四种原生尺寸并移除透明通道。普通文件打包到 App 的 `resources/`；SDK 支持的文本、图像和 `.rc` 内容合成为项目私有快照，在用户代码前加载，避免修改共享 SDK 资源。快照中的同名条目由目录内独立文件覆盖。
+
+当前仍未提供自有 iOS DAP、DEB 打包及代码混淆；请求这些能力会明确报错，不会回退执行 AutoGo 编译器。模拟器的 UIKit 交互脚本已更新验收页入口，需要在 macOS 的 CI 中执行；Windows 静态编译不等同于通过该交互验收。
+
 工作目录为 v3 仓库根目录。Go 业务包在 `ios/sdk`，Go 宿主入口在 `ios/runtime`，Metal 和 ImGui 后端在 `ios/imgui`，PPOCR 和 YOLO 的原生源码在 `ios/native/vision`。发布版对照文件在 `third_party/autogo-reference/ios-2.0.4`。
+
+关于微信副屏、场景取帧和触摸路由，见 [AutoGo 2.0.9 iOS 副屏实现对照](vdisplay-autogo-2.0.9.md)。
 
 ## Windows 构建
 
@@ -18,9 +41,9 @@ CMake 或 Ninja 不在 PATH 时，通过 `-CMake`、`-Ninja` 指定可执行文�
 go -C ios/sdk test ./internal/framebuffer ./internal/vdisplayhost
 ```
 
-## iOS 2.0.4 的屏幕参数与截图缓存
+## iOS 2.0.9 的屏幕参数与截图缓存
 
-`motion.Click(x, y, fingerID, displayId)`、`images.CaptureScreen(x1, y1, x2, y2, displayId)` 等接口要求显式选择屏幕。迁移旧脚本时，原先省略的主屏参数填 `0`；操作副屏时传创建得到的 ID。
+触摸和截图接口（如 `motion.Click`、`images.CaptureScreen`）可省略最后的 displayId，默认操作主屏。副屏传入创建得到的 ID。`device.GetDisplayInfo()`、`motion.Home()`、`Recents()`、`VolumeUp()` 和 `VolumeDown()` 使用主屏签名。`GetDisplayInfo()` 的四个返回值都是 int，第三项是取整的屏幕比例。`vdisplay.Create(width,height,dpi)` 采用双平台签名，iOS 宿主只使用像素宽高。
 
 同一屏幕成功采集后的 15 毫秒内可复用内部帧；读取缓存不会延长窗口。公开截图返回独立像素。副屏销毁、场景失效和连接断开会撤销对应缓存。当前主屏后端没有提供已验证的 dirty 计数，因此在复用窗口之外会重新取帧。
 

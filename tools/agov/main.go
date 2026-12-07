@@ -56,6 +56,20 @@ func main() {
 		}
 		return
 	}
+	if os.Args[1] == "ci" {
+		if err := cmdIOSCI(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if os.Args[1] == "kit" {
+		if err := cmdKit(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "agov:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if os.Args[1] == "run" || os.Args[1] == "debug" {
 		fmt.Println("正在编译…")
 		progress = io.Discard
@@ -797,18 +811,7 @@ func buildWith(e env, o buildOpts) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cmd := backgroundCommand(filepath.Join(root, "python", "python.exe"), "-I", filepath.Join(root, "tools", "build_android.py"),
-		o.proj, "--output", output, "--libs", libs, "--ndk", e.ndk, "--jdk", filepath.Join(root, "jdk"),
-		"--android-jar", filepath.Join(root, "jars", "android.jar"), "--d8", filepath.Join(root, "jars", "d8.jar"))
-	if o.debug {
-		exe, err := os.Executable()
-		if err != nil {
-			return "", err
-		}
-		cmd.Args = append(cmd.Args, "--debug-cli", exe)
-	}
-	cmd.Env = append(os.Environ(), "AGOV_GO="+e.goBin)
-	if err := stream(cmd); err != nil {
+	if err := buildAndroidNative(e, o, root, output, libs); err != nil {
 		return "", err
 	}
 	return output, nil

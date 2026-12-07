@@ -11,13 +11,37 @@ import (
 	"errors"
 	"fmt"
 	"gomaton.dev/sdk/internal/stream"
+	"gomaton.dev/sdk/internal/vdisplayhost"
 	"time"
 	"unsafe"
 )
 
+// encoderPixels returns an owned frame in VideoToolbox's BGRA byte order.
+func encoderPixels(id int) ([]byte, int, int, error) {
+	if id == 0 {
+		pixels, w, h := ScreenshotRaw()
+		return pixels, w, h, nil
+	}
+	Mutex.Lock(id)
+	defer Mutex.Unlock(id)
+	frame, info, err := CaptureVirtualScreen(id)
+	if err != nil && info.HasSource && info.Status == -1 {
+		frame, err = vdisplayhost.Capture(id)
+	}
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("capture display %d: %w", id, err)
+	}
+	// Both virtual capture paths return owned, tightly packed NRGBA pixels.
+	for i := 0; i < len(frame.Pix); i += 4 {
+		frame.Pix[i], frame.Pix[i+2] = frame.Pix[i+2], frame.Pix[i]
+	}
+	return frame.Pix, frame.Rect.Dx(), frame.Rect.Dy(), nil
+}
+
 // runAVC owns the encoder and its source buffers until cancellation.
-func runAVC(ctx context.Context, bitrate, fps int) error {
-	if bitrate <= 0 || bitrate > 2147483647 || fps < 1 || fps > 60 {
+func runAVC(ctx context.Context, c stream.Config) error {
+	bitrate, fps := c.Bitrate, c.FPS
+	if c.DisplayID < 0 || bitrate <= 0 || bitrate > 2147483647 || fps < 1 || fps > 60 {
 		return errors.New("invalid AVC settings")
 	}
 	var session unsafe.Pointer
@@ -36,7 +60,10 @@ func runAVC(ctx context.Context, bitrate, fps int) error {
 			return ctx.Err()
 		case <-tick.C:
 		}
-		pixels, w, h := ScreenshotRaw()
+		pixels, w, h, err := encoderPixels(c.DisplayID)
+		if err != nil {
+			return err
+		}
 		if w <= 0 || h <= 0 || len(pixels)/h < 4*w {
 			return errors.New("invalid BGRA screen buffer")
 		}
@@ -67,10 +94,5 @@ func runAVC(ctx context.Context, bitrate, fps int) error {
 func agovIOSPacket(p unsafe.Pointer, length C.int) { deliverIOSPacket(p, length) }
 
 func init() {
-	stream.Capture = func(ctx context.Context, c stream.Config) error {
-		if c.DisplayID != 0 {
-			return errors.New("iOS capture requires the primary display")
-		}
-		return runAVC(ctx, c.Bitrate, c.FPS)
-	}
+	stream.Capture = runAVC
 }

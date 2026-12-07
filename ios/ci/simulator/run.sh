@@ -5,15 +5,9 @@ exec > >(tee evidence/simulator.log) 2>&1
 command -v xcodegen >/dev/null || brew install xcodegen
 xcodegen generate --spec ios/ci/simulator/project.yml
 xcrun simctl list devices available -j >evidence/devices.json
-udid=$(python3 - <<'PY'
-import json
-ds=json.load(open('evidence/devices.json'))['devices']
-phones=[(tuple(map(int,k.split('iOS-')[-1].split('-'))), d['name'], d['udid'])
-        for k,devices in ds.items() if '.iOS-' in k for d in devices
-        if d.get('isAvailable') and d['name'].startswith('iPhone')]
-print(max(phones)[-1])
-PY
-)
+(cd tools/agov && GOOS=darwin GOARCH="$(go env GOHOSTARCH)" CGO_ENABLED=0 GOFLAGS= GOWORK=off go build -o ../../out/agov-ci .)
+cli="$PWD/out/agov-ci"
+udid=$("$cli" ci select-simulator evidence/devices.json)
 xcrun simctl boot "$udid" || xcrun simctl list devices booted | grep "$udid"
 xcrun simctl bootstatus "$udid" -b
 app=out/ios/Payload/AGScript.app
@@ -47,7 +41,7 @@ echo "$node_result" | tee evidence/node-routing.txt
 xcrun simctl terminate "$udid" dev.gomaton.script || true
 sdk_failed=0
 mkdir -p evidence/sdk
-for suite in apkctl app console device dotocr files https hud images ime imgui motion opencv ppocr-v2 ppocr-v5 storages system uiacc utils vdisplay yolo; do
+for suite in apkctl app console device dotocr files https hud images ime imgui media motion opencv ppocr-v2 ppocr-v5 storages system uiacc utils vdisplay yolo h264-vdisplay; do
     result_path="$container/tmp/sdk-$suite.json"
     if SIMCTL_CHILD_AGOV_SDK_CASE="$suite" xcrun simctl launch "$udid" dev.gomaton.script; then
         for attempt in {1..40}; do
@@ -61,6 +55,20 @@ for suite in apkctl app console device dotocr files https hud images ime imgui m
         printf '{"case":"%s","status":"FAIL","error":"no result before deadline; see app logs"}\n' "$suite" >"evidence/sdk/$suite.json"
     fi
     cat "evidence/sdk/$suite.json"; echo
+    if [[ "$suite" == app ]]; then
+        "$cli" ci check-bundle "evidence/sdk/$suite.json" || sdk_failed=1
+    fi
+    if [[ "$suite" == h264-vdisplay && -s "$container/tmp/sdk-$suite.h264" ]]; then
+        cp "$container/tmp/sdk-$suite.h264" "evidence/$suite.h264"
+        command -v ffmpeg >/dev/null || brew install ffmpeg
+        # Decode two actual frames and sample the fixture's red corner.
+        ffmpeg -v error -i "evidence/$suite.h264" -vf 'crop=2:2:4:4' -frames:v 2 -pix_fmt rgb24 -f rawvideo "evidence/corner.rgb" -y
+        "$cli" ci check-corner evidence/corner.rgb || sdk_failed=1
+        size=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "evidence/$suite.h264")
+        [[ "$size" == "320,480" ]] || sdk_failed=1
+    elif [[ "$suite" == h264-vdisplay ]]; then
+        sdk_failed=1
+    fi
     grep -q '"status":"PASS"' "evidence/sdk/$suite.json" || sdk_failed=1
     xcrun simctl terminate "$udid" dev.gomaton.script || true
 done
@@ -72,7 +80,7 @@ else
     sdk_failed=1
 fi
 go run ios/ci/simulator/api_inventory.go ios/sdk > evidence/sdk-public-api.csv
-python3 ios/ci/simulator/report.py evidence
+"$cli" ci report evidence
 cat evidence/sdk-results.md >> "$GITHUB_STEP_SUMMARY"
 xcodebuild test -project ios/ci/simulator/SimulatorChecks.xcodeproj -scheme SimulatorChecks \
   -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO \

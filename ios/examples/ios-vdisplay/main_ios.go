@@ -12,7 +12,7 @@ import (
 
 //export AGOVRun
 func AGOVRun() {
-	display := vdisplay.Create(720, 1280)
+	display := vdisplay.Create(720, 1280, 320)
 	if display == nil {
 		fmt.Fprintln(os.Stderr, "virtual display host did not create a screen")
 		os.Exit(1)

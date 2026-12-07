@@ -2,13 +2,20 @@
 
 package main
 
+/*
+extern int AGToggleOverlayPreview(const char *bundle);
+*/
 import "C"
 import (
 	"bytes"
+	"context"
 	_ "embed"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"gomaton.dev/sdk/core"
+	"gomaton.dev/sdk/internal/stream"
 	"image"
 	"image/color"
 	"io"
@@ -17,8 +24,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime/coverage"
 	"strings"
+	"sync"
 	"time"
 
 	"gomaton.dev/sdk/apkctl"
@@ -32,6 +41,7 @@ import (
 	"gomaton.dev/sdk/images"
 	"gomaton.dev/sdk/ime"
 	"gomaton.dev/sdk/imgui"
+	"gomaton.dev/sdk/media"
 	"gomaton.dev/sdk/motion"
 	"gomaton.dev/sdk/opencv"
 	"gomaton.dev/sdk/ppocr"
@@ -63,8 +73,63 @@ func eventually(f func() bool) bool {
 
 //export AGSDKProbe
 func AGSDKProbe(directory *C.char) {
-	dir := C.GoString(directory)
-	name := os.Getenv("AGOV_SDK_CASE")
+	probeCase(C.GoString(directory), os.Getenv("AGOV_SDK_CASE"), os.Getenv("AGOV_DEVICE_RUN"), false, "", "", "")
+}
+
+// The local console serializes these calls on a background queue.
+var localPreview *vdisplay.Vdisplay
+var localPreviewLock sync.Mutex
+
+//export AGSDKToggleLocalPreview
+func AGSDKToggleLocalPreview() C.int {
+	return togglePreviewBundle(app.SelfPackage())
+}
+
+//export AGSDKTogglePreviewBundle
+func AGSDKTogglePreviewBundle(bundle *C.char) C.int {
+	if os.Getenv("AGOV_OVERLAY_HOST") == "" && C.GoString(bundle) != app.SelfPackage() {
+		return C.int(C.AGToggleOverlayPreview(bundle))
+	}
+	return togglePreviewBundle(C.GoString(bundle))
+}
+
+func togglePreviewBundle(bundle string) C.int {
+	localPreviewLock.Lock()
+	defer localPreviewLock.Unlock()
+	if localPreview != nil {
+		localPreview.Destroy()
+		localPreview = nil
+		return 0
+	}
+	width, height := 320, 480
+	if bundle != app.SelfPackage() {
+		width, height = 1080, 1920
+	}
+	v := vdisplay.Create(width, height, 320)
+	if v == nil {
+		return -1
+	}
+	if !v.LaunchApp(bundle) {
+		v.Destroy()
+		return -1
+	}
+	v.SetTitle(bundle)
+	v.SetPreviewWindowSize(60)
+	v.ShowPreviewWindow()
+	localPreview = v
+	return 1
+}
+
+//export AGSDKLocalProbe
+func AGSDKLocalProbe(directory, name, run, target, process, marker *C.char) {
+	probeCase(C.GoString(directory), C.GoString(name), C.GoString(run), true, C.GoString(target), C.GoString(process), C.GoString(marker))
+}
+
+func probeCase(dir, name, run string, local bool, target, process, marker string) {
+	if run != "" && !regexp.MustCompile("^[a-f0-9]{32}$").MatchString(run) {
+		return
+	}
+	fmt.Printf("[SDK] start %s\n", name)
 	result := map[string]string{"case": name, "status": "PASS"}
 	defer func() {
 		if err := recover(); err != nil {
@@ -72,26 +137,119 @@ func AGSDKProbe(directory *C.char) {
 			result["error"] = fmt.Sprint(err)
 		}
 		dest := filepath.Join(dir, "sdk-coverage")
-		if err := os.MkdirAll(dest, 0700); err == nil {
-			if err = coverage.WriteMetaDir(dest); err == nil {
-				err = coverage.WriteCountersDir(dest)
-			}
-			if err != nil {
-				result["coverageError"] = err.Error()
+		if run != "" {
+			dest += "-" + run
+		}
+		if !local {
+			if err := os.MkdirAll(dest, 0700); err == nil {
+				if err = coverage.WriteMetaDir(dest); err == nil {
+					err = coverage.WriteCountersDir(dest)
+				}
+				if err != nil {
+					result["coverageError"] = err.Error()
+				}
 			}
 		}
+		fmt.Printf("[SDK] result %v\n", result)
 		raw, _ := json.Marshal(result)
+		if run != "" {
+			name = run
+		}
 		path := filepath.Join(dir, "sdk-"+name+".json")
 		if err := os.WriteFile(path+".tmp", raw, 0600); err == nil {
 			_ = os.Rename(path+".tmp", path)
 		}
 	}()
+	if run != "" && !local {
+		require(startEvidence(dir) == nil, "USB evidence listener unavailable")
+	}
 	switch name {
+	case "frontboard-preview":
+		bundle := os.Getenv("AGOV_TARGET_APP")
+		require(bundle != "", "AGOV_TARGET_APP is required")
+		require(togglePreviewBundle(bundle) > 0, "open external preview: %s", bundle)
+		result["target"] = bundle
+		result["displayId"] = fmt.Sprint(localPreview.GetDisplayId())
+		result["status"] = "PREVIEW_OPEN"
+	case "live-h264", "live-vdisplay":
+		if local {
+			result["status"] = "SKIP"
+			result["error"] = "电脑接收和解码需要另一端。手机本地编码请运行 h264。"
+		} else {
+			liveProbe(result, name == "live-vdisplay")
+		}
+	case "preview-touch":
+		previewTouch(result)
+	case "cross-app":
+		if !local {
+			target, process, marker = os.Getenv("AGOV_TARGET_APP"), os.Getenv("AGOV_TARGET_PROCESS"), os.Getenv("AGOV_TARGET_TEXT")
+		}
+		crossApp(result, target, process, marker)
+	case "resource":
+		resourceProbe()
+	case "webui":
+		webProbe()
+	case "core":
+		w, h, scale, _ := core.DeviceGetDisplayInfo(0)
+		require(w > 0 && h > 0 && scale > 0, "primary display")
+		result["display"] = fmt.Sprintf("%dx%d", w, h)
+	case "h264", "h264-vdisplay":
+		recording := run
+		if recording == "" {
+			recording = name
+		}
+		var mu sync.Mutex
+		var encoded bytes.Buffer
+		var frames int
+		core.H264StreamSetCallback(func(packet []byte) {
+			if len(packet) < 6 || packet[0] != 0 || !bytes.HasPrefix(packet[1:], []byte{0, 0, 0, 1}) {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if encoded.Len()+len(packet)-1 <= 12<<20 {
+				encoded.Write(packet[1:])
+				frames++
+			}
+		})
+		defer core.H264StreamSetCallback(nil)
+		if name == "h264-vdisplay" {
+			v := newProbeDisplay()
+			defer v.Destroy()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			err := stream.Capture(ctx, stream.Config{DisplayID: v.GetDisplayId(), FPS: 15, Bitrate: 1500000})
+			require(errors.Is(err, context.DeadlineExceeded), "secondary encoder: %v", err)
+			result["displayId"] = fmt.Sprint(v.GetDisplayId())
+		} else {
+			core.SetEncoderParams(720, 1500000, 15)
+			core.StartEncoding()
+			time.Sleep(5 * time.Second)
+			core.StopEncoding()
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		require(frames >= 2, "only %d video packets", frames)
+		require(os.WriteFile(filepath.Join(dir, "sdk-"+recording+".h264"), encoded.Bytes(), 0600) == nil, "write H.264")
+		result["packets"] = fmt.Sprint(frames)
 	case "apkctl":
 		require(apkctl.Eval("sdk-ci", "var counter=1; ++counter") == "2", "first evaluation")
 		require(apkctl.Eval("sdk-ci", "++counter") == "3", "context persistence")
+		bridge := apkctl.Eval("sdk-ci", `(function(){
+			var V=objc.class("UIView"), view=objc.call(objc.call(V,"alloc"),"init"), calls=0;
+			objc.call(V,"performWithoutAnimation:",function(){
+				calls++;
+				objc.call(view,"setTransform:",{a:1,b:0,c:0,d:1,tx:17,ty:23});
+			});
+			var t=objc.call(view,"transform");
+			var a=objc.call(objc.call(objc.class("NSAttributedString"),"alloc"),"initWithString:","sdk");
+			return calls+":"+t.tx+":"+t.ty+":"+objc.call(a,"length");
+		})()`)
+		require(bridge == "1:17:23:3", "UIKit bridge: %q", bridge)
 	case "app":
-		require(app.SelfPackage() == "dev.gomaton.script", "own bundle: %q", app.SelfPackage())
+		bundle := app.SelfPackage()
+		require(bundle != "", "host bundle ID unavailable")
+		result["bundle"] = bundle
 	case "console":
 		c := console.New()
 		defer c.Destroy()
@@ -104,9 +262,9 @@ func AGSDKProbe(directory *C.char) {
 		require(eventually(c.IsVisible), "show")
 	case "device":
 		w, h, scale, rotation := device.GetDisplayInfo()
-		require(w > 0 && h > 0 && scale > 0, "display %dx%d scale=%g", w, h, scale)
-		a, b, c, d := device.GetDisplayInfo(0)
-		require(a == w && b == h && c == scale && d == rotation, "default display differs")
+		require(w > 0 && h > 0 && scale > 0, "display %dx%d density=%d", w, h, scale)
+		a, b, c, d := core.DeviceGetDisplayInfo(0)
+		require(a == w && b == h && int(math.Round(c)) == scale && d == rotation, "default display differs")
 	case "dotocr":
 		id := dotocr.SetDict("X$ff$1$1$4")
 		require(id > 0, "dictionary handle %d", id)
@@ -168,15 +326,31 @@ func AGSDKProbe(directory *C.char) {
 		err := imgui.Init()
 		require(err == nil, "init: %v", err)
 		defer imgui.Close()
-		rendered := make(chan struct{}, 1)
+		rendered := make(chan bool, 1)
 		imgui.Run(func() {
+			visible := imgui.Begin("SDK render test")
+			ok := false
+			if visible {
+				textSize := imgui.CalcTextSize("SDK")
+				start := imgui.CursorPos()
+				imgui.Text("SDK")
+				imgui.Button("Test button")
+				imgui.ProgressBar(0.5)
+				imgui.Dummy(imgui.NewVec2(8, 12))
+				ok = textSize.X > 0 && textSize.Y > 0 && imgui.CursorPos().Y > start.Y
+			}
+			imgui.End()
+			if !visible {
+				return
+			}
 			select {
-			case rendered <- struct{}{}:
+			case rendered <- ok:
 			default:
 			}
 		})
 		select {
-		case <-rendered:
+		case ok := <-rendered:
+			require(ok, "invalid text or widget layout")
 		case <-time.After(4 * time.Second):
 			panic("no Metal render callback")
 		}
@@ -187,6 +361,17 @@ func AGSDKProbe(directory *C.char) {
 		copy := mat.Clone()
 		defer copy.Close()
 		require(!copy.Empty() && copy.Rows() == 2 && copy.Cols() == 2 && copy.GetUCharAt(1, 0) == 3 && bytes.Equal(copy.ToBytes(), []byte{1, 2, 3, 4}), "matrix clone/pixels")
+		out := opencv.NewMat()
+		defer out.Close()
+		require(mat.Channels() == 1 && mat.Total() == 4, "matrix geometry")
+		opencv.Flip(mat, &out, 1)
+		require(bytes.Equal(out.ToBytes(), []byte{2, 1, 4, 3}), "horizontal flip")
+		opencv.Threshold(mat, &out, 2, 255, opencv.ThresholdBinary)
+		require(opencv.CountNonZero(out) == 2 && bytes.Equal(out.ToBytes(), []byte{0, 0, 255, 255}), "threshold mask")
+		opencv.BitwiseNot(mat, &out)
+		require(bytes.Equal(out.ToBytes(), []byte{254, 253, 252, 251}), "invert")
+		opencv.Resize(mat, &out, image.Pt(4, 4), 0, 0, opencv.InterpolationNearestNeighbor)
+		require(out.Rows() == 4 && out.Cols() == 4 && out.GetUCharAt(3, 3) == 4, "resize")
 	case "ppocr-v2", "ppocr-v5":
 		model := ppocr.New(strings.TrimPrefix(name, "ppocr-"))
 		require(model != nil, "model load")
@@ -238,6 +423,8 @@ func AGSDKProbe(directory *C.char) {
 		defer m.Close()
 		rows := m.DetectFromImage(image.NewNRGBA(image.Rect(0, 0, 64, 64)))
 		require(len(rows) == 1 && rows[0].Label == "fixture" && rows[0].Score > .9, "decoded results: %+v", rows)
+	case "media":
+		require(media.PlayMP3(filepath.Join(dir, "missing-audio.mp3")) != nil, "missing audio accepted")
 	case "motion", "uiacc", "ime", "images", "vdisplay":
 		exerciseDisplay(name)
 	default:
@@ -246,11 +433,14 @@ func AGSDKProbe(directory *C.char) {
 }
 
 func exerciseDisplay(name string) {
-	v := vdisplay.Create(320, 480)
+	v := vdisplay.Create(320, 480, 320)
 	require(v != nil, "create")
 	defer v.Destroy()
 	id := v.GetDisplayId()
-	require(id > 0 && v.LaunchApp("dev.gomaton.script"), "launch %d", id)
+	require(id > 0, "invalid virtual display ID: %d", id)
+	bundle := app.SelfPackage()
+	require(bundle != "", "display %d: host bundle ID unavailable", id)
+	require(v.LaunchApp(bundle), "display %d: unable to launch %q", id, bundle)
 	switch name {
 	case "vdisplay":
 		found := func() bool {
@@ -289,14 +479,21 @@ func exerciseDisplay(name string) {
 		case "uiacc":
 			selection := u.TextContains("er").TextStartsWith("ze").TextEndsWith("ro").TextMatches("^zero$").
 				IdContains("ount").IdStartsWith("cou").IdEndsWith("ter").IdMatches("^counter$").
-				ClassName(counter.GetClassName()).ClassNameContains("Button").PackageName("dev.gomaton.script").
+				ClassName(counter.GetClassName()).ClassNameContains("Button").PackageName(app.SelfPackage()).
 				Clickable(true).Enabled(true).Selected(false).Checked(false).Password(false)
 			found := selection.Find()
 			require(len(found) == 1 && found[0].GetText() == "zero", "selector chain matched %d nodes; counter: %s", len(found), counter.ToString())
-			require(counter.GetEnabled() && !counter.GetSelected() && !counter.GetChecked() && !counter.GetPassword() && counter.GetPackageName() == "dev.gomaton.script" && counter.GetBoundsInParent().Width > 0, "node attributes")
+			require(counter.GetEnabled() && !counter.GetSelected() && !counter.GetChecked() && !counter.GetPassword() && counter.GetPackageName() == app.SelfPackage() && counter.GetBoundsInParent().Width > 0, "node attributes")
+			parent := counter.GetParent()
+			require(counter.IsValid() && parent != nil && parent.GetChild(counter.GetIndex()).GetId() == "counter", "node parent/child")
+			require(len(parent.GetChildren()) >= 3 && len(counter.GetSiblings()) >= 2, "node siblings")
+			field := u.Id("input").FindOnce()
+			require(field != nil && field.SetText("source209") && field.SetSelection(0, 6), "set text/selection")
+			require(!field.SetSelection(0, 1000), "out of range selection accepted")
 			require(counter.GetId() == "counter" && counter.GetClickable() && counter.Click(), "node click")
 			require(u.Text("one").WaitFor(2000) != nil, "click callback")
-			require(v.LaunchApp("dev.gomaton.script") && !counter.Click(), "stale node accepted")
+			require(v.LaunchApp(app.SelfPackage()) && !counter.Click(), "stale node accepted")
+			require(u.Text("one").WaitFor(2000) != nil, "reopening the same display reset its counter")
 		case "motion":
 			rect := counter.GetBounds()
 			motion.Click(rect.CenterX, rect.CenterY, 0, id)

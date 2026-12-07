@@ -1,0 +1,49 @@
+default = "user:autogo-run"
+
+[[configurations]]
+id = "user:autogo-init"
+name = "AutoGo · 初始化原版 iOS 项目"
+command = "powershell.exe"
+args = ["-NoProfile","-ExecutionPolicy","Bypass","-File","autogo-ios.ps1","init"]
+
+[[configurations]]
+id = "user:autogo-connect"
+name = "AutoGo · 连接 iPhone"
+command = "powershell.exe"
+args = ["-NoProfile","-ExecutionPolicy","Bypass","-File","autogo-ios.ps1","connect"]
+
+[[configurations]]
+id = "user:autogo-deploy"
+name = "AutoGo · 同步资源"
+command = "powershell.exe"
+args = ["-NoProfile","-ExecutionPolicy","Bypass","-File","autogo-ios.ps1","deploy"]
+
+[[configurations]]
+id = "user:autogo-run"
+name = "AutoGo · 原生运行"
+command = "powershell.exe"
+args = ["-NoProfile","-ExecutionPolicy","Bypass","-File","autogo-ios.ps1","run"]
+
+[[configurations]]
+id = "user:autogo-source"
+name = "AutoGo · 源码运行"
+command = "powershell.exe"
+args = ["-NoProfile","-ExecutionPolicy","Bypass","-File","autogo-ios.ps1","source"]
+
+[[configurations]]
+id = "user:autogo-stop"
+name = "AutoGo · 停止脚本"
+command = "powershell.exe"
+args = ["-NoProfile","-ExecutionPolicy","Bypass","-File","autogo-ios.ps1","stop"]
+
+[[configurations]]
+id = "user:autogo-build"
+name = "AutoGo · 编译 iOS 可执行文件"
+command = "powershell.exe"
+args = ["-NoProfile","-ExecutionPolicy","Bypass","-File","autogo-ios.ps1","build"]
+
+[[configurations]]
+id = "user:autogo-ipa"
+name = "AutoGo · 打包 IPA"
+command = "powershell.exe"
+args = ["-NoProfile","-ExecutionPolicy","Bypass","-File","autogo-ios.ps1","ipa"]

@@ -85,6 +85,14 @@ static BOOL AGWriteTouchJournal(BOOL active,NSString **error){
        ![NSFileManager.defaultManager setAttributes:@{NSFilePosixPermissions:@0600} ofItemAtPath:path error:&failure]){
         if(error)*error=failure.localizedDescription ?: @"触点状态记录失败";return NO;
     }
+    if (geteuid()==0) {
+        struct stat owner;
+        if (stat(AGRuntimeDocumentsPath().fileSystemRepresentation,&owner)!=0) { if(error)*error=@"无法读取宿主目录所有权"; return NO; }
+        int fd=open(path.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+        if (fd<0) { if(error)*error=@"无法保持触点记录所有权"; return NO; }
+        int code=fchown(fd,owner.st_uid,owner.st_gid);close(fd);
+        if (code) { if(error)*error=@"无法保持触点记录所有权"; return NO; }
+    }
     return YES;
 }
 ag_ios_result AGRecoverOrphanTouches(void){
@@ -142,11 +150,13 @@ static ag_ios_result SendFrameWithReleases(NSArray *points,NSDictionary *release
     if (!next.count && !contacts.count) return AGJSON(@{@"submitted":@NO});
     uint64_t timestamp = mach_absolute_time();
     uint32_t mask = 4;
-    if (contacts.count != next.count || ![[NSSet setWithArray:contacts.allKeys] isEqualToSet:[NSSet setWithArray:next.allKeys]]) mask |= 3;
-    Event parent = createHand(kCFAllocatorDefault,timestamp,3,0,0,mask,0,0,0,0,0,0,next.count > 0,next.count > 0,0);
+    if (contacts.count != next.count || ![[NSSet setWithArray:contacts.allKeys] isEqualToSet:[NSSet setWithArray:next.allKeys]]) mask |= 0x23;
+    NSNumber *primary=[[next.allKeys sortedArrayUsingSelector:@selector(compare:)] firstObject] ?: [[contacts.allKeys sortedArrayUsingSelector:@selector(compare:)] firstObject];
+    NSDictionary *location=next[primary] ?: released[primary] ?: contacts[primary];
+    Event parent = createHand(kCFAllocatorDefault,timestamp,3,0,0,mask,0,[location[@"x"] doubleValue],[location[@"y"] doubleValue],0,0,0,next.count > 0,next.count > 0,0);
     if (!parent) return AGError(3,@"无法创建触摸父事件");
     // DigitizerIsDisplayIntegrated 字段；事件仍需系统授权，符号存在不表示注入已生效。
-    setInteger(parent,4,next.count);
+    setInteger(parent,4,next.count>0);
     setInteger(parent,0xb0019,1);
     if (senderID && setSender) setSender(parent,senderID);
     NSMutableSet *all = [NSMutableSet setWithArray:contacts.allKeys]; [all addObjectsFromArray:next.allKeys];
@@ -154,8 +164,8 @@ static ag_ios_result SendFrameWithReleases(NSArray *points,NSDictionary *release
         NSDictionary *old = contacts[finger], *current = next[finger];
         NSDictionary *p = current ?: released[finger] ?: old;
         BOOL down = current != nil;
-        uint32_t change = (!old || !current) ? 7 : 4;
-        Event child = createFinger(kCFAllocatorDefault,timestamp,finger.unsignedIntValue,2,change,[p[@"x"] doubleValue],[p[@"y"] doubleValue],0,down ? 1 : 0,0,down,down,0);
+        uint32_t change = (!old || !current) ? 0x27 : 4;
+        Event child = createFinger(kCFAllocatorDefault,timestamp,finger.unsignedIntValue+1,finger.unsignedIntValue+1,change,[p[@"x"] doubleValue],[p[@"y"] doubleValue],0,down ? 1 : 0,0,down,down,0);
         if (!child) { CFRelease(parent); return AGError(3,@"无法创建手指事件，整帧未提交"); }
         setInteger(child,0xb0019,1);
         appendEvent(parent,child,0); CFRelease(child);

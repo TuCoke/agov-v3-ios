@@ -178,7 +178,7 @@ static NSDictionary *ax_row_from_attrs(NSDictionary *attrs,
     };
 }
 
-static void ax_append_rows(NSDictionary *snapshot, CGRect parentFrame, int sibling, NSUInteger depth,
+static void ax_append_rows(NSDictionary *snapshot, CGRect parentFrame, int sibling, NSInteger parentRow, NSUInteger depth,
                            NSUInteger *visited, NSMutableArray *rows) {
     if (depth >= 256 || *visited >= 20000 || ![snapshot isKindOfClass:NSDictionary.class]) return;
     (*visited)++;
@@ -187,10 +187,16 @@ static void ax_append_rows(NSDictionary *snapshot, CGRect parentFrame, int sibli
     CGRect frame = CGRectZero;
     NSDictionary *row = ax_row_from_attrs(snapshot[@"UIAccessibilitySnapshotKeyAttributes"],
         parentFrame, sibling, (int)[children count], gScreenScale, gScreenPt, &frame);
-    if (row) [rows addObject:row];
+    NSInteger currentRow=-1;
+    if (row) {
+        NSMutableDictionary *record=[row mutableCopy];
+        record[@"parentIndex"]=@(parentRow);
+        currentRow=rows.count;
+        [rows addObject:record];
+    }
     int index = 0;
     for (NSDictionary *child in children) {
-        ax_append_rows(child, frame, index++, depth + 1, visited, rows);
+        ax_append_rows(child, frame, index++, currentRow, depth + 1, visited, rows);
         if (*visited >= 20000) break;
     }
 }
@@ -218,7 +224,7 @@ char *AXSweepNodesJSON(char *err, size_t errcap) {
             }
             NSMutableArray *rows = [NSMutableArray array];
             NSUInteger visited = 0;
-            ax_append_rows(snapshot, CGRectZero, -1, 0, &visited, rows);
+            ax_append_rows(snapshot, CGRectZero, -1, -1, 0, &visited, rows);
             NSError *error = nil;
             NSData *data = [NSJSONSerialization dataWithJSONObject:rows options:0 error:&error];
             if (!data) {

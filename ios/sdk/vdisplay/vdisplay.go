@@ -1,10 +1,9 @@
 //go:build ios && cgo
 
-// Package vdisplay manages iOS virtual displays and native host preview windows.
+// Package vdisplay manages virtual displays and Java-native preview windows.
 package vdisplay
 
 import (
-	"os"
 	"strconv"
 	"sync"
 
@@ -29,7 +28,7 @@ const (
 type previewEvent struct{ x, y, action int }
 
 type Vdisplay struct {
-	// op serializes host commands; never acquired by the bridge event callback.
+	// op serializes Java commands; never acquired by the JNI event callback.
 	op            sync.Mutex
 	mu            sync.Mutex
 	displayId     int
@@ -37,6 +36,14 @@ type Vdisplay struct {
 	touchCallback func(x, y, action, displayId int)
 	pending       []previewEvent
 	dispatching   bool
+
+	// Protected by op. Replay presets until the first successful explicit Show;
+	// afterwards native dragging/resizing remains authoritative.
+	previewShown       bool
+	previewPercent     int
+	previewSizePending bool
+	previewX, previewY int
+	previewPosPending  bool
 }
 
 var mu sync.Mutex
@@ -44,9 +51,7 @@ var vdisplayMap = make(map[int]*Vdisplay)
 
 func init() {
 	vdisplayhost.VdisplayPreviewSetCallback(receivePreviewEvent)
-	if os.Getuid() == 0 {
-		vdisplayhost.VdisplayPrepare()
-	}
+	vdisplayhost.VdisplayPrepare()
 }
 
 type VdisplayInfo = vdisplayhost.VdisplayInfo
@@ -54,7 +59,7 @@ type VdisplayInfo = vdisplayhost.VdisplayInfo
 func GetList() []VdisplayInfo { return vdisplayhost.VdisplayGetList() }
 
 // Create creates the virtual screen only. No ImGui/rendering window is initialized.
-func Create(width, height int) *Vdisplay {
+func Create(width, height, dpi int) *Vdisplay {
 	id := vdisplayhost.VdisplayCreate(width, height)
 	if id < 1 {
 		return nil
@@ -75,14 +80,21 @@ func (v *Vdisplay) command(command, a, b int, text string) {
 	if !v.alive() {
 		return
 	}
-	if !vdisplayhost.VdisplayPreview(v.displayId, command, a, b, text) {
-		vdisplayhost.LogE("AutoGoNativePreview", "Preview command failed, display="+strconv.Itoa(v.displayId))
-	}
+	v.commandLocked(command, a, b, text)
 }
 
-// LaunchApp restarts the target bundle on this display, waits for its live source
-// context, and returns with the preview hidden. Call ShowPreviewWindow explicitly
-// to show it. Failure or timeout returns false; no caller sleep is required.
+// commandLocked requires op and a live display.
+func (v *Vdisplay) commandLocked(command, a, b int, text string) bool {
+	if !vdisplayhost.VdisplayPreview(v.displayId, command, a, b, text) {
+		vdisplayhost.LogE("AutoGoNativePreview", "Preview command failed, display="+strconv.Itoa(v.displayId))
+		return false
+	}
+	return true
+}
+
+// LaunchApp reuses a compatible live Android Task when the device supports handoff.
+// An ordinary main-screen instance may be cold-started once to establish the requested layout.
+// No caller-side marker or extra initialization is required.
 func (v *Vdisplay) LaunchApp(packageName string) bool {
 	v.op.Lock()
 	defer v.op.Unlock()
@@ -97,10 +109,9 @@ func (v *Vdisplay) LaunchApp(packageName string) bool {
 }
 func (v *Vdisplay) SetTitle(title string) { v.command(previewTitle, 0, 0, title) }
 
-// SetTouchCallback observes optional host touch events asynchronously and in order.
-// Remote-hosted interaction may not emit events. It may call this object's methods.
-// Consecutive queued moves may be coalesced; a stalled callback exceeding the bounded
-// queue receives ActionCancel to resync.
+// SetTouchCallback observes injected preview touch events asynchronously and in order.
+// It may call this object's methods. Consecutive queued moves may be coalesced;
+// a stalled callback exceeding the bounded queue receives ActionCancel to resync.
 func (v *Vdisplay) SetTouchCallback(callback func(x, y, action, displayId int)) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -109,19 +120,65 @@ func (v *Vdisplay) SetTouchCallback(callback func(x, y, action, displayId int)) 
 	}
 }
 
-// ShowPreviewWindow asks the native host to show this display's preview.
-func (v *Vdisplay) ShowPreviewWindow() { v.command(previewShow, 0, 0, "") }
+// ShowPreviewWindow shows the preview without changing the direction selected in its title bar.
+// The rotation button is offered only when the display was created with width > height.
+// The last configured normal/minimized state is preserved across Hide/Show.
+func (v *Vdisplay) ShowPreviewWindow() {
+	v.op.Lock()
+	defer v.op.Unlock()
+	if !v.alive() {
+		return
+	}
+	// Apply presets before explicit SHOW, rather than resizing/moving after it.
+	// Keep both presets on failure: native setup may need to be retried.
+	if v.previewSizePending && !v.commandLocked(previewSize, v.previewPercent, 0, "") {
+		return
+	}
+	if v.previewPosPending && !v.commandLocked(previewPosition, v.previewX, v.previewY, "") {
+		return
+	}
+	if v.commandLocked(previewShow, 0, 0, "") {
+		v.previewShown = true
+		v.previewSizePending = false
+		v.previewPosPending = false
+	}
+}
 
-// HidePreviewWindow hides the preview without destroying the virtual display.
+// HidePreviewWindow hides only the preview. Capture and the source display keep running.
 func (v *Vdisplay) HidePreviewWindow() { v.command(previewHide, 0, 0, "") }
 
-// SetPreviewWindowSize requests a percentage scale from the native preview host.
+// SetPreviewWindowSize scales the source picture by percent (10..99, default 50).
+// For a 1080x1920 source, 50 gives a 540x960 picture; native chrome is added separately.
+// Below 10 minimizes without stopping capture. 100 or above maximizes to the device
+// full physical display, preserving aspect ratio, with no border and black letterboxing
+// covering the status and navigation bar regions too. Only the restore button remains.
+// A normal percentage restores a visible minimized preview, but does not show a hidden one.
+// Small pictures keep their exact size even when the title bar needs more horizontal room.
+// Before the first Show, the latest value is also saved and reapplied on Show.
 func (v *Vdisplay) SetPreviewWindowSize(percent int) {
-	v.command(previewSize, percent, 0, "")
+	v.op.Lock()
+	defer v.op.Unlock()
+	if !v.alive() {
+		return
+	}
+	v.previewPercent = percent
+	// Keep the existing immediate update (iOS can show a panel during LaunchApp).
+	v.previewSizePending = !v.commandLocked(previewSize, percent, 0, "") || !v.previewShown
 }
-func (v *Vdisplay) SetPreviewWindowPos(x, y int) { v.command(previewPosition, x, y, "") }
 
-// Destroy disposes the display and its preview, and stops local callback delivery.
+// SetPreviewWindowPos saves the latest position before the first Show as well.
+func (v *Vdisplay) SetPreviewWindowPos(x, y int) {
+	v.op.Lock()
+	defer v.op.Unlock()
+	if !v.alive() {
+		return
+	}
+	v.previewX, v.previewY = x, y
+	v.previewPosPending = !v.commandLocked(previewPosition, x, y, "") || !v.previewShown
+}
+
+// Destroy disposes the display. On supported devices, Task migration completes before
+// virtual input metadata is closed. App/system-initiated restarts cannot be prevented.
 func (v *Vdisplay) Destroy() {
 	v.op.Lock()
 	defer v.op.Unlock()
@@ -137,6 +194,7 @@ func (v *Vdisplay) Destroy() {
 	mu.Lock()
 	delete(vdisplayMap, v.displayId)
 	mu.Unlock()
+	// Java destroys the preview before disposing capture and the source virtual display.
 	vdisplayhost.VdisplayDestroy(v.displayId)
 }
 

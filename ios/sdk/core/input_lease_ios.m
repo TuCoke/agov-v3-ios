@@ -29,6 +29,11 @@ ag_ios_result AGInputLeaseAcquire(void) {
         if(fd<0)return AGError(3,[NSString stringWithFormat:@"无法打开设备操作锁: %d",errno]);
         struct stat info;
         if(fstat(fd,&info)!=0 || !S_ISREG(info.st_mode)){close(fd);return AGError(3,@"设备操作锁不是普通文件");}
+        // A privileged rendering helper and the mobile app share this inode.
+        // Keep a newly created lock accessible to the container's owner.
+        struct stat owner;
+        if (geteuid()==0 && info.st_uid==0 && stat(directory.fileSystemRepresentation,&owner)==0 && owner.st_uid!=0 &&
+            fchown(fd,owner.st_uid,owner.st_gid)!=0) {close(fd);return AGError(3,@"无法保持设备锁的宿主所有权");}
         int result;
         do{result=flock(fd,LOCK_EX|LOCK_NB);}while(result!=0 && errno==EINTR);
         if(result!=0){int code=errno;close(fd);return AGError(code==EWOULDBLOCK?5:3,

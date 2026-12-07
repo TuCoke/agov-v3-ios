@@ -12,6 +12,7 @@ static _Atomic int64_t nextDisplay;
 @property(nonatomic,strong) AGDisplayPreview *view;
 @property(nonatomic,strong) AGControlPipe *pipe;
 @property(nonatomic,strong) NSNumber *remote;
+@property(nonatomic,copy) NSString *frameToken;
 @property(nonatomic) BOOL polling;
 @property(nonatomic) uint64_t generation;
 - (void)hide;
@@ -23,11 +24,20 @@ static _Atomic int64_t nextDisplay;
 }
 - (void)poll {
     if (self.polling || !self.view.superview || self.view.hidden) return;
-    self.polling=YES;
     uint64_t generation=self.generation;
+    self.polling=YES;
+    if (!self.view.wantsFrame) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            self.polling=NO;
+            [self poll];
+        });
+        return;
+    }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
         NSDictionary *r=[self.pipe request:@"preview-image" parameters:@{@"displayId":self.remote} error:NULL];
-        NSData *data=r[@"jpeg"] ? [[NSData alloc] initWithBase64EncodedString:r[@"jpeg"] options:0] : nil;
+        // Older hosts return only the image on the matched request.
+        BOOL matches = !r[@"displayId"] || [self.remote isEqual:r[@"displayId"]];
+        NSData *data=matches && r[@"jpeg"] ? [[NSData alloc] initWithBase64EncodedString:r[@"jpeg"] options:0] : nil;
         UIImage *frame=data ? [UIImage imageWithData:data] : nil;
         dispatch_async(dispatch_get_main_queue(),^{
             self.polling=NO;
@@ -35,6 +45,11 @@ static _Atomic int64_t nextDisplay;
                 [self poll]; // A new show may have been waiting for this request to finish.
                 return;
             }
+            if (self.frameToken && ![self.frameToken isEqual:r[@"token"]]) {
+                // Cancel the old contact while its original scene token is still current.
+                [self.view presentThumbnail:nil];
+            }
+            self.frameToken = frame ? r[@"token"] : nil;
             [self.view presentThumbnail:frame];
             if (self.view.superview)
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(frame ? 150 : 1000)*NSEC_PER_MSEC),dispatch_get_main_queue(),^{ if (generation==self.generation) [self poll]; });
@@ -132,6 +147,11 @@ static void onUI(void (^action)(void)) {
         if (!s.control.connected) s.live=NO;
         return nil;
     }
+    if (local && response[@"displayId"] && ![response[@"displayId"] isEqual:request[@"displayId"]]) {
+        if (error) *error=[NSError errorWithDomain:@"dev.gomaton.remote" code:2
+            userInfo:@{NSLocalizedDescriptionKey:@"Host response belongs to a different virtual display"}];
+        return nil;
+    }
     NSMutableDictionary *result=[response mutableCopy];
     result[@"_connectionEpoch"]=@(s.epoch);
     @synchronized(s) {
@@ -165,11 +185,15 @@ static void onUI(void (^action)(void)) {
                 sourcePixels:CGSizeMake([params[@"width"] intValue],[params[@"height"] intValue])];
             dispatch_queue_t input=dispatch_queue_create("dev.gomaton.shared.input",DISPATCH_QUEUE_SERIAL);
             __weak AGGroupSession *weak=s;
+            __weak AGGroupPanel *weakPanel=panel;
             panel.view.touchHandler=^(int display,int action,int x,int y){
+                NSString *token=weakPanel.frameToken;
                 dispatch_async(input,^{
                     AGGroupSession *current=weak;
                     if (!current.live) return;
-                    [current.control request:@"touch" parameters:@{@"displayId":remote,@"action":@(action),@"fingerId":@0,@"x":@(x),@"y":@(y)} error:NULL];
+                    NSMutableDictionary *event=[@{@"displayId":remote,@"action":@(action),@"fingerId":@0,@"x":@(x),@"y":@(y)} mutableCopy];
+                    if (token) event[@"token"]=token;
+                    [current.control request:@"touch" parameters:event error:NULL];
                     AGDeliverPreviewTouch(display,action,x,y);
                 });
             };
@@ -177,7 +201,15 @@ static void onUI(void (^action)(void)) {
         });
     } else if ([op isEqual:@"destroy"] || [op isEqual:@"launch"]) {
         onUI(^{
-            [s.panels[local] hide];
+            AGGroupPanel *panel=s.panels[local];
+            if ([op isEqual:@"launch"] && [response[@"sourceReused"] boolValue]) {
+                panel.generation++;
+                [panel.view presentThumbnail:nil];
+                panel.frameToken=nil;
+                [panel poll];
+            } else {
+                [panel hide];
+            }
             if ([op isEqual:@"destroy"]) [s.panels removeObjectForKey:local];
         });
     }

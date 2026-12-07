@@ -91,3 +91,8 @@ func S2b(s string) bool {
 	b, _ := strconv.ParseBool(strings.TrimSpace(s))
 	return b
 }
+
+// Android-only calls retain the iOS behavior of the unified SDK.
+func LogI(label string, message ...any) {}
+func LogE(label string, message ...any) {}
+func Shell(cmd string) string           { return "" }

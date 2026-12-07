@@ -22,3 +22,8 @@ func InputText(text string, displayIDs ...int) {
 	displayId := displayid.First(displayIDs)
 	core.ImeInputText(text, displayId)
 }
+
+// Android input-method management has no iOS counterpart in the unified SDK.
+func KeyAction(code int)               {}
+func GetIMEList() []string             { return nil }
+func SetCurrentIME(packageName string) {}

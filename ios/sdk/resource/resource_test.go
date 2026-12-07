@@ -3,6 +3,8 @@ package resource
 import (
 	"archive/zip"
 	"bytes"
+	"image"
+	"image/png"
 	"sync"
 	"testing"
 )
@@ -119,5 +121,26 @@ func TestPNGAndBMPKeepTheirOriginalBytesAndUnambiguousAliases(t *testing.T) {
 	UseArchive(fixture(t, map[string]string{"images/wrong.bmp": png, "images/wrong.png": bmp}))
 	if Image("wrong.bmp") != nil || Image("wrong.png") != nil {
 		t.Fatal("mismatched file extension accepted")
+	}
+}
+
+func TestDecodedResourceAliasesAndReplacement(t *testing.T) {
+	defer UseArchive(embedded)
+	var b bytes.Buffer
+	img := image.NewNRGBA(image.Rect(0, 0, 2, 1))
+	img.Pix[0], img.Pix[3] = 89, 255
+	if err := png.Encode(&b, img); err != nil {
+		t.Fatal(err)
+	}
+	if !UseArchive(fixture(t, map[string]string{"images/Test.png": b.String()})) {
+		t.Fatal("archive rejected")
+	}
+	first := ImageNRGBA("test")
+	if first == nil || first != ImageNRGBA("images/TEST.PNG") || first.NRGBAAt(0, 0).R != 89 {
+		t.Fatal("decoded alias mismatch")
+	}
+	UseArchive(embedded)
+	if ImageNRGBA("test") != nil {
+		t.Fatal("stale decoded image")
 	}
 }

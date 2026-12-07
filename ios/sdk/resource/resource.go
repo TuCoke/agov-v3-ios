@@ -35,7 +35,7 @@ type CompareColor struct {
 	DisplayID int
 }
 type archiveState struct {
-	images  map[string]*[]byte
+	images  map[string]*imageResource
 	texts   map[string]string
 	find    map[string]FindColor
 	compare map[string]CompareColor
@@ -46,7 +46,7 @@ var active atomic.Pointer[archiveState]
 func init() { UseArchive(embedded) }
 
 func empty() *archiveState {
-	return &archiveState{images: map[string]*[]byte{}, texts: map[string]string{}, find: map[string]FindColor{}, compare: map[string]CompareColor{}}
+	return &archiveState{images: map[string]*imageResource{}, texts: map[string]string{}, find: map[string]FindColor{}, compare: map[string]CompareColor{}}
 }
 
 // UseArchive atomically replaces the entire project snapshot. Invalid/missing data
@@ -106,7 +106,7 @@ func decodeArchive(data []byte) (*archiveState, bool) {
 			}
 			key := strings.TrimPrefix(name, "images/")
 			if key != "" && !strings.ContainsAny(key, "/\\") {
-				state.images[key] = &payload
+				state.images[key] = &imageResource{data: payload}
 			}
 		} else if utf8.Valid(payload) && !bytes.ContainsRune(payload, 0) {
 			state.texts[name] = strings.TrimPrefix(string(payload), "\uFEFF")
@@ -114,7 +114,7 @@ func decodeArchive(data []byte) (*archiveState, bool) {
 	}
 	// Bare names are aliases only when a single format exists. Explicit extensions
 	// always select their exact cached bytes, never whichever ZIP member came last.
-	aliases := map[string]*[]byte{}
+	aliases := map[string]*imageResource{}
 	ambiguous := map[string]bool{}
 	for filename, payload := range state.images {
 		stem := filename[:strings.LastIndexByte(filename, '.')]
@@ -161,7 +161,11 @@ func Image(name string) *[]byte {
 	}
 	name = key(name)
 	name = strings.TrimPrefix(name, "images/")
-	return state.images[name]
+	entry := state.images[name]
+	if entry == nil {
+		return nil
+	}
+	return &entry.data
 }
 func Text(name string) (string, bool) {
 	state := active.Load()

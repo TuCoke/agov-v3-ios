@@ -1,1 +1,11 @@
 /out/
+**/__pycache__/
+**/.agov-ios-session.json
+/tools/*.log
+/tools/tools.7z
+# Retired local Python diagnostics; production and CI use tools/agov.
+/tools/ios-debug-pmd3.html
+/tools/ios-debug.html
+/tools/ios_live_probe.py
+/tools/test_ios_debug.py
+/third_party/autogo-reference/ios-2.0.4/sdk/shell/AutoGoRunner.app/ct_bypass

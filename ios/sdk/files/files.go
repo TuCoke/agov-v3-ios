@@ -9,8 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"gomaton.dev/sdk/files/plist"
 )
 
 // IsFile 返回路径path是否是文件。
@@ -109,21 +107,6 @@ func ReadBytes(path string) []byte {
 	return data
 }
 
-// ReadPlist 读取plist文件path的所有内容并返回。支持XML和二进制plist，读取失败返回nil。
-func ReadPlist(path string) map[string]interface{} {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer file.Close()
-
-	data := make(map[string]interface{})
-	if err := plist.NewDecoder(file).Decode(&data); err != nil {
-		return nil
-	}
-	return data
-}
-
 // Write 把text写入到文件path中。如果文件存在则覆盖，不存在则创建。
 func Write(path, text string) {
 	_ = os.WriteFile(path, []byte(text), 0644)
@@ -131,48 +114,7 @@ func Write(path, text string) {
 
 // WriteBytes 把bytes写入到文件path中。如果文件存在则覆盖，不存在则创建。
 func WriteBytes(path string, bytes []byte) {
-	Remove(path)
 	_ = os.WriteFile(path, bytes, 0644)
-}
-
-// WritePlist 把data写入到plist文件path中。如果文件存在则覆盖，不存在则创建。写入失败返回false。
-func WritePlist(path string, data map[string]interface{}) bool {
-	if data == nil {
-		return false
-	}
-	if !EnsureDir(path) {
-		return false
-	}
-
-	file, err := os.Create(path)
-	if err != nil {
-		return false
-	}
-	defer file.Close()
-
-	return plist.NewEncoder(file).Encode(data) == nil
-}
-
-// GetPlistValue 读取plist文件path中key对应的值。读取失败或key不存在时返回nil。
-func GetPlistValue(path, key string) interface{} {
-	data := ReadPlist(path)
-	if data == nil {
-		return nil
-	}
-	return data[key]
-}
-
-// SetPlistValue 设置plist文件path中key对应的值。如果文件不存在会创建新的plist文件，写入失败返回false。
-func SetPlistValue(path, key string, value interface{}) bool {
-	data := ReadPlist(path)
-	if data == nil {
-		if Exists(path) {
-			return false
-		}
-		data = make(map[string]interface{})
-	}
-	data[key] = value
-	return WritePlist(path, data)
 }
 
 // Append 把text追加到文件path的末尾。如果文件不存在则创建。
@@ -207,14 +149,20 @@ func Copy(fromPath, toPath string) bool {
 	}
 	defer sourceFile.Close()
 
+	sourceInfo, err := sourceFile.Stat()
+	if err != nil || !sourceInfo.Mode().IsRegular() {
+		return false
+	}
+	if destInfo, err := os.Stat(toPath); err == nil && os.SameFile(sourceInfo, destInfo) {
+		return true
+	}
 	destFile, err := os.Create(toPath)
 	if err != nil {
 		return false
 	}
-	defer destFile.Close()
-
 	_, err = io.Copy(destFile, sourceFile)
-	return err == nil
+	closeErr := destFile.Close()
+	return err == nil && closeErr == nil
 }
 
 // Move 移动文件，返回是否移动成功。
@@ -271,11 +219,11 @@ func Remove(path string) bool {
 
 // Path 返回相对路径对应的绝对路径。例如files.path("./1.png")，如果运行这个语句的脚本位于文件夹"/sdcard/脚本/"中，则返回"/sdcard/脚本/1.png"。
 func Path(relativePath string) string {
-	appDir, _ := os.Getwd()
-	if len(relativePath) > 2 && relativePath[:2] == "./" {
-		return appDir + relativePath[1:]
+	absolute, err := filepath.Abs(relativePath)
+	if err != nil {
+		return ""
 	}
-	return appDir + "/" + relativePath
+	return absolute
 }
 
 // ListDir 列出文件夹path下的所有文件和文件夹

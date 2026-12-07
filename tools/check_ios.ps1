@@ -51,7 +51,7 @@ try {
         if ($example -eq 'vision') {
             $extra = @("$vision/libagov_ppocr.a","$vision/libagov_yolo.a","$vision/libncnn.a","$vision/libagov_opencv.a",'-lc++')
         }
-        & "$ToolchainRoot/ios/llvm/bin/ld64.lld.exe" -arch arm64 -platform_version ios 13.0 26.2 -syslibroot $sdk -o "$out/v3-$example" $launcher "$archive" @extra -framework ImageIO -lSystem -lobjc -framework Foundation -framework UIKit -framework CoreFoundation -framework CoreGraphics -framework QuartzCore -framework IOKit -framework Security -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework Accelerate -framework IOSurface -framework NetworkExtension
+        & "$ToolchainRoot/ios/llvm/bin/ld64.lld.exe" -arch arm64 -platform_version ios 13.0 26.2 -syslibroot $sdk -o "$out/v3-$example" $launcher "$archive" @extra -framework ImageIO -lSystem -lobjc -framework Foundation -framework UIKit -framework CoreFoundation -framework CoreGraphics -framework QuartzCore -framework IOKit -framework Security -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework Accelerate -framework IOSurface -framework NetworkExtension -framework UserNotifications -framework AVFoundation -framework Photos -framework MobileCoreServices
         if ($LASTEXITCODE) { throw "iOS executable link failed" }
         $symbols = & "$bin/llvm-nm.exe" "$out/v3-$example"
         if ($LASTEXITCODE) { throw "Cannot inspect iOS executable symbols" }

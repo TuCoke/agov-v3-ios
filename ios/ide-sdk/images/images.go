@@ -286,3 +286,6 @@ func FindImageFromImage(img *image.NRGBA, template *[]byte, isGray, isTransparen
 func FindImageAll(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayId ...int) []Point {
 	return nil
 }
+
+// ReadFromResource returns an independent copy of the named resource image.
+func ReadFromResource(name string) *image.NRGBA { return nil }

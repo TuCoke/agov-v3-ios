@@ -203,7 +203,7 @@ func Touch(display, action, finger, x, y int) bool {
 		return false
 	}
 	args := map[string]any{"displayId": display, "action": action, "fingerId": finger}
-	if action == 0 || action == 2 {
+	if action == 0 || action == 1 || action == 2 {
 		args["x"], args["y"] = x, y
 	}
 	return vdisplayRequest("touch", args, nil)
@@ -236,4 +236,12 @@ func ReadNodes(display int, nodes any) (string, error) {
 
 func ClickNode(display int, token string, x, y int) bool {
 	return token != "" && vdisplayRequest("node-click", map[string]any{"displayId": display, "token": token, "x": x, "y": y}, nil)
+}
+
+func NodeAction(display int, token, key, action, text string, start, end int) bool {
+	return token != "" && key != "" && vdisplayRequest("node-action", map[string]any{"displayId": display, "token": token, "nodeKey": key, "action": action, "text": text, "start": start, "end": end}, nil)
+}
+
+func PrimaryNodeAction(bundle, id, action, text string, start, end int) bool {
+	return id != "" && bundle != "" && vdisplayRequest("primary-node-action", map[string]any{"bundle": bundle, "identifier": id, "action": action, "text": text, "start": start, "end": end}, nil)
 }

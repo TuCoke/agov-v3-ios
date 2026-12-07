@@ -148,3 +148,7 @@ func B2s(b bool) string {
 func S2b(s string) bool {
 	return false
 }
+
+func LogI(label string, message ...any) {}
+func LogE(label string, message ...any) {}
+func Shell(cmd string) string           { return "" }

@@ -26,7 +26,7 @@ func AGOVRun() {
 	for _, event := range []apkctl.LifecycleEvent{apkctl.EventPause, apkctl.EventResume, apkctl.EventStop} {
 		apkctl.RegEvent(event, func() { fmt.Println("脚本事件", event) })
 	}
-	display := vdisplay.Create(720, 1280)
+	display := vdisplay.Create(720, 1280, 320)
 	if display == nil {
 		fmt.Println("副屏创建失败")
 		return
