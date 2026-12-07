@@ -16,6 +16,7 @@ import (
 
 	"gomaton.dev/sdk/internal/bridge"
 	"gomaton.dev/sdk/internal/frame"
+	"gomaton.dev/sdk/internal/inputdevice"
 	"gomaton.dev/sdk/uiacc"
 )
 
@@ -131,6 +132,7 @@ func CreateWithError(width, height, dpi int) (*Vdisplay, error) {
 	}
 	display.unregisterFrame = frame.RegisterDisplay(display.id, display.Capture)
 	display.unregisterNodes = bridge.RegisterDisplay(display.id, display.handle, generation)
+	inputdevice.Prepare(display.id, generation)
 	ownedDisplays.Store(display.id, display)
 	return display, nil
 }
@@ -152,6 +154,10 @@ func commandError(operation, reply string) error {
 func (v *Vdisplay) exec(operation, args string) (string, error) {
 	if v.GetDisplayId() <= 0 || v.generation == 0 {
 		return "", fmt.Errorf("vdisplay: invalid handle")
+	}
+	switch operation {
+	case "touch", "tap", "swipe", "swipe2", "key", "launch", "resize", "rotate", "destroy":
+		defer frame.Invalidate(v.id)
 	}
 	reply, _, ok := bridge.ExecAt(fmt.Sprintf("vdisplay.%s %d%s", operation, v.handle, args), v.generation)
 	if !ok {
@@ -376,6 +382,12 @@ func (v *Vdisplay) Nodes() ([]uiacc.Node, error) {
 
 // Click uses pixel coordinates relative to this display.
 func (v *Vdisplay) Click(x, y int) error {
+	if handled, ok := inputdevice.Swipe(v.GetDisplayId(), x, y, x, y, 20, 0, false); handled {
+		if !ok {
+			return fmt.Errorf("vdisplay: native click failed")
+		}
+		return nil
+	}
 	_, err := v.exec("tap", fmt.Sprintf(" %d %d", x, y))
 	if err != nil && (err.Error() == "vdisplay tap: authorized display tap required" || strings.HasSuffix(err.Error(), fmt.Sprintf("touch injection denied and no accessible click on display %d", v.GetDisplayId())) || strings.HasPrefix(err.Error(), "vdisplay tap: no_uiautomation ")) {
 		return v.authorizedTap(x, y, err)
@@ -385,6 +397,15 @@ func (v *Vdisplay) Click(x, y int) error {
 
 // Swipe performs a single-finger gesture in this display's pixel coordinates.
 func (v *Vdisplay) Swipe(x1, y1, x2, y2, durationMillis int) error {
+	if durationMillis <= 0 {
+		durationMillis = 300
+	}
+	if handled, ok := inputdevice.Swipe(v.GetDisplayId(), x1, y1, x2, y2, durationMillis, 0, false); handled {
+		if !ok {
+			return fmt.Errorf("vdisplay: native swipe failed")
+		}
+		return nil
+	}
 	_, err := v.exec("swipe", fmt.Sprintf(" %d %d %d %d %d", x1, y1, x2, y2, durationMillis))
 	return err
 }
@@ -395,6 +416,7 @@ func (v *Vdisplay) DestroyWithError() error {
 	v.hidePreview(true)
 	_, err := v.exec("destroy", "")
 	if v != nil {
+		inputdevice.Release(v.id)
 		if v.unregisterFrame != nil {
 			v.unregisterFrame()
 		}

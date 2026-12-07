@@ -3,6 +3,7 @@
 package frame
 
 import (
+	"fmt"
 	"image"
 	"sort"
 	"sync"
@@ -11,9 +12,41 @@ import (
 
 type displaySource struct {
 	capture func() (*image.NRGBA, error)
+	rgb     rgbFrameCache
 }
 
 var displays sync.Map
+
+var mainRGBSource = &displaySource{capture: func() (*image.NRGBA, error) {
+	rgba, w, h, err := RGBA()
+	if err != nil {
+		return nil, err
+	}
+	return &image.NRGBA{Pix: rgba, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}, nil
+}}
+
+// Invalidate retires reusable pixels after SDK input or a display mutation.
+func Invalidate(id int) {
+	if id == 0 {
+		mainRGBSource.rgb.invalidate()
+		return
+	}
+	if entry, ok := displays.Load(id); ok {
+		entry.(*displaySource).rgb.invalidate()
+	}
+}
+
+func displayRGB(id int) ([]byte, int, int, error) {
+	if id == 0 {
+		return mainRGBSource.rgb.read(time.Now, func() bool { return true }, mainRGBSource.capture)
+	}
+	entry, ok := displays.Load(id)
+	if !ok {
+		return nil, 0, 0, fmt.Errorf("display %d frame unavailable", id)
+	}
+	source := entry.(*displaySource)
+	return source.rgb.read(time.Now, func() bool { current, _ := displays.Load(id); return current == source }, source.capture)
+}
 
 // RegisterDisplay tracks displays owned by this script.
 func RegisterDisplay(id int, capture func() (*image.NRGBA, error)) func() {

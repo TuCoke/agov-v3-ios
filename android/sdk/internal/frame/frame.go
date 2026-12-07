@@ -4,7 +4,6 @@
 package frame
 
 import (
-	"errors"
 	"image"
 
 	"gomaton.dev/sdk/internal/bridge"
@@ -19,15 +18,7 @@ func RGBA() ([]byte, int, int, error) {
 }
 
 func RGB() ([]byte, int, int, error) {
-	rgba, w, h, err := RGBA()
-	if err != nil {
-		return nil, 0, 0, err
-	}
-	rgb := make([]byte, w*h*3)
-	for i := 0; i < w*h; i++ {
-		copy(rgb[i*3:i*3+3], rgba[i*4:i*4+3])
-	}
-	return rgb, w, h, nil
+	return displayRGB(0)
 }
 
 func Gray() ([]byte, int, int, error) {
@@ -59,12 +50,5 @@ func ImageRGB(img *image.NRGBA) []byte {
 
 // DisplayRGB returns tightly packed pixels from the selected display.
 func DisplayRGB(id int) ([]byte, int, int, error) {
-	if id == 0 {
-		return RGB()
-	}
-	img := Screen(id)
-	if img == nil {
-		return nil, 0, 0, errors.New("display frame unavailable")
-	}
-	return ImageRGB(img), img.Rect.Dx(), img.Rect.Dy(), nil
+	return displayRGB(id)
 }

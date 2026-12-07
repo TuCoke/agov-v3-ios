@@ -8,6 +8,7 @@ import (
 
 	"gomaton.dev/sdk/internal/bridge"
 	"gomaton.dev/sdk/internal/dev"
+	"gomaton.dev/sdk/internal/inputdevice"
 	"gomaton.dev/sdk/vdisplay"
 )
 
@@ -22,7 +23,7 @@ func ClickWithError(x, y, fingerID, displayId int) error {
 	if fingerID < 0 || fingerID > 9 || displayId < 0 || x < 0 || y < 0 {
 		return fmt.Errorf("motion: invalid or unsupported click target")
 	}
-	if fingerID != 0 || (displayId == 0 && useNativeTouch()) {
+	if fingerID != 0 || inputdevice.Prepared(displayId) {
 		return fingerGesture(x, y, x, y, 20, fingerID, displayId, false)
 	}
 	if displayId > 0 {
@@ -51,7 +52,7 @@ func LongClick(x, y, duration, fingerID int, displayIDs ...int) {
 	if duration <= 0 {
 		duration = 600
 	}
-	if fingerID != 0 || (displayId == 0 && useNativeTouch()) {
+	if fingerID != 0 || inputdevice.Prepared(displayId) {
 		_ = fingerGesture(x, y, x, y, duration, fingerID, displayId, false)
 		return
 	}
@@ -69,8 +70,8 @@ func swipe(x1, y1, x2, y2, duration, fingerID, displayId int) error {
 	if duration <= 0 {
 		duration = 300
 	}
-	if displayId == 0 && useNativeTouch() {
-		if !nativeSwipe(x1, y1, x2, y2, duration, fingerID, false) {
+	if handled, ok := inputdevice.Swipe(displayId, x1, y1, x2, y2, duration, fingerID, false); handled {
+		if !ok {
 			return fmt.Errorf("motion: native swipe failed")
 		}
 		return nil
@@ -103,8 +104,7 @@ func Swipe2(x1, y1, x2, y2, duration, fingerID int, displayIDs ...int) {
 	if duration <= 0 {
 		duration = 300
 	}
-	if displayId == 0 && useNativeTouch() {
-		nativeSwipe(x1, y1, x2, y2, duration, fingerID, true)
+	if handled, _ := inputdevice.Swipe(displayId, x1, y1, x2, y2, duration, fingerID, true); handled {
 		return
 	}
 	if fingerID != 0 {

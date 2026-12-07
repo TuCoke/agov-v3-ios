@@ -21,6 +21,7 @@ import (
 
 	"gomaton.dev/sdk/apkctl"
 	"gomaton.dev/sdk/internal/bridge"
+	"gomaton.dev/sdk/internal/inputdevice"
 )
 
 type standalonePreview struct{ cancel context.CancelFunc }
@@ -48,9 +49,12 @@ func (v *Vdisplay) openStandalone() (*standalonePreview, error) {
 	if err = bridge.WriteFrameworkDex(dex); err != nil {
 		return nil, err
 	}
-	input, err := openDisplayInput(ctx, dir, v.id)
-	if err != nil {
-		return nil, err
+	var input func(int, int, int) error
+	if !inputdevice.Prepared(v.id) {
+		input, err = openDisplayInput(ctx, dir, v.id)
+		if err != nil {
+			return nil, err
+		}
 	}
 	cmd := exec.CommandContext(ctx, "/system/bin/app_process", "-Djava.class.path="+dex, "/", "com.autogov.utils.DisplayPreviewMain", strconv.Itoa(v.id))
 	stderr := &previewStderr{out: os.Stderr}
@@ -113,9 +117,12 @@ func (v *Vdisplay) openStandalone() (*standalonePreview, error) {
 				if input != nil {
 					inputErr = input(a, x, y)
 				} else {
-					_, inputErr = v.exec("touch", fmt.Sprintf(" %s %d %d", []string{"d", "u", "m", "c"}[a], x, y))
+					inputErr = v.previewInput(a, x, y)
 				}
 				if inputErr != nil {
+					if input == nil {
+						_ = v.previewInput(ActionCancel, 0, 0)
+					}
 					log.Printf("preview input (display %d): %v", v.id, inputErr)
 					dropGesture = true
 				}

@@ -279,6 +279,7 @@ public final class Utils {
         DataOutputStream out = new DataOutputStream(new BufferedOutputStream(client.getOutputStream()));
         boolean shareFrames = identified && android.os.Build.VERSION.SDK_INT >= 27
                 && !Boolean.getBoolean("agov.sdk.inlineFrames");
+        java.util.Set<String> touchPorts = new java.util.HashSet<>();
         try (VirtualScreens screens = new VirtualScreens()) {
             while (true) {
                 int len = in.readInt();
@@ -317,9 +318,22 @@ public final class Utils {
                     resp = req.startsWith("vdisplay.") ? virtualCommand(screens, req) : handle(req);
                 }
                 catch (Throwable e) { resp = "err"; }
+                if (req.startsWith("touch.bind ") && resp.equals("ok")) {
+                    String[] binding = req.split(" ", -1);
+                    if (binding.length == 4) {
+                        String port = d64(binding[1]);
+                        if (binding[3].equals("1")) touchPorts.add(port);
+                        else touchPorts.remove(port);
+                    }
+                }
                 byte[] rb = resp.getBytes(StandardCharsets.UTF_8);
                 writeReply(out, id, rb);
             }
+        } finally {
+            // Remove associations even when the Go script is killed rather than
+            // calling Destroy. Kernel file closure destroys the uinput devices.
+            for (String port : touchPorts)
+                com.autogo.server.Touch.TouchDisplayBridge.binding(port, "", false);
         }
     }
 
@@ -849,6 +863,12 @@ public final class Utils {
         // 某个参数为空(如 ui.scroll 无选择器时的空 b64 值)会产生空段,必须保留,否则后续参数错位、越界。
         String[] p = line.split(" ", -1);
         switch (p[0]) {
+            case "touch.info": {
+                String info = com.autogo.server.Touch.TouchDisplayBridge.info(i(p[1]));
+                return info == null ? "err display unavailable" : "ok " + Base64.encodeToString(info.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+            }
+            case "touch.bind": return b(com.autogo.server.Touch.TouchDisplayBridge.binding(d64(p[1]), d64(p[2]), p[3].equals("1")));
+            case "touch.device": return "ok " + com.autogo.server.Touch.TouchDisplayBridge.deviceDisplay(d64(p[1]));
             case "overlay.command": return "ok " + com.autogo.server.overlay.NativeOverlays.command(ScriptAlert.overlayContext(ctx()), i(p[1]), i(p[2]), i(p[3]), d64(p[4]));
             case "window.prepare": return b(ScriptAlert.prepareWindow(ctx()));
             case "rhino.load": return ScriptRhino.load(d64(p[1]));

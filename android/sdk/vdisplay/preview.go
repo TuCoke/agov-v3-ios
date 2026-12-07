@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"gomaton.dev/sdk/apkctl"
+	"gomaton.dev/sdk/internal/inputdevice"
 )
 
 type previewState struct {
@@ -221,9 +222,25 @@ func rotatePreview(src *image.NRGBA) *image.NRGBA {
 // cancelPreviewTouch is called under the preview lock.
 func (v *Vdisplay) cancelPreviewTouch() {
 	if v.preview.pointerDown {
-		_, _ = v.exec("touch", " c 0 0")
+		v.previewInput(ActionCancel, 0, 0)
 		v.preview.pointerDown = false
 	}
+}
+
+func (v *Vdisplay) previewInput(action, x, y int) error {
+	phase := []string{"d", "u", "m", "u"}[action]
+	if handled, ok := inputdevice.Touch(v.id, phase, x, y, 0); handled {
+		if !ok && action != ActionCancel {
+			return fmt.Errorf("vdisplay: native preview touch failed")
+		}
+		return nil
+	}
+	if action == ActionCancel {
+		phase = "c"
+	}
+	_, err := v.exec("touch", fmt.Sprintf(" %s %d %d", phase, x, y))
+	inputdevice.FallbackResult(v.id, phase, 0, err == nil)
+	return err
 }
 
 // HandlePreviewEvent dispatches events from the application's Session.Next loop.
@@ -274,8 +291,7 @@ func (v *Vdisplay) HandlePreviewEvent(event apkctl.Event) bool {
 	} else if !p.pointerDown {
 		return false
 	}
-	phase := [3]string{"d", "u", "m"}[a]
-	if _, err := v.exec("touch", fmt.Sprintf(" %s %d %d", phase, x, y)); err != nil {
+	if err := v.previewInput(a, x, y); err != nil {
 		if a != 0 {
 			v.cancelPreviewTouch()
 		}

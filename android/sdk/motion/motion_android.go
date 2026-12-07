@@ -16,6 +16,8 @@ import (
 
 	"gomaton.dev/sdk/internal/bridge"
 	"gomaton.dev/sdk/internal/dev"
+	"gomaton.dev/sdk/internal/frame"
+	"gomaton.dev/sdk/internal/inputdevice"
 )
 
 func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
@@ -28,6 +30,10 @@ func HasInjector() bool { return bridge.Available() }
 
 // Tap 点击像素坐标 (x, y)。
 func Tap(x, y int) {
+	defer frame.Invalidate(0)
+	if handled, _ := inputdevice.Swipe(0, x, y, x, y, 20, 0, false); handled {
+		return
+	}
 	if reply, ok := bridge.Exec(fmt.Sprintf("t %d %d", x, y)); ok || reply == bridge.UnknownReply {
 		return
 	}
@@ -36,8 +42,12 @@ func Tap(x, y int) {
 
 // LongPress 长按;durMs<=0 取 600ms。
 func LongPress(x, y, durMs int) {
+	defer frame.Invalidate(0)
 	if durMs <= 0 {
 		durMs = 600
+	}
+	if handled, _ := inputdevice.Swipe(0, x, y, x, y, durMs, 0, false); handled {
+		return
 	}
 	if reply, ok := bridge.Exec(fmt.Sprintf("d %d %d 0", x, y)); ok {
 		time.Sleep(time.Duration(durMs) * time.Millisecond)
@@ -74,18 +84,21 @@ func TouchUp(x, y, fingerID int, displayIDs ...int) {
 }
 
 func touch(action string, x, y, fingerID, displayId int) bool {
+	defer frame.Invalidate(displayId)
 	if x < 0 || y < 0 || fingerID < 0 || fingerID > 9 || displayId < 0 {
 		return false
 	}
 	args := fmt.Sprintf("%s %d %d %d", action, x, y, fingerID)
+	if handled, ok := inputdevice.Touch(displayId, action, x, y, fingerID); handled {
+		return ok
+	}
 	if displayId == 0 {
-		if useNativeTouch() {
-			return nativeTouch(action, x, y, fingerID)
-		}
 		_, ok := bridge.Exec(args)
+		inputdevice.FallbackResult(displayId, action, fingerID, ok)
 		return ok
 	}
 	_, ok := bridge.LookupDisplay(displayId).Command("touch", " "+args)
+	inputdevice.FallbackResult(displayId, action, fingerID, ok)
 	return ok
 }
 

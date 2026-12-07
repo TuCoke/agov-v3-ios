@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/system_properties.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
@@ -40,7 +41,10 @@ struct touch_ids {
     uint32_t rng;
 };
 
-typedef struct {
+typedef struct touch_device {
+    int display_id, info[3];
+    char unique_id[512], port[80];
+    struct touch_device *next;
     int fd, axis_length;
     struct touch_ids ids;
     touch_viewport viewport; // 已开始的手势继续使用同一份快照
@@ -55,9 +59,31 @@ typedef struct {
 } touch_packet;
 
 static pthread_mutex_t touch_mutex = PTHREAD_MUTEX_INITIALIZER;
-static touch_device *g_device;
+static touch_device *g_device; // display 0: keep the existing main-screen profile/cache
+static touch_device *g_displays;
+static unsigned touch_port_sequence;
 static uint64_t touch_next_token;
 static uint32_t touch_curve_rng;
+
+// Virtual input devices are registered only during display creation.
+#ifndef AUTOGO_TOUCH_DISPLAY_QUERY
+static int touch_no_query(int id, int *info, char *uid, int cap) { return 0; }
+#define AUTOGO_TOUCH_DISPLAY_QUERY touch_no_query
+#endif
+#ifndef AUTOGO_TOUCH_DISPLAY_BIND
+static int touch_no_bind(const char *port, const char *uid, int add) { return 0; }
+#define AUTOGO_TOUCH_DISPLAY_BIND touch_no_bind
+#endif
+#ifndef AUTOGO_TOUCH_DEVICE_DISPLAY
+static int touch_no_device(const char *name) { return -1; }
+#define AUTOGO_TOUCH_DEVICE_DISPLAY touch_no_device
+#endif
+static touch_device *touch_lookup_locked(int id) {
+    if (id == 0) return g_device;
+    for (touch_device *d=g_displays; d; d=d->next) if (d->display_id==id) return d;
+    return NULL;
+}
+static void touch_dispose_locked(touch_device *d);
 
 static int touch_error(int code) {
     errno = code;
@@ -124,11 +150,10 @@ static int is_main_touch_viewport(const char *line) {
     return strncmp(line + strspn(line, " \t"), prefix, sizeof(prefix) - 1) == 0;
 }
 
-static int parse_touch_viewport(const char *line, touch_viewport *out) {
+static int parse_touch_viewport_values(const char *line, touch_viewport *out) {
     touch_viewport v;
     int dims[2], active = 1;
-    if (!is_main_touch_viewport(line) ||
-        (strstr(line, "isActive=") && parse_touch_values(line, "isActive=", &active, 1, 1) < 0) ||
+    if ((strstr(line, "isActive=") && parse_touch_values(line, "isActive=", &active, 1, 1) < 0) ||
         active != 1 ||
         parse_touch_values(line, "orientation=", &v.rotation, 1, 0) < 0 || v.rotation > 3 ||
         parse_touch_values(line, "deviceSize=", dims, 2, 1) < 0 ||
@@ -139,6 +164,10 @@ static int parse_touch_viewport(const char *line, touch_viewport *out) {
     v.height = dims[1];
     *out = v;
     return 0;
+}
+
+static int parse_touch_viewport(const char *line,touch_viewport *out) {
+    return is_main_touch_viewport(line) ? parse_touch_viewport_values(line,out) : -1;
 }
 
 static int read_touch_viewport(touch_viewport *out) {
@@ -166,6 +195,7 @@ static int read_touch_viewport(touch_viewport *out) {
 
 // 固定显示配置下每个方向只读取一次；已开始的手势仍使用开始时的快照。
 static int touch_refresh_locked(touch_device *d, int rotation) {
+    if (d->display_id != 0) return 0; // virtual snapshot is refreshed by touch_virtual_ready, never from display 0
     if (d->ids.count) return 0;
     if (rotation >= 0 && (d->cached_rotations & (1u << rotation))) {
         d->viewport = d->viewports[rotation];
@@ -276,14 +306,42 @@ static void close_touch_fd(int fd) {
     close(fd);
 }
 
-static int setup_touch_device(const char *name, int axis_length) {
-    int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) fd = open("/dev/misc/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+// SDK policy: native touch is available only on ARM64 from Android 10 (API 29).
+// Cache the immutable platform version; do not infer capability from uid/root.
+static pthread_once_t touch_platform_once = PTHREAD_ONCE_INIT;
+static int touch_platform_supported;
+static void touch_read_platform(void) {
+#if defined(__aarch64__)
+    char value[PROP_VALUE_MAX] = {0};
+    touch_platform_supported = __system_property_get("ro.build.version.sdk", value) > 0 && atoi(value) >= 29;
+#else
+    touch_platform_supported = 0;
+#endif
+}
+static int touch_uinput_supported(void) {
+    pthread_once(&touch_platform_once, touch_read_platform);
+    return touch_platform_supported;
+}
+
+// Report the meaningful permission error even when the alternate node is absent.
+static int touch_open_uinput(void) {
+    if (!touch_uinput_supported()) return touch_error(ENOTSUP);
+    int fd=open("/dev/uinput",O_WRONLY|O_NONBLOCK|O_CLOEXEC);
+    if(fd>=0)return fd;
+    int first_error=errno;
+    fd=open("/dev/misc/uinput",O_WRONLY|O_NONBLOCK|O_CLOEXEC);
+    if(fd<0&&errno==ENOENT&&first_error!=ENOENT)errno=first_error;
+    return fd;
+}
+
+static int setup_touch_device_with_port(const char *name, int axis_length, const char *port) {
+    int fd = touch_open_uinput();
     if (fd < 0) return -1;
     const int max = axis_length - 1;
     struct uinput_setup setup = {.id = {BUS_VIRTUAL, 0x18D1, 0x4E26, 1}};
     snprintf(setup.name, sizeof(setup.name), "%s", name);
-    if (ioctl(fd, UI_SET_EVBIT, EV_SYN) < 0 || ioctl(fd, UI_SET_EVBIT, EV_ABS) < 0 ||
+    if ((port && ioctl(fd, UI_SET_PHYS, port) < 0) ||
+        ioctl(fd, UI_SET_EVBIT, EV_SYN) < 0 || ioctl(fd, UI_SET_EVBIT, EV_ABS) < 0 ||
         ioctl(fd, UI_SET_EVBIT, EV_KEY) < 0 || ioctl(fd, UI_SET_PROPBIT, INPUT_PROP_DIRECT) < 0 ||
         ioctl(fd, UI_SET_KEYBIT, BTN_TOUCH) < 0 || ioctl(fd, UI_SET_KEYBIT, BTN_TOOL_FINGER) < 0 ||
         setup_abs(fd, ABS_X, max) < 0 || setup_abs(fd, ABS_Y, max) < 0 ||
@@ -299,7 +357,7 @@ static int setup_touch_device(const char *name, int axis_length) {
     return fd;
 }
 
-static int wait_virtual_touch_node(int fd) {
+static int wait_virtual_touch_node(int fd, char *node, size_t capacity) {
     char sysname[64] = {0}, sysdir[128];
     if (ioctl(fd, UI_GET_SYSNAME(sizeof(sysname)), sysname) < 0) return -1;
     snprintf(sysdir, sizeof(sysdir), "/sys/class/input/%s", sysname);
@@ -314,6 +372,7 @@ static int wait_virtual_touch_node(int fd) {
                 int ev = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
                 if (ev >= 0) {
                     close(ev);
+                    if (node) snprintf(node, capacity, "%s", path);
                     closedir(dir);
                     return 0;
                 }
@@ -325,7 +384,92 @@ static int wait_virtual_touch_node(int fd) {
     return touch_error(ETIMEDOUT);
 }
 
+// 同名触摸屏可能属于不同显示器。用 event 路径定位 EventHub ID，
+// 再匹配 InputReader 的设备列表；旧系统没有该列表时两个 ID 相同。
+static int touch_hub_contains(const char *list, int id) {
+    while (*list && *list != ']') {
+        list += strspn(list, "[, \t");
+        char *end;
+        long value = strtol(list, &end, 10);
+        if (end == list) break;
+        if (value == id) return 1;
+        list = end;
+    }
+    return 0;
+}
+
+// 1：主屏且视口可用；0：尚未注册；-1：已关联到错误或未激活的视口。
+static int main_touch_route(FILE *in, const char *node) {
+    char line[2048];
+    int hub = -1, target = -1, reader = 0, explicit_ids = 0;
+    int match = 0, result = 0;
+    size_t device_indent = 0;
+    while (fgets(line, sizeof(line), in)) {
+        size_t indent = strspn(line, " \t");
+        char *p = line + indent;
+        p[strcspn(p, "\r\n")] = 0;
+        if (!*p) continue;
+        if (!reader) {
+            if (!strncmp(p, "Input Reader State", 18)) reader = 1;
+            else if (!strncmp(p, "Path: ", 6) && !strcmp(p + 6, node)) target = hub;
+            else if (*p >= '0' && *p <= '9') {
+                char *end;
+                long id = strtol(p, &end, 10);
+                if (*end == ':' && id <= INT_MAX) hub = (int)id;
+            }
+            continue;
+        }
+        if (target < 0) continue;
+        if (indent <= device_indent) {
+            device_indent = 0; // 离开设备段，不能误读末尾全局 Viewports
+            match = 0;
+        }
+        if (!strncmp(p, "Device ", 7)) {
+            char *end;
+            long id = strtol(p + 7, &end, 10);
+            if (end == p + 7 || *end != ':') continue;
+            device_indent = indent;
+            match = !explicit_ids && id == target;
+        } else if (device_indent && !strncmp(p, "EventHub Devices:", 17)) {
+            if (!explicit_ids) result = 0; // 有显式映射时，不能用 InputReader ID 猜测
+            explicit_ids = 1;
+            match = touch_hub_contains(p + 17, target);
+        } else if (match && !strncmp(p, "Viewport ", 9) && strstr(p, "displayId=")) {
+            touch_viewport v;
+            if (parse_touch_viewport(p, &v) < 0) result = -1;
+            else if (!result) result = 1;
+        }
+    }
+    return result;
+}
+
+static int open_main_touch(const char *name, int axis_length) {
+    int fd = setup_touch_device_with_port(name, axis_length, NULL);
+    if (fd < 0) return -1;
+    char node[PATH_MAX];
+    if (wait_virtual_touch_node(fd, node, sizeof(node)) < 0) {
+        int error = errno;
+        close_touch_fd(fd);
+        return touch_error(error);
+    }
+    // 节点出现早于 InputReader 注册。只在初始化时短暂等待，不发送试探点击。
+    int error = ETIMEDOUT;
+    for (int i = 0; i < 5; ++i) {
+        usleep(30000);
+        FILE *in = popen("/system/bin/dumpsys -t 1 input", "r");
+        if (!in) { error = errno; break; }
+        int route = main_touch_route(in, node);
+        int failed = ferror(in);
+        if (pclose(in) != 0 || failed) { error = EIO; break; }
+        if (route > 0) return fd;
+        if (route < 0) { error = ENODEV; break; }
+    }
+    close_touch_fd(fd);
+    return touch_error(error);
+}
+
 static int touch_ensure_device_locked(void) {
+    if (!touch_uinput_supported()) return touch_error(ENOTSUP);
     if (g_device) return 0;
     touch_device *d = calloc(1, sizeof(*d));
     if (!d) return -1;
@@ -336,9 +480,12 @@ static int touch_ensure_device_locked(void) {
     d->ids.rng = touch_seed();
     char name[UINPUT_MAX_NAME_SIZE];
     find_touch_device_name(name);
-    d->fd = setup_touch_device(name, d->axis_length);
-    if (d->fd < 0 || wait_virtual_touch_node(d->fd) < 0) goto fail;
-    usleep(100000); // 保留原来的 InputReader 启动余量
+    d->fd = open_main_touch(name, d->axis_length);
+    // 厂商可能按设备名加载外屏配置。换通用名称重试一次，仍失败由 Go 回退 Java。
+    const char *generic = "AutoGo touchscreen";
+    if (d->fd < 0 && (errno == ENODEV || errno == ETIMEDOUT) && strcmp(name, generic))
+        d->fd = open_main_touch(generic, d->axis_length);
+    if (d->fd < 0) goto fail;
     g_device = d;
     return 0;
 fail: {
@@ -349,12 +496,147 @@ fail: {
     }
 }
 
-static void touch_destroy_locked(void) {
-    touch_device *d = g_device;
-    g_device = NULL;
+static void touch_dispose_locked(touch_device *d) {
     if (!d) return;
-    close_touch_fd(d->fd);
+    if (d==g_device) g_device=NULL;
+    else { touch_device **p=&g_displays; while (*p && *p!=d) p=&(*p)->next; if (*p) *p=d->next; }
+    close_touch_fd(d->fd); // close before removing the association: never redirect a live device to main
+    if (d->port[0]) AUTOGO_TOUCH_DISPLAY_BIND(d->port, d->unique_id, 0);
     free(d);
+}
+static void touch_destroy_locked(void) { touch_dispose_locked(g_device); }
+
+static int read_virtual_touch_viewport(int id, const char *uid, touch_viewport *out) {
+    FILE *in=popen("/system/bin/dumpsys -t 1 input", "r");
+    if (!in) return -1;
+    char line[4096]; int found=0; touch_viewport v;
+    while (fgets(line,sizeof(line),in)) {
+        char *a=strstr(line,"Viewport"), *b=strstr(line,"displayId="), *c=strstr(line,"uniqueId=");
+        if (!a || !b || !c) continue;
+        char *end; long actual=strtol(b+10,&end,10);
+        if (end==b+10 || (*end!=',' && *end!=' ') || actual!=id) continue;
+        c+=9; int quoted=*c=='\''; if(quoted) ++c;
+        size_t len=strlen(uid); if(strncmp(c,uid,len) || (quoted?c[len]!='\'':c[len]!=',')) continue;
+        found=parse_touch_viewport_values(line,&v)==0;
+    }
+    int bad=ferror(in); if (pclose(in)!=0 || bad || !found) return touch_error(ENODEV);
+    *out=v; return 0;
+}
+
+static int virtual_viewport_matches(const touch_viewport *v, const int info[3]) {
+    return v->rotation == info[2] && v->logical.right - v->logical.left == info[0] &&
+           v->logical.bottom - v->logical.top == info[1];
+}
+
+// InputManager may see the new device before WindowManager applies CONFIG_TOUCHSCREEN.
+// Check the target display's own override (not a child window or another display).
+static int virtual_has_touchscreen(int id) {
+    FILE *in = popen("/system/bin/dumpsys -t 1 window displays", "r");
+    if (!in) return 0;
+    char line[4096];
+    int current = -1, seen = 0, ready = 0;
+    while (fgets(line, sizeof(line), in)) {
+        if (seen) continue; // drain the pipe before pclose
+        if (sscanf(line, " Display: mDisplayId=%d", &current) == 1) continue;
+        const char *p = line + strspn(line, " \t");
+        if (current == id && !strncmp(p, "overrideConfig={", 16)) {
+            seen = 1;
+            ready = strstr(p, " finger ") != NULL;
+        }
+    }
+    int bad = ferror(in);
+    return pclose(in) == 0 && !bad && ready;
+}
+
+static int touch_register_virtual(int id) {
+    int info[3]; char uid[512];
+    if (!AUTOGO_TOUCH_DISPLAY_QUERY(id, info, uid, sizeof(uid))) return touch_error(ENODEV);
+    touch_device *d=calloc(1,sizeof(*d)); if (!d) return -1;
+    d->fd=-1; d->display_id=id; memcpy(d->info,info,sizeof(info)); strcpy(d->unique_id,uid);
+    // Newly created displays can take a moment to appear in InputReader.
+    for (int i = 0; ; ++i) {
+        if (read_virtual_touch_viewport(id, uid, &d->viewport) == 0 &&
+            virtual_viewport_matches(&d->viewport, info)) break;
+        if (i == 3) { errno = EAGAIN; goto fail; }
+        usleep(20000);
+    }
+    d->axis_length=touch_relay_axis_length(&d->viewport); d->ids.next_id=1; d->ids.rng=touch_seed();
+    unsigned serial=__sync_add_and_fetch(&touch_port_sequence,1);
+    snprintf(d->port,sizeof(d->port),"autogo_touch_%d_%lld_%u",getpid(),(long long)touch_now_ns(),serial);
+    if (!AUTOGO_TOUCH_DISPLAY_BIND(d->port,uid,1)) { d->port[0]=0; errno=EACCES; goto fail; }
+    d->fd=setup_touch_device_with_port(d->port,d->axis_length,d->port);
+    if (d->fd<0 || wait_virtual_touch_node(d->fd, NULL, 0)<0) goto fail;
+    int ready=0;
+    for(int i=0;i<100;++i) { if(AUTOGO_TOUCH_DEVICE_DISPLAY(d->port)==id) { ready=1; break; } usleep(20000); }
+    if(!ready) { errno=ETIMEDOUT; goto fail; }
+    for (int i = 0; !virtual_has_touchscreen(id); ++i) {
+        if (i == 4) { errno = ETIMEDOUT; goto fail; }
+        usleep(20000);
+    }
+    int current[3]; char current_uid[512];
+    if(!AUTOGO_TOUCH_DISPLAY_QUERY(id,current,current_uid,sizeof(current_uid)) || strcmp(uid,current_uid) || memcmp(info,current,sizeof(info))) { errno=EAGAIN; goto fail; }
+    pthread_mutex_lock(&touch_mutex);
+    d->next=g_displays;g_displays=d;pthread_mutex_unlock(&touch_mutex);return 0;
+fail: { int e=errno;close_touch_fd(d->fd);if(d->port[0])AUTOGO_TOUCH_DISPLAY_BIND(d->port,uid,0);free(d);return touch_error(e); }
+}
+
+// Called once per virtual display under displayLifecycle. No entry means Java
+// for the rest of this display's lifetime, including after a fatal write error.
+int touch_initialize(int id) {
+    if (id < 0) return -EINVAL;
+    if (!touch_uinput_supported()) return -ENOTSUP;
+    if (id == 0) {
+        pthread_mutex_lock(&touch_mutex);
+        int rc = touch_ensure_device_locked();
+        pthread_mutex_unlock(&touch_mutex);
+        return rc == 0 ? 0 : -(errno ? errno : EIO);
+    }
+    int fd = touch_open_uinput();
+    if (fd < 0) return -(errno ? errno : EIO);
+    close(fd);
+    return touch_register_virtual(id) == 0 ? 0 : -(errno ? errno : EIO);
+}
+
+// Rotation/resizing changes the mapping, not the input device. Keep its original
+// axis range and never destroy/re-register it between gestures.
+int touch_virtual_ready(int id) {
+    if (id <= 0) return 0;
+    pthread_mutex_lock(&touch_mutex);
+    int registered = touch_lookup_locked(id) != NULL;
+    pthread_mutex_unlock(&touch_mutex);
+    if (!registered) return 0;
+
+    int info[3]; char uid[512];
+    if (!AUTOGO_TOUCH_DISPLAY_QUERY(id, info, uid, sizeof(uid))) return 0;
+    pthread_mutex_lock(&touch_mutex);
+    touch_device *d = touch_lookup_locked(id);
+    int same = d && !strcmp(d->unique_id, uid);
+    int ready = same && (d->ids.count || !memcmp(d->info, info, sizeof(info)));
+    pthread_mutex_unlock(&touch_mutex);
+    if (!same || ready) return ready;
+
+    touch_viewport next;
+    if (read_virtual_touch_viewport(id, uid, &next) < 0 ||
+        !virtual_viewport_matches(&next, info)) return 0;
+    pthread_mutex_lock(&touch_mutex);
+    d = touch_lookup_locked(id);
+    ready = d && !strcmp(d->unique_id, uid);
+    if (ready && !d->ids.count) {
+        d->viewport = next;
+        memcpy(d->info, info, sizeof(info));
+    }
+    pthread_mutex_unlock(&touch_mutex);
+    return ready;
+}
+
+void touch_release_virtual(int id) {
+    pthread_mutex_lock(&touch_mutex);
+    if (id < 0) {
+        while (g_displays) touch_dispose_locked(g_displays);
+    } else if (id > 0) {
+        touch_dispose_locked(touch_lookup_locked(id));
+    }
+    pthread_mutex_unlock(&touch_mutex);
 }
 
 static int touch_find_contact(const struct touch_ids *ids, int finger_id) {
@@ -447,7 +729,7 @@ static int touch_commit_locked(touch_device *d, struct touch_ids *next, int crea
     if (touch_packet_write(d->fd, &p) < 0) {
         // 短写可能已向内核提交部分事件：不重放旧帧、也不在不确定状态上继续写。
         int error = errno;
-        touch_destroy_locked();
+        touch_dispose_locked(d);
         return touch_error(error);
     }
     d->ids = *next;
@@ -474,9 +756,10 @@ void touch_invalidate_viewport(void) {
 }
 
 static int touch_begin_locked(int x, int y, int slot, int rotation, const int *end,
-                              uint64_t *token) {
-    if (touch_ensure_device_locked() < 0) return -1;
-    touch_device *d = g_device;
+                              uint64_t *token, int display_id) {
+    if (display_id==0 && touch_ensure_device_locked() < 0) return -1;
+    touch_device *d = touch_lookup_locked(display_id);
+    if (!d) return touch_error(ENODEV);
     if (touch_refresh_locked(d, rotation) < 0) return -1;
     if (!touch_inside(&d->viewport, x, y) ||
         (end && !touch_inside(&d->viewport, end[0], end[1]))) return touch_error(ERANGE);
@@ -492,17 +775,18 @@ static int touch_begin_locked(int x, int y, int slot, int rotation, const int *e
     return 0;
 }
 
-int touch_down(int x, int y, int slot, int orientation) {
+int touch_down_on(int x, int y, int slot, int orientation, int display_id) {
+    if (display_id<0) return touch_error(EINVAL);
     if (!touch_valid_finger(slot) || !touch_valid_rotation(orientation)) return touch_error(EINVAL);
     pthread_mutex_lock(&touch_mutex);
-    int rc = touch_begin_locked(x, y, slot, orientation, NULL, NULL);
+    int rc = touch_begin_locked(x, y, slot, orientation, NULL, NULL, display_id);
     pthread_mutex_unlock(&touch_mutex);
     return rc;
 }
 
-static int touch_change(int x, int y, int slot, uint64_t token, int release) {
+static int touch_change(int x, int y, int slot, uint64_t token, int release, int display_id) {
     pthread_mutex_lock(&touch_mutex);
-    touch_device *d = g_device;
+    touch_device *d = touch_lookup_locked(display_id);
     int k = d ? touch_find_contact(&d->ids, slot) : -1;
     int rc;
     if (k < 0 || (token && d->ids.slots[k].token != token)) {
@@ -521,15 +805,15 @@ static int touch_change(int x, int y, int slot, uint64_t token, int release) {
     return rc;
 }
 
-int touch_move(int x, int y, int slot, int orientation) {
+int touch_move_on(int x, int y, int slot, int orientation, int display_id) {
     if (!touch_valid_finger(slot) || !touch_valid_rotation(orientation)) return touch_error(EINVAL);
     // 不因调用期间旋转或覆盖尺寸变化取消；沿用这个手势的快照。
-    return touch_change(x, y, slot, 0, 0);
+    return touch_change(x, y, slot, 0, 0, display_id);
 }
 
-int touch_up(int slot) {
+int touch_up_on(int slot, int display_id) {
     if (!touch_valid_finger(slot)) return touch_error(EINVAL);
-    return touch_change(0, 0, slot, 0, 1);
+    return touch_change(0, 0, slot, 0, 1, display_id);
 }
 
 static int touch_wait_until(int64_t deadline) {
@@ -547,14 +831,15 @@ static int touch_round_position(double x) {
 }
 
 static int touch_run_swipe(int x1, int y1, int x2, int y2, int duration,
-                           int slot, int orientation, int bezier) {
+                           int slot, int orientation, int bezier, int display_id) {
+    if(display_id<0) return touch_error(EINVAL);
     if (duration < 0 || !touch_valid_finger(slot) || !touch_valid_rotation(orientation))
         return touch_error(EINVAL);
     uint64_t token;
     const int end[2] = {x2, y2};
     double curve_x = ((double)x1 + x2) / 2, curve_y = ((double)y1 + y2) / 2;
     pthread_mutex_lock(&touch_mutex);
-    int rc = touch_begin_locked(x1, y1, slot, orientation, end, &token);
+    int rc = touch_begin_locked(x1, y1, slot, orientation, end, &token, display_id);
     if (!rc && bezier) {
         double dx = (double)x2 - x1, dy = (double)y2 - y1, len = hypot(dx, dy);
         if (len > 0) {
@@ -588,26 +873,33 @@ static int touch_run_swipe(int x1, int y1, int x2, int y2, int duration,
                 y = touch_round_position((1 - t) * y1 + t * y2);
             }
         }
-        if (touch_change(x, y, slot, token, 0) < 0) goto fail;
+        if (touch_change(x, y, slot, token, 0, display_id) < 0) goto fail;
     }
-    return touch_change(0, 0, slot, token, 1);
+    return touch_change(0, 0, slot, token, 1, display_id);
 
 fail: {
         int error = errno;
         // 仅释放这次滑动持有的触点，不能误抬并行任务重新分配的同号手指。
-        touch_change(0, 0, slot, token, 1);
+        touch_change(0, 0, slot, token, 1, display_id);
         return touch_error(error);
     }
 }
 
 // duration 为毫秒；两种曲线共享同一个单调时钟和生命周期。
-int touch_swipe(int x1, int y1, int x2, int y2, int duration, int slot, int orientation) {
-    return touch_run_swipe(x1, y1, x2, y2, duration, slot, orientation, 0);
+int touch_swipe_on(int x1, int y1, int x2, int y2, int duration, int slot, int orientation, int display_id) {
+    return touch_run_swipe(x1, y1, x2, y2, duration, slot, orientation, 0, display_id);
 }
 
-int touch_swipe_bezier(int x1, int y1, int x2, int y2, int duration, int slot, int orientation) {
-    return touch_run_swipe(x1, y1, x2, y2, duration, slot, orientation, 1);
+int touch_swipe_bezier_on(int x1, int y1, int x2, int y2, int duration, int slot, int orientation, int display_id) {
+    return touch_run_swipe(x1, y1, x2, y2, duration, slot, orientation, 1, display_id);
 }
+
+// Preserve the old main-screen C ABI and all existing callers.
+int touch_down(int x,int y,int slot,int r){return touch_down_on(x,y,slot,r,0);}
+int touch_move(int x,int y,int slot,int r){return touch_move_on(x,y,slot,r,0);}
+int touch_up(int slot){return touch_up_on(slot,0);}
+int touch_swipe(int x,int y,int x2,int y2,int ms,int slot,int r){return touch_swipe_on(x,y,x2,y2,ms,slot,r,0);}
+int touch_swipe_bezier(int x,int y,int x2,int y2,int ms,int slot,int r){return touch_swipe_bezier_on(x,y,x2,y2,ms,slot,r,0);}
 
 void touch_cleanup(void) {
     pthread_mutex_lock(&touch_mutex);
@@ -620,6 +912,7 @@ void touch_cleanup(void) {
         touch_packet_write(g_device->fd, &p);
     }
     touch_destroy_locked();
+    while(g_displays) touch_dispose_locked(g_displays);
     pthread_mutex_unlock(&touch_mutex);
 }
 #endif
