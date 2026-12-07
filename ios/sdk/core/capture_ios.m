@@ -31,14 +31,10 @@ static id AGSurfaceKey(const char *name) {
 
 typedef int (*RenderDisplay)(uint32_t, CFStringRef, IOSurfaceRef, uint32_t, uint32_t);
 static BOOL AGRenderSucceeded(int result) {
-    // 私有 API 在不同目标上的返回约定不同：样本真机分支以 0 继续读取；
-    // iOS 18.5 模拟器的外层实现则将内部有效回执转换为布尔值，非零才成功。
-    // 只统一返回值解释，仍使用相同的 CARenderServer / IOSurface 采集路线。
-#if TARGET_OS_SIMULATOR
+    // This wrapper reports a boolean, not a kern_return_t. LCD success (1)
+    // must not be replaced with an absent TVOut returning zero. Validate the
+    // actual pixels separately in device acceptance, not just this return.
     return result!=0;
-#else
-    return result==0;
-#endif
 }
 static pthread_mutex_t captureMutex = PTHREAD_MUTEX_INITIALIZER;
 static IOSurfaceRef surface;
@@ -240,6 +236,19 @@ NSDictionary *AGCaptureProbe(NSArray *displayNames,int width,int height) {
             int status=render(0,(CFStringRef)name,candidate,0,0);
             BOOL rendered=AGRenderSucceeded(status);
             item[@"renderStatus"]=@(status);item[@"ok"]=@(rendered);item[@"actualBytesPerRow"]=@(surfaceBytesPerRow(candidate));
+            if(surfaceLock(candidate,AGIOSurfaceLockReadOnly,NULL)==0){
+                const uint8_t *base=surfaceBaseAddress(candidate);size_t stride=surfaceBytesPerRow(candidate);
+                uint64_t changed=0;uint8_t lo=255,hi=0;
+                if(base && stride>=(size_t)width*4){
+                    for(int y=0;y<height;y+=4)for(int x=0;x<width;x+=4){
+                        const uint8_t *p=base+(size_t)y*stride+x*4;
+                        if(p[0]||p[1]||p[2])changed++;
+                        for(int c=0;c<3;c++){lo=MIN(lo,p[c]);hi=MAX(hi,p[c]);}
+                    }
+                }
+                item[@"sampleNonzeroRGB"]=@(changed);item[@"sampleRGBRange"]=@(hi-lo);
+                surfaceUnlock(candidate,AGIOSurfaceLockReadOnly,NULL);
+            }
             item[@"surfaceTypeID"]=@(CFGetTypeID(candidate));
             CFTypeID (*expectedType)(void)=(CFTypeID(*)(void))AGSymbol("IOSurfaceGetTypeID");
             if(expectedType)item[@"expectedSurfaceTypeID"]=@(expectedType());

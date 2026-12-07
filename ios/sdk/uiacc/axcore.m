@@ -210,6 +210,35 @@ int AXBootstrap(void) {
     return NSClassFromString(@"AXElement") ? 0 : -1;
 }
 
+// Select the remote render context explicitly. Never fall back to primaryApp:
+// that would return main-screen nodes with secondary-screen coordinates.
+char *AXSweepContextNodesJSON(unsigned int context, double scale, int width, int height, char *err, size_t errcap) {
+    @autoreleasepool {
+        if(AXBootstrap()!=0){if(err && errcap)snprintf(err,errcap,"AX framework unavailable");return NULL;}
+        CGRect previousScreen=gScreenPt;CGFloat previousScale=gScreenScale;
+        @try {
+            if (!context || (scale!=2 && scale!=3) || width<=0 || height<=0)
+                @throw [NSException exceptionWithName:@"AXSource" reason:@"Invalid secondary AX source" userInfo:nil];
+            Class cls=NSClassFromString(@"AXUIElement");SEL query=sel_registerName("uiApplicationForContext:");
+            NSMethodSignature *signature=ag_ax_method(cls,query,1);
+            if (!signature || signature.methodReturnType[0]!='@' || [signature getArgumentTypeAtIndex:2][0]!='I')
+                @throw [NSException exceptionWithName:@"AXSource" reason:@"Context-specific AX query unavailable" userInfo:nil];
+            id ui=((id(*)(id,SEL,unsigned int))objc_msgSend)(cls,query,context);
+            id snapshot=ag_ax_read_cache(ui,@[@(AXK_SNAPSHOT)])[@(AXK_SNAPSHOT)];
+            if (![snapshot isKindOfClass:NSDictionary.class])
+                @throw [NSException exceptionWithName:@"AXSource" reason:@"Remote context AX snapshot unavailable" userInfo:nil];
+            gScreenPt=CGRectMake(0,0,width/scale,height/scale);gScreenScale=scale;
+            NSMutableArray *rows=[NSMutableArray array];NSUInteger visited=0;
+            ax_append_rows(snapshot,CGRectZero,-1,-1,0,&visited,rows);
+            NSData *data=[NSJSONSerialization dataWithJSONObject:rows options:0 error:NULL];
+            return data ? strndup(data.bytes,data.length) : NULL;
+        } @catch(NSException *exception) {
+            if(err && errcap)snprintf(err,errcap,"%s",exception.reason.UTF8String ?: "Context AX failed");
+            return NULL;
+        } @finally {gScreenPt=previousScreen;gScreenScale=previousScale;}
+    }
+}
+
 char *AXSweepNodesJSON(char *err, size_t errcap) {
     @autoreleasepool {
         @try {

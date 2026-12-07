@@ -484,6 +484,12 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
         }
         // Verify identity and dispatch on the same main-thread request.
         if (![display.nodeToken isEqual:p[@"token"]] || !p[@"x"] || !p[@"y"]) return nil;
+        if ([display.content isKindOfClass:AGFrontBoardScene.class]) {
+            int x=[p[@"x"] intValue],y=[p[@"y"] intValue];
+            if (!AGVirtualTouch(display.preview,key.intValue,0,0,x,y,error)) return nil;
+            if (!AGVirtualTouch(display.preview,key.intValue,1,0,x,y,error)) return nil;
+            return @{@"submitted":@YES,@"_connectionEpoch":@1};
+        }
         NSMutableDictionary *event=[p mutableCopy];
         event[@"fingerId"]=@0; event[@"action"]=@0;
         if (![self touch:event display:display]) return nil;
@@ -506,7 +512,7 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
         if (!display.content) return nil;
         if ([display.content isKindOfClass:AGFrontBoardScene.class]) {
             NSMutableDictionary *source=[[(AGFrontBoardScene *)display.content sourceInfo] mutableCopy];
-            [source addEntriesFromDictionary:@{@"displayId":key, @"generation":@(display.generation),
+            [source addEntriesFromDictionary:@{@"displayId":key, @"generation":@(display.generation), @"nodeToken":display.nodeToken ?: @"",
                 @"width":@(display.pixels.width),@"height":@(display.pixels.height),
                 @"scale":@(display.scale),@"_connectionEpoch":@1}];
             return source;

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"image/png"
 	"io"
 	"net"
 	"net/http"
@@ -120,6 +121,9 @@ func cmdIOSAccept(root, chain string, args []string) error {
 	cases := f.String("cases", iosAcceptanceCases, "comma separated suites")
 	reuse := f.Bool("reuse-build", false, "reuse the existing diagnostic binary for controller-only retests")
 	noWake := f.Bool("no-wake", false, "avoid repeated Instruments activation while testing offscreen SDK fixtures")
+	wakeScreen := f.Bool("wake-screen", false, "wake the authorized test device and hold display idle assertion during each suite")
+	foreground := f.String("foreground", "", "explicitly launch this installed main-screen test app before each suite")
+	unlockSwipe := f.Bool("unlock-no-passcode", false, "send one main-screen bottom-up gesture during live-h264 on an authorized no-passcode phone")
 	appendResults := f.Bool("append-results", false, "retain other suites and replace retested results")
 	out := f.String("out", "", "evidence directory")
 	target := f.String("target", "com.tencent.xin", "authorized external app")
@@ -164,6 +168,9 @@ func cmdIOSAccept(root, chain string, args []string) error {
 		}
 	}
 	if err = copyBuildFile(filepath.Join(root, "ios/ci/device/main.go"), filepath.Join(project, "main.go")); err != nil {
+		return err
+	}
+	if err = copyBuildFile(filepath.Join(root, "ios/ci/device/diagnostics_ios.m"), filepath.Join(project, "diagnostics_ios.m")); err != nil {
 		return err
 	}
 	module := "module gomaton.dev/sdk/examples/deviceacceptance\n\ngo 1.25.0\n\nrequire gomaton.dev/sdk v0.0.0\nreplace gomaton.dev/sdk => " + fmt.Sprintf("%q", filepath.ToSlash(filepath.Join(root, "ios/sdk"))) + "\n"
@@ -216,7 +223,7 @@ func cmdIOSAccept(root, chain string, args []string) error {
 		if name == "" {
 			continue
 		}
-		if !strings.Contains(","+iosAcceptanceCases+",", ","+name+",") {
+		if name != "native-diagnostics" && name != "wake" && !strings.Contains(","+iosAcceptanceCases+",", ","+name+",") {
 			return fmt.Errorf("unknown suite %s", name)
 		}
 		fmt.Println("[验收]", name)
@@ -230,7 +237,7 @@ func cmdIOSAccept(root, chain string, args []string) error {
 			return err
 		}
 		token := hex.EncodeToString(key)
-		config, _ := json.Marshal(map[string]string{"Case": name, "Token": token, "Target": *target, "Process": *process, "Marker": *marker})
+		config, _ := json.Marshal(map[string]any{"Case": name, "Token": token, "Target": *target, "Process": *process, "Marker": *marker, "WakeScreen": *wakeScreen, "Foreground": *foreground})
 		os.WriteFile(filepath.Join(project, "resources/acceptance.json"), config, 0600)
 		row := iosAcceptanceResult{Case: name, Status: "ERROR"}
 		func() {
@@ -288,8 +295,31 @@ func cmdIOSAccept(root, chain string, args []string) error {
 			}
 			var videoDone chan iosVideoResult
 			if videoAddress != "" {
+				listenerReady := false
+				for end := time.Now().Add(12 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+					b, e := acceptanceRequest(base, token, "GET", "/status", nil)
+					var status struct {
+						VideoReady bool
+						Phase      string
+					}
+					if e == nil && json.Unmarshal(b, &status) == nil {
+						if status.VideoReady {
+							listenerReady = true
+							break
+						}
+						if status.Phase == "done" {
+							break
+						}
+					}
+				}
+				if !listenerReady {
+					row.Error = "device video listener did not become ready"
+					return
+				}
 				videoDone = make(chan iosVideoResult, 1)
-				go func() { videoDone <- receiveIOSAcceptanceVideo(videoAddress, token, caseDir, viewer, base) }()
+				go func() {
+					videoDone <- receiveIOSAcceptanceVideo(videoAddress, token, caseDir, viewer, base, *unlockSwipe)
+				}()
 			}
 			keepAwake := time.Now()
 			finished := false
@@ -336,9 +366,9 @@ func cmdIOSAccept(root, chain string, args []string) error {
 				case <-time.After(3 * time.Second):
 					row.Video = &iosVideoResult{DecoderError: "video receiver not finished"}
 				}
-				if row.Status == "PASS" && (row.Video.Packets < 2 || row.Video.DecodedFrames < 2) {
+				if row.Status == "PASS" && (row.Video.Packets < 2 || row.Video.DecodedFrames < 2 || row.Video.DecoderError != "") {
 					row.Status = "FAIL"
-					row.Error = "SDK stream did not produce two received and decoded frames"
+					row.Error = "SDK stream did not produce verified visible decoded frames: " + row.Video.DecoderError
 				}
 			}
 			if !*noWake {
@@ -394,7 +424,7 @@ func acceptanceDeviceCommand(tool string, args ...string) ([]byte, error) {
 	}
 }
 
-func receiveIOSAcceptanceVideo(address, token, dir string, viewer *iosAcceptanceViewer, base string) iosVideoResult {
+func receiveIOSAcceptanceVideo(address, token, dir string, viewer *iosAcceptanceViewer, base string, unlockSwipe bool) iosVideoResult {
 	result := iosVideoResult{}
 	var conn net.Conn
 	var err error
@@ -474,6 +504,30 @@ func receiveIOSAcceptanceVideo(address, token, dir string, viewer *iosAcceptance
 				result.FixtureAfter = string(b)
 			}
 		}
+		if result.Packets == 30 && unlockSwipe && viewer.caseName() == "live-h264" {
+			stats := viewer.decoderStats()
+			cfg, e := png.DecodeConfig(bytes.NewReader(stats.PNG))
+			if e == nil && cfg.Width > 0 && cfg.Height > 0 && cfg.Width < cfg.Height {
+				os.WriteFile(filepath.Join(dir, "before-control.png"), stats.PNG, 0644)
+				send := func(phase string, y float64) error {
+					b, _ := json.Marshal(map[string]any{"Phase": phase, "X": 0.5, "Y": y, "Width": cfg.Width, "Height": cfg.Height})
+					return control(b)
+				}
+				e = send("down", 0.98)
+				for n := 1; n <= 12 && e == nil; n++ {
+					time.Sleep(25 * time.Millisecond)
+					e = send("move", 0.98-float64(n)*0.06)
+				}
+				if up := send("up", 0.26); e == nil {
+					e = up
+				}
+				if e == nil {
+					result.Control = "authorized no-passcode bottom-up gesture submitted"
+				} else {
+					result.Control = "main-screen gesture transport failed: " + e.Error()
+				}
+			}
+		}
 	}
 	if b, e := acceptanceRequest(base, token, "GET", "/fixture", nil); e == nil && result.FixtureAfter == "" {
 		result.FixtureAfter = string(b)
@@ -485,6 +539,9 @@ func receiveIOSAcceptanceVideo(address, token, dir string, viewer *iosAcceptance
 	}
 	if len(stats.PNG) > 0 {
 		os.WriteFile(filepath.Join(dir, "decoded-frame.png"), stats.PNG, 0644)
+	}
+	if stats.Frames > 0 && !visibleAcceptanceFrame(stats.PNG) && result.DecoderError == "" {
+		result.DecoderError = "decoded image is blank; screen content was not verified"
 	}
 	return result
 }

@@ -5,6 +5,7 @@ package main
 /*
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdlib.h>
+char *acceptanceNativeDiagnostics(void);
 static char *acceptanceBundlePath(void) {
     CFBundleRef bundle=CFBundleGetMainBundle();
     if (!bundle) return NULL;
@@ -24,6 +25,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"io"
 	"net"
 	"net/http"
@@ -37,11 +39,15 @@ import (
 	"gomaton.dev/sdk/app"
 	"gomaton.dev/sdk/device"
 	"gomaton.dev/sdk/images"
+	"gomaton.dev/sdk/motion"
 	"gomaton.dev/sdk/uiacc"
 	"gomaton.dev/sdk/vdisplay"
 )
 
-type acceptanceConfig struct{ Case, Token, Target, Process, Marker string }
+type acceptanceConfig struct {
+	Case, Token, Target, Process, Marker, Foreground string
+	WakeScreen                                       bool
+}
 
 func main() {
 	bundle := C.acceptanceBundlePath()
@@ -70,13 +76,15 @@ func main() {
 		panic(err)
 	}
 	var mu sync.Mutex
+	videoReady := false
+	videoProbeReady = func() { mu.Lock(); videoReady = true; mu.Unlock() }
 	phase := "ready"
 	var result map[string]string
 	mux := http.NewServeMux()
 	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		json.NewEncoder(w).Encode(map[string]any{"case": config.Case, "phase": phase, "result": result})
+		json.NewEncoder(w).Encode(map[string]any{"case": config.Case, "phase": phase, "result": result, "videoReady": videoReady})
 	})
 	mux.HandleFunc("/run", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" {
@@ -92,13 +100,63 @@ func main() {
 		phase = "running"
 		mu.Unlock()
 		go func() {
-			if config.Case == "main-images" {
+			if config.WakeScreen {
+				device.WakeUp()
+				device.KeepScreenOn()
+				time.Sleep(500 * time.Millisecond)
+			}
+			if config.Foreground != "" {
+				fmt.Printf("[acceptance] main app %s launch=%t\n", config.Foreground, app.Launch(config.Foreground))
+				time.Sleep(time.Second)
+			}
+			if config.Case == "wake" {
+				device.WakeUp()
+				device.KeepScreenOn()
+				motion.Home()
+				time.Sleep(time.Second)
+				if !device.IsScreenUnlock() {
+					motion.Swipe(414, 1650, 414, 400, 450, 0)
+					time.Sleep(time.Second)
+				}
+				x, _ := json.Marshal(map[string]string{"case": config.Case, "status": "DIAGNOSTIC", "screenOn": fmt.Sprint(device.IsScreenOn()), "unlocked": fmt.Sprint(device.IsScreenUnlock())})
+				os.WriteFile(filepath.Join(dir, "sdk-"+config.Case+".json"), x, 0600)
+			} else if config.Case == "native-diagnostics" {
+				p := C.acceptanceNativeDiagnostics()
+				detail := C.GoString(p)
+				C.free(unsafe.Pointer(p))
+				os.WriteFile(filepath.Join(dir, "native-diagnostics.json"), []byte(detail), 0600)
+				x, _ := json.Marshal(map[string]string{"case": config.Case, "status": "DIAGNOSTIC", "detail": detail})
+				os.WriteFile(filepath.Join(dir, "sdk-"+config.Case+".json"), x, 0600)
+			} else if config.Case == "main-images" {
 				f := images.CaptureScreen(0, 0, 0, 0)
 				row := map[string]string{"case": config.Case, "status": "FAIL", "error": "SDK main-screen capture returned no pixels"}
 				if f != nil && !f.Bounds().Empty() {
-					row["status"] = "PASS"
 					row["dimensions"] = fmt.Sprint(f.Bounds())
-					delete(row, "error")
+					if output, e := os.Create(filepath.Join(dir, "main-capture.png")); e == nil {
+						png.Encode(output, f)
+						output.Close()
+					}
+					lo, hi := uint8(255), uint8(0)
+					for y := f.Bounds().Min.Y; y < f.Bounds().Max.Y; y += 4 {
+						for x := f.Bounds().Min.X; x < f.Bounds().Max.X; x += 4 {
+							r, g, b, _ := f.At(x, y).RGBA()
+							for _, v := range []uint8{uint8(r >> 8), uint8(g >> 8), uint8(b >> 8)} {
+								if v < lo {
+									lo = v
+								}
+								if v > hi {
+									hi = v
+								}
+							}
+						}
+					}
+					row["rgbRange"] = fmt.Sprint(int(hi) - int(lo))
+					if hi-lo > 8 {
+						row["status"] = "PASS"
+						delete(row, "error")
+					} else {
+						row["error"] = "SDK capture returned a uniform image; actual screen content was not verified"
+					}
 				}
 				x, _ := json.Marshal(row)
 				os.WriteFile(filepath.Join(dir, "sdk-"+config.Case+".json"), x, 0600)

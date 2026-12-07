@@ -262,6 +262,10 @@ func cmdIOS(args []string) error {
 	if mode == "report" && len(args) == 2 {
 		return reportIOSAcceptance(root, args[1])
 	}
+	if mode == "native-imgui" {
+		fmt.Println("正在从源码编译 iOS ImGui…")
+		return buildIOSImGui(root, chain)
+	}
 	if mode == "host" {
 		host := iosHostOptions{FrontBoard: true, Role: "host"}
 		if len(args) == 2 {

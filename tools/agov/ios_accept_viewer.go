@@ -20,6 +20,30 @@ import (
 //go:embed ios_accept.html
 var iosAcceptanceHTML string
 
+// The decoder receiving packets is insufficient: a blank TVOut buffer is a
+// valid H264 stream too. Require visible pixels beyond a codec edge artefact.
+func visibleAcceptanceFrame(data []byte) bool {
+	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 4096 || cfg.Height > 4096 {
+		return false
+	}
+	im, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return false
+	}
+	var samples, visible int
+	for y := im.Bounds().Min.Y + 2; y < im.Bounds().Max.Y-2; y += 4 {
+		for x := im.Bounds().Min.X + 2; x < im.Bounds().Max.X-2; x += 4 {
+			r, g, b, _ := im.At(x, y).RGBA()
+			samples++
+			if r > 24*257 || g > 24*257 || b > 24*257 {
+				visible++
+			}
+		}
+	}
+	return visible > 4 && visible*100 > samples
+}
+
 type iosDecoderStats struct {
 	Frames int
 	Error  string

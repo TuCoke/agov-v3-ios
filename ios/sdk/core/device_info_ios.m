@@ -7,6 +7,7 @@
 #import <mach/mach.h>
 #import <string.h>
 #import <sys/utsname.h>
+#include <notify.h>
 
 // UIKit callers can originate on the Go script thread or in a UI callback.
 static void onUIThread(dispatch_block_t work) {
@@ -57,8 +58,11 @@ float BridgeScreenBrightness(void) {
 }
 
 int BridgeIsScreenOn(void) {
-    // The recovered implementation infers the state from brightness.
-    return BridgeScreenBrightness() > 0;
+    // A background UIKit plugin can report zero brightness on a lit screen.
+    int token=0;
+    if(notify_register_check("com.apple.springboard.hasBlankedScreen",&token)!=NOTIFY_STATUS_OK)return 0;
+    uint64_t blanked=0;int status=notify_get_state(token,&blanked);notify_cancel(token);
+    return status==NOTIFY_STATUS_OK && blanked==0;
 }
 
 uint64_t BridgeTotalMemory(void) {

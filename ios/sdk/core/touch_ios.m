@@ -50,6 +50,31 @@ static void InitInput(void) {
         appendEvent = AGSymbol("IOHIDEventAppendEvent");
         setInteger = AGSymbol("IOHIDEventSetIntegerValue");
         setSender = AGSymbol("IOHIDEventSetSenderID");
+        // Bind events to this phone's integrated touchscreen instead of a
+        // hardware sender copied from a different device model.
+        CFArrayRef (*copyServices)(Event)=AGSymbol("IOHIDEventSystemClientCopyServices");
+        CFTypeRef (*copyProperty)(Event,CFStringRef)=AGSymbol("IOHIDServiceClientCopyProperty");
+        CFTypeRef (*registryID)(Event)=AGSymbol("IOHIDServiceClientGetRegistryID");
+        if(createClient && copyServices && copyProperty && registryID){
+            client=createClient(kCFAllocatorDefault);
+            CFArrayRef services=client ? copyServices(client) : NULL;
+            for(CFIndex i=0;services && i<CFArrayGetCount(services);i++){
+                Event service=CFArrayGetValueAtIndex(services,i);
+                CFTypeRef page=copyProperty(service,CFSTR("PrimaryUsagePage"));
+                CFTypeRef usage=copyProperty(service,CFSTR("PrimaryUsage"));
+                int p=0,u=0;
+                if(page && CFGetTypeID(page)==CFNumberGetTypeID())CFNumberGetValue(page,kCFNumberIntType,&p);
+                if(usage && CFGetTypeID(usage)==CFNumberGetTypeID())CFNumberGetValue(usage,kCFNumberIntType,&u);
+                if(page)CFRelease(page);if(usage)CFRelease(usage);
+                if(p==13 && u==4){
+                    CFTypeRef number=registryID(service);int64_t found=0;
+                    if(number && CFGetTypeID(number)==CFNumberGetTypeID() && CFNumberGetValue(number,kCFNumberSInt64Type,&found) && found){
+                        senderID=(uint64_t)found;NSLog(@"[input] integrated touchscreen sender=%llx",(unsigned long long)senderID);break;
+                    }
+                }
+            }
+            if(services)CFRelease(services);
+        }
     });
 }
 BOOL AGInputAvailable(NSString *kind) {
@@ -150,7 +175,7 @@ static ag_ios_result SendFrameWithReleases(NSArray *points,NSDictionary *release
     if (!next.count && !contacts.count) return AGJSON(@{@"submitted":@NO});
     uint64_t timestamp = mach_absolute_time();
     uint32_t mask = 4;
-    if (contacts.count != next.count || ![[NSSet setWithArray:contacts.allKeys] isEqualToSet:[NSSet setWithArray:next.allKeys]]) mask |= 0x23;
+    if (contacts.count != next.count || ![[NSSet setWithArray:contacts.allKeys] isEqualToSet:[NSSet setWithArray:next.allKeys]]) mask |= 3;
     NSNumber *primary=[[next.allKeys sortedArrayUsingSelector:@selector(compare:)] firstObject] ?: [[contacts.allKeys sortedArrayUsingSelector:@selector(compare:)] firstObject];
     NSDictionary *location=next[primary] ?: released[primary] ?: contacts[primary];
     Event parent = createHand(kCFAllocatorDefault,timestamp,3,0,0,mask,0,[location[@"x"] doubleValue],[location[@"y"] doubleValue],0,0,0,next.count > 0,next.count > 0,0);
@@ -164,8 +189,10 @@ static ag_ios_result SendFrameWithReleases(NSArray *points,NSDictionary *release
         NSDictionary *old = contacts[finger], *current = next[finger];
         NSDictionary *p = current ?: released[finger] ?: old;
         BOOL down = current != nil;
-        uint32_t change = (!old || !current) ? 0x27 : 4;
-        Event child = createFinger(kCFAllocatorDefault,timestamp,finger.unsignedIntValue+1,finger.unsignedIntValue+1,change,[p[@"x"] doubleValue],[p[@"y"] doubleValue],0,down ? 1 : 0,0,down,down,0);
+        uint32_t change = (!old || !current) ? 7 : 4;
+        // Match the reference ABI: index is the script's finger ID, identity
+        // is the digitizer transducer identity (2), not another finger index.
+        Event child = createFinger(kCFAllocatorDefault,timestamp,finger.unsignedIntValue,2,change,[p[@"x"] doubleValue],[p[@"y"] doubleValue],0,down ? 1 : 0,0,down,down,0);
         if (!child) { CFRelease(parent); return AGError(3,@"无法创建手指事件，整帧未提交"); }
         setInteger(child,0xb0019,1);
         appendEvent(parent,child,0); CFRelease(child);

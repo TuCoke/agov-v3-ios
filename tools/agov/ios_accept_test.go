@@ -3,10 +3,41 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestAcceptanceRejectsBlankDecodedVideo(t *testing.T) {
+	im := image.NewNRGBA(image.Rect(0, 0, 320, 480))
+	encode := func() []byte {
+		var b bytes.Buffer
+		if err := png.Encode(&b, im); err != nil {
+			t.Fatal(err)
+		}
+		return b.Bytes()
+	}
+	if visibleAcceptanceFrame(encode()) {
+		t.Fatal("black video counted as visible")
+	}
+	for y := 0; y < 480; y++ {
+		im.SetNRGBA(0, y, color.NRGBA{G: 255, A: 255})
+	}
+	if visibleAcceptanceFrame(encode()) {
+		t.Fatal("single codec edge counted as screen content")
+	}
+	for y := 40; y < 140; y++ {
+		for x := 40; x < 140; x++ {
+			im.SetNRGBA(x, y, color.NRGBA{R: 255, A: 255})
+		}
+	}
+	if !visibleAcceptanceFrame(encode()) {
+		t.Fatal("visible test panel rejected")
+	}
+}
 
 func TestAcceptanceArtifactsRejectTraversal(t *testing.T) {
 	var raw bytes.Buffer

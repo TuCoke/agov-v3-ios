@@ -214,6 +214,22 @@ func InputText(display int, text string) bool {
 }
 
 // ReadNodes binds one snapshot to the content installed by the host.
+// NodeSource is internal runtime metadata, never an SDK facade API.
+type NodeSource struct {
+	ContextID                                   uint32
+	PID                                         int
+	ContextSource, BundleID, SceneID, NodeToken string
+	Generation                                  uint64
+	Scale                                       float64
+	Width, Height, DisplayID                    int
+}
+
+func LookupNodeSource(display int) (NodeSource, bool) {
+	var s NodeSource
+	ok := vdisplayRequest("capture-target", map[string]any{"displayId": display}, &s)
+	return s, ok && s.DisplayID == display && s.ContextID != 0
+}
+
 func ReadNodes(display int, nodes any) (string, error) {
 	var result struct {
 		Token string

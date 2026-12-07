@@ -214,9 +214,9 @@ void BridgeKeepScreenOn(void) {
 
 void BridgeWakeUp(void) {
     @autoreleasepool {
-        BridgePressKey(0x0C, 0x30);
-        usleep(100000);
-        BridgePressKey(0x0C, 0x30);
+        // Use the state-aware implementation; two power presses immediately
+        // blank a device which the first press has just woken.
+        unpack(AGDevice(@"device.wake",@{}));
     }
 }
 

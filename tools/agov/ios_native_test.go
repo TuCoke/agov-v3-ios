@@ -9,6 +9,31 @@ import (
 	"testing"
 )
 
+func TestIOSStandaloneCaptureAndClipboardCapabilities(t *testing.T) {
+	entitlements, err := readIOSPlist(filepath.Join("..", "..", "ios", "runtime", "app", "frontboard.entitlements"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"com.apple.QuartzCore.global-capture", "com.apple.QuartzCore.secure-capture", "com.apple.Pasteboard.background-access"} {
+		if entitlements[key] != true {
+			t.Errorf("standalone runtime requires boolean entitlement %s", key)
+		}
+	}
+	clients, ok := entitlements["com.apple.security.iokit-user-client-class"].([]any)
+	if !ok {
+		t.Fatal("IOKit capabilities must be a class array")
+	}
+	found := false
+	for _, client := range clients {
+		if client == "IOSurfaceRootUserClient" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("IOSurface allocation permission missing")
+	}
+}
+
 func TestIOSEntryWrapperIgnoresOtherPlatforms(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\nfunc main(){}\n"), 0600)

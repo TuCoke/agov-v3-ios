@@ -41,6 +41,10 @@ func newProbeDisplay() *vdisplay.Vdisplay {
 	return v
 }
 
+// Diagnostic controllers must wait until the device listener exists before
+// opening a USB-forwarded connection; a local TCP accept alone is not readiness.
+var videoProbeReady func()
+
 func liveProbe(result map[string]string, secondary bool) {
 	display := 0
 	if secondary {
@@ -53,6 +57,9 @@ func liveProbe(result map[string]string, secondary bool) {
 	require(err == nil, "USB listen: %v", err)
 	defer listener.Close()
 	listener.SetDeadline(time.Now().Add(25 * time.Second))
+	if videoProbeReady != nil {
+		videoProbeReady()
+	}
 	conn, err := listener.Accept()
 	require(err == nil, "USB receiver: %v", err)
 	defer conn.Close()

@@ -214,7 +214,37 @@ func (u *Uiacc) snapshot() []UiObject {
 func sweepOnce(displayId int) ([]UiObject, error) {
 	if displayId > 0 {
 		var nodes []UiObject
-		token, err := vdisplayhost.ReadNodes(displayId, &nodes)
+		var token string
+		var err error
+		if source, ok := vdisplayhost.LookupNodeSource(displayId); ok && source.ContextSource == "frontboard" {
+			if source.NodeToken == "" || source.SceneID == "" || source.Generation == 0 {
+				return nil, errors.New("secondary AX source is not ready")
+			}
+			sweepMu.Lock()
+			var buf [256]C.char
+			p := C.AXSweepContextNodesJSON(C.uint(source.ContextID), C.double(source.Scale), C.int(source.Width), C.int(source.Height), &buf[0], C.size_t(len(buf)))
+			if p == nil {
+				err = fmt.Errorf("secondary AX: %s", C.GoString(&buf[0]))
+			} else {
+				err = json.Unmarshal([]byte(C.GoString(p)), &nodes)
+				C.free(unsafe.Pointer(p))
+			}
+			sweepMu.Unlock()
+			if err != nil {
+				return nil, err
+			}
+			if after, valid := vdisplayhost.LookupNodeSource(displayId); !valid || after != source {
+				return nil, errors.New("secondary AX source changed")
+			}
+			for _, n := range nodes {
+				if n.Bundle != "" && n.Bundle != source.BundleID {
+					return nil, errors.New("secondary AX bundle mismatch")
+				}
+			}
+			token = source.NodeToken
+		} else {
+			token, err = vdisplayhost.ReadNodes(displayId, &nodes)
+		}
 		if err != nil {
 			return nil, err
 		}

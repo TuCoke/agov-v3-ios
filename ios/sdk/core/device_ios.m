@@ -26,6 +26,11 @@ static BOOL AGReadScreenOn(BOOL *on) {
  *on=(blanked==0);return YES;
 }
 
+// The independent UIKit plugin never owns a foreground application scene.
+// Its idleTimerDisabled flag alone does not prevent display sleep.
+static uint32_t displayIdleAssertion;
+static BOOL holdingDisplayIdleAssertion;
+
 // AGSysctlInt64 读一个 sysctl 整数值（失败返回 -1）。
 static long long AGSysctlInt64(const char *name) {
     int64_t value = 0;
@@ -230,6 +235,19 @@ static ag_ios_result AGDeviceBody(NSString *op, NSDictionary *args) {
         if ([op isEqualToString:@"device.keep_awake"]) {
             BOOL on = [args[@"on"] boolValue];
             [UIApplication sharedApplication].idleTimerDisabled = on;
+            if(getenv("AGOV_OVERLAY_HOST")){
+                if(on && !holdingDisplayIdleAssertion){
+                    int (*create)(CFStringRef,uint32_t,CFStringRef,uint32_t *)=AGSymbol("IOPMAssertionCreateWithName");
+                    int status=create ? create(CFSTR("PreventUserIdleDisplaySleep"),255,CFSTR("AGOV script KeepScreenOn"),&displayIdleAssertion) : -1;
+                    holdingDisplayIdleAssertion=status==0;
+                    if(status)return AGError(3,[NSString stringWithFormat:@"Display idle assertion failed: 0x%x",status]);
+                }else if(!on && holdingDisplayIdleAssertion){
+                    int (*release)(uint32_t)=AGSymbol("IOPMAssertionRelease");
+                    int status=release ? release(displayIdleAssertion) : -1;
+                    if(status)return AGError(3,@"Display idle assertion release failed");
+                    holdingDisplayIdleAssertion=NO;
+                }
+            }
             return AGJSON(@{@"submitted":@YES});
         }
         if ([op isEqualToString:@"device.clipget"]) return AGJSON(@{@"text":[UIPasteboard generalPasteboard].string ?: @""});

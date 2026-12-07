@@ -34,15 +34,20 @@ static NSMutableArray<id<MTLTexture>> *frameTextures;
 static AGImGuiView *view;
 static NSMutableDictionary<NSNumber *, id<MTLTexture>> *textures;
 static bool rendering, closeRequested;
+static bool embeddedOverlay;
+static dispatch_source_t overlayRenderTimer;
 static std::chrono::steady_clock::time_point lastFrame;
 
 static void shutdownRenderer() {
     if (!view) return;
     view.paused = YES;
+    if (overlayRenderTimer) dispatch_source_cancel(overlayRenderTimer);
+    overlayRenderTimer=nil;
     view.delegate = nil;
     [view resignFirstResponder];
     BOOL restoreKey=overlay.isKeyWindow;
-    overlay.hidden = YES;
+    if (embeddedOverlay) [view removeFromSuperview];
+    else overlay.hidden = YES;
     if (restoreKey) [hostWindow makeKeyWindow];
     ImGui_ImplMetal_Shutdown();
     ImGui::DestroyContext();
@@ -51,9 +56,20 @@ static void shutdownRenderer() {
     overlay = nil;
     view = nil;
     closeRequested = false;
+    embeddedOverlay = false;
 }
 
 @implementation AGImGuiView
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (!embeddedOverlay) return [super pointInside:point withEvent:event];
+    ImGuiContext *ctx=ImGui::GetCurrentContext();
+    if (!ctx) return NO;
+    for (ImGuiWindow *window : ctx->Windows) {
+        if (window->WasActive && !window->Hidden && !(window->Flags & ImGuiWindowFlags_NoMouseInputs)
+            && window->Rect().Contains(ImVec2(point.x,point.y))) return YES;
+    }
+    return NO;
+}
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (BOOL)hasText { return YES; }
 - (void)insertText:(NSString *)text { ImGui::GetIO().AddInputCharactersUTF8(text.UTF8String); }
@@ -123,11 +139,16 @@ int cimgui_ios_init(void) {
         UIWindow *host=nil;
         for (UIWindow *window in scene.windows) if (window.isKeyWindow) {host=window; break;}
         if (!host) host=scene.windows.firstObject;
-        if (!host && !app.connectedScenes.count && [app.delegate respondsToSelector:@selector(window)]) host=app.delegate.window;
-        if (!host) return;
+        // An independent overlay owns a registered window without an active
+        // application scene. Inactive placeholder scenes must not hide it.
+        if (!host && (!app.connectedScenes.count || getenv("AGOV_OVERLAY_HOST")) && [app.delegate respondsToSelector:@selector(window)]) {
+            UIWindow *candidate=app.delegate.window;
+            if (candidate && !candidate.hidden && !CGRectIsEmpty(candidate.bounds)) host=candidate;
+        }
+        if (!host) { NSLog(@"[imgui] no host window; state=%ld scenes=%lu overlay=%d",(long)app.applicationState,(unsigned long)app.connectedScenes.count,getenv("AGOV_OVERLAY_HOST")!=NULL); return; }
         id<MTLDevice> device=MTLCreateSystemDefaultDevice();
         id<MTLCommandQueue> queue=[device newCommandQueue];
-        if (!queue) return;
+        if (!queue) { NSLog(@"[imgui] Metal device/command queue unavailable"); return; }
         ImGui::CreateContext();
         if (!ImGui_ImplMetal_Init(device)) { ImGui::DestroyContext(); return; }
         ImGuiIO &io=ImGui::GetIO();
@@ -139,19 +160,38 @@ int cimgui_ios_init(void) {
             if ([[NSFileManager defaultManager] fileExistsAtPath:font] && io.Fonts->AddFontFromFileTTF(font.fileSystemRepresentation)) break;
         }
         hostWindow=host;
-        overlay=host.windowScene ? [[AGImGuiWindow alloc] initWithWindowScene:host.windowScene] : [[AGImGuiWindow alloc] initWithFrame:host.bounds];
-        overlay.frame=host.bounds;
-        overlay.windowLevel=UIWindowLevelAlert;
-        overlay.backgroundColor=UIColor.clearColor;
-        UIViewController *vc=[UIViewController new];
+        // The plugin's existing window is registered with SpringBoard. A new
+        // ordinary UIWindow is not, and never becomes a visible render target.
+        embeddedOverlay=getenv("AGOV_OVERLAY_HOST")!=NULL;
+        if (embeddedOverlay) overlay=host;
+        else {
+            overlay=host.windowScene ? [[AGImGuiWindow alloc] initWithWindowScene:host.windowScene] : [[AGImGuiWindow alloc] initWithFrame:host.bounds];
+            overlay.frame=host.bounds;
+            overlay.windowLevel=UIWindowLevelAlert;
+            overlay.backgroundColor=UIColor.clearColor;
+        }
         view=[[AGImGuiView alloc] initWithFrame:overlay.bounds device:device];
         view.opaque=NO;
         view.backgroundColor=UIColor.clearColor;
         view.clearColor=MTLClearColorMake(0,0,0,0);
         view.queue=queue;
         view.delegate=view;
-        vc.view=view;
-        overlay.rootViewController=vc;
+        view.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+        if (embeddedOverlay) {
+            [host.rootViewController.view addSubview:view];
+            view.paused=YES;
+            // UIKit classifies the independent plugin as a background app;
+            // its application-scene display link is suspended. Drive only
+            // this explicitly registered overlay, and cancel on Close.
+            overlayRenderTimer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
+            dispatch_source_set_timer(overlayRenderTimer,dispatch_time(DISPATCH_TIME_NOW,0),NSEC_PER_SEC/30,NSEC_PER_MSEC*2);
+            dispatch_source_set_event_handler(overlayRenderTimer,^{ if(view) [view draw]; });
+            dispatch_resume(overlayRenderTimer);
+        } else {
+            UIViewController *vc=[UIViewController new];
+            vc.view=view;
+            overlay.rootViewController=vc;
+        }
         textures=[NSMutableDictionary new];
         frameTextures=[NSMutableArray new];
         lastFrame=std::chrono::steady_clock::now();
