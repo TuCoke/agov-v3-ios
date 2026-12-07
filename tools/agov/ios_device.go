@@ -127,6 +127,28 @@ func nativeIOSArchive() ([]byte, error) {
 	if e := add(filepath.Join("build", "ios", "Payload", "AGScript.app", "Info.plist"), "Program.app/Info.plist"); e != nil {
 		return nil, e
 	}
+	nativeBundle := filepath.Join("build", "ios", "Payload", "AGScript.app")
+	if e := filepath.WalkDir(nativeBundle, func(path string, d os.DirEntry, e error) error {
+		if e != nil {
+			return e
+		}
+		rel, e := filepath.Rel(nativeBundle, path)
+		if e != nil {
+			return e
+		}
+		if rel == "resources" && d.IsDir() {
+			return filepath.SkipDir
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("native bundle symlink is unsupported: %s", path)
+		}
+		if d.IsDir() || rel == "AGScript" || rel == "Info.plist" {
+			return nil
+		}
+		return add(path, "Program.app/"+filepath.ToSlash(rel))
+	}); e != nil {
+		return nil, e
+	}
 	if dirExists("resources") {
 		e := filepath.WalkDir("resources", func(path string, d os.DirEntry, e error) error {
 			if e != nil {

@@ -27,9 +27,11 @@ func TestIOSEntryWrapperIgnoresOtherPlatforms(t *testing.T) {
 func TestIOSUploadKeepsApplicationBundleMetadata(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for name, value := range map[string]string{
-		"build/ios/script":                          "arm64-executable",
-		"build/ios/Payload/AGScript.app/Info.plist": "bundle-metadata",
-		"resources/data.txt":                        "project-resource",
+		"build/ios/script":                                     "arm64-executable",
+		"build/ios/Payload/AGScript.app/Info.plist":            "bundle-metadata",
+		"resources/data.txt":                                   "project-resource",
+		"build/ios/Payload/AGScript.app/models/ocr-v2/det.bin": "native-model",
+		"build/ios/Payload/AGScript.app/resources/data.txt":    "old-resource",
 	} {
 		if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
 			t.Fatal(err)
@@ -50,10 +52,19 @@ func TestIOSUploadKeepsApplicationBundleMetadata(t *testing.T) {
 	for _, file := range archive.File {
 		found[file.Name] = true
 	}
-	for _, name := range []string{"Program.app/AGScript", "Program.app/Info.plist", "Program.app/resources/data.txt"} {
+	for _, name := range []string{"Program.app/AGScript", "Program.app/Info.plist", "Program.app/resources/data.txt", "Program.app/models/ocr-v2/det.bin"} {
 		if !found[name] {
 			t.Fatalf("missing %s: uploaded UIKit program cannot launch as a bundle", name)
 		}
+	}
+	count := 0
+	for _, file := range archive.File {
+		if file.Name == "Program.app/resources/data.txt" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatal("duplicated project resources in upload")
 	}
 }
 

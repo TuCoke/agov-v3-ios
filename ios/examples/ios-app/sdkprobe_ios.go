@@ -383,7 +383,7 @@ func probeCase(dir, name, run string, local bool, target, process, marker string
 		}
 		require(strings.Contains(strings.ToUpper(strings.ReplaceAll(labels, " ", "")), "HELLO123"), "recognized %q", labels)
 	case "storages":
-		const table = "sdkci"
+		table := "sdkci_" + os.Getenv("AGOV_DEVICE_RUN")
 		storages.Put(table, "key", "v")
 		require(storages.Contains(table, "key") && storages.Get(table, "key") == "v", "put/get")
 		storages.Put(table, "key", "w")
@@ -504,6 +504,8 @@ func exerciseDisplay(name string) {
 			motion.Swipe(80, 255, 80, 215, 220, 0, id)
 			require(eventually(func() bool { n := u.Id("scrollmark").FindOnce(); return n != nil && n.GetBounds().Top < old }), "scroll position unchanged")
 		case "ime":
+			originalClipboard := ime.GetClipText()
+			defer ime.SetClipText(originalClipboard)
 			require(ime.SetClipText("sdk-ci") && ime.GetClipText() == "sdk-ci", "clipboard round trip")
 			field := u.Id("input").WaitFor(2000)
 			require(field != nil && field.Click(), "focus")

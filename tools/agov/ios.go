@@ -190,7 +190,7 @@ func cmdIOS(args []string) error {
 	if len(args) > 0 && args[0] == "push" {
 		return cmdIOSPush(args[1:])
 	}
-	if len(args) == 0 || len(args) > 2 {
+	if len(args) == 0 || (len(args) > 2 && args[0] != "accept") {
 		return fmt.Errorf("usage: agov ios init|sdk|build|ipa|connect|deploy|run|source|prepare|start|stop|dap|usb [usb|UDID]")
 	}
 	mode := args[0]
@@ -255,6 +255,12 @@ func cmdIOS(args []string) error {
 	if mode == "build" || mode == "ipa" {
 		fmt.Println("正在编译 iOS…")
 		return buildNativeIOS(root, chain)
+	}
+	if mode == "accept" {
+		return cmdIOSAccept(root, chain, args[1:])
+	}
+	if mode == "report" && len(args) == 2 {
+		return reportIOSAcceptance(root, args[1])
 	}
 	if mode == "host" {
 		host := iosHostOptions{FrontBoard: true, Role: "host"}

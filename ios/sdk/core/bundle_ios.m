@@ -5,8 +5,12 @@
 #include <stdlib.h>
 
 // 独立执行体可能已复制到 Documents/Worker，不能再从执行体目录猜测 App 根。
-// 优先使用宿主传入且包含 Info.plist 的 --bundle，供模型、动态库及应用信息共用。
+// 完整脚本 .app 使用自身身份和资源；旧的裸 worker 才回退到宿主 --bundle。
 NSString *AGApplicationBundlePath(void){
+    NSString *bundle=NSBundle.mainBundle.bundlePath;
+    if(bundle.isAbsolutePath && [bundle.pathExtension.lowercaseString isEqualToString:@"app"] &&
+       NSBundle.mainBundle.bundleIdentifier.length &&
+       [NSFileManager.defaultManager fileExistsAtPath:[bundle stringByAppendingPathComponent:@"Info.plist"]])return bundle;
     NSArray<NSString *> *arguments=NSProcessInfo.processInfo.arguments;
     for(NSUInteger i=1;i+1<arguments.count;i++) {
         if(![arguments[i] isEqualToString:@"--bundle"])continue;
@@ -15,7 +19,6 @@ NSString *AGApplicationBundlePath(void){
            [NSFileManager.defaultManager fileExistsAtPath:[candidate stringByAppendingPathComponent:@"Info.plist"]])return candidate;
     }
 
-    NSString *bundle=NSBundle.mainBundle.bundlePath;
     if([bundle.pathExtension.lowercaseString isEqualToString:@"app"])return bundle;
     uint32_t size=0;_NSGetExecutablePath(NULL,&size);if(!size || size>1024*1024)return bundle;
     char *buffer=malloc(size);if(!buffer)return bundle;

@@ -140,7 +140,7 @@ type iosHostOptions struct {
 }
 
 func compileIOSProject(root, chain, project string, options *iosBuildOptions) error {
-	return compileIOSNative(root, chain, project, options, iosHostOptions{FrontBoard: true}, true)
+	return compileIOSNative(root, chain, project, options, iosHostOptions{FrontBoard: true, Probe: os.Getenv("AGOV_IOS_ACCEPTANCE") == "1"}, true)
 }
 
 func compileIOSNative(root, chain, project string, options *iosBuildOptions, host iosHostOptions, projectBuild bool) error {
@@ -181,6 +181,9 @@ func compileIOSNative(root, chain, project string, options *iosBuildOptions, hos
 		archive = host.Archive
 	} else {
 		args := []string{"build"}
+		if projectBuild {
+			args = append(args, "-mod=mod")
+		}
 		if host.Probe || t.simulator {
 			args = append(args, "-tags=sdkprobe", "-cover", "-covermode=atomic", "-coverpkg=gomaton.dev/sdk/...")
 		}

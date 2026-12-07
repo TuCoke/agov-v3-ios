@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>iOS SDK 真机验收与投屏</title>
+<style>body{margin:24px;background:#141719;color:#e8ebed;font:16px system-ui}main{display:flex;gap:28px}section{flex:1}canvas{max-width:480px;max-height:75vh;background:#070809;touch-action:none;border:1px solid #48515b}table{border-collapse:collapse;width:100%}td,th{padding:8px;text-align:left;border-bottom:1px solid #333}p{color:#b7c3cb}#error{color:#ffa69c}button{padding:8px 18px}</style>
+<h1>iOS SDK 真机验收与投屏</h1><p>画面来自 SDK 的 H.264 回调，在电脑浏览器实际解码。无数据或未解码均不算通过。</p>
+<main><section><h2 id="active">等待测试</h2><p id="stats">视频尚未开始</p><p id="error"></p><canvas id="screen" width="320" height="480"></canvas><p>实时视频连接后可在画面按下、拖动、松开；坐标回传当前视频源的 displayId。自动输入仅用于诊断测试页。</p></section><section><h2>逐项结果</h2><table><thead><tr><th>项目</th><th>状态</th><th>详情</th></tr></thead><tbody id="results"></tbody></table></section></main>
+<script>
+const token='__AUTH_TOKEN__',canvas=document.querySelector('#screen'),ctx=canvas.getContext('2d');
+let active='',frames=0,packets=0,error='',decoder=null,codec='',timestamp=0,pressed=false;
+const post=(path,data)=>fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Acceptance-Token':token},body:JSON.stringify(data)}).catch(()=>{});
+function report(){post('/decoded',{Case:active,Frames:frames,Error:error,PNG:frames?canvas.toDataURL('image/png'):''});document.querySelector('#stats').textContent=`接收 ${packets} 包 · 实际解码 ${frames} 帧`;document.querySelector('#error').textContent=error}
+const stream=new EventSource('/stream');
+stream.addEventListener('reset',e=>{active=JSON.parse(e.data).case;frames=packets=timestamp=0;error='';codec='';if(decoder){try{decoder.close()}catch{}}decoder=null;ctx.clearRect(0,0,canvas.width,canvas.height);document.querySelector('#active').textContent=active;report()});
+stream.onmessage=e=>{packets++;const raw=atob(e.data),b=Uint8Array.from(raw,c=>c.charCodeAt(0));let key=false,newCodec='';for(let i=0;i+4<b.length;i++){let s=0;if(b[i]===0&&b[i+1]===0&&b[i+2]===1)s=i+3;else if(b[i]===0&&b[i+1]===0&&b[i+2]===0&&b[i+3]===1)s=i+4;if(!s)continue;const type=b[s]&31;if(type===5)key=true;if(type===7&&s+3<b.length)newCodec='avc1.'+[b[s+1],b[s+2],b[s+3]].map(x=>x.toString(16).padStart(2,'0')).join('');}
+try{if(typeof VideoDecoder==='undefined')throw Error('浏览器没有 VideoDecoder，无法验证解码');if(newCodec&&newCodec!==codec){if(decoder)decoder.close();codec=newCodec;decoder=new VideoDecoder({output:f=>{canvas.width=f.displayWidth;canvas.height=f.displayHeight;ctx.drawImage(f,0,0);f.close();frames++},error:e=>{error=String(e);report()}});decoder.configure({codec,optimizeForLatency:true})}if(decoder&&decoder.state==='configured'&&decoder.decodeQueueSize<12){timestamp+=66667;decoder.decode(new EncodedVideoChunk({type:key?'key':'delta',timestamp,data:b}))}}catch(e){error=String(e)} };
+  let inputQueue=Promise.resolve();
+  function input(phase,e){const r=canvas.getBoundingClientRect(),data={Phase:phase,X:Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),Y:Math.max(0,Math.min(1,(e.clientY-r.top)/r.height)),Width:canvas.width,Height:canvas.height};inputQueue=inputQueue.then(()=>post('/control',data))}
+canvas.onpointerdown=e=>{pressed=true;canvas.setPointerCapture(e.pointerId);input('down',e)};canvas.onpointermove=e=>{if(pressed)input('move',e)};canvas.onpointerup=e=>{if(pressed){input('up',e);pressed=false}};canvas.onpointercancel=e=>{if(pressed){input('up',e);pressed=false}};
+setInterval(report,700);
+setInterval(async()=>{try{const s=await(await fetch('/state')).json();const rows=(s.results||[]).map(r=>{const tr=document.createElement('tr');for(const value of [r.case,r.status,r.error||'']){const td=document.createElement('td');td.textContent=value;tr.append(td)}return tr});document.querySelector('#results').replaceChildren(...rows)}catch{}},1000);
+</script></html>
