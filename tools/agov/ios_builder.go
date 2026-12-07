@@ -257,9 +257,6 @@ func compileIOSNative(root, chain, project string, options *iosBuildOptions, hos
 		flags = append(flags, "-framework", framework)
 	}
 	flags = append(flags, "-lresolv")
-	if _, err = buildOutput("", nil, t.linker, flags...); err != nil {
-		return err
-	}
 	info, err := readIOSPlist(filepath.Join(source, "Info.plist"))
 	if err != nil {
 		return err
@@ -327,6 +324,12 @@ func compileIOSNative(root, chain, project string, options *iosBuildOptions, hos
 	}
 	infoPath := filepath.Join(app, "Info.plist")
 	if err = writeIOSPlist(infoPath, info); err != nil {
+		return err
+	}
+	// A script can be launched outside an installed application registration.
+	// Embed the same identity that is shipped beside it for Foundation/UIKit.
+	flags = append(flags, "-sectcreate", "__TEXT", "__info_plist", infoPath)
+	if _, err = buildOutput("", nil, t.linker, flags...); err != nil {
 		return err
 	}
 	if host.ProjectResources {

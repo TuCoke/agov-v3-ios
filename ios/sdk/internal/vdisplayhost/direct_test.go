@@ -26,6 +26,7 @@ func TestDirectCaptureContract(t *testing.T) {
 		{"native error", 7, true, nil, false, -3, -3, true, 1, 1},
 		{"source replaced", 7, true, nil, true, 0, -5, true, 2, 1},
 		{"success", 7, true, nil, false, 0, 0, true, 2, 1},
+		{"two-times display", 7, true, func(t *virtualCaptureTarget) { t.Scale = 2 }, false, 0, 0, true, 2, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			queries, renders := 0, 0

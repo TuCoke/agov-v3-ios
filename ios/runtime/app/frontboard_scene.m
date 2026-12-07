@@ -42,7 +42,8 @@ static void AGVoid(id object, NSString *name) {
     NSAssert(NSThread.isMainThread, @"Scene presentation requires the main thread");
     AGFrontBoardScene *pending=[self new];
     pending->_bundle=[bundle copy];
-    pending.view=[[UIView alloc] initWithFrame:(CGRect){CGPointZero,CGSizeMake(size.width/3.0,size.height/3.0)}];
+    CGFloat scale=MAX(UIScreen.mainScreen.scale,1.0);
+    pending.view=[[UIView alloc] initWithFrame:(CGRect){CGPointZero,CGSizeMake(size.width/scale,size.height/scale)}];
     pending.view.backgroundColor=UIColor.blackColor;
     @try {
         for (NSString *name in @[@"FrontBoardServices",@"FrontBoard",@"RunningBoardServices"]) {
@@ -126,7 +127,8 @@ static void AGVoid(id object, NSString *name) {
         [(id<AGProcessAudit>)manager registerProcessForAuditToken:[(id<AGProcessAudit>)handle auditToken]];
         // Each host display needs its own scene and display geometry.
         controller->_sceneID=[NSString stringWithFormat:@"dev.gomaton.display.%@.%@",bundle,NSUUID.UUID.UUIDString];
-        CGSize points=CGSizeMake(size.width/3.0,size.height/3.0);
+        CGFloat scale=MAX(UIScreen.mainScreen.scale,1.0);
+        CGSize points=CGSizeMake(size.width/scale,size.height/scale);
         Class builderClass=NSClassFromString(@"FBSDisplayConfigurationBuilder");
         id physical=AGCall(UIScreen.mainScreen,@"displayConfiguration");
         id builder=AGCall1([builderClass alloc],@"initWithConfiguration:",physical);

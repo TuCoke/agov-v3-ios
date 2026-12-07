@@ -398,7 +398,7 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
         else [display.preview hidePreview];
         display.attached=content.viewIfLoaded.window!=nil;
         display.bundleID=bundle;
-        display.scale=external ? 3 : 1;
+        display.scale=external ? MAX(UIScreen.mainScreen.scale,1.0) : 1;
         display.textTarget=nil;
         [display.contacts removeAllObjects];
         [display.lastPoints removeAllObjects];

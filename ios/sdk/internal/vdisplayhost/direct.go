@@ -32,7 +32,7 @@ func captureDirect(id int, lookup func(int) (virtualCaptureTarget, bool), render
 	if t.DisplayID != id || !has || t.SceneID == "" || t.ConnectionEpoch == 0 || t.Width <= 0 || t.Height <= 0 || t.Width > 8192 || t.Height > 8192 || t.Width*t.Height > 33554432 {
 		return nil, -2, has, errors.New("invalid source target")
 	}
-	if t.Scale != 3 {
+	if t.Scale != 2 && t.Scale != 3 {
 		return nil, -1, true, fmt.Errorf("unsupported source scale %g", t.Scale)
 	}
 	img := image.NewNRGBA(image.Rect(0, 0, t.Width, t.Height))

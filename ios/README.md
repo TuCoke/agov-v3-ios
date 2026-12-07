@@ -4,6 +4,8 @@ Android 和 iOS 的构建、资源处理、签名、IPA 打包及设备启动统
 
 命令、源码入口、缓存、源码推送兼容层及验证记录见 [Go CLI 维护说明](../tools/GO-CLI.md)。
 
+2026-12-07 的真实设备结果见 [IDE 真机测试记录](IDE-device-test-20261207.md)：独立窗口已显示，微信实际交互和 SDK 截图尚未通过，不应把编译通过视为这些能力可用。
+
 ## UIKit 手机宿主与 IDE
 
 手机宿主界面源码为 `runtime/app/host_ui.h` 和 `host_ui.m`，由 `main.m` 组装。页面采用原生 UIKit 的 `UITabBarController`、`UINavigationController`、`UITableViewController`、`UISearchController` 和 `UITextView`。不依赖网页渲染。
