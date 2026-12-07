@@ -4,6 +4,7 @@
 package frame
 
 import (
+	"errors"
 	"image"
 
 	"gomaton.dev/sdk/internal/bridge"
@@ -22,14 +23,20 @@ func RGB() ([]byte, int, int, error) {
 }
 
 func Gray() ([]byte, int, int, error) {
-	rgba, w, h, err := RGBA()
-	if err != nil {
-		return nil, 0, 0, err
-	}
-	gray := make([]byte, w*h)
-	for i := range gray {
-		r, g, b := int(rgba[i*4]), int(rgba[i*4+1]), int(rgba[i*4+2])
-		gray[i] = byte((r*299 + g*587 + b*114) / 1000)
+	var gray []byte
+	var w, h int
+	if !WithPixels(0, func(im *image.NRGBA) {
+		w, h = im.Rect.Dx(), im.Rect.Dy()
+		gray = make([]byte, w*h)
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				i := y*im.Stride + x*4
+				r, g, b := int(im.Pix[i]), int(im.Pix[i+1]), int(im.Pix[i+2])
+				gray[y*w+x] = byte((r*299 + g*587 + b*114) / 1000)
+			}
+		}
+	}) {
+		return nil, 0, 0, errors.New("main display frame unavailable")
 	}
 	return gray, w, h, nil
 }

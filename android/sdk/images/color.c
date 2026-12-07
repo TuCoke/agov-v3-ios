@@ -2,6 +2,7 @@
 
 // 找色像素循环(C 实现;从原 color.go 的算法移植下沉,Go 侧只保留解析+抓帧的胶水)。
 #include "agovkit.h"
+#include <stdint.h>
 
 static int iabs_(int v) { return v < 0 ? -v : v; }
 
@@ -28,6 +29,30 @@ static void clampr(int w, int h, int* x1, int* y1, int* x2, int* y2) {
 int kit_cmp(const unsigned char* rgb, int w, int h, int x, int y, const kit_spec* specs, int n, int base) {
     if (x < 0 || y < 0 || x >= w || y >= h) return 0;
     return matchpx(rgb, (long)(y * w + x) * 3, specs, n, base);
+}
+
+// Read a leased NRGBA plane directly, retaining the old search order/tolerance.
+int kit_scan_rgba(const unsigned char* rgba,int w,int h,int stride,int x1,int y1,int x2,int y2,
+ const kit_spec* anchor,int nAnchor,int base,int dir,const int* dx,const int* dy,const int* off,const int* cnt,
+ const kit_spec* rel,int nRel,int* out,int limit,int countOnly) {
+ if(!rgba||w<=0||h<=0||stride<(int64_t)w*4||(!countOnly&&(!out||limit<=0)))return 0;
+ clampr(w,h,&x1,&y1,&x2,&y2);int count=0;
+ for(int row=0;row<y2-y1;row++){
+  int y=(dir&2)?y2-1-row:y1+row;
+  for(int col=0;col<x2-x1;col++){
+   int x=(dir&1)?x2-1-col:x1+col;
+   if(!matchpx(rgba,(long)y*stride+(long)x*4,anchor,nAnchor,base))continue;
+   int matches=1;
+   for(int r=0;r<nRel;r++){
+    int64_t px=(int64_t)x+dx[r],py=(int64_t)y+dy[r];
+    if(px<0||py<0||px>=w||py>=h||!matchpx(rgba,(long)py*stride+(long)px*4,rel+off[r],cnt[r],base)){matches=0;break;}
+   }
+   if(!matches)continue;
+   if(!countOnly){out[count*2]=x;out[count*2+1]=y;}
+   count++;if(!countOnly&&count==limit)return count;
+  }
+ }
+ return count;
 }
 
 // 按 dir 遍历(0 左→右上→下 / 1 右→左上→下 / 2 左→右下→上 / 3 右→左下→上),命中即返回。

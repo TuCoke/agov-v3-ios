@@ -28,6 +28,7 @@ final class VirtualScreens implements AutoCloseable {
         private Image pending;
         private byte[] frame;
         private boolean closed;
+        private boolean nativeFrames;
         long touchDownTime;
         final android.util.SparseArray<android.graphics.Point> fingers = new android.util.SparseArray<>();
         final Map<Integer, Long> keyDownTimes = new HashMap<>();
@@ -39,6 +40,7 @@ final class VirtualScreens implements AutoCloseable {
 
         synchronized byte[] latestFrame() {
             if (closed) return null;
+            if (nativeFrames) return NativeFrames.snapshot(id());
             read(reader);
             if (pending == null) return frame;
             try (Image image = pending) {
@@ -68,6 +70,7 @@ final class VirtualScreens implements AutoCloseable {
             if (closed) return;
             Image newest = source.acquireLatestImage();
             if (newest == null) return;
+            if (nativeFrames) { NativeFrames.publish(id(), newest); return; }
             if (pending != null) pending.close();
             pending = newest;
         }
@@ -77,13 +80,31 @@ final class VirtualScreens implements AutoCloseable {
         @Override public synchronized void close() {
             if (closed) return;
             closed = true;
+            if (nativeFrames) NativeFrames.release(id());
             if (pending != null) { pending.close(); pending = null; }
             frame = null;
             try { display.release(); } finally { reader.close(); }
         }
     }
 
-    String create(Context context, int w, int h, int dpi) throws Exception {
+    synchronized boolean enableNative(int id) {
+        if (!NativeFrames.available()) return false;
+        for (Screen screen : displays.values()) {
+            if (screen.id() != id) continue;
+            synchronized(screen) {
+                if (screen.closed) return false;
+                screen.nativeFrames = true;
+                if (screen.pending != null) {
+                    NativeFrames.publish(id, screen.pending); screen.pending=null;
+                }
+                screen.read(screen.reader);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    synchronized String create(Context context, int w, int h, int dpi) throws Exception {
         if (android.os.Build.VERSION.SDK_INT < 29)
             throw new UnsupportedOperationException("virtual display sessions require Android 10");
         if (w <= 0 || h <= 0 || w > 4096 || h > 4096 || dpi <= 0 || dpi > 1000
@@ -153,19 +174,19 @@ final class VirtualScreens implements AutoCloseable {
         }
     }
 
-    Screen get(int handle) {
+    synchronized Screen get(int handle) {
         Screen screen = displays.get(handle);
         if (screen == null || screen.id() <= 0 || !screen.display.getDisplay().isValid())
             throw new IllegalStateException("virtual display is unavailable");
         return screen;
     }
 
-    void destroy(int handle) {
+    synchronized void destroy(int handle) {
         Screen screen = displays.remove(handle);
         if (screen != null) screen.close();
     }
 
-    @Override public void close() {
+    @Override public synchronized void close() {
         try {
             for (Screen screen : displays.values()) {
                 try { screen.close(); } catch (RuntimeException ignored) {}

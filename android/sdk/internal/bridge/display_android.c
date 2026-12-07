@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "native_frames.h"
 
 extern void AGOVRun(void);
 static JavaVM *vm;
@@ -41,6 +42,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *loaded, void *unused) {
     audio = (*env)->NewGlobalRef(env, audio_local);
     if (!audio) return JNI_ERR;
     vm = loaded;
+    if (!agov_frames_init(loaded,env)) return JNI_ERR;
     return JNI_VERSION_1_6;
 }
 

@@ -4,8 +4,8 @@ package imgui
 
 import (
 	"errors"
+	"gomaton.dev/sdk/internal/pixelbuffer"
 	"image"
-	"image/draw"
 	"runtime"
 	"sync/atomic"
 	"time"
@@ -22,24 +22,25 @@ type Texture struct {
 }
 
 type renderBackend struct {
-	init      func(int, int) bool
-	close     func()
-	thread    func() int64
-	start     func(float32)
-	finish    func()
-	begin     func(string, *bool, WindowFlags) bool
-	end       func()
-	text      func(string)
-	button    func(string, Vec2) bool
-	separator func()
-	sameLine  func()
-	nextSize  func(Vec2)
-	check     func(string, *bool) bool
-	pointer   func(float32, float32, bool)
-	texture   func([]byte, int, int) TextureID
-	delete    func(TextureID)
-	image     func(TextureID, Vec2)
-	pixels    func([]byte) bool
+	init         func(int, int) bool
+	close        func()
+	thread       func() int64
+	start        func(float32)
+	finish       func()
+	begin        func(string, *bool, WindowFlags) bool
+	end          func()
+	text         func(string)
+	button       func(string, Vec2) bool
+	separator    func()
+	sameLine     func()
+	nextSize     func(Vec2)
+	check        func(string, *bool) bool
+	pointer      func(float32, float32, bool)
+	texture      func([]byte, int, int) TextureID
+	delete       func(TextureID)
+	image        func(TextureID, Vec2)
+	pixels       func([]byte) bool
+	frameVersion func() uint64
 }
 
 var backend renderBackend
@@ -201,9 +202,12 @@ func CreateTextureNrgba(img *image.NRGBA) *Texture {
 	if w > 4096 || h > 4096 {
 		return nil
 	}
-	packed := image.NewNRGBA(image.Rect(0, 0, w, h))
-	draw.Draw(packed, packed.Bounds(), img, img.Bounds().Min, draw.Src)
-	id := backend.texture(packed.Pix, w, h)
+	packed := pixelbuffer.Packed(img)
+	if packed == nil {
+		return nil
+	}
+	id := backend.texture(packed, w, h)
+	runtime.KeepAlive(img)
 	if id == 0 {
 		return nil
 	}

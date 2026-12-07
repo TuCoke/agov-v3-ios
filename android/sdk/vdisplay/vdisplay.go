@@ -130,7 +130,7 @@ func CreateWithError(width, height, dpi int) (*Vdisplay, error) {
 	if err != nil || count != 2 || display.id <= 0 || display.handle <= 0 || generation == 0 {
 		return nil, fmt.Errorf("vdisplay: invalid creation reply %q", reply)
 	}
-	display.unregisterFrame = frame.RegisterDisplay(display.id, display.Capture)
+	display.unregisterFrame = frame.RegisterDisplay(display.id, display.captureRaw)
 	display.unregisterNodes = bridge.RegisterDisplay(display.id, display.handle, generation)
 	inputdevice.Prepare(display.id, generation)
 	ownedDisplays.Store(display.id, display)
@@ -354,6 +354,17 @@ func reuseAppTask(display int, pkg string) (bool, error) {
 
 // Capture returns the latest frame, or an error before the first frame.
 func (v *Vdisplay) Capture() (*image.NRGBA, error) {
+	if v == nil || Lookup(v.id) != v {
+		return nil, fmt.Errorf("vdisplay: invalid handle")
+	}
+	im := frame.Screen(v.id)
+	if im == nil {
+		return nil, fmt.Errorf("vdisplay: no frame available for this display")
+	}
+	return im, nil
+}
+
+func (v *Vdisplay) captureRaw() (*image.NRGBA, error) {
 	if v.GetDisplayId() <= 0 {
 		return nil, fmt.Errorf("vdisplay: invalid handle")
 	}

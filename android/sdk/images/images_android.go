@@ -22,6 +22,7 @@ import "C"
 import (
 	"fmt"
 	"image"
+	stdcolor "image/color"
 	"time"
 	"unsafe"
 
@@ -46,83 +47,90 @@ func Capture(x1, y1, x2, y2 int) *image.NRGBA {
 // Pixel 取 (x,y) 像素颜色 "RRGGBB";越界返回 ""。
 func Pixel(x, y int, displayIDs ...int) string {
 	displayId := displayid.First(displayIDs)
-	rgb, w, h, err := frame.DisplayRGB(displayId)
-	if err != nil || x < 0 || y < 0 || x >= w || y >= h {
+	var sample [1]stdcolor.NRGBA
+	if !frame.ReadColors(displayId, []image.Point{{X: x, Y: y}}, sample[:]) {
 		return ""
 	}
-	i := (y*w + x) * 3
-	return fmt.Sprintf("%02X%02X%02X", rgb[i], rgb[i+1], rgb[i+2])
+	c := sample[0]
+	return fmt.Sprintf("%02X%02X%02X", c.R, c.G, c.B)
 }
 
 // CmpColor 判断 (x,y) 是否与 color 相似。
 func CmpColor(x, y int, color string, sim float32, displayIDs ...int) bool {
 	displayId := displayid.First(displayIDs)
-	rgb, w, h, err := frame.DisplayRGB(displayId)
-	if err != nil {
+	var sample [1]stdcolor.NRGBA
+	if !frame.ReadColors(displayId, []image.Point{{X: x, Y: y}}, sample[:]) {
 		return false
 	}
-	return cmpColor(rgb, w, h, x, y, parseList(color), simBase(float64(sim)))
+	return sampleMatches(sample[0], parseList(color), simBase(float64(sim)))
 }
 
 // FindColor 区域内找第一个相似像素,返回像素坐标;找不到 (-1,-1)。
 func FindColor(x1, y1, x2, y2 int, color string, sim float32, dir int, displayIDs ...int) (int, int) {
 	displayId := displayid.First(displayIDs)
-	rgb, w, h, err := frame.DisplayRGB(displayId)
-	if err != nil {
-		return -1, -1
-	}
-	return findColor(rgb, w, h, x1, y1, x2, y2, parseList(color), simBase(float64(sim)), dir)
+	points, _ := scanRGBA(displayId, x1, y1, x2, y2, parseList(color), simBase(float64(sim)), dir, nil, false, false)
+	return firstMatch(points)
 }
 
 // CountColor 统计区域内相似像素数。
 func CountColor(x1, y1, x2, y2 int, color string, sim float64) int {
-	rgb, w, h, ok := grabRGB()
-	if !ok {
-		return 0
-	}
-	return countColor(rgb, w, h, x1, y1, x2, y2, parseList(color), simBase(sim))
+	_, count := scanRGBA(0, x1, y1, x2, y2, parseList(color), simBase(sim), 0, nil, false, true)
+	return count
 }
 
 // DetectsMultiColors 绝对多点比色:所有点都命中各自颜色才为 true。
 func DetectsMultiColors(colors string, sim float32, displayIDs ...int) bool {
 	displayId := displayid.First(displayIDs)
-	rgb, w, h, err := frame.DisplayRGB(displayId)
-	if err != nil {
-		return false
-	}
 	xs, ys, specs := parseAbsMulti(colors)
 	if len(xs) == 0 {
 		return false
 	}
 	base := simBase(float64(sim))
+	points := make([]image.Point, len(xs))
+	samples := make([]stdcolor.NRGBA, len(xs))
+	for i := range points {
+		points[i] = image.Pt(xs[i], ys[i])
+	}
+	if !frame.ReadColors(displayId, points, samples) {
+		return false
+	}
 	for i := range xs {
-		if !cmpColor(rgb, w, h, xs[i], ys[i], specs[i], base) {
+		if !sampleMatches(samples[i], specs[i], base) {
 			return false
 		}
 	}
 	return true
 }
 
+func sampleMatches(c stdcolor.NRGBA, specs []spec, base int) bool {
+	abs := func(v int) int {
+		if v < 0 {
+			return -v
+		}
+		return v
+	}
+	for _, s := range specs {
+		if abs(int(c.R)-s.R) <= s.Dr+base && abs(int(c.G)-s.G) <= s.Dg+base && abs(int(c.B)-s.B) <= s.Db+base {
+			return true
+		}
+	}
+	return false
+}
+
 // FindMultiColors 相对多点找色:找锚点且各偏移点命中 → 返回锚点像素坐标;找不到 (-1,-1)。
 func FindMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir int, displayIDs ...int) (int, int) {
 	displayId := displayid.First(displayIDs)
-	rgb, w, h, err := frame.DisplayRGB(displayId)
-	if err != nil {
-		return -1, -1
-	}
 	anchor, rel := parseRelMulti(colors)
-	return findMultiColor(rgb, w, h, x1, y1, x2, y2, anchor, simBase(float64(sim)), dir, rel)
+	points, _ := scanRGBA(displayId, x1, y1, x2, y2, anchor, simBase(float64(sim)), dir, rel, false, false)
+	return firstMatch(points)
 }
 
 // FindMultiColorsAll 相对多点找色找全部,返回所有命中锚点。
 func FindMultiColorsAll(x1, y1, x2, y2 int, colors string, sim float32, dir int, displayIDs ...int) []Point {
 	displayId := displayid.First(displayIDs)
-	rgb, w, h, err := frame.DisplayRGB(displayId)
-	if err != nil {
-		return nil
-	}
 	anchor, rel := parseRelMulti(colors)
-	return findMultiColorAll(rgb, w, h, x1, y1, x2, y2, anchor, simBase(float64(sim)), rel, dir)
+	points, _ := scanRGBA(displayId, x1, y1, x2, y2, anchor, simBase(float64(sim)), dir, rel, true, false)
+	return points
 }
 
 // matchGrayC 调 images 包自带的 C 实现(match.c)。scaled=true 时做 0.5~1.5 多尺度。

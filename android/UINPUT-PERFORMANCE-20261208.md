@@ -1,5 +1,7 @@
 # Android 输入与图色性能接入记录
 
+后续 images/ImGui 与统一帧缓存改造见 [IMAGES-IMGUI-PERFORMANCE-20261208.md](IMAGES-IMGUI-PERFORMANCE-20261208.md)。下面保留 uinput 这一批的实现和验证范围。
+
 源码维护位置为本仓库 `android/sdk` 与 `android/java`。IDE 项目里的 SDK 仍为补全壳；便携版中的运行 SDK 是构建分发副本。公开方法与返回值未新增或修改。
 
 ## 参考与实际改动

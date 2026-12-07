@@ -216,6 +216,12 @@ public final class Utils {
     private static native void sdkRun(String resources);
     private static final VirtualScreens jniScreens = new VirtualScreens();
 
+    public static boolean prepareNativeFrame(int id) {
+        if (!NativeFrames.available()) return false;
+        if (id == 0) return NativeFrames.prepareMain();
+        return jniScreens.enableNative(id);
+    }
+
     private static byte[] sdkExchange(byte[] request) {
         try {
             String req = new String(request, StandardCharsets.UTF_8).trim();

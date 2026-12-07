@@ -35,10 +35,12 @@ type CompareColor struct {
 	DisplayID int
 }
 type archiveState struct {
-	images  map[string]*[]byte
-	texts   map[string]string
-	find    map[string]FindColor
-	compare map[string]CompareColor
+	images       map[string]*[]byte
+	decoded      map[*[]byte]*imageResource
+	decodedBytes atomic.Uint64
+	texts        map[string]string
+	find         map[string]FindColor
+	compare      map[string]CompareColor
 }
 
 var active atomic.Pointer[archiveState]
@@ -46,7 +48,7 @@ var active atomic.Pointer[archiveState]
 func init() { UseArchive(embedded) }
 
 func empty() *archiveState {
-	return &archiveState{images: map[string]*[]byte{}, texts: map[string]string{}, find: map[string]FindColor{}, compare: map[string]CompareColor{}}
+	return &archiveState{images: map[string]*[]byte{}, decoded: map[*[]byte]*imageResource{}, texts: map[string]string{}, find: map[string]FindColor{}, compare: map[string]CompareColor{}}
 }
 
 // UseArchive atomically replaces the entire project snapshot. Invalid/missing data
@@ -107,6 +109,7 @@ func decodeArchive(data []byte) (*archiveState, bool) {
 			key := strings.TrimPrefix(name, "images/")
 			if key != "" && !strings.ContainsAny(key, "/\\") {
 				state.images[key] = &payload
+				state.decoded[&payload] = &imageResource{data: payload}
 			}
 		} else if utf8.Valid(payload) && !bytes.ContainsRune(payload, 0) {
 			state.texts[name] = strings.TrimPrefix(string(payload), "\uFEFF")

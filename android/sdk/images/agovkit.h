@@ -1,6 +1,5 @@
-/* libagovkit —— SDK 的闭源原生库(编成 .so 发二进制;Go 只做胶水调它)。
- * 含:找色像素循环(kit_*)、模板找图(cv_match_*,OpenCV)、/dev/input 注入(inj_*)。
- * 值钱的算法在此(编成机器码,不以源码落用户盘);Go 侧只解析参数、抓帧、调用。 */
+/* SDK inline image algorithm declarations. Current color implementations are
+ * compiled from this source tree and do not require libagovkit. */
 #ifndef AGOVKIT_H
 #define AGOVKIT_H
 
@@ -10,6 +9,8 @@ extern "C" {
 
 /* 一个颜色候选:基色 rgb + 每通道偏色 dr/dg/db。 */
 typedef struct { int r, g, b, dr, dg, db; } kit_spec;
+int kit_scan_rgba(const unsigned char*,int,int,int,int,int,int,int,
+ const kit_spec*,int,int,int,const int*,const int*,const int*,const int*,const kit_spec*,int,int*,int,int);
 
 /* rgb 为紧凑 RGB(w*h*3,行主序,左上原点);base = round((1-sim)*255) 每通道附加容差。 */
 int kit_cmp(const unsigned char* rgb, int w, int h, int x, int y, const kit_spec* specs, int n, int base);

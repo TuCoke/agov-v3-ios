@@ -35,3 +35,13 @@ func (d *Display) Command(operation, args string) (string, bool) {
 	reply, _, ok := ExecAt("vdisplay."+operation+" "+strconv.Itoa(d.handle)+args, d.generation)
 	return reply, ok
 }
+
+// IsCurrent fences direct JNI reads just like Command fences RPC handles.
+func (d *Display) IsCurrent() bool {
+	if d == nil {
+		return false
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return d.generation != 0 && generation == d.generation && (conn != nil || localExchange != nil)
+}

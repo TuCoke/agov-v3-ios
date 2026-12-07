@@ -10,8 +10,6 @@ import (
 	"image/color"
 	"math"
 	"strings"
-
-	"gomaton.dev/sdk/internal/frame"
 )
 
 // ApplyThreshold 阈值化（typ: binary / binary_inv / trunc / tozero / tozero_inv）。
@@ -125,11 +123,8 @@ func ApplyAdaptiveThreshold(img *image.NRGBA, maxValue float64, adaptiveMethod, 
 // GetColorCountInRegion 区域内命中该颜色的像素数（CountColor 的直白别名）。
 func GetColorCountInRegion(x1, y1, x2, y2 int, color string, sim float32, displayIDs ...int) int {
 	displayId := displayid.First(displayIDs)
-	rgb, w, h, err := frame.DisplayRGB(displayId)
-	if err != nil {
-		return 0
-	}
-	return countColor(rgb, w, h, x1, y1, x2, y2, parseList(color), simBase(float64(sim)))
+	_, count := scanRGBA(displayId, x1, y1, x2, y2, parseList(color), simBase(float64(sim)), 0, nil, false, true)
+	return count
 }
 
 // EncodeToBase64 按指定格式编码，与 EncodeToBytes 使用相同的格式和质量参数。
@@ -160,8 +155,7 @@ func FindColorFromImage(img *image.NRGBA, color string, sim float64) (int, int) 
 	if img == nil || img.Bounds().Empty() {
 		return -1, -1
 	}
-	w, h := img.Bounds().Dx(), img.Bounds().Dy()
-	return findColor(frame.ImageRGB(img), w, h, 0, 0, w, h, parseList(color), simBase(sim), 0)
+	return findColorInImage(img, parseList(color), simBase(sim))
 }
 
 func gaussianWeights(size int) []float64 {

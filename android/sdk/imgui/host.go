@@ -77,18 +77,28 @@ func RunInAPK(session *apkctl.Session, contextID string, loop func()) error {
 		return err
 	}
 	var previous *image.NRGBA
+	var previousVersion uint64
 	present := func() error {
+		version := uint64(0)
+		if backend.frameVersion != nil {
+			version = backend.frameVersion()
+		}
+		if version != 0 && version == previousVersion {
+			return nil
+		}
 		frame := ReadFrame()
 		if frame == nil {
 			return errors.New("imgui: no rendered frame")
 		}
 		if previous != nil && bytes.Equal(previous.Pix, frame.Pix) {
+			previousVersion = version
 			return nil
 		}
 		if err := session.ImGuiFrame(contextID, frame); err != nil {
 			return err
 		}
 		previous = frame
+		previousVersion = version
 		return nil
 	}
 	if stop.Load() {

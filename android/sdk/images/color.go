@@ -9,7 +9,62 @@ package images
 */
 import "C"
 
-import "unsafe"
+import (
+	"gomaton.dev/sdk/internal/frame"
+	"image"
+	"unsafe"
+)
+
+func scanRGBA(id, x1, y1, x2, y2 int, anchor []spec, base, dir int, rel []relPt, all, countOnly bool) (points []Point, count int) {
+	ca := cspecs(anchor)
+	dx, dy, off, cnt, rs := flatRel(rel)
+	ok := frame.WithPixels(id, func(im *image.NRGBA) {
+		w, h := im.Rect.Dx(), im.Rect.Dy()
+		limit := 1
+		if all {
+			limit = min(w*h, 256)
+		}
+		for {
+			var output []C.int
+			var target *C.int
+			mode := C.int(0)
+			if countOnly {
+				mode = 1
+			} else {
+				output = make([]C.int, limit*2)
+				target = &output[0]
+			}
+			n := int(C.kit_scan_rgba(rgbPtr(im.Pix), C.int(w), C.int(h), C.int(im.Stride), C.int(x1), C.int(y1), C.int(x2), C.int(y2), specPtr(ca), C.int(len(ca)), C.int(base), C.int(dir), intPtr(dx), intPtr(dy), intPtr(off), intPtr(cnt), specPtr(rs), C.int(len(rel)), target, C.int(limit), mode))
+			if countOnly {
+				count = n
+				return
+			}
+			if all && n == limit && limit < w*h {
+				limit = min(limit*2, w*h)
+				continue
+			}
+			for i := 0; i < n; i++ {
+				points = append(points, Point{int(output[i*2]), int(output[i*2+1])})
+			}
+			count = n
+			return
+		}
+	})
+	if !ok {
+		return nil, 0
+	}
+	return
+}
+
+func findColorInImage(im *image.NRGBA, specs []spec, base int) (int, int) {
+	if !matchLayout(im) {
+		return -1, -1
+	}
+	cs := cspecs(specs)
+	out := [2]C.int{-1, -1}
+	C.kit_scan_rgba(rgbPtr(im.Pix), C.int(im.Rect.Dx()), C.int(im.Rect.Dy()), C.int(im.Stride), 0, 0, C.int(im.Rect.Dx()), C.int(im.Rect.Dy()), specPtr(cs), C.int(len(cs)), C.int(base), 0, nil, nil, nil, nil, nil, 0, &out[0], 1, 0)
+	return int(out[0]), int(out[1])
+}
 
 // spec 一个颜色候选（基色 + 每通道偏色）。
 type spec struct{ R, G, B, Dr, Dg, Db int }

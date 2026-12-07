@@ -33,8 +33,12 @@ func TestReplacedDisplayDropsInFlightFrame(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("capture blocked")
 	}
-	if Screen(99) != fresh {
+	got := Screen(99)
+	if got == nil || got.Bounds() != fresh.Bounds() {
 		t.Fatal("replacement unavailable")
+	}
+	if got == fresh {
+		t.Fatal("public screenshot aliases cache")
 	}
 	current()
 	if Screen(99) != nil {

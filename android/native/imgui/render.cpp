@@ -5,6 +5,9 @@
 #include <unistd.h>
 #include <sys/syscall.h>
 #include <unordered_set>
+#include <vector>
+#include <cstring>
+#include <cstdint>
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
 
@@ -25,6 +28,39 @@ static std::unordered_set<GLuint> textures;
 static int width, height;
 static bool renderer, first, nextSize;
 static bool windowSurface;
+static std::vector<unsigned char> previousDraw, nextDraw;
+static uint64_t frameVersion, textureRevision, previousTextureRevision;
+static bool previousStable,frameChanged;
+
+// Exact draw-data comparison avoids hash collisions. Unknown external textures
+// and arbitrary callbacks always force drawing/readback, never a guessed cache hit.
+static bool sameDraw(ImDrawData* data) {
+    nextDraw.clear(); bool stable=true;
+    auto append=[&](const void* bytes,size_t size){
+        if(!stable || size>2*1024*1024-nextDraw.size()){stable=false;return;}
+        auto p=static_cast<const unsigned char*>(bytes);if(size)nextDraw.insert(nextDraw.end(),p,p+size);
+    };
+    append(&data->DisplayPos,sizeof(data->DisplayPos));append(&data->DisplaySize,sizeof(data->DisplaySize));
+    append(&data->FramebufferScale,sizeof(data->FramebufferScale));append(&data->CmdListsCount,sizeof(data->CmdListsCount));
+    for(int i=0;i<data->CmdListsCount;i++) {
+        auto list=data->CmdLists[i];
+        append(&list->VtxBuffer.Size,sizeof(int));append(list->VtxBuffer.Data,list->VtxBuffer.Size*sizeof(ImDrawVert));
+        append(&list->IdxBuffer.Size,sizeof(int));append(list->IdxBuffer.Data,list->IdxBuffer.Size*sizeof(ImDrawIdx));
+        append(&list->CmdBuffer.Size,sizeof(int));
+        for(const auto& cmd:list->CmdBuffer) {
+            if(cmd.UserCallback)stable=false;
+            ImTextureID id=cmd.GetTexID();bool known=id<=UINT32_MAX&&textures.count(static_cast<GLuint>(id))!=0;
+            if(data->Textures)for(auto tex:*data->Textures)if(tex->GetTexID()==id)known=true;
+            if(!known && cmd.ElemCount)stable=false;
+            append(&id,sizeof(id));append(&cmd.ClipRect,sizeof(cmd.ClipRect));
+            append(&cmd.ElemCount,sizeof(cmd.ElemCount));append(&cmd.VtxOffset,sizeof(cmd.VtxOffset));append(&cmd.IdxOffset,sizeof(cmd.IdxOffset));
+        }
+    }
+    bool equal=stable && previousStable && frameVersion && previousTextureRevision==textureRevision && previousDraw==nextDraw;
+    previousStable=stable;
+    previousDraw.swap(nextDraw);previousTextureRevision=textureRevision;
+    return equal;
+}
 static void shutdown() {
     if (gui) {
         for (GLuint tex : textures) glDeleteTextures(1, &tex);
@@ -44,6 +80,8 @@ static void shutdown() {
     surface = EGL_NO_SURFACE;
     context = EGL_NO_CONTEXT;
     windowSurface = false;
+    previousDraw.clear();nextDraw.clear();frameVersion=0;textureRevision=0;previousTextureRevision=0;
+    previousStable=false;frameChanged=false;
 }
 
 static int initRenderer(int w, int h, ANativeWindow* window) {
@@ -83,7 +121,10 @@ int agov_ui_init_window(ANativeWindow* window) {
     return initRenderer(w,h,window);
 }
 int agov_ui_present_window() {
-    return windowSurface && eglSwapBuffers(display,surface) == EGL_TRUE;
+    if(!windowSurface)return 0;
+    if(!frameChanged)return 1;
+    if(eglSwapBuffers(display,surface)!=EGL_TRUE)return 0;
+    frameChanged=false;return 1;
 }
 void agov_ui_close() { shutdown(); }
 void agov_ui_start(float elapsed) {
@@ -95,12 +136,21 @@ void agov_ui_start(float elapsed) {
     first=true; nextSize=false;
 }
 void agov_ui_finish() {
+    frameChanged=false;
     ImGui::Render();
+    auto data=ImGui::GetDrawData();
+    if(data->Textures)for(auto texture:*data->Textures)if(texture->Status!=ImTextureStatus_OK){
+        ++textureRevision;ImGui_ImplOpenGL3_UpdateTexture(texture);
+    }
+    if(sameDraw(data))return;
     glViewport(0,0,width,height);
     glClearColor(.08f,.09f,.11f,1.f);
     glClear(GL_COLOR_BUFFER_BIT);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    ++frameVersion;
+    frameChanged=true;
 }
+unsigned long long agov_ui_frame_version(){return frameVersion;}
 int agov_ui_begin_v(const char* name, int* open, int flags) {
     if (first) {
         ImGui::SetNextWindowPos(ImVec2(12,12),ImGuiCond_FirstUseEver);
@@ -130,20 +180,25 @@ void agov_ui_pointer(float x,float y,int down) {
     ImGui::GetIO().AddMouseButtonEvent(0,down != 0);
 }
 unsigned agov_ui_texture(const void* pixels,int w,int h) {
+    if(!pixels||w<=0||h<=0)return 0;
     GLint maxSize;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE,&maxSize);
     if (w > maxSize || h > maxSize) return 0;
     GLuint tex=0;
     glGenTextures(1,&tex);
-    glBindTexture(GL_TEXTURE_2D,tex);
+    GLint oldTexture,oldAlignment,oldRowLength;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D,&oldTexture);glGetIntegerv(GL_UNPACK_ALIGNMENT,&oldAlignment);glGetIntegerv(GL_UNPACK_ROW_LENGTH,&oldRowLength);
+    glBindTexture(GL_TEXTURE_2D,tex);glPixelStorei(GL_UNPACK_ALIGNMENT,1);glPixelStorei(GL_UNPACK_ROW_LENGTH,0);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
-    if (glGetError()!=GL_NO_ERROR) { glDeleteTextures(1,&tex); return 0; }
+    GLenum error=glGetError();glBindTexture(GL_TEXTURE_2D,oldTexture);glPixelStorei(GL_UNPACK_ALIGNMENT,oldAlignment);glPixelStorei(GL_UNPACK_ROW_LENGTH,oldRowLength);
+    if (error!=GL_NO_ERROR) { glDeleteTextures(1,&tex); return 0; }
     textures.insert(tex);
+    ++textureRevision;
     return tex;
 }
-void agov_ui_delete(unsigned id) { if (textures.erase(id)) glDeleteTextures(1,&id); }
+void agov_ui_delete(unsigned id) { if (textures.erase(id)) {glDeleteTextures(1,&id);++textureRevision;} }
 void agov_ui_image(unsigned id,float w,float h) {
     if (textures.count(id)) ImGui::Image(ImTextureRef(static_cast<ImTextureID>(id)),ImVec2(w,h));
 }

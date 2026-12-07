@@ -8,6 +8,7 @@ package images
 */
 import "C"
 import (
+	"gomaton.dev/sdk/internal/matchwork"
 	"image"
 	"math"
 	"sort"
@@ -34,6 +35,13 @@ func matchImage(img *image.NRGBA, ox, oy int, b *[]byte, gray, key bool, sim flo
 		return nil
 	}
 	t := ReadFromBytes(*b)
+	return matchDecodedImage(img, ox, oy, t, gray, key, sim, all)
+}
+
+func matchDecodedImage(img *image.NRGBA, ox, oy int, t *image.NRGBA, gray, key bool, sim float32, all bool) []Point {
+	if !matchLayout(img) || math.IsNaN(float64(sim)) {
+		return nil
+	}
 	if !matchLayout(t) {
 		return nil
 	}
@@ -49,6 +57,8 @@ func matchImage(img *image.NRGBA, ox, oy int, b *[]byte, gray, key bool, sim flo
 	if key {
 		k = 1
 	}
+	release := matchwork.Enter()
+	defer release()
 	scores := make([]float32, nx*ny)
 	threshold := float32(.5) + sim*.5
 	if C.ag_match_scores((*C.uint8_t)(unsafe.Pointer(&img.Pix[0])), C.int(w), C.int(h), C.int(img.Stride), (*C.uint8_t)(unsafe.Pointer(&t.Pix[0])), C.int(tw), C.int(th), C.int(t.Stride), g, k, (*C.float)(unsafe.Pointer(&scores[0]))) == 0 {
