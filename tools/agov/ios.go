@@ -187,6 +187,9 @@ func iosCompilerModule(root string) (func(), error) {
 }
 
 func cmdIOS(args []string) error {
+	if len(args) > 0 && args[0] == "push" {
+		return cmdIOSPush(args[1:])
+	}
 	if len(args) == 0 || len(args) > 2 {
 		return fmt.Errorf("usage: agov ios init|sdk|build|ipa|connect|deploy|run|source|prepare|start|stop|dap|usb [usb|UDID]")
 	}

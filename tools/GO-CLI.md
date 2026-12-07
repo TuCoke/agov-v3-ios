@@ -14,6 +14,7 @@ Android 的真实 SDK 为 `android/sdk`，iOS 的真实 SDK 为 `ios/sdk`。初�
 | `agov/ios_resources.go` | 项目资源归档和嵌入，保留共享 SDK 资源 |
 | `agov/ios_assets.go` | 图标和打包参数校验 |
 | `agov/ios_device.go` | 使用原生 Go USB 工具连接自有宿主，上传并控制脚本 |
+| `agov/ios_push.go` | 兼容宿主源码解释服务的长度分帧、日志和退出回执 |
 | `agov/ios_ci.go` | 模拟器选择、录像像素检查与验收报告 |
 | `agov/kit.go` | 便携版组装、包内双平台构建检查、ZIP 与 CRC 校验 |
 | `ios-sign` | Go 实现的本地签名工具；不替代 Apple 开发证书 |
@@ -46,6 +47,8 @@ agov ios logs
 agov ios host {"Probe":true,"FrontBoard":true,"Role":"host"}
 ```
 
+已合并远端的宿主源码解释执行层，客户端改为 `agov ios push <转发后的 host:port> <main.go>`，不再保留 Python 客户端。宿主解释服务仅监听本机 18920 端口，可由原生 Go USB 工具转发；不对局域网开放匿名代码执行。该解释层当前只注册 vdisplay、app、utils 和内部兼容桥，不能代替覆盖整个 SDK 的编译运行链路。普通项目继续使用 `agov ios run`，不需要这个服务。项目 IPA 不链接解释服务，避免引用只存在于验收宿主的 Go 导出符号。
+
 版本号由本机 `~/.agov/ios-build-number` 在文件锁内递增，每次增加 0.1；已有输出的版本也参与计算。固定 CI 版本可显式设置 `AGOV_IOS_BUILD_NUMBER`。
 
 ## 便携版和缓存
@@ -59,9 +62,10 @@ Android Java/Dex 缓存按源码、编译器输入和 Java 环境计算指纹，
 ## 2026-12-07 验证
 
 - Go CLI 单元测试和 `go vet` 通过，包括路径含空格、SDK 入口、资源覆盖、图标、ZIP、模拟器选择和报告。
-- Windows 上完成 Android ARM64 独立二进制、iOS 项目 IPA 及 UIKit 验收宿主构建；宿主为 7.5（build 75），执行了 Go 签名结构校验。
+- Windows 上完成 Android ARM64 独立二进制、iOS 项目 IPA 及 UIKit 验收宿主构建；宿主为 7.6（build 76），执行了 Go 签名结构校验。
 - CLI 可交叉编译为 Linux amd64、macOS arm64；这不是这两个系统上的完整工具链运行验收。
 - IDE 前端和 Windows 桌面程序构建通过。
 - 本次未操作手机；点击、跨 App 副屏、后台画面和 USB 会话仍须配套宿主的真机验收。模拟器 CI 代码已迁移至 Go，尚未在远程 macOS 执行本次更新。
+- `files` 等带 iOS 构建约束的 SDK 测试不能在 Windows 宿主直接运行；本次通过 IPA 构建验证其源码编译，平台测试仍需 iOS 环境。`resource` 的宿主单元测试通过。
 
 新增编译或启动能力继续接入 Go CLI，避免引入新的 Python 启动器或另一个独立构建实现。

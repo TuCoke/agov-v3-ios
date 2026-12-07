@@ -195,9 +195,16 @@ func compileIOSNative(root, chain, project string, options *iosBuildOptions, hos
 	}
 	source := filepath.Join(root, "ios", "runtime", "app")
 	var objects []string
-	for _, unit := range []string{"main", "host_ui", "display_host", "frontboard_scene", "frontboard_bootstrap", "virtual_digitizer", "system_overlay", "overlay_runner", "session", "uikit_bridge", "frame_pipe", "control_pipe", "group_host", "group_client", "worker"} {
+	units := []string{"main", "host_ui", "display_host", "frontboard_scene", "frontboard_bootstrap", "virtual_digitizer", "system_overlay", "overlay_runner", "session", "uikit_bridge", "frame_pipe", "control_pipe", "group_host", "group_client", "worker"}
+	if !projectBuild {
+		units = append(units, "script_service")
+	}
+	for _, unit := range units {
 		object := filepath.Join(output, "script-app-"+unit+".o")
 		flags := []string{}
+		if !projectBuild {
+			flags = append(flags, "-DAGOV_SOURCE_PUSH")
+		}
 		if host.Probe || t.simulator {
 			flags = append(flags, "-DAGOV_SIM_FIXTURES")
 		}
@@ -249,6 +256,7 @@ func compileIOSNative(root, chain, project string, options *iosBuildOptions, hos
 	for _, framework := range []string{"JavaScriptCore", "ImageIO", "Foundation", "UIKit", "CoreFoundation", "CoreGraphics", "QuartzCore", "IOKit", "Security", "VideoToolbox", "CoreVideo", "CoreMedia", "Accelerate", "IOSurface", "NetworkExtension", "UserNotifications", "Photos", "MobileCoreServices", "AVFoundation"} {
 		flags = append(flags, "-framework", framework)
 	}
+	flags = append(flags, "-lresolv")
 	if _, err = buildOutput("", nil, t.linker, flags...); err != nil {
 		return err
 	}

@@ -1,3 +1,4 @@
+#import "script_service.h"
 #import <UIKit/UIKit.h>
 #import "worker.h"
 #import "system_overlay.h"
@@ -272,6 +273,9 @@ static void AGProbeRootFrontBoard(void) {
     self.window.rootViewController=[NSBundle.mainBundle.infoDictionary[@"AGSuperviseScript"] boolValue] ?
         [[UINavigationController alloc] initWithRootViewController:controller] : controller;
     [self.window makeKeyAndVisible];
+#ifdef AGOV_SOURCE_PUSH
+    AGScriptStartPushService(18920);
+#endif
     NSDictionary *info=NSBundle.mainBundle.infoDictionary;
     if ([info[@"AGDisplayRole"] isEqual:@"client"]) return YES;
     BOOL systemPreview=[info[@"AGSystemOverlayHost"] boolValue];

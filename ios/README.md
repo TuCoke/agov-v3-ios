@@ -2,6 +2,8 @@
 
 Android 和 iOS 的构建、资源处理、签名、IPA 打包及设备启动统一由 `tools/agov` 的 Go CLI 执行，不依赖 Python。`agov ios package` 打包当前项目，`agov ios host` 构建手机宿主；保留的 `tools/build_ios_app.ps1` 仅用于引导编译并调用同一 Go CLI。便携版由 `agov kit package` 构建并验证包内的 Android、iOS 编译链路。
 
+命令、源码入口、缓存、源码推送兼容层及验证记录见 [Go CLI 维护说明](../tools/GO-CLI.md)。
+
 ## UIKit 手机宿主与 IDE
 
 手机宿主界面源码为 `runtime/app/host_ui.h` 和 `host_ui.m`，由 `main.m` 组装。页面采用原生 UIKit 的 `UITabBarController`、`UINavigationController`、`UITableViewController`、`UISearchController` 和 `UITextView`。不依赖网页渲染。
