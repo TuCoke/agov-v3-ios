@@ -74,6 +74,8 @@ char *AGUIAccSweep(int display,int pid,int width,int height,double scale,char *e
             CGRect screen=pid==0?gScreenPt:CGRectMake(0,0,width/scale,height/scale);
             CGFloat sourceScale=pid==0?gScreenScale:scale;
             aguiRows(snapshot,CGRectZero,-1,-1,0,rows,old[@"ids"],ids,handles,sourceScale,screen);
+            if(getenv("AGOV_AX_TRACE") && strcmp(getenv("AGOV_AX_TRACE"),"1")==0)
+                NSLog(@"[AX trace] display=%d pid=%d rows=%lu",display,pid,(unsigned long)rows.count);
             NSError *error=nil; NSData *data=[NSJSONSerialization dataWithJSONObject:rows options:0 error:&error];
             if (!data) @throw [NSException exceptionWithName:@"AX" reason:error.localizedDescription userInfo:nil];
             char *result=malloc(data.length+1); if(!result) @throw [NSException exceptionWithName:@"AX" reason:@"allocation failed" userInfo:nil];

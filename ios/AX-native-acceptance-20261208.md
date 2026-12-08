@@ -3,7 +3,7 @@
 ## 源码来源区别
 
 - AutoGo 2.0.9 更新包内的 `AutoGo/core/uiacc_ax_ios.m`：可读取的 Objective-C 实现。本次直接复用其快照元素注册、稳定句柄、原生节点动作、单次动作校验及句柄清理代码，放入 `sdk/uiacc/uiacc_actions.h`。
-- `nst/iOS-Runtime-Headers` 的 `AXElement.h`：苹果私有 AXRuntime 类的运行时接口声明。不是 AutoGo 源码，没有方法体；仅用于核对 ABI，不作为功能已实现的证据。
+- [nst/iOS-Runtime-Headers 仓库](https://github.com/nst/iOS-Runtime-Headers) 的 [AXElement.h](https://github.com/nst/iOS-Runtime-Headers/blob/master/PrivateFrameworks/AXRuntime.framework/AXElement.h)（[原始文件](https://raw.githubusercontent.com/nst/iOS-Runtime-Headers/master/PrivateFrameworks/AXRuntime.framework/AXElement.h)）：由运行时导出的苹果私有 AXRuntime 类接口声明。不是 AutoGo 源码，没有方法体；仅用于核对 ABI，不作为功能已实现的证据。配套的 [AXUIElement.h](https://github.com/nst/iOS-Runtime-Headers/blob/master/PrivateFrameworks/AXRuntime.framework/AXUIElement.h) 用于核对底层元素、缓存与消息接口；声明较旧，实际使用前必须动态核对设备上的选择器和类型。
 - 更新包的 `agoverlayd`：已编译产物，只用于分析，不作为 v3 的运行依赖。
 
 本机参考 `uiacc_ax_ios.m` 的 SHA-256：`09D1B1170F6CF06883E9BB903F82ECB3C3D30AA054CBEEEFC50315546E0FDABC`。
@@ -17,7 +17,7 @@
 3. 节点消失、来源更换或租约释放后拒绝旧节点；最后一个租约释放才清理原生句柄。
 4. 增加同屏退役屏障，避免新采集器刚建立就被旧采集器的清理删除。
 5. 禁止把外部 App 的预览容器节点当成 App 节点；无渲染 context 时拒绝代码触摸。
-6. AX 消息超时接口可用时设置 1 秒，失败采集采用退避；可用性通过私有诊断报告。
+6. 失败采集采用退避，可用性通过私有诊断报告。曾经添加的 1 秒 AX 消息超时覆盖已在后续[兼容修复](AX-snapshot-fix-20261208.md)中移除，当前使用框架默认消息策略。
 
 ## 正式源码真机结果
 

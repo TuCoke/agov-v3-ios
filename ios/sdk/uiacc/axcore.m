@@ -1,6 +1,7 @@
 //go:build ios
 
 // iOS uiacc: serialize one foreground snapshot into the existing Go row format.
+// Native snapshot/parser revision: 20261208-r2 reference AX timeout policy.
 #include "axcore.h"
 #include "axcore.inc"
 #include "ax_snapshot.inc"
@@ -85,11 +86,15 @@ static NSDictionary *ax_row_from_attrs(NSDictionary *attrs,
 
     if (outFrame) *outFrame = thisFrame;
 
+    // AX application/window containers can have no frame while their children
+    // have valid geometry. Keep the structural row so aguiRows still descends
+    // into that subtree, as the reference implementation does. Visibility is
+    // a row property below, not a condition for discarding descendants.
     if (!isfinite(thisFrame.origin.x) || !isfinite(thisFrame.origin.y) ||
         !isfinite(thisFrame.size.width) || !isfinite(thisFrame.size.height) ||
         fabs(thisFrame.origin.x) > 1e7 || fabs(thisFrame.origin.y) > 1e7 ||
         thisFrame.size.width > 1e7 || thisFrame.size.height > 1e7 ||
-        CGRectIsEmpty(thisFrame) || !CGRectIntersectsRect(thisFrame, screenPt)) return nil;
+        CGRectIsEmpty(thisFrame)) thisFrame=CGRectZero;
 
     BOOL isButton = ax_is_button(traits, role, class2);
     BOOL isSelected   = (traits & 0x8ULL)     != 0;

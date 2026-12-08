@@ -5,11 +5,6 @@
 // thread so simultaneous primary/secondary queries cannot overwrite it.
 static _Thread_local int ag_ax_copy_status = 0;
 
-static void ag_ax_bound_messaging(CFTypeRef element) {
-    int (*setTimeout)(CFTypeRef,float)=dlsym(RTLD_DEFAULT,"AXUIElementSetMessagingTimeout");
-    if (setTimeout && element) setTimeout(element,1.0f);
-}
-
 static NSMethodSignature *ag_ax_method(id object, SEL selector, NSUInteger argc) {
     if (![object respondsToSelector:selector]) return nil;
     NSMethodSignature *signature = [object methodSignatureForSelector:selector];
@@ -89,7 +84,6 @@ static NSDictionary *ag_ax_primary_snapshot_once(void) {
     if (pid <= 0) return nil;
     CFTypeRef springboard = createApp(pid);
     if (!springboard) return nil;
-    ag_ax_bound_messaging(springboard);
     CFTypeRef applications = NULL;
     @try {
         // 1102 is the same foreground application list used by currentApplications.
@@ -99,7 +93,6 @@ static NSDictionary *ag_ax_primary_snapshot_once(void) {
             CFGetTypeID(applications) != CFArrayGetTypeID() ||
             CFArrayGetCount((CFArrayRef)applications) == 0) return nil;
         CFTypeRef application = CFArrayGetValueAtIndex((CFArrayRef)applications, 0);
-        ag_ax_bound_messaging(application);
         id ui = ((id(*)(id, SEL, CFTypeRef))objc_msgSend)(uiClass, wrap, application);
         id snapshot = ag_ax_read_cache(ui, @[@(AXK_SNAPSHOT)])[@(AXK_SNAPSHOT)];
         return [snapshot isKindOfClass:NSDictionary.class] ? snapshot : nil;
@@ -118,15 +111,22 @@ static NSDictionary *ag_ax_target_snapshot_once(pid_t pid) {
     if (!createApp || ![uiClass respondsToSelector:wrap]) return nil;
     CFTypeRef application = createApp(pid);
     if (!application) return nil;
-    ag_ax_bound_messaging(application);
+    BOOL trace=getenv("AGOV_AX_TRACE") && strcmp(getenv("AGOV_AX_TRACE"),"1")==0;
+    NSTimeInterval began=trace ? NSProcessInfo.processInfo.systemUptime : 0;
+    if(trace)NSLog(@"[AX trace] snapshot begin pid=%d",pid);
     @try {
         id ui = ((id(*)(id, SEL, CFTypeRef))objc_msgSend)(uiClass, wrap, application);
         id snapshot = ag_ax_read_cache(ui, @[@(AXK_SNAPSHOT)])[@(AXK_SNAPSHOT)];
-        if ([snapshot isKindOfClass:NSDictionary.class]) { ag_ax_copy_status=0; return snapshot; }
+        if ([snapshot isKindOfClass:NSDictionary.class]) {
+            ag_ax_copy_status=0;
+            if(trace)NSLog(@"[AX trace] pid=%d cache=ok ms=%.0f",pid,(NSProcessInfo.processInfo.systemUptime-began)*1000);
+            return snapshot;
+        }
         int (*copyAttribute)(CFTypeRef,long long,CFTypeRef *)=
             dlsym(RTLD_DEFAULT,"AXUIElementCopyAttributeValue");
         CFTypeRef raw=NULL;
         ag_ax_copy_status=copyAttribute ? copyAttribute(application,AXK_SNAPSHOT,&raw) : -10000;
+        if(trace)NSLog(@"[AX trace] pid=%d cache=missing rawStatus=%d ms=%.0f",pid,ag_ax_copy_status,(NSProcessInfo.processInfo.systemUptime-began)*1000);
         @try {
             if (ag_ax_copy_status==0 && raw && CFGetTypeID(raw)==CFDictionaryGetTypeID())
                 return [(__bridge NSDictionary *)raw copy];

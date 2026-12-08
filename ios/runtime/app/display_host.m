@@ -4,6 +4,9 @@
 #import "preview.h"
 #import "frame_pipe.h"
 #import "control_pipe.h"
+#import "text_input.h"
+#import "keyboard_panel.h"
+extern int AXBootstrap(void) __attribute__((weak_import));
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #include <dlfcn.h>
@@ -87,6 +90,8 @@ static UIImage *AGRemotePresentationImage(UIView *view, CGSize pixels) {
     BOOL _holdingIdleTimer, _previousIdleTimer;
     uint32_t _displaySleepAssertion;
     BOOL _hasDisplaySleepAssertion;
+    AGDisplayTextInput *_textInput;
+    AGDisplayKeyboardPanel *_keyboardPanel;
 }
 
 - (instancetype)initWithContainer:(UIView *)container factory:(UIViewController *(^)(NSString *))factory {
@@ -109,8 +114,35 @@ static UIImage *AGRemotePresentationImage(UIView *view, CGSize pixels) {
         }
         _frameCapacity = [NSCondition new];
         _media = dispatch_queue_create("dev.gomaton.display.frames", DISPATCH_QUEUE_SERIAL);
+        __weak AGApplicationDisplayHost *weakSelf=self;
+        _textInput=[[AGDisplayTextInput alloc] initWithSourceProvider:^NSDictionary *(int display){
+            AGApplicationDisplayHost *host=weakSelf;
+            return host ? [host textSourceForDisplay:display] : nil;
+        }];
+        _keyboardPanel=[[AGDisplayKeyboardPanel alloc] initWithContainer:container input:_textInput previews:^NSArray<UIView *> *{
+            AGApplicationDisplayHost *host=weakSelf;
+            NSMutableArray *views=[NSMutableArray new];
+            if(host)for(AGApplicationDisplay *display in host->_displays.allValues) [views addObject:display.preview];
+            return views;
+        }];
     }
     return self;
+}
+
+- (NSDictionary *)textSourceForDisplay:(int)identifier {
+    __block NSDictionary *source=nil;
+    void (^lookup)(void)=^{
+        AGApplicationDisplay *display=self->_displays[@(identifier)];
+        if (![display.content isKindOfClass:AGFrontBoardScene.class]) return;
+        NSMutableDictionary *value=[[(AGFrontBoardScene *)display.content sourceInfo] mutableCopy];
+        if (![value[@"contextId"] unsignedIntValue] || [value[@"error"] length]) return;
+        value[@"displayId"]=@(identifier);value[@"generation"]=@(display.generation);
+        NSString *lease=[self->_keyboardPanel leaseForDisplay:identifier];
+        if(lease)value[@"editorLease"]=lease;
+        source=value;
+    };
+    if(NSThread.isMainThread)lookup();else dispatch_sync(dispatch_get_main_queue(),lookup);
+    return source;
 }
 
 - (UIImage *)render:(AGApplicationDisplay *)display {
@@ -393,6 +425,13 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
         display.preview = [[AGDisplayPreview alloc] initWithDisplayId:key.intValue sourcePixels:display.pixels];
         if (!display.preview) return nil;
         display.preview.scriptCancelHandler=^{ AGCancelVirtualTouches(key.intValue); };
+        if (!_remote) {
+            __weak AGApplicationDisplayHost *host=self;
+            display.preview.keyboardHandler=^(int identifier){
+                AGApplicationDisplayHost *live=host;
+                if(live)[live->_keyboardPanel openDisplay:identifier];
+            };
+        }
         if (_remote) {
             AGFramePipe *pipe=_framePipe;
             dispatch_queue_t queue=_media;
@@ -478,6 +517,8 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
             AGFrameFields reset={key.unsignedIntValue,0,0,0,retiredSequence,1};
             [self->_framePipe send:reset pixels:nil];
         });
+        [_keyboardPanel closeDisplay:key.intValue];
+        [_textInput forgetDisplay:key.intValue];
         display.generation++;
         display.nodeToken=NSUUID.UUID.UUIDString;
         display.nodeViews=[NSMapTable strongToWeakObjectsMapTable];
@@ -538,6 +579,9 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
         }
     } else if ([op isEqual:@"preview"]) {
         int command = [p[@"command"] intValue];
+        if(command==2 || (command==4 && [p[@"a"] intValue]<10)) {
+            [_keyboardPanel closeDisplay:key.intValue];[_textInput forgetDisplay:key.intValue];
+        }
         if (![display.preview applyCommand:command a:[p[@"a"] intValue] b:[p[@"b"] intValue]
                                       text:p[@"text"] inContainer:_container]) return nil;
         if (command==1 && !_refresh && ![display.content isKindOfClass:AGFrontBoardScene.class]) {
@@ -545,6 +589,14 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
             _refresh.preferredFramesPerSecond=15;
             [_refresh addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         }
+    } else if ([op isEqual:@"keyboard-open"]) {
+        if (![display.content isKindOfClass:AGFrontBoardScene.class]) return nil;
+        [_keyboardPanel openDisplay:key.intValue];
+        return @{@"submitted":@YES};
+    } else if ([op isEqual:@"keyboard-status"]) {
+        return [_keyboardPanel status];
+    } else if ([op isEqual:@"keyboard-close"]) {
+        [_keyboardPanel closeDisplay:key.intValue];return @{};
     } else if ([op isEqual:@"preview-image"]) {
         if (!display.generation || (display.attached && !display.content.viewIfLoaded.window)) return nil;
         UIView *v=display.content.view;
@@ -596,6 +648,7 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
         if (![self touch:event display:display]) return nil;
     } else if ([op isEqual:@"touch"]) {
         if ([display.content isKindOfClass:AGFrontBoardScene.class]) {
+            if ([p[@"action"] intValue]==0) [_keyboardPanel closeDisplay:0];
             if (![[[(AGFrontBoardScene *)display.content sourceInfo] objectForKey:@"contextId"] unsignedIntValue]) return nil;
             if (!AGVirtualTouch(display.preview,key.intValue,[p[@"action"] intValue],
                 [p[@"fingerId"] intValue],[p[@"x"] intValue],[p[@"y"] intValue],error)) return nil;
@@ -624,6 +677,7 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
                  @"displayId":key,@"width":@(display.pixels.width),@"height":@(display.pixels.height),
                  @"scale":@(display.content.view.contentScaleFactor),@"_connectionEpoch":@1};
     } else if ([op isEqual:@"destroy"]) {
+        [_keyboardPanel closeDisplay:key.intValue];[_textInput forgetDisplay:key.intValue];
         [display.preview hidePreview];
         [display.preview removeFromSuperview];
         [display.preview setHostedView:nil];
@@ -685,7 +739,22 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
     }
     __block NSDictionary *result;
     __block NSError *reason=nil;
-    if ([op isEqual:@"capture-now"]) {
+    // Enable AX services before a newly launched external process initializes
+    // its UI. Late initialization can leave that process without an AX tree.
+    // This request normally originates on the script/transport thread; do not
+    // run the bounded helper startup on UIKit's main thread.
+    if ([op isEqual:@"launch"] && [p[@"bundleId"] length] &&
+        ![p[@"bundleId"] isEqual:NSBundle.mainBundle.bundleIdentifier] &&
+        !NSThread.isMainThread && AXBootstrap) AXBootstrap();
+    __block BOOL externalText=NO;
+    if ([op isEqual:@"input-text"]) {
+        void (^lookup)(void)=^{ externalText=[self->_displays[p[@"displayId"]].content isKindOfClass:AGFrontBoardScene.class]; };
+        if(NSThread.isMainThread)lookup();else dispatch_sync(dispatch_get_main_queue(),lookup);
+    }
+    if (externalText) {
+        NSDictionary *source=[self textSourceForDisplay:[p[@"displayId"] intValue]];
+        result=[_textInput insertText:p[@"text"] source:source error:&reason];
+    } else if ([op isEqual:@"capture-now"]) {
         NSNumber *identifier = p[@"displayId"];
         __block AGApplicationDisplay *display;
         void (^lookup)(void)=^{ if (identifier) display=self->_displays[identifier]; };

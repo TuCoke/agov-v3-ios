@@ -36,7 +36,7 @@
     CGSize _pixels;
     CGPoint _requestedOrigin, _last;
     CGFloat _percent, _normalPercent;
-    UIButton *_sizeButton, *_rotateButton;
+    UIButton *_sizeButton, *_rotateButton, *_keyboardButton;
     BOOL _rotated;
     UILabel *_titleLabel;
     UIImageView *_picture;
@@ -80,6 +80,12 @@
         _rotateButton.accessibilityLabel=@"旋转预览";
         [self addSubview:_sizeButton];
         [self addSubview:_rotateButton];
+        _keyboardButton=[UIButton buttonWithType:UIButtonTypeSystem];
+        [_keyboardButton setImage:[UIImage systemImageNamed:@"keyboard"] forState:UIControlStateNormal];
+        _keyboardButton.accessibilityLabel=@"副屏文字输入";
+        _keyboardButton.accessibilityIdentifier=[NSString stringWithFormat:@"agov.preview.keyboard.%d",displayId];
+        [_keyboardButton addTarget:self action:@selector(openKeyboard) forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:_keyboardButton];
 #if !__has_feature(objc_arc)
         [_titleLabel release];
         [_picture release];
@@ -95,13 +101,18 @@
     CGFloat bar=full ? 0 : MIN(32,h);
     _titleLabel.hidden=full;
     _rotateButton.hidden=full || minimized || _pixels.width<=_pixels.height;
-    _titleLabel.frame=CGRectMake(0,0,w,bar);
+    _keyboardButton.hidden=minimized || !_hostedView || !self.keyboardHandler;
     BOOL restore=full || minimized;
     _sizeButton.accessibilityLabel=restore ? @"还原预览" : @"放大预览";
     [_sizeButton setImage:[UIImage systemImageNamed:restore ? @"arrow.down.right.and.arrow.up.left" : @"arrow.up.left.and.arrow.down.right"] forState:UIControlStateNormal];
     CGFloat top=full ? self.safeAreaInsets.top : 0;
-    _sizeButton.frame=CGRectMake(MAX(0,w-36-self.safeAreaInsets.right),top,36,32);
-    _rotateButton.frame=CGRectOffset(_sizeButton.frame,-36,0);
+    NSInteger buttons=1+(!_rotateButton.hidden)+(!_keyboardButton.hidden);
+    CGFloat buttonW=MIN(36,MAX(1,(w-self.safeAreaInsets.right)/buttons));
+    CGFloat right=MAX(0,w-self.safeAreaInsets.right);
+    _sizeButton.frame=CGRectMake(MAX(0,right-buttonW),top,buttonW,32);right-=buttonW;
+    if (!_rotateButton.hidden) { _rotateButton.frame=CGRectMake(MAX(0,right-buttonW),top,buttonW,32);right-=buttonW; }
+    if (!_keyboardButton.hidden) { _keyboardButton.frame=CGRectMake(MAX(0,right-buttonW),top,buttonW,32);right-=buttonW; }
+    _titleLabel.frame=CGRectMake(2,0,MAX(0,right-4),bar);
     _picture.hidden=minimized;
     CGRect area=CGRectMake(0,bar,w,MAX(0,h-bar));
     _picture.bounds=(CGRect){CGPointZero,_rotated ? CGSizeMake(area.size.height,area.size.width) : area.size};
@@ -184,6 +195,7 @@
     [drag setTranslation:CGPointZero inView:container];
 }
 - (void)toggleSize { [self applyCommand:4 a:(_percent>=100 || _percent<10 ? (int)_normalPercent : 100) b:0 text:nil inContainer:self.superview]; }
+- (void)openKeyboard { [self cancelContact]; if(self.keyboardHandler)self.keyboardHandler(_displayId); }
 - (void)toggleRotation {
     [self cancelContact];
     _rotated=!_rotated;
@@ -217,6 +229,7 @@
     _hostedObserver.preview=nil;
     [_scriptCancelHandler release];
     [_touchHandler release];
+    [_keyboardHandler release];
     [super dealloc];
 }
 #endif
