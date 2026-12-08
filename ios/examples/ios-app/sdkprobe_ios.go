@@ -184,7 +184,7 @@ func probeCase(dir, name, run string, local bool, target, process, marker string
 		if !local {
 			target, process, marker = os.Getenv("AGOV_TARGET_APP"), os.Getenv("AGOV_TARGET_PROCESS"), os.Getenv("AGOV_TARGET_TEXT")
 		}
-		crossApp(result, target, process, marker)
+		crossApp(result, target, process, marker, dir)
 	case "resource":
 		resourceProbe()
 	case "webui":

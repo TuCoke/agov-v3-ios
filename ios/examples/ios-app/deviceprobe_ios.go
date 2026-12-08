@@ -11,10 +11,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing/fstest"
@@ -24,6 +26,7 @@ import (
 	"gomaton.dev/sdk/core"
 	"gomaton.dev/sdk/images"
 	"gomaton.dev/sdk/internal/stream"
+	"gomaton.dev/sdk/internal/vdisplayhost"
 	"gomaton.dev/sdk/resource"
 	"gomaton.dev/sdk/system"
 	"gomaton.dev/sdk/uiacc"
@@ -237,7 +240,7 @@ func previewTouch(result map[string]string) {
 	}
 }
 
-func crossApp(result map[string]string, target, process, marker string) {
+func crossApp(result map[string]string, target, process, marker, dir string) {
 	if target == "" || process == "" || marker == "" {
 		result["status"] = "SKIP"
 		result["error"] = "请预先打开授权测试 App，提供 Bundle ID、进程名和当前页面特有的文字"
@@ -247,7 +250,9 @@ func crossApp(result map[string]string, target, process, marker string) {
 	before := system.GetPid(process)
 	result["target"] = target
 	result["pidBefore"] = fmt.Sprint(before)
-	v := vdisplay.Create(320, 480, 320)
+	// Real apps need normal phone geometry. The small 320px fixture display
+	// can be under UIKit's minimum logical width once divided by screen scale.
+	v := vdisplay.Create(1080, 1920, 320)
 	require(v != nil, "create")
 	defer v.Destroy()
 	result["displayId"] = fmt.Sprint(v.GetDisplayId())
@@ -259,12 +264,59 @@ func crossApp(result map[string]string, target, process, marker string) {
 	if before > 0 && after > 0 {
 		require(after == before, "target process restarted")
 	}
+	source, ready := vdisplayhost.LookupNodeSource(v.GetDisplayId())
+	encoded, _ := json.Marshal(source)
+	result["sourceBeforePreview"] = string(encoded)
+	result["sourceReadyBeforePreview"] = fmt.Sprint(ready)
+	v.SetTitle("外部 App 副屏诊断")
+	v.SetPreviewWindowSize(60)
+	v.ShowPreviewWindow()
+	for attempt := 0; attempt < 6; attempt++ {
+		time.Sleep(500 * time.Millisecond)
+		source, ready = vdisplayhost.LookupNodeSource(v.GetDisplayId())
+		if ready {
+			break
+		}
+	}
+	encoded, _ = json.Marshal(source)
+	result["sourceAfterPreview"] = string(encoded)
+	result["sourceReadyAfterPreview"] = fmt.Sprint(ready)
+	// Save capture evidence before page-marker assertions. A missing marker is
+	// not evidence that the surface is black or that the app lacks a context.
+	img := images.CaptureScreen(0, 0, 0, 0, v.GetDisplayId())
+	if img != nil && !img.Bounds().Empty() {
+		if file, err := os.Create(filepath.Join(dir, "external-display.png")); err == nil {
+			png.Encode(file, img)
+			file.Close()
+		}
+		visible, total := 0, 0
+		for y := 0; y < img.Rect.Dy(); y += 4 {
+			for x := 0; x < img.Rect.Dx(); x += 4 {
+				c := img.NRGBAAt(x, y)
+				total++
+				if c.R > 24 || c.G > 24 || c.B > 24 {
+					visible++
+				}
+			}
+		}
+		result["visibleSamples"] = fmt.Sprintf("%d/%d", visible, total)
+		result["frameVisible"] = fmt.Sprint(visible > 4 && visible*100 > total)
+	} else {
+		result["frameVisible"] = "false"
+		result["captureError"] = "no external app pixels"
+	}
+	_, status, hasContext, captureErr := vdisplayhost.DirectCapture(v.GetDisplayId())
+	result["directCaptureStatus"] = fmt.Sprint(status)
+	result["hasRenderContext"] = fmt.Sprint(hasContext)
+	if captureErr != nil {
+		result["directCaptureError"] = captureErr.Error()
+	}
+	require(ready, "外部 App 场景已请求，但尚无有效渲染 context：%s", result["sourceAfterPreview"])
+	require(result["frameVisible"] == "true", "外部 App 副屏未取得可见画面")
 	u := uiacc.New(v.GetDisplayId())
 	require(u != nil, "selector")
 	defer u.Release()
 	require(u.PackageName(target).Text(marker).WaitFor(3000) != nil, "原页面标记未在目标 App 的副屏节点中出现")
-	img := images.CaptureScreen(0, 0, 0, 0, v.GetDisplayId())
-	require(img != nil && !img.Bounds().Empty(), "no target frame")
 	if before <= 0 || after <= 0 {
 		result["status"] = "INCONCLUSIVE"
 		result["error"] = "已取得目标页面节点和画面，无法确认是否沿用原进程"

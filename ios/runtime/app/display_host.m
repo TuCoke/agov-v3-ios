@@ -5,7 +5,52 @@
 #import "frame_pipe.h"
 #import "control_pipe.h"
 #import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
 #include <dlfcn.h>
+#include <mach/mach.h>
+
+// CALayer's CPU renderer omits remote CALayerHost content. Ask the compositor
+// to render just this presentation layer, never the main display (which also
+// contains the preview and would recursively capture itself).
+// ABI and layer identity follow WebKit's QuartzCoreSPI.h / WKWebViewIOS.mm:
+// CARenderServerRenderLayerWithTransform(port, contextId, layer address, ...).
+static UIImage *AGRemotePresentationImage(UIView *view, CGSize pixels) {
+    if (!view.window || CGRectIsEmpty(view.bounds) || !isfinite(pixels.width) ||
+        !isfinite(pixels.height) || pixels.width < 1 || pixels.height < 1 ||
+        pixels.width > 8192 || pixels.height > 8192 || pixels.width*pixels.height > 33554432) return nil;
+    CALayer *layer=view.layer;
+    SEL contextSelector=NSSelectorFromString(@"context");
+    if (![layer respondsToSelector:contextSelector]) return nil;
+    id context=((id(*)(id,SEL))objc_msgSend)(layer,contextSelector);
+    SEL identifierSelector=NSSelectorFromString(@"contextId");
+    if (![context respondsToSelector:identifierSelector]) return nil;
+    uint32_t identifier=((uint32_t(*)(id,SEL))objc_msgSend)(context,identifierSelector);
+    if (!identifier) return nil;
+
+    typedef CFTypeRef (*CreateSurface)(CFDictionaryRef);
+    typedef void (*RenderLayer)(mach_port_t,uint32_t,uint64_t,CFTypeRef,int32_t,int32_t,const CATransform3D *);
+    typedef CGImageRef (*CreateImage)(CFTypeRef);
+    CreateSurface create=(CreateSurface)dlsym(RTLD_DEFAULT,"IOSurfaceCreate");
+    RenderLayer render=(RenderLayer)dlsym(RTLD_DEFAULT,"CARenderServerRenderLayerWithTransform");
+    CreateImage image=(CreateImage)dlsym(RTLD_DEFAULT,"UICreateCGImageFromIOSurface");
+    if (!create || !render || !image) return nil;
+    size_t width=(size_t)pixels.width,height=(size_t)pixels.height;
+    CFTypeRef surface=create((__bridge CFDictionaryRef)@{
+        @"IOSurfaceWidth":@(width),@"IOSurfaceHeight":@(height),
+        @"IOSurfaceBytesPerElement":@4,@"IOSurfaceBytesPerRow":@(width*4),
+        @"IOSurfaceAllocSize":@(width*height*4),@"IOSurfacePixelFormat":@((uint32_t)0x42475241)});
+    if (!surface) return nil;
+    [view layoutIfNeeded];
+    [CATransaction flush];
+    CATransform3D transform=CATransform3DMakeScale(width/view.bounds.size.width,height/view.bounds.size.height,1);
+    transform=CATransform3DTranslate(transform,-view.bounds.origin.x,-view.bounds.origin.y,0);
+    render(MACH_PORT_NULL,identifier,(uint64_t)(__bridge void *)layer,surface,0,0,&transform);
+    CGImageRef frame=image(surface);
+    UIImage *result=frame ? [UIImage imageWithCGImage:frame] : nil;
+    if (frame) CGImageRelease(frame);
+    CFRelease(surface);
+    return result;
+}
 
 @interface AGApplicationDisplay : NSObject
 @property(nonatomic, copy) NSString *bundleID;
@@ -70,7 +115,8 @@
 - (UIImage *)render:(AGApplicationDisplay *)display {
     // Remote compositor layers must be acquired from their scene context.
     // UIKit layer snapshots do not contain their pixels.
-    if ([display.content isKindOfClass:AGFrontBoardScene.class]) return nil;
+    if ([display.content isKindOfClass:AGFrontBoardScene.class])
+        return AGRemotePresentationImage(display.content.view,display.pixels);
     UIView *view = display.content.view;
     if (!view || (display.attached && !view.window) || CGRectIsEmpty(view.bounds)) return nil;
     [view layoutIfNeeded];
