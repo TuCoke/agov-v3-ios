@@ -42,10 +42,18 @@ static void ASVoid(id object,NSString *name) {
     NSRecursiveLock *_lock;
     mach_port_t _port;
     pid_t _clientPID;
+    NSUInteger _initializationRequests;
     BOOL _published,_invalidated;
 }
 - (NSString *)machName { return _machName; }
 - (pid_t)clientPID { [_lock lock]; pid_t pid=_clientPID; [_lock unlock]; return pid; }
+- (NSDictionary *)diagnostics {
+    [_lock lock];
+    NSDictionary *result=@{@"clientPID":@(_clientPID),@"requests":@(_initializationRequests),
+        @"published":@(_published),@"invalidated":@(_invalidated)};
+    [_lock unlock];
+    return result;
+}
 + (instancetype)startForBundle:(NSString *)bundle sceneID:(NSString *)sceneID
                  configuration:(id)configuration error:(NSError **)error {
     AGApplicationSupportServer *server=[self new];
@@ -162,6 +170,7 @@ static void ASVoid(id object,NSString *name) {
 }
 - (void)initializeClientWithParameters:(id)parameters completion:(void (^)(id,NSError *))completion {
     [_lock lock];
+    _initializationRequests++;
     id context=_invalidated ? nil : _context;
     [_lock unlock];
     NSError *error=context ? nil : [NSError errorWithDomain:@"dev.gomaton.application-support" code:2

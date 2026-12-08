@@ -113,8 +113,8 @@ func iosCompilerModule(root string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if !fileExists(filepath.Join(runtimeSDK, "go.mod")) {
-		return nil, fmt.Errorf("missing iOS runtime SDK: %s", runtimeSDK)
+	if err := validateIOSRuntimeSDK(runtimeSDK); err != nil {
+		return nil, err
 	}
 	stage, err := os.MkdirTemp("", "agov-ios-mod-")
 	if err != nil {
@@ -198,6 +198,18 @@ func iosCompilerModule(root string) (func(), error) {
 		return nil, err
 	}
 	return cleanup, nil
+}
+
+// The editor's public declarations are not the compiler runtime. In particular,
+// the generated entry imports the root package to initialize private services.
+// Reject a partially updated portable kit before creating a compiler modfile.
+func validateIOSRuntimeSDK(root string) error {
+	for _, relative := range []string{"go.mod", "runtime_ios.go", "internal/idehost/server.go"} {
+		if !fileExists(filepath.Join(root, filepath.FromSlash(relative))) {
+			return fmt.Errorf("iOS 运行 SDK 不完整，缺少 %s；请同步完整的 platform/ios/sdk 与配套 agov CLI（当前路径：%s）", relative, root)
+		}
+	}
+	return nil
 }
 
 func cmdIOS(args []string) error {

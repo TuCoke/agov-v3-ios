@@ -4,6 +4,8 @@
 #import <Security/Security.h>
 #include <dlfcn.h>
 #include <mach/message.h>
+#include <signal.h>
+#include <errno.h>
 
 // These declarations describe the ABI. Classes are resolved after loading the
 // frameworks because they are unavailable on some supported iOS versions.
@@ -230,6 +232,10 @@ static id AGDisplayConfiguration(CGSize size) {
         [settings setValue:[NSValue valueWithCGRect:(CGRect){CGPointZero,points}] forKey:@"frame"];
         [settings setValue:@(UIInterfaceOrientationPortrait) forKey:@"interfaceOrientation"];
         [settings setValue:@1 forKey:@"level"];
+        if ([settings respondsToSelector:NSSelectorFromString(@"setCanShowAlerts:")])
+            [settings setValue:@YES forKey:@"canShowAlerts"];
+        if ([settings respondsToSelector:NSSelectorFromString(@"setStatusBarDisabled:")])
+            [settings setValue:@YES forKey:@"statusBarDisabled"];
         [settings setValue:controller->_sceneID forKey:@"persistenceIdentifier"];
         [parameters setValue:settings forKey:@"settings"];
         id client=[NSClassFromString(@"UIMutableApplicationSceneClientSettings") new];
@@ -248,26 +254,17 @@ static id AGDisplayConfiguration(CGSize size) {
         controller->_scene=AGCall1(scenes,@"sceneWithIdentifier:",controller->_sceneID);
         if (!controller->_scene)
             controller->_scene=((id(*)(id,SEL,id,id))objc_msgSend)(scenes,create,definition,parameters);
-        SEL update=NSSelectorFromString(@"updateSettingsWithBlock:");
-        if (![controller->_scene respondsToSelector:update])
-            @throw [NSException exceptionWithName:@"ABIUnavailable" reason:@"Scene geometry update unavailable" userInfo:nil];
-        void (^resize)(id)=^(id current) {
-            [current setValue:[NSValue valueWithCGRect:(CGRect){CGPointZero,points}] forKey:@"frame"];
-            [current setValue:configuration forKey:@"displayConfiguration"];
-            [current setValue:@YES forKey:@"foreground"];
-            [current setValue:@YES forKey:@"canShowAlerts"];
-            [current setValue:@YES forKey:@"statusBarDisabled"];
-            [current setValue:@(UIInterfaceOrientationPortrait) forKey:@"interfaceOrientation"];
-            [current setValue:@(UIDeviceOrientationPortrait) forKey:@"deviceOrientation"];
-            [current setValue:[NSValue valueWithUIEdgeInsets:UIEdgeInsetsZero] forKey:@"safeAreaInsetsPortrait"];
-        };
-        ((void(*)(id,SEL,id))objc_msgSend)(controller->_scene,update,resize);
+        if (!controller->_scene)
+            @throw [NSException exceptionWithName:@"SceneUnavailable" reason:@"Scene creation returned no scene" userInfo:nil];
+        // Geometry belongs in the initial transaction. Do not race the client's
+        // scene-create reply with a second settings transaction.
         id presentation=AGCall(controller->_scene,@"uiPresentationManager");
         controller->_presenter=AGCall1(presentation,@"createPresenterWithIdentifier:",[NSString stringWithFormat:@"dev.gomaton.preview.%@",NSUUID.UUID.UUIDString]);
+        // The native reference activates first, then obtains the remote view.
+        AGVoid(controller->_presenter,@"activate");
         UIView *view=AGCall(controller->_presenter,@"presentationView");
         if (![view isKindOfClass:UIView.class])
             @throw [NSException exceptionWithName:@"PresentationUnavailable" reason:@"No external scene presentation view" userInfo:nil];
-        AGVoid(controller->_presenter,@"activate");
         controller.view=view;
         // Some system versions return an unlaid-out presentation view. It
         // needs source geometry before it is attached to the preview hierarchy.
@@ -310,10 +307,19 @@ static uint32_t AGRemoteContext(CALayer *layer) {
 - (NSDictionary *)sourceInfo {
     if (_failure.length) return @{@"bundleId":_bundle ?: @"",@"contextSource":@"frontboard",
         @"contextId":@0,@"pending":@NO,@"error":_failure};
-    if (_hostedScene) return [_hostedScene sourceInfo];
+    if (_hostedScene) {
+        NSMutableDictionary *source=[[_hostedScene sourceInfo] mutableCopy];
+        if (_initializationServer) source[@"initialization"]=[_initializationServer diagnostics];
+        return source;
+    }
     if (_transaction) return @{@"bundleId":_bundle ?: @"", @"contextId":@0,
         @"contextAvailable":@NO, @"pending":_failure.length ? @NO : @YES,
         @"error":_failure ?: @"", @"contextSource":@"frontboard"};
+    if (_pid>1 && kill(_pid,0)<0 && errno==ESRCH) {
+        return @{@"sceneId":_sceneID ?: @"",@"bundleId":_bundle ?: @"",@"pid":@(_pid),
+            @"contextSource":@"frontboard",@"contextId":@0,@"pending":@NO,
+            @"error":@"Target process exited before a live scene was available"};
+    }
     uint32_t context=_presenter ? AGRemoteContext(self.view.layer) : 0;
     return @{@"sceneId":_sceneID ?: @"", @"bundleId":_bundle ?: @"",
              @"pid":@(_pid), @"contextId":@(context), @"contextAvailable":context ? @YES : @NO,
