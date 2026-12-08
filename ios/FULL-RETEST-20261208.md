@@ -50,3 +50,17 @@
 - 各项目录 `device.log`：设备日志。
 
 测试程序的 system 分支原已存在，但 CLI 默认清单漏掉该项；本轮补入默认清单后，复用同一验收二进制补测并合并结果。没有更改 SDK 对外 API 或降低测试断言。
+
+## 提交后接管故障复核（2026-12-08）
+
+用本项目 CLI 编译独立 Objective-C/Go 诊断脚本，通过 USB 在同一台 iPhone 上执行。没有安装其他 IPA，也没有终止计算器进程。
+
+- 运行时确认 `FBSceneManager` 有 `enumerateScenesWithBlock:`、`sceneWithIdentifier:` 等接口；但本宿主枚举没有返回 SpringBoard 持有的计算器原场景。这不能据此判断系统内不存在该场景。
+- 第一次复测主屏启动返回 false，随后确认手机已锁屏。调用正常唤醒和无密码上滑后，`IsScreenUnlock()` 从 false 变为 true，主屏计算器启动返回 true。
+- 已解锁时，原 UUID 场景路径仍连续五次没有原始帧，计算器 PID 24349 保留、contextId=0。
+- 另做默认场景标识 `sceneID:com.apple.calculator-default` 对照；确认手机已解锁、主屏启动成功后，仍连续五次无帧、同一 PID、contextId=0。故不能将该标识替换作为已验证修复。实验性源码改动已撤回。
+- 测试脚本执行结束后销毁自己创建的预览和副屏；没有强停目标 App。
+
+结论：真实缺口仍为取得既有场景的所有权及其迁移/恢复，不能靠改场景字符串、显示空预览或重启目标宣称实现了无重启接管。本轮没有完成该功能修复。
+
+本机诊断证据：`out/ios/scene-ownership-probe-20261208/device.log`、`wake-check.log`、`default-unlocked.log`。其中默认标识首次在锁屏时的测试不作为功能结论。
