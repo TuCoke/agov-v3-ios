@@ -6,6 +6,7 @@ import "C"
 
 import (
 	"fmt"
+	_ "gomaton.dev/sdk"
 	"gomaton.dev/sdk/apkctl"
 	"gomaton.dev/sdk/images"
 	"gomaton.dev/sdk/ppocr"

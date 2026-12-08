@@ -27,23 +27,30 @@ func writeDebugOverlay(args []string) error {
 	if len(args) < 3 {
 		return fmt.Errorf("debug-overlay requires project, stage and Go source files")
 	}
-	project, stage := args[0], args[1]
+	overlay, err := createDebugOverlay(args[0], args[1], args[2:], debugRuntime)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(overlay)
+}
+func createDebugOverlay(project, stage string, names []string, runtimeTemplate []byte) (map[string]string, error) {
+
 	overlay := map[string]string{}
 	lines := map[string]map[int]bool{}
 	generated := filepath.Join(project, "agov_generated_debug.go")
 	if _, err := os.Stat(generated); !os.IsNotExist(err) {
-		return fmt.Errorf("reserved debug source: %s", generated)
+		return nil, fmt.Errorf("reserved debug source: %s", generated)
 	}
-	for _, name := range args[2:] {
+	for _, name := range names {
 		path := filepath.Join(project, name)
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		fs := token.NewFileSet()
 		file, err := parser.ParseFile(fs, path, data, 0)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		positions := fs.File(file.Pos())
 		var inserts []debugInsertion
@@ -112,19 +119,19 @@ func writeDebugOverlay(args []string) error {
 		buf.Write(data[last:])
 		dest := filepath.Join(stage, "debug_"+name)
 		if err := os.WriteFile(dest, buf.Bytes(), 0600); err != nil {
-			return err
+			return nil, err
 		}
 		overlay[path] = dest
 	}
 	encoded, err := json.Marshal(lines)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	dest := filepath.Join(stage, "debug_runtime.go")
-	runtimeSource := string(debugRuntime) + "\nconst agovDebugLocations = " + strconv.Quote(string(encoded)) + "\n"
+	runtimeSource := string(runtimeTemplate) + "\nconst agovDebugLocations = " + strconv.Quote(string(encoded)) + "\n"
 	if err := os.WriteFile(dest, []byte(runtimeSource), 0600); err != nil {
-		return err
+		return nil, err
 	}
 	overlay[generated] = dest
-	return json.NewEncoder(os.Stdout).Encode(overlay)
+	return overlay, nil
 }

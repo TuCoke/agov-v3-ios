@@ -136,6 +136,7 @@ func nextIOSBuild(root string) (int, error) {
 
 type iosHostOptions struct {
 	Probe, FrontBoard, Supervise, ProjectResources bool
+	RunOnly                                        bool
 	Archive, AppGroup, Role, ProjectDir            string
 }
 
@@ -152,6 +153,13 @@ func compileIOSNative(root, chain, project string, options *iosBuildOptions, hos
 		return fmt.Errorf("standalone FrontBoard project requires an iPhoneOS target")
 	}
 	goBin := resolveEnv().goBin
+	compiler := goBin
+	if options != nil && options.Obfuscate {
+		compiler, err = ensureGarble(resolveEnv())
+		if err != nil {
+			return err
+		}
+	}
 	output := filepath.Join(project, "build", "ios")
 	if !projectBuild {
 		project = filepath.Join(root, "ios", "examples")
@@ -171,7 +179,7 @@ func compileIOSNative(root, chain, project string, options *iosBuildOptions, hos
 	compilerFlags := func(compiler string) string {
 		return strconv.Quote(filepath.ToSlash(compiler)) + " -target " + t.triple + " -isysroot " + strconv.Quote(filepath.ToSlash(t.sdk)) + " " + strconv.Quote("-F"+filepath.ToSlash(filepath.Join(t.sdk, "System/Library/SubFrameworks"))) + " " + strconv.Quote("-F"+filepath.ToSlash(filepath.Join(t.sdk, "System/Library/Frameworks/Accelerate.framework/Frameworks"))) + " -fblocks -Wno-deprecated-declarations"
 	}
-	path := filepath.Dir(t.ar) + string(os.PathListSeparator) + os.Getenv("PATH")
+	path := filepath.Dir(goBin) + string(os.PathListSeparator) + filepath.Dir(t.ar) + string(os.PathListSeparator) + os.Getenv("PATH")
 	environment := buildEnvironment(os.Environ(), map[string]string{"GOOS": "ios", "GOARCH": "arm64", "CGO_ENABLED": "1", "CC": compilerFlags(t.clang), "CXX": compilerFlags(t.clangxx), "PATH": path})
 	if !projectBuild {
 		environment = buildEnvironment(environment, map[string]string{"GOFLAGS": "", "GOWORK": "off"})
@@ -180,7 +188,9 @@ func compileIOSNative(root, chain, project string, options *iosBuildOptions, hos
 	if host.Archive != "" {
 		archive = host.Archive
 	} else {
-		args := []string{"build"}
+		// The staging path is deliberately private and temporary. Strip it from
+		// compiler action inputs so unchanged SDK/CGo packages can reuse Go's cache.
+		args := []string{"build", "-trimpath", "-buildvcs=false"}
 		if projectBuild {
 			args = append(args, "-mod=mod")
 		}
@@ -192,7 +202,26 @@ func compileIOSNative(root, chain, project string, options *iosBuildOptions, hos
 			entry = "./ios-app"
 		}
 		args = append(args, "-ldflags=-extar="+filepath.Base(t.ar), "-buildmode=c-archive", "-o", archive, entry)
-		if _, err = buildOutput(project, environment, goBin, args...); err != nil {
+		if options != nil && options.Obfuscate {
+			module, e := os.ReadFile(filepath.Join(project, "go.mod"))
+			if e != nil {
+				return e
+			}
+			name := ""
+			for _, line := range strings.Split(string(module), "\n") {
+				fields := strings.Fields(line)
+				if len(fields) == 2 && fields[0] == "module" {
+					name = strings.Trim(fields[1], "\"")
+					break
+				}
+			}
+			if name == "" {
+				return fmt.Errorf("project module is required for obfuscation")
+			}
+			environment = buildEnvironment(environment, map[string]string{"GOGARBLE": name})
+			args = append([]string{"-literals"}, args...)
+		}
+		if _, err = buildOutput(project, environment, compiler, args...); err != nil {
 			return err
 		}
 	}
@@ -218,14 +247,14 @@ func compileIOSNative(root, chain, project string, options *iosBuildOptions, hos
 			flags = append(flags, "-DAGOV_PROJECT_RESOURCES")
 		}
 		flags = append(flags, "-target", t.triple, "-isysroot", t.sdk, "-F"+filepath.Join(t.sdk, "System/Library/SubFrameworks"), "-I"+filepath.Join(root, "ios/sdk/internal/vdisplayhost"), "-fblocks", "-fobjc-arc", "-c", filepath.Join(source, unit+".m"), "-o", object)
-		if _, err = buildOutput("", nil, t.clang, flags...); err != nil {
+		if err = compileIOSObject(root, t, flags, object); err != nil {
 			return err
 		}
 		objects = append(objects, object)
 	}
 	if host.Probe || t.simulator {
 		object := filepath.Join(output, "simulator-console.o")
-		if _, err = buildOutput("", nil, t.clang, "-target", t.triple, "-isysroot", t.sdk, "-F"+filepath.Join(t.sdk, "System/Library/SubFrameworks"), "-I"+filepath.Join(root, "ios/sdk/internal/vdisplayhost"), "-fblocks", "-fobjc-arc", "-c", filepath.Join(root, "ios/ci/simulator/console.m"), "-o", object); err != nil {
+		if err = compileIOSObject(root, t, []string{"-target", t.triple, "-isysroot", t.sdk, "-F" + filepath.Join(t.sdk, "System/Library/SubFrameworks"), "-I" + filepath.Join(root, "ios/sdk/internal/vdisplayhost"), "-fblocks", "-fobjc-arc", "-c", filepath.Join(root, "ios/ci/simulator/console.m"), "-o", object}, object); err != nil {
 			return err
 		}
 		objects = append(objects, object)
@@ -264,12 +293,16 @@ func compileIOSNative(root, chain, project string, options *iosBuildOptions, hos
 	if err != nil {
 		return err
 	}
-	number, err := nextIOSBuild(root)
-	if err != nil {
-		return err
+	// Increase installable package versions, not every interactive script run.
+	// Stable metadata also avoids needless binary changes for unchanged scripts.
+	if !host.RunOnly {
+		number, e := nextIOSBuild(root)
+		if e != nil {
+			return e
+		}
+		info["CFBundleShortVersionString"] = fmt.Sprintf("%d.%d", number/10, number%10)
+		info["CFBundleVersion"] = strconv.Itoa(number)
 	}
-	info["CFBundleShortVersionString"] = fmt.Sprintf("%d.%d", number/10, number%10)
-	info["CFBundleVersion"] = strconv.Itoa(number)
 	info["AGFrontBoardHost"] = host.FrontBoard
 	if projectBuild {
 		info["CFBundleIdentifier"] = "dev.gomaton.ideproject"
@@ -372,6 +405,9 @@ func compileIOSNative(root, chain, project string, options *iosBuildOptions, hos
 	}
 	if err = verifyIOSCodeSignature(executable, infoPath, entitlements); err != nil {
 		return err
+	}
+	if host.RunOnly {
+		return nil
 	}
 	if err = zipIOSApp(app, filepath.Join(output, "AGScript-unsigned.ipa")); err != nil {
 		return err

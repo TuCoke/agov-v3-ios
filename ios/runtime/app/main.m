@@ -337,6 +337,10 @@ static void AGProbeRootFrontBoard(void) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
+        if (argc==2 && strcmp(argv[1],"--ag-ax-init")==0) {
+            int (*initializeAX)(void)=dlsym(RTLD_DEFAULT,"AXInitializeMobileServices");
+            return initializeAX ? initializeAX() : 78;
+        }
         if (argc==2 && strcmp(argv[1],"--ag-script-worker")==0) return AGRunWorker();
         if (argc>=2 && strcmp(argv[1],"--ag-overlay-host")==0) return AGRunOverlayHost();
 #ifdef AGOV_DEVICE_PROBE

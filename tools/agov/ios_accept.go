@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const iosAcceptanceCases = "core,app,device,files,https,storages,utils,resource,dotocr,opencv,ppocr-v2,ppocr-v5,yolo,apkctl,console,hud,imgui,media,webui,vdisplay,images,uiacc,motion,ime,main-images,h264,h264-vdisplay,live-h264,live-vdisplay,frontboard-preview,cross-app,preview-touch,plugin,rhino"
+const iosAcceptanceCases = "core,app,device,files,https,storages,system,utils,resource,dotocr,opencv,ppocr-v2,ppocr-v5,yolo,apkctl,console,hud,imgui,media,webui,vdisplay,images,uiacc,motion,ime,main-images,h264,h264-vdisplay,live-h264,live-vdisplay,frontboard-preview,cross-app,preview-touch,plugin,rhino"
 
 type iosAcceptanceResult struct {
 	Case    string            `json:"case"`

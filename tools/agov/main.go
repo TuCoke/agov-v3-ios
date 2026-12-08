@@ -56,6 +56,20 @@ func main() {
 		}
 		return
 	}
+	if os.Args[1] == "mobile" {
+		if err := cmdMobile(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "agov:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if os.Args[1] == "sdk-docs" && len(os.Args) == 4 {
+		if err := generateSDKDocs(os.Args[2], os.Args[3]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if os.Args[1] == "ci" {
 		if err := cmdIOSCI(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -869,6 +883,9 @@ func shellQuote(s string) string {
 }
 
 func deploy(e env, o buildOpts, bin string) error {
+	if _, err := ensureInspectorConfig(o.proj); err != nil {
+		return err
+	}
 	name := filepath.Base(o.proj)
 	dev := "/data/local/tmp/" + name
 	libsDir, err := resolveLibs(e, o.proj, o.abi)
@@ -883,7 +900,7 @@ func deploy(e env, o buildOpts, bin string) error {
 		return err
 	}
 
-	files := []resourceFile{{bin, name}}
+	files := []resourceFile{{bin, name}, {filepath.Join(o.proj, "build", ".agov-inspector.json"), "resources/.agov-inspector.json"}}
 	for _, lib := range libs {
 		files = append(files, resourceFile{lib, "libs/" + filepath.Base(lib)})
 	}

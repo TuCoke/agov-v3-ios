@@ -57,8 +57,7 @@ func TestIOSPackageRejectsUnsupportedOptions(t *testing.T) {
 	}
 	for _, options := range []iosBuildOptions{
 		{Target: "ipa", AppName: "Test", AppPackage: "invalid"},
-		{Target: "ipa", AppName: "Test", AppPackage: "dev.example", Obfuscate: true},
-		{Target: "deb", AppName: "Test", AppPackage: "dev.example"},
+		{Target: "zip", AppName: "Test", AppPackage: "dev.example"},
 	} {
 		if err := validateIOSBuildOptions(options); err == nil {
 			t.Fatalf("unsupported options accepted: %+v", options)

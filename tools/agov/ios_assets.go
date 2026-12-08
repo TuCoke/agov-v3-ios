@@ -12,14 +12,11 @@ import (
 )
 
 func validateIOSBuildOptions(options iosBuildOptions) error {
-	if options.Target != "ipa" && options.Target != "ios" {
-		return fmt.Errorf("own packager currently supports IPA and iOS executable targets")
+	if options.Target != "ipa" && options.Target != "ios" && options.Target != "deb" {
+		return fmt.Errorf("own packager supports IPA, iOS executable and rootful DEB targets")
 	}
 	if strings.TrimSpace(options.AppName) == "" || !regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$`).MatchString(options.AppPackage) {
 		return fmt.Errorf("invalid application name or identifier")
-	}
-	if options.Obfuscate {
-		return fmt.Errorf("iOS code obfuscation is not configured")
 	}
 	return nil
 }

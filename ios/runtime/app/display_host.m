@@ -432,6 +432,30 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
                 NSLocalizedDescriptionKey:@"External scene presentation requires the local host"}];
             return nil;
         }
+        if (external && [display.bundleID isEqual:bundle] &&
+            [display.content isKindOfClass:AGFrontBoardScene.class]) {
+            NSDictionary *source=[(AGFrontBoardScene *)display.content sourceInfo];
+            if ([source[@"contextId"] unsignedIntValue] || [source[@"pending"] boolValue]) {
+                // Repeated LaunchApp must preserve the live scene, preview,
+                // node token and gesture generation, even after it is attached.
+                NSLog(@"[副屏复用] display=%@ pid=%@ context=%@ generation=%llu",key,source[@"pid"] ?: @0,source[@"contextId"] ?: @0,(unsigned long long)display.generation);
+                return @{@"sourceReused":@YES,@"source":source,@"_connectionEpoch":@1};
+            }
+            if (error) *error=[NSError errorWithDomain:@"dev.gomaton.display" code:4 userInfo:@{
+                NSLocalizedDescriptionKey:[source[@"error"] length] ? source[@"error"] : @"Existing app scene has no render context; not restarting the app"}];
+            return nil;
+        }
+        if (external) {
+            for (NSNumber *otherID in _displays) {
+                AGApplicationDisplay *other=_displays[otherID];
+                if (other!=display && [other.bundleID isEqual:bundle] &&
+                    [other.content isKindOfClass:AGFrontBoardScene.class]) {
+                    if (error) *error=[NSError errorWithDomain:@"dev.gomaton.display" code:5 userInfo:@{
+                        NSLocalizedDescriptionKey:[NSString stringWithFormat:@"Application is already owned by display %@; reuse that display instead of creating another scene",otherID]}];
+                    return nil;
+                }
+            }
+        }
         // A detached page belongs to this display. Reopening it should keep
         // its navigation and control state. An attached page is supplied by
         // the host, which may have switched its currently shared controller.
@@ -520,6 +544,13 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
             (display.attached && !root.window)) return nil;
         if (!applyNodeAction(v,root,p)) return nil;
     } else if ([op isEqual:@"nodes"] || [op isEqual:@"node-click"]) {
+        if ([op isEqual:@"nodes"] && [display.content isKindOfClass:AGFrontBoardScene.class]) {
+            // Remote app nodes must come from its PID-bound AX snapshot. The
+            // local preview contains only hosting views, not the app's tree.
+            if (error) *error=[NSError errorWithDomain:@"dev.gomaton.display" code:6 userInfo:@{
+                NSLocalizedDescriptionKey:@"External app nodes require a live remote AX source; preview container nodes are not app nodes"}];
+            return nil;
+        }
         UIView *root=display.content.view;
         if (!display.nodeToken || CGRectIsEmpty(root.bounds) || (display.attached && !root.window)) return nil;
         if ([op isEqual:@"nodes"]) {
@@ -531,6 +562,7 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
         // Verify identity and dispatch on the same main-thread request.
         if (![display.nodeToken isEqual:p[@"token"]] || !p[@"x"] || !p[@"y"]) return nil;
         if ([display.content isKindOfClass:AGFrontBoardScene.class]) {
+            if (![[[(AGFrontBoardScene *)display.content sourceInfo] objectForKey:@"contextId"] unsignedIntValue]) return nil;
             int x=[p[@"x"] intValue],y=[p[@"y"] intValue];
             if (!AGVirtualTouch(display.preview,key.intValue,0,0,x,y,error)) return nil;
             if (!AGVirtualTouch(display.preview,key.intValue,1,0,x,y,error)) return nil;
@@ -543,6 +575,7 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
         if (![self touch:event display:display]) return nil;
     } else if ([op isEqual:@"touch"]) {
         if ([display.content isKindOfClass:AGFrontBoardScene.class]) {
+            if (![[[(AGFrontBoardScene *)display.content sourceInfo] objectForKey:@"contextId"] unsignedIntValue]) return nil;
             if (!AGVirtualTouch(display.preview,key.intValue,[p[@"action"] intValue],
                 [p[@"fingerId"] intValue],[p[@"x"] intValue],[p[@"y"] intValue],error)) return nil;
             return @{@"submitted":@YES,@"_connectionEpoch":@1};

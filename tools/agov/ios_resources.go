@@ -175,7 +175,8 @@ func embedIOSProjectResources(project string) error {
 	if err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(project, "agov_resources_*.rc")
+	// Stable embed paths keep identical resource archives cacheable by Go.
+	file, err := os.OpenFile(filepath.Join(project, "agov_resources_snapshot.rc"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
@@ -187,7 +188,7 @@ func embedIOSProjectResources(project string) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	code, err := os.CreateTemp(project, "agov_resources_*_ios.go")
+	code, err := os.OpenFile(filepath.Join(project, "agov_resources_snapshot_ios.go"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}

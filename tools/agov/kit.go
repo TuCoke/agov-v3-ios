@@ -214,6 +214,9 @@ func packageNativeKit(ide string, cfg kitConfig, check, release bool) error {
 		pnpm = "pnpm"
 	}
 	fmt.Println("[1/4] Build IDE frontend and desktop executable")
+	if err = generateSDKDocs(cfg.SDKRoot, filepath.Join(ide, "src/features/sdk-docs/data.json")); err != nil {
+		return err
+	}
 	if err = kitRun(ide, environment, pnpm, "install", "--frozen-lockfile"); err != nil {
 		return err
 	}

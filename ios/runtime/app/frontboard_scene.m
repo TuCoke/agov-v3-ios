@@ -26,6 +26,11 @@ static void AGVoid(id object, NSString *name) {
     if ([object respondsToSelector:selector]) ((void(*)(id,SEL))objc_msgSend)(object,selector);
 }
 
+@interface AGFrontBoardScene ()
++ (instancetype)connectRunningBundle:(NSString *)bundle size:(CGSize)size error:(NSError **)error;
+- (void)connectPendingBundle:(NSString *)bundle size:(CGSize)size attempt:(NSUInteger)attempt;
+@end
+
 @implementation AGFrontBoardScene {
     id _scene;
     id _presenter;
@@ -37,6 +42,37 @@ static void AGVoid(id object, NSString *name) {
     NSString *_sceneID;
     NSString *_bundle;
     int _pid;
+}
+- (void)connectPendingBundle:(NSString *)bundle size:(CGSize)size attempt:(NSUInteger)attempt {
+    if (_disconnected || _hostedScene || _failure.length) return;
+    NSError *failure=nil;
+    AGFrontBoardScene *content=[AGFrontBoardScene connectRunningBundle:bundle size:size error:&failure];
+    if (!content) {
+        // Process-launch completion can precede RunningBoard publishing the
+        // process handle. Retry only that transient case, without relaunching
+        // or killing the target application or hiding a permanent ABI error.
+        if ([failure.userInfo[@"retryable"] boolValue] && attempt<4) {
+            __weak AGFrontBoardScene *weakSelf=self;
+            NSTimeInterval delay=0.25*(1u<<attempt);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+                [weakSelf connectPendingBundle:bundle size:size attempt:attempt+1];
+            });
+            return;
+        }
+        _failure=failure.localizedDescription ?: @"Scene connection failed";
+        NSLog(@"[FrontBoard] transaction completed, scene failed: %@",_failure);
+        return;
+    }
+    _hostedScene=content;
+    [self addChildViewController:content];
+    content.view.transform=CGAffineTransformIdentity;
+    content.view.frame=self.view.bounds;
+    content.view.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:content.view];
+    [content didMoveToParentViewController:self];
+    [self.view setNeedsLayout];
+    [self.view layoutIfNeeded];
+    NSLog(@"[FrontBoard] process transaction completed, scene connected");
 }
 + (instancetype)connectBundle:(NSString *)bundle size:(CGSize)size error:(NSError **)error {
     NSAssert(NSThread.isMainThread, @"Scene presentation requires the main thread");
@@ -52,6 +88,24 @@ static void AGVoid(id object, NSString *name) {
                 @throw [NSException exceptionWithName:@"FrameworkUnavailable" reason:name userInfo:nil];
         }
         id identity=AGCall1(NSClassFromString(@"RBSProcessIdentity"),@"identityForEmbeddedApplicationIdentifier:",bundle);
+        // A live process must not go through another launch transaction. This
+        // preserves its PID; connecting a new scene is still distinct from
+        // transferring the scene currently owned by SpringBoard.
+        id predicate=AGCall1(NSClassFromString(@"RBSProcessPredicate"),@"predicateMatchingIdentity:",identity);
+        Class handleClass=NSClassFromString(@"RBSProcessHandle");
+        SEL lookup=NSSelectorFromString(@"handleForPredicate:error:");
+        NSError *lookupError=nil;
+        id handle=[handleClass respondsToSelector:lookup] ?
+            ((id(*)(id,SEL,id,NSError **))objc_msgSend)(handleClass,lookup,predicate,&lookupError) : nil;
+        SEL pidSelector=NSSelectorFromString(@"pid");
+        int runningPID=[handle respondsToSelector:pidSelector] ?
+            ((int(*)(id,SEL))objc_msgSend)(handle,pidSelector) : 0;
+        if (runningPID>1) {
+            NSLog(@"[FrontBoard] connecting existing process pid=%d without relaunch",runningPID);
+            // If attachment fails, return the error. Do not silently retry by
+            // killing/relaunching the app and losing its current page.
+            return [self connectRunningBundle:bundle size:size error:error];
+        }
         id manager=AGCall(NSClassFromString(@"FBProcessManager"),@"sharedInstance");
         Class transactionClass=NSClassFromString(@"FBApplicationProcessLaunchTransaction");
         SEL initialize=NSSelectorFromString(@"initWithProcessIdentity:executionContextProvider:");
@@ -70,18 +124,7 @@ static void AGVoid(id object, NSString *name) {
             dispatch_async(dispatch_get_main_queue(),^{
                 AGFrontBoardScene *owner=weakPending;
                 if (!owner || owner->_disconnected) return;
-                NSError *failure=nil;
-                AGFrontBoardScene *content=[self connectRunningBundle:bundle size:size error:&failure];
-                if (!content) {
-                    owner->_failure=failure.localizedDescription ?: @"Scene connection failed";
-                    NSLog(@"[FrontBoard] transaction completed, scene failed: %@",owner->_failure);
-                    return;
-                }
-                owner->_hostedScene=content;
-                [owner addChildViewController:content];
-                [owner.view addSubview:content.view];
-                [content didMoveToParentViewController:owner];
-                NSLog(@"[FrontBoard] process transaction completed, scene connected");
+                [owner connectPendingBundle:bundle size:size attempt:0];
             });
         };
         SEL completion=NSSelectorFromString(@"setCompletionBlock:");
@@ -90,6 +133,16 @@ static void AGVoid(id object, NSString *name) {
             @throw [NSException exceptionWithName:@"ABIUnavailable" reason:@"Process transaction callbacks unavailable" userInfo:nil];
         ((void(*)(id,SEL,id))objc_msgSend)(pending->_transaction,completion,complete);
         AGVoid(pending->_transaction,@"begin");
+        // Match the host's bounded launch transaction model. A transaction
+        // that never calls completion must not remain "pending" forever.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,10*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+            AGFrontBoardScene *owner=weakPending;
+            if (!owner || owner->_disconnected || owner->_hostedScene || owner->_failure.length) return;
+            owner->_failure=@"Application process launch transaction timed out; target was not restarted";
+            @try { AGVoid(owner->_transaction,@"cancel"); }
+            @catch (NSException *exception) { NSLog(@"[FrontBoard] launch cancellation failed: %@",exception.reason); }
+            NSLog(@"[FrontBoard] %@",owner->_failure);
+        });
         return pending;
     } @catch (NSException *exception) {
         [pending disconnect];
@@ -194,6 +247,9 @@ static void AGVoid(id object, NSString *name) {
             @throw [NSException exceptionWithName:@"PresentationUnavailable" reason:@"No external scene presentation view" userInfo:nil];
         AGVoid(controller->_presenter,@"activate");
         controller.view=view;
+        // Some system versions return an unlaid-out presentation view. It
+        // needs source geometry before it is attached to the preview hierarchy.
+        if (CGRectIsEmpty(view.bounds)) view.frame=(CGRect){CGPointZero,points};
         NSLog(@"[FrontBoard] presentation bounds=%@ layer=%@",NSStringFromCGRect(view.bounds),NSStringFromCGRect(view.layer.bounds));
         for (CALayer *child in view.layer.sublayers)
             NSLog(@"[FrontBoard] layer %@ bounds=%@ frame=%@",NSStringFromClass(child.class),NSStringFromCGRect(child.bounds),NSStringFromCGRect(child.frame));
@@ -201,8 +257,16 @@ static void AGVoid(id object, NSString *name) {
     } @catch (NSException *exception) {
         [controller disconnect];
         if (error) *error=[NSError errorWithDomain:@"dev.gomaton.frontboard" code:1 userInfo:@{
-            NSLocalizedDescriptionKey:exception.reason ?: exception.name}];
+            NSLocalizedDescriptionKey:exception.reason ?: exception.name,
+            @"retryable":@([exception.name isEqualToString:@"ProcessUnavailable"])}];
         return nil;
+    }
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (_hostedScene) {
+        _hostedScene.view.frame=self.view.bounds;
+        [_hostedScene.view setNeedsLayout];
     }
 }
 // A presentation object can exist before the remote process has supplied a
@@ -224,11 +288,14 @@ static uint32_t AGRemoteContext(CALayer *layer) {
 - (NSDictionary *)sourceInfo {
     if (_hostedScene) return [_hostedScene sourceInfo];
     if (_transaction) return @{@"bundleId":_bundle ?: @"", @"contextId":@0,
-        @"contextAvailable":@NO, @"pending":@(!_failure.length),
+        @"contextAvailable":@NO, @"pending":_failure.length ? @NO : @YES,
         @"error":_failure ?: @"", @"contextSource":@"frontboard"};
     uint32_t context=_presenter ? AGRemoteContext(self.view.layer) : 0;
     return @{@"sceneId":_sceneID ?: @"", @"bundleId":_bundle ?: @"",
-             @"pid":@(_pid), @"contextId":@(context), @"contextAvailable":@(context!=0),
+             @"pid":@(_pid), @"contextId":@(context), @"contextAvailable":context ? @YES : @NO,
+             @"presentationWidth":@(self.view.bounds.size.width),
+             @"presentationHeight":@(self.view.bounds.size.height),
+             @"presentationAttached":self.view.window ? @YES : @NO,
              @"contextSource":@"frontboard"};
 }
 - (void)disconnect {

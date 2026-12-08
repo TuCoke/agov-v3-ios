@@ -237,6 +237,16 @@ func ensureADB(e *env) error {
 // 否则用已就位的 go 自动 `go install mvdan.cc/garble@latest` 到 ~/.autogov/bin(仅首次,需联网)。
 func ensureGarble(e env) (string, error) {
 	name := "garble" + exeSuffix()
+	if explicit := os.Getenv("AGOV_GARBLE"); explicit != "" {
+		if !fileExists(explicit) {
+			return "", fmt.Errorf("configured garble does not exist")
+		}
+		return explicit, nil
+	}
+	exe, _ := os.Executable()
+	if p := filepath.Join(filepath.Dir(exe), name); fileExists(p) {
+		return p, nil
+	}
 	cand := filepath.Join(autogovDir(), "bin", name)
 	if fileExists(cand) {
 		return cand, nil
@@ -252,14 +262,8 @@ func ensureGarble(e env) (string, error) {
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		return "", err
 	}
-	cmd := backgroundCommand(e.goBin, "install", "mvdan.cc/garble@"+garbleVer)
-	cmd.Dir = os.TempDir() // 避开当前 module,确保 install pkg@latest 走全局模式
-	cmd.Env = append(os.Environ(),
-		"GOBIN="+binDir,
-		"PATH="+filepath.Dir(e.goBin)+string(os.PathListSeparator)+os.Getenv("PATH"),
-	)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
+	environment := buildEnvironment(os.Environ(), map[string]string{"GOBIN": binDir, "GOFLAGS": "", "GOWORK": "off", "GOOS": runtime.GOOS, "GOARCH": runtime.GOARCH, "CGO_ENABLED": "0", "PATH": filepath.Dir(e.goBin) + string(os.PathListSeparator) + os.Getenv("PATH")})
+	if _, err := buildOutput(os.TempDir(), environment, e.goBin, "install", "mvdan.cc/garble@"+garbleVer); err != nil {
 		return "", fmt.Errorf("安装 garble 失败: %w", err)
 	}
 	if fileExists(cand) {

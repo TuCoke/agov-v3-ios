@@ -35,6 +35,7 @@ import (
 	"time"
 	"unsafe"
 
+	"gomaton.dev/sdk/internal/axpoll"
 	"gomaton.dev/sdk/internal/displayid"
 	"gomaton.dev/sdk/internal/vdisplayhost"
 	"gomaton.dev/sdk/motion"
@@ -46,15 +47,18 @@ import (
 
 // UiObject 是一个屏幕节点的全部属性快照。坐标单位：物理像素。
 type UiObject struct {
-	displayId   int
-	lease       *sessionLease
-	target      string
-	tree        []UiObject
-	row         int
-	nodeKey     string
-	ParentIndex int  `json:"parentIndex"`
-	Visible     bool `json:"visible"`
-	MultiLine   bool `json:"multiLine"`
+	nativeHandle    uint64
+	nativeCheckable bool
+	nativeSource    *vdisplayhost.NodeSource
+	displayId       int
+	lease           *sessionLease
+	target          string
+	tree            []UiObject
+	row             int
+	nodeKey         string
+	ParentIndex     int  `json:"parentIndex"`
+	Visible         bool `json:"visible"`
+	MultiLine       bool `json:"multiLine"`
 	// 几何（物理像素）
 	X float32 `json:"x"`
 	Y float32 `json:"y"`
@@ -104,13 +108,16 @@ func (n *UiObject) UnmarshalJSON(data []byte) error {
 	type raw UiObject
 	row := struct {
 		*raw
-		Key string `json:"nodeKey"`
+		Key       string `json:"nodeKey"`
+		Handle    uint64 `json:"handle"`
+		Checkable bool   `json:"checkable"`
 	}{raw: (*raw)(n)}
 	n.ParentIndex = -1
 	if err := json.Unmarshal(data, &row); err != nil {
 		return err
 	}
 	n.nodeKey = row.Key
+	n.nativeHandle, n.nativeCheckable = row.Handle, row.Checkable
 	return nil
 }
 
@@ -131,11 +138,12 @@ type Rect struct {
 // ======================================================================
 
 type displayState struct {
-	cache atomic.Pointer[[]UiObject]
-	refs  int
-	stop  chan struct{}
-	alive chan struct{}
-	first chan struct{}
+	cache   atomic.Pointer[[]UiObject]
+	refs    int
+	stop    chan struct{}
+	alive   chan struct{}
+	first   chan struct{}
+	retired chan struct{}
 }
 
 // 根选择器、派生选择器与节点共享一次租用，Release 可重复调用。
@@ -151,16 +159,24 @@ var (
 )
 
 func loopAcquire(displayId int) *sessionLease {
-	loopMu.Lock()
-	defer loopMu.Unlock()
-	state := loops[displayId]
-	if state == nil {
-		state = &displayState{stop: make(chan struct{}), alive: make(chan struct{}), first: make(chan struct{})}
-		loops[displayId] = state
-		go state.refresh(displayId)
+	for {
+		loopMu.Lock()
+		state := loops[displayId]
+		if state != nil && state.refs == 0 {
+			retired := state.retired
+			loopMu.Unlock()
+			<-retired
+			continue
+		}
+		if state == nil {
+			state = &displayState{stop: make(chan struct{}), alive: make(chan struct{}), first: make(chan struct{}), retired: make(chan struct{})}
+			loops[displayId] = state
+			go state.refresh(displayId)
+		}
+		state.refs++
+		loopMu.Unlock()
+		return &sessionLease{state: state}
 	}
-	state.refs++
-	return &sessionLease{state: state}
 }
 
 func (state *displayState) refresh(displayId int) {
@@ -168,6 +184,12 @@ func (state *displayState) refresh(displayId int) {
 	sawFirst := false
 	var lastErr string
 	errStreak := 0
+	var lastLog time.Time
+	timer := time.NewTimer(time.Hour)
+	if !timer.Stop() {
+		<-timer.C
+	}
+	defer timer.Stop()
 	for {
 		select {
 		case <-state.stop:
@@ -181,21 +203,26 @@ func (state *displayState) refresh(displayId int) {
 				sawFirst = true
 				close(state.first)
 			}
+			if errStreak > 0 {
+				fmt.Fprintf(os.Stderr, "uiacc: display=%d AX recovered after %d failures; nodes=%d\n", displayId, errStreak, len(nodes))
+			}
 			errStreak = 0
 		} else {
 			// Never retain nodes from a destroyed screen or the previous application.
 			state.cache.Store(nil)
 			errStreak++
 			msg := err.Error()
-			if errStreak == 1 || errStreak%20 == 0 || msg != lastErr {
+			if errStreak == 1 || time.Since(lastLog) >= 30*time.Second || msg != lastErr {
 				fmt.Fprintf(os.Stderr, "uiacc: display=%d sweep failed (#%d): %s\n", displayId, errStreak, msg)
 				lastErr = msg
+				lastLog = time.Now()
 			}
 		}
+		timer.Reset(axpoll.Delay(errStreak))
 		select {
 		case <-state.stop:
 			return
-		case <-time.After(100 * time.Millisecond):
+		case <-timer.C:
 		}
 	}
 }
@@ -216,13 +243,16 @@ func sweepOnce(displayId int) ([]UiObject, error) {
 		var nodes []UiObject
 		var token string
 		var err error
-		if source, ok := vdisplayhost.LookupNodeSource(displayId); ok && source.ContextSource == "frontboard" {
-			if source.NodeToken == "" || source.SceneID == "" || source.Generation == 0 {
+		if source, ok := vdisplayhost.LookupNodeSource(displayId); source.ContextSource == "frontboard" {
+			if !ok {
+				return nil, errors.New("secondary AX scene has no live render context")
+			}
+			if source.NodeToken == "" || source.SceneID == "" || source.Generation == 0 || source.PID <= 1 {
 				return nil, errors.New("secondary AX source is not ready")
 			}
 			sweepMu.Lock()
 			var buf [256]C.char
-			p := C.AXSweepContextNodesJSON(C.uint(source.ContextID), C.double(source.Scale), C.int(source.Width), C.int(source.Height), &buf[0], C.size_t(len(buf)))
+			p := C.AGUIAccSweep(C.int(displayId), C.int(source.PID), C.int(source.Width), C.int(source.Height), C.double(source.Scale), &buf[0], C.size_t(len(buf)))
 			if p == nil {
 				err = fmt.Errorf("secondary AX: %s", C.GoString(&buf[0]))
 			} else {
@@ -234,11 +264,19 @@ func sweepOnce(displayId int) ([]UiObject, error) {
 				return nil, err
 			}
 			if after, valid := vdisplayhost.LookupNodeSource(displayId); !valid || after != source {
+				C.AGUIAccForget(C.int(displayId))
 				return nil, errors.New("secondary AX source changed")
 			}
 			for _, n := range nodes {
 				if n.Bundle != "" && n.Bundle != source.BundleID {
+					C.AGUIAccForget(C.int(displayId))
 					return nil, errors.New("secondary AX bundle mismatch")
+				}
+			}
+			for i := range nodes {
+				nodes[i].nativeSource = &source
+				if nodes[i].Password {
+					nodes[i].Label, nodes[i].Value = "", ""
 				}
 			}
 			token = source.NodeToken
@@ -260,11 +298,11 @@ func sweepOnce(displayId int) ([]UiObject, error) {
 	sweepMu.Lock()
 	defer sweepMu.Unlock()
 	var errBuf [256]C.char
-	cstr := C.AXSweepNodesJSON(&errBuf[0], C.size_t(len(errBuf)))
+	cstr := C.AGUIAccSweep(0, 0, 0, 0, 0, &errBuf[0], C.size_t(len(errBuf)))
 	if cstr == nil {
 		msg := C.GoString(&errBuf[0])
 		if msg == "" {
-			msg = "AXSweepNodesJSON returned NULL"
+			msg = "AGUIAccSweep returned NULL"
 		}
 		return nil, errors.New(msg)
 	}
@@ -455,7 +493,10 @@ func New(displayId ...int) *Uiacc {
 	lease := loopAcquire(id)
 	select {
 	case <-lease.state.first:
-	case <-time.After(2 * time.Second):
+	// Cold AX startup may require a bounded mobile helper (3s) followed by
+	// snapshot recovery. Do not return before that first recovery can complete.
+	case <-time.After(8 * time.Second):
+		fmt.Fprintf(os.Stderr, "uiacc: display=%d initial AX readiness timed out; collector remains active until Release\n", id)
 	}
 	return &Uiacc{displayId: id, lease: lease}
 }
@@ -471,13 +512,17 @@ func (u *Uiacc) Release() {
 	state.refs--
 	last := state.refs == 0
 	if last {
-		delete(loops, u.displayId)
 		close(state.stop)
 	}
 	loopMu.Unlock()
 	if last {
 		<-state.alive
 		state.cache.Store(nil)
+		C.AGUIAccForget(C.int(u.displayId))
+		loopMu.Lock()
+		delete(loops, u.displayId)
+		close(state.retired)
+		loopMu.Unlock()
 	}
 }
 
@@ -744,6 +789,13 @@ func (u *Uiacc) Find() []*UiObject {
 
 // Click 点击该控件，并返回是否点击成功
 func (n *UiObject) Click() bool {
+	if n != nil && n.nativeHandle != 0 {
+		return n.nativeAction(1, "", 0, 0)
+	}
+	return n.clickPoint()
+}
+
+func (n *UiObject) clickPoint() bool {
 	if n == nil || (n.lease != nil && n.lease.released.Load()) {
 		return false
 	}
@@ -864,7 +916,7 @@ func (u *Uiacc) Visible(v bool) *Uiacc { return u.add(predicate{field: fVisible,
 func (u *Uiacc) MultiLine(v bool) *Uiacc {
 	return u.add(predicate{field: fMultiLine, op: opBool, b: v})
 }
-func (n *UiObject) GetCheckable() bool { return n != nil && n.Toggle }
+func (n *UiObject) GetCheckable() bool { return n != nil && (n.nativeCheckable || n.Toggle) }
 func (n *UiObject) GetVisible() bool {
 	return n != nil && (n.Visible || n.displayId == 0 && n.W > 0 && n.H > 0)
 }
@@ -872,6 +924,11 @@ func (n *UiObject) GetMultiLine() bool { return n != nil && (n.MultiLine || n.Cl
 func (n *UiObject) action(name, text string, start, end int) bool {
 	if n == nil || n.lease == nil || n.lease.released.Load() {
 		return false
+	}
+	if n.nativeHandle != 0 {
+		ops := map[string]int{"valid": 0, "setText": 10, "selection": 11, "copy": 12, "cut": 13, "paste": 14, "scrollForward": 20, "scrollBackward": 21, "focused": 101, "show": 3}
+		op, ok := ops[name]
+		return ok && n.nativeAction(op, text, start, end)
 	}
 	if n.displayId == 0 {
 		return n.IsValid() && vdisplayhost.PrimaryNodeAction(n.Bundle, n.ID, name, text, start, end)
@@ -881,6 +938,9 @@ func (n *UiObject) action(name, text string, start, end int) bool {
 func (n *UiObject) IsValid() bool {
 	if n == nil || n.lease == nil || n.lease.released.Load() {
 		return false
+	}
+	if n.nativeHandle != 0 {
+		return n.nativeAction(0, "", 0, 0)
 	}
 	if n.displayId > 0 {
 		return n.action("valid", "", 0, 0)
@@ -941,8 +1001,20 @@ func (n *UiObject) GetSiblings() []*UiObject {
 	}
 	return out
 }
-func (n *UiObject) ClickCenter() bool { return n.IsValid() && n.Click() }
+func (n *UiObject) ClickCenter() bool {
+	if !n.IsValid() {
+		return false
+	}
+	if n.nativeHandle != 0 {
+		latest := n.currentNative()
+		return latest != nil && latest.GetVisible() && latest.clickPoint()
+	}
+	return n.clickPoint()
+}
 func (n *UiObject) ClickLongClick() bool {
+	if n != nil && n.nativeHandle != 0 {
+		return n.nativeAction(2, "", 0, 0)
+	}
 	if !n.IsValid() || !n.GetVisible() || n.displayId != 0 {
 		return false
 	}

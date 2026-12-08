@@ -12,6 +12,8 @@
 	<true/>
 	<key>com.apple.accessibility.AXRuntime</key>
 	<true/>
+	<key>com.apple.accessibility.api</key>
+	<true/>
 	<key>com.apple.private.accessibility</key>
 	<true/>
 	<key>com.apple.private.accessibility.inspection</key>

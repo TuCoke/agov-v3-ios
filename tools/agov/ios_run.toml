@@ -14,6 +14,14 @@ command = "agov"
 args = ["ios","connect"]
 
 [[configurations]]
+id = "user:ios-debug"
+name = "iOS · 断点调试"
+command = "agov"
+args = ["ios","run"]
+debug-adapter = "agov-ios"
+stop-command = "agov ios stop"
+
+[[configurations]]
 id = "user:ios-usb"
 name = "iOS · USB 端口转发"
 command = "agov"

@@ -5,6 +5,40 @@
 // 所有私有入口都先 dlsym 再用 respondsToSelector 判定：符号不在或对象不认这个选择器时
 // 明确返回"不可用"，而不是假装成功 —— 这些接口在不同 iOS 版本上可用性差异很大。
 #import "runtime.h"
+#include <signal.h>
+#include <unistd.h>
+#include <errno.h>
+
+// Called from the script thread, before AGOnMain: waiting for process exit
+// must not block UIKit. Resolve the PID from the requested bundle every time.
+static ag_ios_result AGStopRootApplication(NSString *bundleID) {
+    if (!bundleID.length) return AGError(2,@"缺少 bundleId");
+    dlopen("/System/Library/PrivateFrameworks/RunningBoardServices.framework/RunningBoardServices",RTLD_NOW|RTLD_GLOBAL);
+    Class identities=NSClassFromString(@"RBSProcessIdentity"),predicates=NSClassFromString(@"RBSProcessPredicate"),handles=NSClassFromString(@"RBSProcessHandle");
+    SEL identify=NSSelectorFromString(@"identityForEmbeddedApplicationIdentifier:"),match=NSSelectorFromString(@"predicateMatchingIdentity:"),lookup=NSSelectorFromString(@"handleForPredicate:error:"),getPID=NSSelectorFromString(@"pid");
+    if (![identities respondsToSelector:identify] || ![predicates respondsToSelector:match] || ![handles respondsToSelector:lookup])
+        return AGError(1,@"目标进程查询接口不可用，未发送终止信号");
+    id identity=((id(*)(id,SEL,id))objc_msgSend)(identities,identify,bundleID);
+    if (!identity) return AGError(3,@"无法解析目标应用身份");
+    id predicate=((id(*)(id,SEL,id))objc_msgSend)(predicates,match,identity);
+    if (!predicate) return AGError(3,@"无法建立目标进程查询");
+    NSError *error=nil;
+    id handle=((id(*)(id,SEL,id,NSError**))objc_msgSend)(handles,lookup,predicate,&error);
+    if (!handle) {
+        if (error) return AGError(3,error.localizedDescription ?: @"目标进程不可读");
+        return AGJSON(@{@"stopped":@YES,@"alreadyStopped":@YES});
+    }
+    if (![handle respondsToSelector:getPID]) return AGError(1,@"目标进程 PID 不可读");
+    pid_t pid=((int(*)(id,SEL))objc_msgSend)(handle,getPID);
+    if (pid<=1 || pid==getpid()) return AGError(2,@"拒绝终止无效 PID 或当前脚本进程");
+    if (kill(pid,SIGKILL)<0 && errno!=ESRCH)
+        return AGError(3,[NSString stringWithFormat:@"终止 %@ 失败，errno=%d",bundleID,errno]);
+    for (int attempt=0;attempt<300;attempt++) {
+        if (kill(pid,0)<0 && errno==ESRCH) return AGJSON(@{@"stopped":@YES,@"pid":@(pid)});
+        usleep(10000);
+    }
+    return AGError(3,@"已请求终止，但尚未确认目标进程退出");
+}
 
 // AGRead 读取对象上某个无参选择器的返回值；不支持时返回 fallback。
 static id AGRead(id object, NSString *selectorName, id fallback) {
@@ -25,6 +59,10 @@ static id AGProxy(NSString *bundleID) {
 
 static ag_ios_result AGApplicationBody(NSString *op, NSDictionary *args) {
     NSString *bundleID = args[@"bundleId"];
+    if ([op isEqualToString:@"app.stop"] && geteuid()==0) {
+        if (NSThread.isMainThread) return AGError(3,@"请从脚本线程调用 ForceStop，不能阻塞 UIKit 主线程");
+        return AGStopRootApplication(bundleID);
+    }
     // 安装工具的进程等待必须在 UIKit 主线程外；未命中 helper 时再走 workspace。
 
     if ([op isEqualToString:@"app.foreground"]) {
@@ -99,7 +137,7 @@ static ag_ios_result AGApplicationBody(NSString *op, NSDictionary *args) {
             SEL terminate = NSSelectorFromString(@"terminateApplicationForBundleIdentifier:withReason:withSource:");
             if ([workspace respondsToSelector:terminate]) {
                 ((void(*)(id,SEL,id,NSUInteger,NSUInteger))objc_msgSend)(workspace, terminate, bundleID, 0, 0);
-                return AGJSON(@{@"stopped":@YES});
+                return AGJSON(@{@"submitted":@YES,@"stopped":@NO});
             }
             Class serviceClass=NSClassFromString(@"FBSSystemService");SEL shared=NSSelectorFromString(@"sharedService");
             id service=[serviceClass respondsToSelector:shared]?((id(*)(id,SEL))objc_msgSend)(serviceClass,shared):nil;
@@ -107,7 +145,7 @@ static ag_ios_result AGApplicationBody(NSString *op, NSDictionary *args) {
             if([service respondsToSelector:kill]){
                 // 样本传入 bundleID 与 reason=5，不能把 pid 按对象 ABI 传入。
                 ((void(*)(id,SEL,id,NSInteger,BOOL,id))objc_msgSend)(service,kill,bundleID,5,NO,nil);
-                return AGJSON(@{@"submitted":@YES,@"stopped":@YES});
+                return AGJSON(@{@"submitted":@YES,@"stopped":@NO});
             }
             return AGError(1,@"强杀接口不可用");
         }

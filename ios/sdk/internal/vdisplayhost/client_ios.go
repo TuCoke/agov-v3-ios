@@ -143,17 +143,36 @@ func AppLaunch(bundleID string, displayID int) bool {
 		LogE("AutoGoVdisplay", "launch: bundle ID must not be empty")
 		return false
 	}
-	return vdisplayRequest("launch", map[string]any{"displayId": displayID, "bundleId": bundleID}, nil)
+	var reply struct{ Source launchSource }
+	if !vdisplayRequest("launch", map[string]any{"displayId": displayID, "bundleId": bundleID}, &reply) {
+		return false
+	}
+	ready, err := reply.Source.readiness(bundleID)
+	if err != nil {
+		LogE("AutoGoVdisplay", "launch: "+err.Error())
+		return false
+	}
+	if !ready {
+		LogE("AutoGoVdisplay", "launch: scene request accepted; render readiness will be checked after preview is attached")
+	}
+	return true
 }
 
 // VdisplayPreview uses commands 1 show, 2 hide, 3 title, 4 size, 5 position.
 func VdisplayPreview(displayId, command, a, b int, text string) bool {
-	return vdisplayRequest("preview", map[string]any{
+	ok := vdisplayRequest("preview", map[string]any{
 		"displayId": displayId, "command": command, "a": a, "b": b, "text": text,
 	}, nil)
+	if ok && command == 1 {
+		tracePreviewSource(displayId)
+	} else if command == 2 {
+		stopPreviewSourceTrace(displayId)
+	}
+	return ok
 }
 
 func VdisplayDestroy(displayId int) {
+	stopPreviewSourceTrace(displayId)
 	if displayId <= 0 {
 		LogE("AutoGoVdisplay", "destroy: display ID must be positive")
 		return

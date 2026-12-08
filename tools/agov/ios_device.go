@@ -3,7 +3,9 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -18,6 +20,26 @@ import (
 )
 
 type nativeIOSSession struct{ Token, UDID, Bundle, DeviceTool string }
+
+func iosSessionCachePath(udid, bundle string) string {
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	key := sha256.Sum256([]byte(udid + "\n" + bundle))
+	return filepath.Join(base, "agov", "ios-sessions", hex.EncodeToString(key[:])+".json")
+}
+func saveIOSSessionCache(s nativeIOSSession) {
+	path := iosSessionCachePath(s.UDID, s.Bundle)
+	if path == "" {
+		return
+	}
+	if os.MkdirAll(filepath.Dir(path), 0700) != nil {
+		return
+	}
+	b, _ := json.Marshal(s)
+	_ = os.WriteFile(path, b, 0600)
+}
 
 func selectIOSDevice(tool, requested string) (string, error) {
 	if requested != "" {
@@ -166,6 +188,18 @@ func nativeIOSArchive() ([]byte, error) {
 			return nil, e
 		}
 	}
+	config, err := ensureInspectorConfig(".")
+	if err != nil {
+		return nil, err
+	}
+	data, _ := json.Marshal(config)
+	w, err := z.Create("Program.app/resources/.agov-inspector.json")
+	if err != nil {
+		return nil, err
+	}
+	if _, err = w.Write(data); err != nil {
+		return nil, err
+	}
 	if e := z.Close(); e != nil {
 		return nil, e
 	}
@@ -191,16 +225,42 @@ func cmdNativeIOS(mode, root, chain string, args []string) error {
 		if e != nil {
 			return e
 		}
+		bundle := iosValue(os.Getenv("AGOV_IOS_BUNDLE"), "dev.gomaton.script")
+		for _, candidate := range []string{path, iosSessionCachePath(id, bundle)} {
+			var cached nativeIOSSession
+			raw, err := os.ReadFile(candidate)
+			if err != nil || json.Unmarshal(raw, &cached) != nil || cached.UDID != id || cached.Bundle != bundle || len(cached.Token) != 64 {
+				continue
+			}
+			cached.DeviceTool = tool
+			base, close, err := forwardIOS(cached)
+			if err != nil {
+				continue
+			}
+			_, err = nativeIOSRequest(base, cached, "GET", "/v1/status", nil)
+			close()
+			if err == nil {
+				data, _ := json.Marshal(cached)
+				if err = os.WriteFile(path, data, 0600); err != nil {
+					return err
+				}
+				saveIOSSessionCache(cached)
+				fmt.Println("已复用 iPhone 连接（USB）")
+				return nil
+			}
+		}
 		key := make([]byte, 32)
 		if _, e = rand.Read(key); e != nil {
 			return e
 		}
-		s = nativeIOSSession{Token: hex.EncodeToString(key), UDID: id, Bundle: iosValue(os.Getenv("AGOV_IOS_BUNDLE"), "dev.gomaton.script"), DeviceTool: tool}
+		s = nativeIOSSession{Token: hex.EncodeToString(key), UDID: id, Bundle: bundle, DeviceTool: tool}
 		a := []string{"launch", s.Bundle, "--kill-existing", "--env=AGOV_DEV_TOKEN=" + s.Token}
 		if s.UDID != "" {
 			a = append(a, "--udid="+s.UDID)
 		}
-		command := backgroundCommand(tool, a...)
+		launchCtx, cancelLaunch := context.WithTimeout(buildCommandContext, 30*time.Second)
+		defer cancelLaunch()
+		command := backgroundCommandContext(launchCtx, tool, a...)
 		if output, e := command.CombinedOutput(); e != nil {
 			return fmt.Errorf("launch own IPA: %w: %s", e, output)
 		}
@@ -213,6 +273,7 @@ func cmdNativeIOS(mode, root, chain string, args []string) error {
 		if e = os.WriteFile(path, data, 0600); e != nil {
 			return e
 		}
+		saveIOSSessionCache(s)
 		fmt.Println("已连接自有 iOS 宿主（USB）")
 		return nil
 	}
@@ -232,7 +293,7 @@ func cmdNativeIOS(mode, root, chain string, args []string) error {
 	case "deploy", "prepare", "run":
 		if mode == "run" {
 			fmt.Println("正在编译 iOS…")
-			if e = buildNativeIOS(root, chain); e != nil {
+			if e = buildNativeIOSForRun(root, chain); e != nil {
 				return e
 			}
 		}

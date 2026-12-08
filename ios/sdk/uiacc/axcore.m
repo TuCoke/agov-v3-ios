@@ -174,31 +174,11 @@ static NSDictionary *ax_row_from_attrs(NSDictionary *attrs,
         @"editable":      BB(isTextEntry),
         @"clickable":     BB(isButton),
         @"childCount":    @(childCount),
+        @"visible": BB(!CGRectIsEmpty(thisFrame) && CGRectIntersectsRect(thisFrame, screenPt)),
+        @"checkable": BB(isSwitchLike || ((traits & 0x100000ULL) != 0)),
+        @"multiline": BB([roleL hasSuffix:@"TextView"] || [clL hasSuffix:@"TextView"]),
         @"indexInParent": @(idxInParent),
     };
-}
-
-static void ax_append_rows(NSDictionary *snapshot, CGRect parentFrame, int sibling, NSInteger parentRow, NSUInteger depth,
-                           NSUInteger *visited, NSMutableArray *rows) {
-    if (depth >= 256 || *visited >= 20000 || ![snapshot isKindOfClass:NSDictionary.class]) return;
-    (*visited)++;
-    id children = snapshot[@"UIAccessibilitySnapshotKeyChildren"];
-    if (![children isKindOfClass:NSArray.class]) children = @[];
-    CGRect frame = CGRectZero;
-    NSDictionary *row = ax_row_from_attrs(snapshot[@"UIAccessibilitySnapshotKeyAttributes"],
-        parentFrame, sibling, (int)[children count], gScreenScale, gScreenPt, &frame);
-    NSInteger currentRow=-1;
-    if (row) {
-        NSMutableDictionary *record=[row mutableCopy];
-        record[@"parentIndex"]=@(parentRow);
-        currentRow=rows.count;
-        [rows addObject:record];
-    }
-    int index = 0;
-    for (NSDictionary *child in children) {
-        ax_append_rows(child, frame, index++, currentRow, depth + 1, visited, rows);
-        if (*visited >= 20000) break;
-    }
 }
 
 int AXBootstrap(void) {
@@ -210,67 +190,30 @@ int AXBootstrap(void) {
     return NSClassFromString(@"AXElement") ? 0 : -1;
 }
 
-// Select the remote render context explicitly. Never fall back to primaryApp:
-// that would return main-screen nodes with secondary-screen coordinates.
-char *AXSweepContextNodesJSON(unsigned int context, double scale, int width, int height, char *err, size_t errcap) {
-    @autoreleasepool {
-        if(AXBootstrap()!=0){if(err && errcap)snprintf(err,errcap,"AX framework unavailable");return NULL;}
-        CGRect previousScreen=gScreenPt;CGFloat previousScale=gScreenScale;
-        @try {
-            if (!context || (scale!=2 && scale!=3) || width<=0 || height<=0)
-                @throw [NSException exceptionWithName:@"AXSource" reason:@"Invalid secondary AX source" userInfo:nil];
-            Class cls=NSClassFromString(@"AXUIElement");SEL query=sel_registerName("uiApplicationForContext:");
-            NSMethodSignature *signature=ag_ax_method(cls,query,1);
-            if (!signature || signature.methodReturnType[0]!='@' || [signature getArgumentTypeAtIndex:2][0]!='I')
-                @throw [NSException exceptionWithName:@"AXSource" reason:@"Context-specific AX query unavailable" userInfo:nil];
-            id ui=((id(*)(id,SEL,unsigned int))objc_msgSend)(cls,query,context);
-            id snapshot=ag_ax_read_cache(ui,@[@(AXK_SNAPSHOT)])[@(AXK_SNAPSHOT)];
-            if (![snapshot isKindOfClass:NSDictionary.class])
-                @throw [NSException exceptionWithName:@"AXSource" reason:@"Remote context AX snapshot unavailable" userInfo:nil];
-            gScreenPt=CGRectMake(0,0,width/scale,height/scale);gScreenScale=scale;
-            NSMutableArray *rows=[NSMutableArray array];NSUInteger visited=0;
-            ax_append_rows(snapshot,CGRectZero,-1,-1,0,&visited,rows);
-            NSData *data=[NSJSONSerialization dataWithJSONObject:rows options:0 error:NULL];
-            return data ? strndup(data.bytes,data.length) : NULL;
-        } @catch(NSException *exception) {
-            if(err && errcap)snprintf(err,errcap,"%s",exception.reason.UTF8String ?: "Context AX failed");
-            return NULL;
-        } @finally {gScreenPt=previousScreen;gScreenScale=previousScale;}
-    }
+// Private inspector diagnostics: structure and geometry only, no node text.
+char *AXDescribeSnapshotJSON(void) {
+ @autoreleasepool {NSMutableDictionary *out=[NSMutableDictionary dictionary];
+  @try {out[@"bootstrap"]=@(AXBootstrap());out[@"springboardPID"]=@(ag_ax_live_springboard_pid());out[@"uid"]=@(getuid());out[@"messagingTimeoutAvailable"]=@(dlsym(RTLD_DEFAULT,"AXUIElementSetMessagingTimeout")!=NULL);Class cls=NSClassFromString(@"AXElement");
+   out[@"primaryAvailable"]=@([cls respondsToSelector:sel_registerName("primaryApp")]);
+   id root=ag_ax_object(cls,sel_registerName("primaryApp"));id ui=ag_ax_object(root,sel_registerName("uiElement"));
+   out[@"rootClass"]=root?NSStringFromClass([root class]):@"nil";out[@"uiClass"]=ui?NSStringFromClass([ui class]):@"nil";
+   NSDictionary *cache=ag_ax_read_cache(ui,@[@(AXK_SNAPSHOT)]);out[@"cacheKeys"]=[[cache allKeys] valueForKey:@"description"] ?: @[];
+   NSDictionary *snapshot=cache[@(AXK_SNAPSHOT)];
+   if([snapshot isKindOfClass:NSDictionary.class]) {NSMutableArray *keys=[NSMutableArray array];
+    for(id key in snapshot){id value=snapshot[key];NSMutableDictionary *item=[@{@"key":[key description],@"class":NSStringFromClass([value class])} mutableCopy];
+     if([value isKindOfClass:NSDictionary.class]) {item[@"keys"]=[[value allKeys] valueForKey:@"description"];id frame=value[@(AXK_FRAME)];if(frame){item[@"frameClass"]=NSStringFromClass([frame class]);item[@"frameDescription"]=[frame description];item[@"parsedFrame"]=NSStringFromCGRect(ax_parse_frame_value(frame));}}
+     if([value isKindOfClass:NSArray.class])item[@"count"]=@([value count]);[keys addObject:item];}
+    out[@"snapshot"]=keys;
+   }
+  }@catch(NSException *e){out[@"error"]=e.reason ?: e.name;}
+  NSData *data=[NSJSONSerialization dataWithJSONObject:out options:0 error:NULL];return data?strndup(data.bytes,data.length):NULL;
+ }
 }
 
+// Compatibility for the private inspector; use the same native registry and
+// walker as public SDK queries rather than maintaining a second implementation.
 char *AXSweepNodesJSON(char *err, size_t errcap) {
-    @autoreleasepool {
-        @try {
-            if (AXBootstrap() != 0) {
-                if (err && errcap) snprintf(err, errcap, "AX framework unavailable");
-                return NULL;
-            }
-            NSDictionary *snapshot = ag_ax_primary_snapshot();
-            if (!snapshot) {
-                if (err && errcap) snprintf(err, errcap, "iOS foreground AX snapshot unavailable");
-                return NULL;
-            }
-            NSMutableArray *rows = [NSMutableArray array];
-            NSUInteger visited = 0;
-            ax_append_rows(snapshot, CGRectZero, -1, -1, 0, &visited, rows);
-            NSError *error = nil;
-            NSData *data = [NSJSONSerialization dataWithJSONObject:rows options:0 error:&error];
-            if (!data) {
-                if (err && errcap) snprintf(err, errcap, "%s", error.localizedDescription.UTF8String ?: "AX JSON encoding failed");
-                return NULL;
-            }
-            char *result = malloc(data.length + 1);
-            if (!result) {
-                if (err && errcap) snprintf(err, errcap, "AX JSON allocation failed");
-                return NULL;
-            }
-            memcpy(result, data.bytes, data.length);
-            result[data.length] = '\0';
-            return result;
-        } @catch (NSException *exception) {
-            if (err && errcap) snprintf(err, errcap, "%s", exception.reason.UTF8String ?: "AX snapshot failed");
-            return NULL;
-        }
-    }
+    return AGUIAccSweep(0,0,0,0,0,err,errcap);
 }
+// Native node identities and actions are shared with the batch snapshot registry.
+#include "uiacc_actions.h"

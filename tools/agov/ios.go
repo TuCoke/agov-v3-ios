@@ -15,11 +15,25 @@ import (
 //go:embed ios_run.toml
 var iosRunConfig []byte
 
+func iosStopCommands(config []byte, cli string) []byte {
+	line := "stop-command = " + strconv.Quote("\""+filepath.ToSlash(cli)+"\" ios stop") + " # agov-managed-ios-stop"
+	lines := strings.Split(string(config), "\n")
+	for i, old := range lines {
+		trimmed := strings.TrimSpace(old)
+		if trimmed == "stop-command = \"agov ios stop\"" || (strings.HasPrefix(trimmed, "stop-command =") && strings.Contains(trimmed, "# agov-managed-ios-stop")) {
+			lines[i] = line
+		}
+	}
+	return []byte(strings.Join(lines, "\n"))
+}
+
 type iosConfig struct{ SDKRoot, ResourceRoot, CLI string }
 
 func iosExec(bin string, args ...string) error {
-	cmd := exec.Command(bin, args...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	// Build helpers must not inherit the DAP input stream. Only the adapter
+	// consumes it, and cancellation must also terminate an active helper.
+	cmd := backgroundCommandContext(buildCommandContext, bin, args...)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }
 
@@ -197,9 +211,6 @@ func cmdIOS(args []string) error {
 	if mode == "source" {
 		mode = "run"
 	}
-	if mode == "dap" {
-		return fmt.Errorf("the own iOS runtime does not yet provide a DAP endpoint")
-	}
 
 	if mode == "sync-sdk" && len(args) == 2 {
 		return iosSyncSDK(args[1], true)
@@ -255,6 +266,9 @@ func cmdIOS(args []string) error {
 	if mode == "build" || mode == "ipa" {
 		fmt.Println("正在编译 iOS…")
 		return buildNativeIOS(root, chain)
+	}
+	if mode == "dap" {
+		return cmdIOSDAP(root, chain)
 	}
 	if mode == "accept" {
 		return cmdIOSAccept(root, chain, args[1:])
@@ -346,7 +360,14 @@ func cmdIOS(args []string) error {
 			}
 		}
 		if mode == "init" || !fileExists(".openidea/run.toml") {
-			return os.WriteFile(".openidea/run.toml", iosRunConfig, 0644)
+			return os.WriteFile(".openidea/run.toml", iosStopCommands(iosRunConfig, exe), 0644)
+		}
+		if run, e := os.ReadFile(".openidea/run.toml"); e == nil {
+			if !strings.Contains(string(run), "user:ios-debug") {
+				addition := "\n[[configurations]]\nid = \"user:ios-debug\"\nname = \"iOS · 断点调试\"\ncommand = \"agov\"\nargs = [\"ios\",\"run\"]\ndebug-adapter = \"agov-ios\"\nstop-command = \"agov ios stop\"\n"
+				run = append(run, []byte(addition)...)
+			}
+			return os.WriteFile(".openidea/run.toml", iosStopCommands(run, exe), 0644)
 		}
 		return nil
 	}

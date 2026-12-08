@@ -109,6 +109,14 @@
     _picture.transform=_rotated ? CGAffineTransformMakeRotation(M_PI_2) : CGAffineTransformIdentity;
     if (_hostedView) {
         CGSize source=_hostedView.bounds.size;
+        // Do not install a zero transform while an asynchronous remote view
+        // is still waiting for its first layout. Keep source pixel geometry.
+        if (source.width<=0 || source.height<=0) {
+            CGFloat density=MAX(UIScreen.mainScreen.scale,1.0);
+            source=CGSizeMake(_pixels.width/density,_pixels.height/density);
+            _hostedView.bounds=(CGRect){CGPointZero,source};
+            [_hostedView setNeedsLayout];
+        }
         CGFloat factor=(source.width>0 && source.height>0) ?
             MIN(_picture.bounds.size.width/source.width,_picture.bounds.size.height/source.height) : 0;
         _hostedView.transform=CGAffineTransformMakeScale(factor,factor);

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"gomaton.dev/sdk/internal/stream"
 	"gomaton.dev/sdk/internal/vdisplayhost"
+	"sync"
 	"time"
 	"unsafe"
 )
@@ -40,6 +41,32 @@ func encoderPixels(id int) ([]byte, int, int, error) {
 
 // runAVC owns the encoder and its source buffers until cancellation.
 func runAVC(ctx context.Context, c stream.Config) error {
+	return runAVCPackets(ctx, c, nil)
+}
+
+var avcOwner sync.Mutex
+var avcPacketLock sync.RWMutex
+var avcPacketCallback func([]byte)
+
+func runAVCPackets(ctx context.Context, c stream.Config, callback func([]byte) error) error {
+	if !avcOwner.TryLock() {
+		return errors.New("AVC encoder is busy")
+	}
+	defer avcOwner.Unlock()
+	failures := make(chan error, 1)
+	avcPacketLock.Lock()
+	if callback != nil {
+		avcPacketCallback = func(b []byte) {
+			if err := callback(b); err != nil {
+				select {
+				case failures <- err:
+				default:
+				}
+			}
+		}
+	}
+	avcPacketLock.Unlock()
+	defer func() { avcPacketLock.Lock(); avcPacketCallback = nil; avcPacketLock.Unlock() }()
 	bitrate, fps := c.Bitrate, c.FPS
 	if c.DisplayID < 0 || bitrate <= 0 || bitrate > 2147483647 || fps < 1 || fps > 60 {
 		return errors.New("invalid AVC settings")
@@ -56,6 +83,8 @@ func runAVC(ctx context.Context, c stream.Config) error {
 	defer tick.Stop()
 	for {
 		select {
+		case err := <-failures:
+			return err
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-tick.C:
@@ -91,8 +120,21 @@ func runAVC(ctx context.Context, c stream.Config) error {
 }
 
 //export agovIOSPacket
-func agovIOSPacket(p unsafe.Pointer, length C.int) { deliverIOSPacket(p, length) }
+func agovIOSPacket(p unsafe.Pointer, length C.int) {
+	avcPacketLock.RLock()
+	cb := avcPacketCallback
+	avcPacketLock.RUnlock()
+	if cb != nil && p != nil && length > 1 {
+		b := C.GoBytes(p, length)
+		if b[0] == 0 {
+			cb(b[1:])
+		}
+		return
+	}
+	deliverIOSPacket(p, length)
+}
 
 func init() {
 	stream.Capture = runAVC
+	stream.CapturePackets = runAVCPackets
 }

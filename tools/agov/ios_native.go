@@ -39,6 +39,15 @@ func buildNativeIOS(root, chain string) error {
 }
 
 func buildNativeIOSOptions(root, chain string, options *iosBuildOptions) error {
+	return buildNativeIOSMode(root, chain, options, false)
+}
+
+// Interactive runs need a signed executable bundle, not an installable IPA.
+func buildNativeIOSForRun(root, chain string) error {
+	return buildNativeIOSMode(root, chain, nil, true)
+}
+
+func buildNativeIOSMode(root, chain string, options *iosBuildOptions, runOnly bool) error {
 	project, err := os.Getwd()
 	if err != nil {
 		return err
@@ -53,7 +62,7 @@ func buildNativeIOSOptions(root, chain string, options *iosBuildOptions) error {
 		return err
 	}
 	defer os.RemoveAll(stage)
-	skip := map[string]bool{".git": true, "build": true, "sdk": true, ".agov-ios-session.json": true}
+	skip := map[string]bool{".git": true, ".openidea": true, "build": true, "sdk": true, ".agov-ios-session.json": true}
 	entries, err := os.ReadDir(project)
 	if err != nil {
 		return err
@@ -69,30 +78,82 @@ func buildNativeIOSOptions(root, chain string, options *iosBuildOptions) error {
 	if err = embedIOSProjectResources(stage); err != nil {
 		return err
 	}
+	if os.Getenv("AGOV_IOS_DEBUG") == "1" {
+		if err = instrumentIOSDebug(project, stage); err != nil {
+			return err
+		}
+	}
 	remove, err := iosEntryWrapper(stage)
 	if err != nil {
 		return err
 	}
 	defer remove()
-	if err = compileIOSProject(root, chain, stage, options); err != nil {
+	host := iosHostOptions{FrontBoard: true, Probe: os.Getenv("AGOV_IOS_ACCEPTANCE") == "1", RunOnly: runOnly}
+	if err = compileIOSNative(root, chain, stage, options, host, true); err != nil {
 		return err
 	}
-	if err = copyTree(filepath.Join(stage, "build", "ios"), filepath.Join(project, "build", "ios"), nil); err != nil {
-		return err
+	if runOnly {
+		// Do not copy the large CGo archive and intermediate object files back
+		// into the project for every click of Run.
+		if err = publishIOSRunBundle(filepath.Join(stage, "build/ios/Payload/AGScript.app"), filepath.Join(project, "build/ios/Payload/AGScript.app")); err != nil {
+			return err
+		}
+	} else {
+		if err = copyTree(filepath.Join(stage, "build", "ios"), filepath.Join(project, "build", "ios"), nil); err != nil {
+			return err
+		}
 	}
-	ipa, err := os.ReadFile(filepath.Join(stage, "build", "ios", "AGScript-unsigned.ipa"))
-	if err != nil {
-		return err
+	if options != nil && options.Target == "deb" {
+		if err = packageIOSDeb(filepath.Join(project, "build/ios/Payload/AGScript.app"), filepath.Join(project, "build/app-release.deb"), *options); err != nil {
+			return err
+		}
 	}
-	if err = os.WriteFile(filepath.Join(project, "build", "app-release.ipa"), ipa, 0644); err != nil {
-		return err
+	if !runOnly {
+		if err = copyBuildFile(filepath.Join(stage, "build", "ios", "AGScript-unsigned.ipa"), filepath.Join(project, "build", "app-release.ipa")); err != nil {
+			return err
+		}
 	}
 	source := filepath.Join(stage, "build", "ios", "Payload", "AGScript.app", "AGScript")
-	payload, err := os.ReadFile(source)
+	return copyBuildFile(source, filepath.Join(project, "build", "ios", "script"))
+}
+
+// Replace the generated bundle as a unit: removed project resources must not
+// survive in the previously published bundle. Preserve it if publishing fails.
+func publishIOSRunBundle(source, target string) error {
+	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp(filepath.Dir(target), ".agov-publish-")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(project, "build", "ios", "script"), payload, 0755)
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.RemoveAll(stage)
+		}
+	}()
+	next, old := filepath.Join(stage, "next"), filepath.Join(stage, "old")
+	if err = copyTree(source, next, nil); err != nil {
+		return err
+	}
+	if _, err = os.Stat(target); err == nil {
+		if err = os.Rename(target, old); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err = os.Rename(next, target); err != nil {
+		if dirExists(old) {
+			if restore := os.Rename(old, target); restore != nil {
+				cleanup = false
+				return fmt.Errorf("publish iOS bundle: %v; previous bundle preserved at %s: %w", err, old, restore)
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 func iosEntryWrapper(project string) (func(), error) {
@@ -126,13 +187,14 @@ func iosEntryWrapper(project string) (func(), error) {
 			}
 		}
 	}
-	file, err := os.CreateTemp(project, "agov_entry_*_ios.go")
+	// A stable CGo basename avoids an unnecessary change on every run.
+	path := filepath.Join(project, "agov_entry_bridge_ios.go")
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return nil, err
 	}
-	path := file.Name()
 	remove := func() { _ = os.Remove(path) }
-	_, err = file.WriteString("//go:build ios && cgo\n\npackage main\n\nimport \"C\"\n\n//export AGOVRun\nfunc AGOVRun() { main() }\n")
+	_, err = file.WriteString("//go:build ios && cgo\n\npackage main\n\nimport \"C\"\nimport _ \"gomaton.dev/sdk\"\n\n//export AGOVRun\nfunc AGOVRun() { main() }\n")
 	closeErr := file.Close()
 	if err == nil {
 		err = closeErr

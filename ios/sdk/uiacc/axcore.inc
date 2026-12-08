@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <UIKit/UIKit.h>
 #import <dlfcn.h>
 #import <math.h>
 #import <objc/runtime.h>
@@ -38,16 +39,7 @@ static void ax_load_frameworks(void) {
     });
 }
 
-static void ax_initialize_node_services(void) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        ax_load_frameworks();
-        void *accessibility = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW);
-        if (!accessibility) return;
-        void (*enableAutomation)(Boolean) = dlsym(accessibility, "_AXSSetAutomationEnabled");
-        if (enableAutomation) enableAutomation(true);
-    });
-}
+#include "ax_service.inc"
 
 static CGSize ax_display_point_size(id screen) {
     if (!screen) return CGSizeZero;
@@ -98,8 +90,20 @@ static void ax_probe_screen(void) {
 
 static CGRect ax_parse_frame_value(id v) {
     if (!v) return CGRectZero;
+    if ([v isKindOfClass:NSValue.class] && strcmp([v objCType],@encode(CGRect))==0) {
+        CGRect frame=CGRectZero;[v getValue:&frame size:sizeof(frame)];return frame;
+    }
+    CFTypeID (*valueType)(void)=dlsym(RTLD_DEFAULT,"AXValueGetTypeID");
+    Boolean (*getValue)(CFTypeRef,int,void *)=dlsym(RTLD_DEFAULT,"AXValueGetValue");
+    if(valueType && getValue && CFGetTypeID((__bridge CFTypeRef)v)==valueType()) {
+        CGRect frame=CGRectZero;if(getValue((__bridge CFTypeRef)v,3,&frame))return frame;
+    }
     NSString *s = [v description];
     if (!s.length) return CGRectZero;
+    if ([s containsString:@"{{"]) {
+        CGRect (*parse)(NSString *)=dlsym(RTLD_DEFAULT,"CGRectFromString");
+        if(parse)return parse(s);
+    }
     float x = 0, y = 0, w = 0, h = 0;
     if (sscanf(s.UTF8String,
                "%*[^=]= x:%f y:%f w:%f h:%f",

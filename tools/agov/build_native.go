@@ -42,8 +42,10 @@ func buildEnvironment(base []string, values map[string]string) []string {
 	return result
 }
 
+var buildCommandContext = context.Background()
+
 func buildOutput(dir string, environment []string, program string, args ...string) ([]byte, error) {
-	cmd := backgroundCommand(program, args...)
+	cmd := backgroundCommandContext(buildCommandContext, program, args...)
 	cmd.Dir = dir
 	cmd.Env = environment
 	output, err := cmd.CombinedOutput()
