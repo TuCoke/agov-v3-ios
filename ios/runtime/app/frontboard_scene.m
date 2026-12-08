@@ -1,4 +1,5 @@
 #import "frontboard_scene.h"
+#import "application_support.h"
 #import <objc/message.h>
 #import <Security/Security.h>
 #include <dlfcn.h>
@@ -26,8 +27,28 @@ static void AGVoid(id object, NSString *name) {
     if ([object respondsToSelector:selector]) ((void(*)(id,SEL))objc_msgSend)(object,selector);
 }
 
+static id AGDisplayConfiguration(CGSize size) {
+    CGFloat scale=MAX(UIScreen.mainScreen.scale,1.0);
+    CGSize points=CGSizeMake(size.width/scale,size.height/scale);
+    id physical=AGCall(UIScreen.mainScreen,@"displayConfiguration");
+    id builder=AGCall1([NSClassFromString(@"FBSDisplayConfigurationBuilder") alloc],@"initWithConfiguration:",physical);
+    SEL geometry=NSSelectorFromString(@"setPixelSize:nativeBounds:bounds:");
+    SEL build=NSSelectorFromString(@"buildConfigurationWithError:");
+    if (!builder || ![builder respondsToSelector:geometry] || ![builder respondsToSelector:build])
+        @throw [NSException exceptionWithName:@"ABIUnavailable" reason:@"Display geometry builder unavailable" userInfo:nil];
+    AGVoid(builder,@"setUIKitMainLike");
+    ((void(*)(id,SEL,CGSize,CGRect,CGRect))objc_msgSend)(builder,geometry,size,
+        (CGRect){CGPointZero,size},(CGRect){CGPointZero,points});
+    NSError *error=nil;
+    id configuration=((id(*)(id,SEL,NSError **))objc_msgSend)(builder,build,&error);
+    if (!configuration) @throw [NSException exceptionWithName:@"DisplayUnavailable"
+        reason:error.localizedDescription ?: @"Display configuration failed" userInfo:nil];
+    return configuration;
+}
+
 @interface AGFrontBoardScene ()
-+ (instancetype)connectRunningBundle:(NSString *)bundle size:(CGSize)size error:(NSError **)error;
++ (instancetype)connectRunningBundle:(NSString *)bundle size:(CGSize)size sceneID:(NSString *)sceneID
+                      configuration:(id)configuration error:(NSError **)error;
 - (void)connectPendingBundle:(NSString *)bundle size:(CGSize)size attempt:(NSUInteger)attempt;
 @end
 
@@ -36,6 +57,8 @@ static void AGVoid(id object, NSString *name) {
     id _presenter;
     id _process;
     id _transaction;
+    id _configuration;
+    AGApplicationSupportServer *_initializationServer;
     AGFrontBoardScene *_hostedScene;
     NSString *_failure;
     BOOL _disconnected;
@@ -46,7 +69,8 @@ static void AGVoid(id object, NSString *name) {
 - (void)connectPendingBundle:(NSString *)bundle size:(CGSize)size attempt:(NSUInteger)attempt {
     if (_disconnected || _hostedScene || _failure.length) return;
     NSError *failure=nil;
-    AGFrontBoardScene *content=[AGFrontBoardScene connectRunningBundle:bundle size:size error:&failure];
+    AGFrontBoardScene *content=[AGFrontBoardScene connectRunningBundle:bundle size:size sceneID:_sceneID
+        configuration:_configuration error:&failure];
     if (!content) {
         // Process-launch completion can precede RunningBoard publishing the
         // process handle. Retry only that transient case, without relaunching
@@ -60,6 +84,7 @@ static void AGVoid(id object, NSString *name) {
             return;
         }
         _failure=failure.localizedDescription ?: @"Scene connection failed";
+        [_initializationServer invalidate];
         NSLog(@"[FrontBoard] transaction completed, scene failed: %@",_failure);
         return;
     }
@@ -104,8 +129,16 @@ static void AGVoid(id object, NSString *name) {
             NSLog(@"[FrontBoard] connecting existing process pid=%d without relaunch",runningPID);
             // If attachment fails, return the error. Do not silently retry by
             // killing/relaunching the app and losing its current page.
-            return [self connectRunningBundle:bundle size:size error:error];
+            return [self connectRunningBundle:bundle size:size sceneID:nil configuration:nil error:error];
         }
+        pending->_sceneID=[NSString stringWithFormat:@"dev.gomaton.display.%@.%@",bundle,NSUUID.UUID.UUIDString];
+        pending->_configuration=AGDisplayConfiguration(size);
+        NSError *initializationError=nil;
+        pending->_initializationServer=[AGApplicationSupportServer startForBundle:bundle sceneID:pending->_sceneID
+            configuration:pending->_configuration error:&initializationError];
+        if (!pending->_initializationServer) @throw [NSException exceptionWithName:@"ApplicationSupportUnavailable"
+            reason:initializationError.localizedDescription ?: @"Target UIKit initialization failed" userInfo:nil];
+        NSDictionary *environment=@{@"APPLICATION_SUPPORT_SERVICE_MACH_NAME":pending->_initializationServer.machName};
         id manager=AGCall(NSClassFromString(@"FBProcessManager"),@"sharedInstance");
         Class transactionClass=NSClassFromString(@"FBApplicationProcessLaunchTransaction");
         SEL initialize=NSSelectorFromString(@"initWithProcessIdentity:executionContextProvider:");
@@ -114,7 +147,7 @@ static void AGVoid(id object, NSString *name) {
         id (^provider)(void)=^id {
             id context=[NSClassFromString(@"FBMutableProcessExecutionContext") new];
             [context setValue:identity forKey:@"identity"];
-            [context setValue:@{} forKey:@"environment"];
+            [context setValue:environment forKey:@"environment"];
             [context setValue:@4 forKey:@"launchIntent"];
             return AGCall1(manager,@"launchProcessWithContext:",context);
         };
@@ -139,6 +172,7 @@ static void AGVoid(id object, NSString *name) {
             AGFrontBoardScene *owner=weakPending;
             if (!owner || owner->_disconnected || owner->_hostedScene || owner->_failure.length) return;
             owner->_failure=@"Application process launch transaction timed out; target was not restarted";
+            [owner->_initializationServer invalidate];
             @try { AGVoid(owner->_transaction,@"cancel"); }
             @catch (NSException *exception) { NSLog(@"[FrontBoard] launch cancellation failed: %@",exception.reason); }
             NSLog(@"[FrontBoard] %@",owner->_failure);
@@ -151,7 +185,8 @@ static void AGVoid(id object, NSString *name) {
         return nil;
     }
 }
-+ (instancetype)connectRunningBundle:(NSString *)bundle size:(CGSize)size error:(NSError **)error {
++ (instancetype)connectRunningBundle:(NSString *)bundle size:(CGSize)size sceneID:(NSString *)sceneID
+                      configuration:(id)configuration error:(NSError **)error {
     NSAssert(NSThread.isMainThread, @"Scene presentation requires the main thread");
     AGFrontBoardScene *controller=[self new];
     @try {
@@ -179,23 +214,10 @@ static void AGVoid(id object, NSString *name) {
             @throw [NSException exceptionWithName:@"ABIUnavailable" reason:@"Process registration API unavailable" userInfo:nil];
         [(id<AGProcessAudit>)manager registerProcessForAuditToken:[(id<AGProcessAudit>)handle auditToken]];
         // Each host display needs its own scene and display geometry.
-        controller->_sceneID=[NSString stringWithFormat:@"dev.gomaton.display.%@.%@",bundle,NSUUID.UUID.UUIDString];
+        controller->_sceneID=sceneID ?: [NSString stringWithFormat:@"dev.gomaton.display.%@.%@",bundle,NSUUID.UUID.UUIDString];
         CGFloat scale=MAX(UIScreen.mainScreen.scale,1.0);
         CGSize points=CGSizeMake(size.width/scale,size.height/scale);
-        Class builderClass=NSClassFromString(@"FBSDisplayConfigurationBuilder");
-        id physical=AGCall(UIScreen.mainScreen,@"displayConfiguration");
-        id builder=AGCall1([builderClass alloc],@"initWithConfiguration:",physical);
-        SEL geometry=NSSelectorFromString(@"setPixelSize:nativeBounds:bounds:");
-        SEL build=NSSelectorFromString(@"buildConfigurationWithError:");
-        if (!builder || ![builder respondsToSelector:geometry] || ![builder respondsToSelector:build])
-            @throw [NSException exceptionWithName:@"ABIUnavailable" reason:@"Display geometry builder unavailable" userInfo:nil];
-        AGVoid(builder,@"setUIKitMainLike");
-        ((void(*)(id,SEL,CGSize,CGRect,CGRect))objc_msgSend)(builder,geometry,size,
-            (CGRect){CGPointZero,size},(CGRect){CGPointZero,points});
-        NSError *configurationError=nil;
-        id configuration=((id(*)(id,SEL,NSError **))objc_msgSend)(builder,build,&configurationError);
-        if (!configuration) @throw [NSException exceptionWithName:@"DisplayUnavailable"
-            reason:configurationError.localizedDescription ?: @"Display configuration failed" userInfo:nil];
+        if (!configuration) configuration=AGDisplayConfiguration(size);
         id definition=AGCall(NSClassFromString(@"FBSMutableSceneDefinition"),@"definition");
         [definition setValue:AGCall1(NSClassFromString(@"FBSSceneIdentity"),@"identityForIdentifier:",controller->_sceneID) forKey:@"identity"];
         [definition setValue:AGCall1(NSClassFromString(@"FBSSceneClientIdentity"),@"identityForProcessIdentity:",AGCall(handle,@"identity")) forKey:@"clientIdentity"];
@@ -286,6 +308,8 @@ static uint32_t AGRemoteContext(CALayer *layer) {
     return 0;
 }
 - (NSDictionary *)sourceInfo {
+    if (_failure.length) return @{@"bundleId":_bundle ?: @"",@"contextSource":@"frontboard",
+        @"contextId":@0,@"pending":@NO,@"error":_failure};
     if (_hostedScene) return [_hostedScene sourceInfo];
     if (_transaction) return @{@"bundleId":_bundle ?: @"", @"contextId":@0,
         @"contextAvailable":@NO, @"pending":_failure.length ? @NO : @YES,
@@ -298,9 +322,15 @@ static uint32_t AGRemoteContext(CALayer *layer) {
              @"presentationAttached":self.view.window ? @YES : @NO,
              @"contextSource":@"frontboard"};
 }
+- (void)abortLaunch:(NSString *)reason {
+    _failure=reason.length ? [reason copy] : @"External scene launch cancelled";
+    [self disconnect];
+}
 - (void)disconnect {
     if (_disconnected) return;
     _disconnected=YES;
+    [_initializationServer invalidate];
+    _initializationServer=nil;
     [_hostedScene disconnect];
     [_hostedScene.view removeFromSuperview];
     [_hostedScene removeFromParentViewController];

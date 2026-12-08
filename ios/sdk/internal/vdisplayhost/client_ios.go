@@ -3,15 +3,18 @@ package vdisplayhost
 /*
 #include "host.h"
 #include <stdlib.h>
+#include <pthread.h>
 */
 import "C"
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"gomaton.dev/sdk/internal/framebus"
 	"log"
 	"sync"
+	"time"
 	"unsafe"
 )
 
@@ -143,7 +146,10 @@ func AppLaunch(bundleID string, displayID int) bool {
 		LogE("AutoGoVdisplay", "launch: bundle ID must not be empty")
 		return false
 	}
-	var reply struct{ Source launchSource }
+	var reply struct {
+		Source     launchSource
+		Generation uint64
+	}
 	if !vdisplayRequest("launch", map[string]any{"displayId": displayID, "bundleId": bundleID}, &reply) {
 		return false
 	}
@@ -153,7 +159,37 @@ func AppLaunch(bundleID string, displayID int) bool {
 		return false
 	}
 	if !ready {
-		LogE("AutoGoVdisplay", "launch: scene request accepted; render readiness will be checked after preview is attached")
+		parameters := map[string]any{"displayId": displayID, "bundleId": bundleID, "generation": reply.Generation}
+		finish := func(reason string) bool {
+			parameters["text"] = reason
+			return vdisplayRequest("launch-finish", parameters, nil)
+		}
+		if C.pthread_main_np() != 0 {
+			finish("LaunchApp must run on the script thread while UIKit connects the remote scene")
+			LogE("AutoGoVdisplay", "launch: cannot wait for a remote scene on the UIKit thread")
+			return false
+		}
+		if !vdisplayRequest("launch-prepare", parameters, nil) {
+			finish("Could not attach the remote presenter for initialization")
+			return false
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		err := waitLaunchSource(ctx, bundleID, reply.Generation, 25*time.Millisecond, func() (launchSource, error) {
+			var source launchSource
+			if !vdisplayRequest("capture-target", map[string]any{"displayId": displayID}, &source) {
+				return source, fmt.Errorf("launch source transport failed")
+			}
+			return source, nil
+		})
+		if err != nil {
+			finish(err.Error())
+			LogE("AutoGoVdisplay", "launch: "+err.Error()+"; target was not restarted")
+			return false
+		}
+		if !finish("") {
+			return false
+		}
 	}
 	return true
 }

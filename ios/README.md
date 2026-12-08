@@ -6,6 +6,8 @@ Android 和 iOS 的构建、资源处理、签名、IPA 打包及设备启动统
 
 2026-12-07 的真实设备结果见 [IDE 真机测试记录](IDE-device-test-20261207.md)：独立窗口已显示，微信实际交互和 SDK 截图尚未通过，不应把编译通过视为这些能力可用。
 
+2026-12-08 补齐默认场景初始化后，已验证经授权重启的系统计算器副屏画面、AX、真实点击/滑动及隐藏取帧；范围和剩余问题见 [原生副屏初始化修复记录](VDISPLAY-initialization-fix-20261208.md)。此结果不替代微信无重启接管验收。
+
 ## UIKit 手机宿主与 IDE
 
 手机宿主界面源码为 `runtime/app/host_ui.h` 和 `host_ui.m`，由 `main.m` 组装。页面采用原生 UIKit 的 `UITabBarController`、`UINavigationController`、`UITableViewController`、`UISearchController` 和 `UITextView`。不依赖网页渲染。

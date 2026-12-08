@@ -172,7 +172,8 @@ int AGRunOverlayHost(void) {
         NSLog(@"[overlay-host] bootstrap pid=%d uid=%d",getpid(),getuid());
         NSLog(@"[overlay-host] bundle=%@ identifier=%@ executable=%@",
             NSBundle.mainBundle.bundlePath,NSBundle.mainBundle.bundleIdentifier,NSBundle.mainBundle.executablePath);
-        for (NSString *name in @[@"GraphicsServices",@"BackBoardServices",@"SpringBoardServices"])
+        for (NSString *name in @[@"GraphicsServices",@"BackBoardServices",@"SpringBoardServices",
+                                @"FrontBoard",@"FrontBoardServices",@"RunningBoardServices"])
             dlopen([NSString stringWithFormat:@"/System/Library/PrivateFrameworks/%@.framework/%@",name,name].UTF8String,RTLD_NOW|RTLD_GLOBAL);
         void (*gs)(void)=dlsym(RTLD_DEFAULT,"GSInitialize");
         void (*display)(void)=dlsym(RTLD_DEFAULT,"BKSDisplayServicesStart");

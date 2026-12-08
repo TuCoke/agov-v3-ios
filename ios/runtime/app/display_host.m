@@ -62,6 +62,7 @@ static UIImage *AGRemotePresentationImage(UIView *view, CGSize pixels) {
 @property(nonatomic) CGFloat scale;
 @property(nonatomic) uint64_t sequence;
 @property(nonatomic) uint64_t generation;
+@property(nonatomic) BOOL preparingLaunch;
 @property(nonatomic, strong) UIViewController *content;
 @property(nonatomic, weak) UIView<UIKeyInput> *textTarget;
 @property(nonatomic, strong) AGDisplayPreview *preview;
@@ -439,7 +440,7 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
                 // Repeated LaunchApp must preserve the live scene, preview,
                 // node token and gesture generation, even after it is attached.
                 NSLog(@"[副屏复用] display=%@ pid=%@ context=%@ generation=%llu",key,source[@"pid"] ?: @0,source[@"contextId"] ?: @0,(unsigned long long)display.generation);
-                return @{@"sourceReused":@YES,@"source":source,@"_connectionEpoch":@1};
+                return @{@"sourceReused":@YES,@"source":source,@"generation":@(display.generation),@"_connectionEpoch":@1};
             }
             if (error) *error=[NSError errorWithDomain:@"dev.gomaton.display" code:4 userInfo:@{
                 NSLocalizedDescriptionKey:[source[@"error"] length] ? source[@"error"] : @"Existing app scene has no render context; not restarting the app"}];
@@ -512,9 +513,29 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
                     if (live) NSLog(@"[FrontBoard] display=%@ source=%@",key,[live sourceInfo]);
                 });
             }
-            return @{@"sourceReused":@(reused), @"source":[(AGFrontBoardScene *)content sourceInfo], @"_connectionEpoch":@1};
+            return @{@"sourceReused":@(reused), @"source":[(AGFrontBoardScene *)content sourceInfo],
+                @"generation":@(display.generation), @"_connectionEpoch":@1};
         }
         return @{@"sourceReused":@(reused), @"_connectionEpoch":@1};
+    } else if ([op isEqual:@"launch-prepare"] || [op isEqual:@"launch-finish"]) {
+        if (![display.content isKindOfClass:AGFrontBoardScene.class] ||
+            ![display.bundleID isEqual:p[@"bundleId"]] || !p[@"generation"] ||
+            display.generation!=[p[@"generation"] unsignedLongLongValue]) return nil;
+        if ([op isEqual:@"launch-prepare"]) {
+            if (!display.preview.superview || display.preview.hidden) {
+                if (![display.preview applyCommand:1 a:0 b:0 text:nil inContainer:_container]) return nil;
+                display.preparingLaunch=YES;
+            }
+            [display.content.view layoutIfNeeded];
+            [CATransaction flush];
+        } else {
+            if ([p[@"text"] length]) {
+                [(AGFrontBoardScene *)display.content abortLaunch:p[@"text"]];
+                [display.preview setHostedView:nil];
+            }
+            if (display.preparingLaunch) [display.preview hidePreview];
+            display.preparingLaunch=NO;
+        }
     } else if ([op isEqual:@"preview"]) {
         int command = [p[@"command"] intValue];
         if (![display.preview applyCommand:command a:[p[@"a"] intValue] b:[p[@"b"] intValue]
@@ -604,6 +625,7 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
                  @"scale":@(display.content.view.contentScaleFactor),@"_connectionEpoch":@1};
     } else if ([op isEqual:@"destroy"]) {
         [display.preview hidePreview];
+        [display.preview removeFromSuperview];
         [display.preview setHostedView:nil];
         if ([display.content isKindOfClass:AGFrontBoardScene.class])
             [(AGFrontBoardScene *)display.content disconnect];
@@ -653,7 +675,7 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
 }
 
 - (NSDictionary *)localRequest:(NSString *)op parameters:(NSDictionary *)p error:(NSError **)error {
-    for (NSString *key in @[@"displayId",@"width",@"height",@"command",@"a",@"b",@"fingerId",@"x",@"y"]) {
+    for (NSString *key in @[@"displayId",@"width",@"height",@"command",@"a",@"b",@"fingerId",@"x",@"y",@"generation"]) {
         if (p[key] && ![p[key] isKindOfClass:NSNumber.class]) return nil;
     }
     BOOL nodeAction = [op isEqual:@"node-action"] || [op isEqual:@"primary-node-action"];

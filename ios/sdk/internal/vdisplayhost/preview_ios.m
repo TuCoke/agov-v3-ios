@@ -237,7 +237,9 @@
     [self cancelContact];
     self.hidden = YES;
     _picture.image = nil;
-    [self removeFromSuperview];
+    // Remote scenes need their hosting window even while the chrome is hidden.
+    // Detaching it discards the local render context used by background capture.
+    if (!_hostedView) [self removeFromSuperview];
 }
 
 - (BOOL)applyCommand:(int)command a:(int)a b:(int)b text:(NSString *)text inContainer:(UIView *)container {
