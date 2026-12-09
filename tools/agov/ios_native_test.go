@@ -38,7 +38,7 @@ func TestIOSEntryWrapperIgnoresOtherPlatforms(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\nfunc main(){}\n"), 0600)
 	os.WriteFile(filepath.Join(dir, "entry_android.go"), []byte("package main\nfunc AGOVRun(){}\n"), 0600)
-	clean, err := iosEntryWrapper(dir)
+	clean, err := iosEntryWrapper(filepath.Join("..", ".."), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestIOSEntryWrapperPreservesUserEntry(t *testing.T) {
 	original := "package main\nfunc AGOVRun(){}\n"
 	path := filepath.Join(dir, "main.go")
 	os.WriteFile(path, []byte(original), 0600)
-	clean, e := iosEntryWrapper(dir)
+	clean, e := iosEntryWrapper(filepath.Join("..", ".."), dir)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -111,7 +111,7 @@ func TestIOSEntryWrapperPreservesUserEntry(t *testing.T) {
 func TestIOSEntryWrapperCleansGeneratedBridge(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\nfunc main(){}\n"), 0600)
-	clean, e := iosEntryWrapper(dir)
+	clean, e := iosEntryWrapper(filepath.Join("..", ".."), dir)
 	if e != nil {
 		t.Fatal(e)
 	}

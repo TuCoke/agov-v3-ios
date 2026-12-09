@@ -227,7 +227,7 @@ func compileIOSNative(root, chain, project string, options *iosBuildOptions, hos
 	}
 	source := filepath.Join(root, "ios", "runtime", "app")
 	var objects []string
-	units := []string{"main", "host_ui", "display_host", "frontboard_scene", "application_support", "text_input", "keyboard_panel", "frontboard_bootstrap", "virtual_digitizer", "system_overlay", "overlay_runner", "session", "uikit_bridge", "frame_pipe", "control_pipe", "group_host", "group_client", "worker"}
+	units := []string{"main", "jetsam_guard", "input_panel", "host_ui", "display_host", "frontboard_scene", "application_support", "text_input", "keyboard_panel", "frontboard_bootstrap", "virtual_digitizer", "system_overlay", "overlay_runner", "session", "uikit_bridge", "frame_pipe", "control_pipe", "group_host", "group_client", "worker"}
 	if !projectBuild {
 		units = append(units, "script_service")
 	}

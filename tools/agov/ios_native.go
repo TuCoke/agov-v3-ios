@@ -83,7 +83,7 @@ func buildNativeIOSMode(root, chain string, options *iosBuildOptions, runOnly bo
 			return err
 		}
 	}
-	remove, err := iosEntryWrapper(stage)
+	remove, err := iosEntryWrapper(root, stage)
 	if err != nil {
 		return err
 	}
@@ -156,7 +156,7 @@ func publishIOSRunBundle(source, target string) error {
 	return nil
 }
 
-func iosEntryWrapper(project string) (func(), error) {
+func iosEntryWrapper(root, project string) (func(), error) {
 	files, err := os.ReadDir(project)
 	if err != nil {
 		return nil, err
@@ -187,14 +187,119 @@ func iosEntryWrapper(project string) (func(), error) {
 			}
 		}
 	}
+	var created []string
+	remove := func() {
+		for _, p := range created {
+			_ = os.Remove(p)
+		}
+	}
+	// Copy embedded CA bundle (roots.pem) when present in SDK root.
+	rootsSrc := filepath.Join(root, "ios", "roots.pem")
+	rootsDst := filepath.Join(project, "roots.pem")
+	hasRoots := false
+	if fileExists(rootsSrc) && !fileExists(rootsDst) {
+		if err = copyBuildFile(rootsSrc, rootsDst); err != nil {
+			return nil, err
+		}
+		created = append(created, rootsDst)
+		hasRoots = true
+	} else if fileExists(rootsDst) {
+		hasRoots = true
+	}
+
 	// A stable CGo basename avoids an unnecessary change on every run.
 	path := filepath.Join(project, "agov_entry_bridge_ios.go")
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
+		remove()
 		return nil, err
 	}
-	remove := func() { _ = os.Remove(path) }
-	_, err = file.WriteString("//go:build ios && cgo\n\npackage main\n\nimport \"C\"\nimport _ \"gomaton.dev/sdk\"\n\n//export AGOVRun\nfunc AGOVRun() { main() }\n")
+	created = append(created, path)
+
+	var body string
+	if hasRoots {
+		body = `//go:build ios && cgo
+
+package main
+
+import "C"
+import (
+	"crypto/tls"
+	"crypto/x509"
+	_ "embed"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	_ "gomaton.dev/sdk"
+	"gomaton.dev/sdk/core/runtimeenv"
+)
+
+//go:embed roots.pem
+var agovRootsPEM []byte
+
+func agovEnableHTTPSFallback() {
+	if cur := os.Getenv("GODEBUG"); cur == "" {
+		_ = os.Setenv("GODEBUG", "x509usefallbackroots=1")
+	} else if !strings.Contains(cur, "x509usefallbackroots=") {
+		_ = os.Setenv("GODEBUG", cur+",x509usefallbackroots=1")
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(agovRootsPEM) {
+		return
+	}
+	func() {
+		defer func() { _ = recover() }()
+		x509.SetFallbackRoots(pool)
+	}()
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr := dt.Clone()
+		if tr.TLSClientConfig == nil {
+			tr.TLSClientConfig = &tls.Config{}
+		} else {
+			tr.TLSClientConfig = tr.TLSClientConfig.Clone()
+		}
+		tr.TLSClientConfig.RootCAs = pool
+		http.DefaultTransport = tr
+	}
+}
+
+//export AGOVRun
+func AGOVRun() {
+	if len(os.Args) > 0 {
+		_ = runtimeenv.Prepare(os.Args[0])
+	}
+	time.Local = time.FixedZone("CST", 8*3600)
+	agovEnableHTTPSFallback()
+	main()
+}
+`
+	} else {
+		body = `//go:build ios && cgo
+
+package main
+
+import "C"
+import (
+	"os"
+	"time"
+
+	_ "gomaton.dev/sdk"
+	"gomaton.dev/sdk/core/runtimeenv"
+)
+
+//export AGOVRun
+func AGOVRun() {
+	if len(os.Args) > 0 {
+		_ = runtimeenv.Prepare(os.Args[0])
+	}
+	time.Local = time.FixedZone("CST", 8*3600)
+	main()
+}
+`
+	}
+	_, err = file.WriteString(body)
 	closeErr := file.Close()
 	if err == nil {
 		err = closeErr

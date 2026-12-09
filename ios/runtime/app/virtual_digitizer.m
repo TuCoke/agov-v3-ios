@@ -1,4 +1,5 @@
 #import "virtual_digitizer.h"
+#import "jetsam_guard.h"
 #import "preview.h"
 #import <mach/mach_time.h>
 #include <dlfcn.h>
@@ -131,6 +132,7 @@ BOOL AGVirtualTouch(AGDisplayPreview *preview,int display,int action,int finger,
     NSString *key=[NSString stringWithFormat:@"%d:%d",display,finger];
     NSDictionary *old=contacts[key];
     if ((action==0 && old) || (action!=0 && !old)) return fail(error,@"Touch phase does not match active contacts");
+    AGResetIdleTimer();
     NSMutableDictionary *next=[contacts mutableCopy];
     if (action==1) {
         [next removeObjectForKey:key];
@@ -158,6 +160,7 @@ BOOL AGVirtualTouch(AGDisplayPreview *preview,int display,int action,int finger,
 }
 void AGCancelVirtualTouches(int display) {
     if (!service || !contacts.count) return;
+    AGResetIdleTimer();
     NSMutableDictionary *next=[contacts mutableCopy];
     for (NSString *key in contacts.allKeys)
         if ([contacts[key][@"display"] intValue]==display) [next removeObjectForKey:key];
