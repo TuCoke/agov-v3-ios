@@ -1,5 +1,3 @@
-//go:build ios
-
 package imgui
 
 // #include <memory.h>

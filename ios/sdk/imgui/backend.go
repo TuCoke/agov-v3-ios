@@ -1,78 +1,103 @@
-//go:build ios
-
 package imgui
 
 /*
-#include "includes/cimgui_ios.h"
+#include <stdlib.h>
 */
 import "C"
+
 import (
-	"errors"
+	"runtime"
 	"sync"
 	"unsafe"
 )
 
-var callbackMu sync.RWMutex
+var isInit bool
 var globalCallback func()
 var consoleCallbacks = make(map[int]func())
 var hudCallbacks = make(map[int]func())
 var vdisplayCallbacks = make(map[int]func())
-var consoleDraws, hudDraws, vdisplayDraws []func()
+var mu sync.Mutex
 
 func Init() error {
-	if C.cimgui_ios_init() == 0 {
-		return errors.New("imgui: a foreground UIKit window and a Metal device are required")
+	mu.Lock()
+	defer mu.Unlock()
+	if isInit {
+		return nil
 	}
+	if err := platformInit(); err != nil {
+		return err
+	}
+	io := CurrentIO()
+	io.SetConfigFlags(io.ConfigFlags() | ConfigFlagsIsTouchScreen)
+	io.SetConfigNavCursorVisibleAuto(false)
+	io.SetConfigNavCursorVisibleAlways(false)
+	fonts := io.Fonts()
+	for _, path := range platformFontPaths() {
+		if fonts.AddFontFromFileTTF(path) != nil {
+			break
+		}
+	}
+	platformSetupStyle()
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		platformRun()
+		mu.Lock()
+		globalCallback = nil
+		consoleCallbacks = make(map[int]func())
+		hudCallbacks = make(map[int]func())
+		vdisplayCallbacks = make(map[int]func())
+		isInit = false
+		mu.Unlock()
+	}()
+	isInit = true
 	return nil
 }
 
+// Run 设置每帧绘制回调，原生后端负责渲染循环。
 func Run(loop func()) {
-	callbackMu.Lock()
+	mu.Lock()
+	defer mu.Unlock()
 	globalCallback = loop
-	callbackMu.Unlock()
 }
 
+// Close 清除用户绘制回调，保留现有的原生窗口生命周期。
 func Close() {
-	Run(nil)
-	C.cimgui_ios_shutdown()
+	mu.Lock()
+	defer mu.Unlock()
+	globalCallback = nil
 }
 
 // 保留已有注册接口；当前 SDK 的原生 console、HUD 和预览窗口不依赖这些接口。
 func ConsoleRegister(id int, callback func()) {
-	callbackMu.Lock()
-	defer callbackMu.Unlock()
+	mu.Lock()
+	defer mu.Unlock()
 	consoleCallbacks[id] = callback
-	consoleDraws = snapshotRenderCallbacks(consoleCallbacks)
 }
 func ConsoleUnregister(id int) {
-	callbackMu.Lock()
-	defer callbackMu.Unlock()
+	mu.Lock()
+	defer mu.Unlock()
 	delete(consoleCallbacks, id)
-	consoleDraws = snapshotRenderCallbacks(consoleCallbacks)
 }
 func HudRegister(id int, callback func()) {
-	callbackMu.Lock()
-	defer callbackMu.Unlock()
+	mu.Lock()
+	defer mu.Unlock()
 	hudCallbacks[id] = callback
-	hudDraws = snapshotRenderCallbacks(hudCallbacks)
 }
 func HudUnregister(id int) {
-	callbackMu.Lock()
-	defer callbackMu.Unlock()
+	mu.Lock()
+	defer mu.Unlock()
 	delete(hudCallbacks, id)
-	hudDraws = snapshotRenderCallbacks(hudCallbacks)
 }
 func VdisplayRegister(id int, callback func()) {
-	callbackMu.Lock()
-	defer callbackMu.Unlock()
+	mu.Lock()
+	defer mu.Unlock()
 	vdisplayCallbacks[id] = callback
-	vdisplayDraws = snapshotRenderCallbacks(vdisplayCallbacks)
 }
 func VdisplayUnregister(id int) {
-	callbackMu.Lock()
-	defer callbackMu.Unlock()
+	mu.Lock()
+	defer mu.Unlock()
 	delete(vdisplayCallbacks, id)
-	vdisplayDraws = snapshotRenderCallbacks(vdisplayCallbacks)
 }
 
 // 调用方持有 mu；空集合不分配，回调执行时不持锁，允许回调内注销或更换回调。
@@ -91,17 +116,17 @@ func snapshotRenderCallbacks(callbacks map[int]func()) []func() {
 
 //export goRenderCallback
 func goRenderCallback(userData unsafe.Pointer) {
-	callbackMu.Lock()
+	mu.Lock()
 	callback := globalCallback
-	callbackMu.Unlock()
+	mu.Unlock()
 	if callback != nil {
 		callback()
 	}
-	callbackMu.Lock()
-	previews := vdisplayDraws
-	consoles := consoleDraws
-	huds := hudDraws
-	callbackMu.Unlock()
+	mu.Lock()
+	previews := snapshotRenderCallbacks(vdisplayCallbacks)
+	consoles := snapshotRenderCallbacks(consoleCallbacks)
+	huds := snapshotRenderCallbacks(hudCallbacks)
+	mu.Unlock()
 	for _, callbacks := range [][]func(){previews, consoles, huds} {
 		for _, draw := range callbacks {
 			draw()

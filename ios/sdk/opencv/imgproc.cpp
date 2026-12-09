@@ -1,5 +1,3 @@
-//go:build ios
-
 #include "imgproc.h"
 
 double ArcLength(PointVector curve, bool is_closed) {

@@ -1,5 +1,3 @@
-//go:build ios
-
 package internal
 
 // Number is a generic type for Go/C types that can be used as a number.

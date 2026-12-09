@@ -26,10 +26,7 @@ func Get(url string, timeout int) (code int, data []byte) {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, nil
-	}
+	body, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, body
 }
 

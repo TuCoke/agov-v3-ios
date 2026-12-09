@@ -1,10 +1,9 @@
-//go:build ios
-
 package opencv
 
 /*
-#cgo CPPFLAGS: -I${SRCDIR}/include-ios
-
-#cgo LDFLAGS: -L${SRCDIR}/../../../out/ios/vision -lagov_opencv -lc++
+#cgo android,arm64 LDFLAGS: -lopencv_core -lopencv_imgproc -lopencv_imgcodecs
+#cgo android,amd64 LDFLAGS: -lopencv_core -lopencv_imgproc -lopencv_imgcodecs
+#cgo android,386 LDFLAGS: -lopencv_core -lopencv_imgproc -lopencv_imgcodecs
+#cgo ios,arm64 LDFLAGS: -lopencv_core -lopencv_imgproc -lopencv_imgcodecs
 */
 import "C"

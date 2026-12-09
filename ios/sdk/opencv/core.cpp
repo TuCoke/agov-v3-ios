@@ -1,5 +1,3 @@
-//go:build ios
-
 #include "core.h"
 #include <string.h>
 

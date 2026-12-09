@@ -1,19 +1,16 @@
-//go:build ios
-
 package ppocr
-
-import "gomaton.dev/sdk/internal/displayid"
 
 /*
 #include "ppocr.h"
 #include <stdlib.h>
-#cgo LDFLAGS: -L${SRCDIR}/../../../out/ios/vision -lagov_ppocr -lncnn -lagov_opencv -lc++ -framework Foundation
+#cgo android,arm64 LDFLAGS: -lppocr -lncnn
+#cgo android,amd64 LDFLAGS: -lppocr -lncnn
+#cgo android,386 LDFLAGS: -lppocr -lncnn
+#cgo ios,arm64 LDFLAGS: -lppocr -lncnn
 */
 import "C"
 import (
 	"encoding/json"
-	"gomaton.dev/sdk/internal/frameview"
-	"gomaton.dev/sdk/internal/workbudget"
 	"image"
 	"strings"
 	"sync"
@@ -26,7 +23,6 @@ type Ppocr struct {
 	handle  unsafe.Pointer
 	mutex   sync.Mutex
 	version int
-	packed  []byte
 }
 
 type Result struct {
@@ -61,9 +57,8 @@ func New(version string) *Ppocr {
 	return e
 }
 
-func (p *Ppocr) Ocr(x1, y1, x2, y2 int, colorStr string, displayIDs ...int) []Result {
-	displayId := displayid.First(displayIDs)
-	return p.ocr(frameview.Read(x1, y1, x2, y2, displayId), x1, y1, colorStr)
+func (p *Ppocr) Ocr(x1, y1, x2, y2 int, colorStr string, displayId ...int) []Result {
+	return p.ocr(images.CaptureScreen(x1, y1, x2, y2, displayId...), x1, y1, colorStr)
 }
 
 func (p *Ppocr) OcrFromImage(img *image.NRGBA, colorStr string) []Result {
@@ -82,11 +77,9 @@ func (p *Ppocr) ocr(img *image.NRGBA, x1, y1 int, colorStr string) []Result {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
 
-	if p.handle == nil || img == nil || img.Rect.Empty() {
+	if p.handle == nil || img == nil {
 		return nil
 	}
-	release := workbudget.Enter()
-	defer release()
 
 	colorStr = strings.ReplaceAll(colorStr, "-", ",")
 
@@ -97,28 +90,9 @@ func (p *Ppocr) ocr(img *image.NRGBA, x1, y1 int, colorStr string) []Result {
 	cColorStr := C.CString(colorStr)
 	defer C.free(unsafe.Pointer(cColorStr))
 
-	w, h := img.Rect.Dx(), img.Rect.Dy()
-	if w > 8192 || h > 8192 || w*h > 33554432 {
-		return nil
-	}
-	pixels := img.Pix
-	if img.Stride != w*4 {
-		n := w * h * 4
-		if n <= 16<<20 {
-			if cap(p.packed) < n {
-				p.packed = make([]byte, n)
-			}
-			pixels = p.packed[:n]
-		} else {
-			pixels = make([]byte, n)
-		}
-		for y := 0; y < h; y++ {
-			copy(pixels[y*w*4:(y+1)*w*4], img.Pix[y*img.Stride:y*img.Stride+w*4])
-		}
-	}
 	result := C.ppocr_ocr(
 		p.handle,
-		(*C.uchar)(unsafe.Pointer(&pixels[0])),
+		(*C.uchar)(unsafe.Pointer(&img.Pix[0])),
 		C.int(img.Rect.Dx()),
 		C.int(img.Rect.Dy()),
 		cColorStr,
@@ -151,7 +125,6 @@ func (p *Ppocr) ocr(img *image.NRGBA, x1, y1 int, colorStr string) []Result {
 func (p *Ppocr) Close() {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
-	p.packed = nil
 	if p.handle != nil {
 		C.ppocr_close(p.handle)
 		p.handle = nil

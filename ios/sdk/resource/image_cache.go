@@ -5,7 +5,6 @@ import (
 	"image"
 	"image/draw"
 	_ "image/png"
-	"strings"
 	"sync"
 
 	_ "gomaton.dev/sdk/images/bmp"
@@ -25,15 +24,11 @@ func ImageNRGBA(name string) *image.NRGBA {
 	if state == nil {
 		return nil
 	}
-	entry := state.images[strings.TrimPrefix(key(name), "images/")]
+	entry := state.images[normalizeImageName(name)]
 	if entry == nil {
 		return nil
 	}
 	entry.once.Do(func() {
-		cfg, _, err := image.DecodeConfig(bytes.NewReader(entry.data))
-		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Height > 33554432/cfg.Width {
-			return
-		}
 		img, _, err := image.Decode(bytes.NewReader(entry.data))
 		if err != nil {
 			return

@@ -1,4 +1,4 @@
-//go:build ios && !appengine
+//go:build !appengine
 // +build !appengine
 
 package plist

@@ -1,5 +1,3 @@
-//go:build ios
-
 package opencv
 
 // ColorConversionCode is a color conversion code used on Mat.

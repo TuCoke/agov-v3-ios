@@ -1,5 +1,3 @@
-//go:build ios
-
 #include <stdlib.h>
 #include "imgcodecs.h"
 

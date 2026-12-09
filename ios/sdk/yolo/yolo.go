@@ -1,36 +1,29 @@
-//go:build ios
-
 package yolo
 
-import "gomaton.dev/sdk/internal/displayid"
-
 /*
-#include "model.h"
+#include "yolo.h"
 #include <stdlib.h>
-#cgo LDFLAGS: -L${SRCDIR}/../../../out/ios/vision -lagov_yolo -lncnn -lc++
+#cgo android,arm64 LDFLAGS: -lyolo -lncnn
+#cgo android,amd64 LDFLAGS: -lyolo -lncnn
+#cgo android,386 LDFLAGS: -lyolo -lncnn
+#cgo ios,arm64 LDFLAGS: -lyolo -lncnn
 */
 import "C"
 import (
+	"encoding/json"
 	"fmt"
-	"gomaton.dev/sdk/internal/frameview"
-	"gomaton.dev/sdk/internal/workbudget"
 	"image"
-	"math"
 	"os"
 	"strings"
 	"sync"
 	"unsafe"
 
-	"gomaton.dev/sdk/files"
 	"gomaton.dev/sdk/images"
 )
 
 type Yolo struct {
-	pointer unsafe.Pointer
-	labels  []string
+	pointer *C.Yolo
 	mutex   sync.Mutex
-	rgb     []byte
-	boxes   []C.YoloBox
 }
 
 type Result struct {
@@ -45,44 +38,40 @@ type Result struct {
 }
 
 func New(version string, cpuThreadNum int, paramPath, binPath, labels string) *Yolo {
-	fileCheck(paramPath)
-	fileCheck(binPath)
+	if !fileCheck(paramPath) || !fileCheck(binPath) {
+		return nil
+	}
 
-	var v int
-	switch strings.ToLower(version) {
-	case "v5":
-		v = 5
-	case "v8":
-		v = 8
-	default:
+	pointer := C.newYolo()
+	if pointer == nil {
 		return nil
 	}
-	raw, err := os.ReadFile(labels)
-	if err != nil {
+
+	cVersion := C.CString(strings.ToLower(version))
+	defer C.free(unsafe.Pointer(cVersion))
+
+	cParamPath := C.CString(paramPath)
+	defer C.free(unsafe.Pointer(cParamPath))
+
+	cBinPath := C.CString(binPath)
+	defer C.free(unsafe.Pointer(cBinPath))
+
+	cLabels := C.CString(labels)
+	defer C.free(unsafe.Pointer(cLabels))
+
+	result := C.loadModelYolo(pointer, cVersion, cParamPath, cBinPath, cLabels, C.int(cpuThreadNum))
+	goResult := C.GoString(result)
+	C.free(unsafe.Pointer(result))
+	if goResult != "OK" {
+		fmt.Println("yolo:" + goResult)
+		C.closeYolo(pointer)
 		return nil
 	}
-	names := strings.Split(strings.TrimSpace(strings.TrimPrefix(string(raw), "\ufeff")), "\n")
-	for i := range names {
-		names[i] = strings.TrimSpace(names[i])
-	}
-	param := C.CString(paramPath)
-	defer C.free(unsafe.Pointer(param))
-	bin := C.CString(binPath)
-	defer C.free(unsafe.Pointer(bin))
-	var status C.int
-	if cpuThreadNum < 0 || cpuThreadNum > math.MaxInt32 {
-		return nil
-	}
-	model := C.yolo_model_new_config(param, bin, 640, C.int(v), C.int(cpuThreadNum), &status)
-	if model == nil {
-		return nil
-	}
-	return &Yolo{pointer: model, labels: names}
+	return &Yolo{pointer: pointer}
 }
 
-func (y *Yolo) Detect(x1, y1, x2, y2 int, displayIDs ...int) []Result {
-	displayId := displayid.First(displayIDs)
-	return y.detect(frameview.Read(x1, y1, x2, y2, displayId), x1, y1)
+func (y *Yolo) Detect(x1, y1, x2, y2 int, displayId ...int) []Result {
+	return y.detect(images.CaptureScreen(x1, y1, x2, y2, displayId...), x1, y1)
 }
 
 func (y *Yolo) DetectFromImage(img *image.NRGBA) []Result {
@@ -101,66 +90,52 @@ func (y *Yolo) detect(img *image.NRGBA, x1, y1 int) []Result {
 	y.mutex.Lock()
 	defer y.mutex.Unlock()
 
-	if y.pointer == nil || img == nil || img.Rect.Empty() {
+	if img == nil {
 		return nil
 	}
-	release := workbudget.Enter()
-	defer release()
-	w, h := img.Rect.Dx(), img.Rect.Dy()
-	if w > 8192 || h > 8192 || w*h > 33554432 {
-		return nil
-	}
-	nBytes := w * h * 3
-	var rgb []byte
-	if nBytes <= 16<<20 {
-		if cap(y.rgb) < nBytes {
-			y.rgb = make([]byte, nBytes)
-		}
-		rgb = y.rgb[:nBytes]
-	} else {
-		rgb = make([]byte, nBytes)
-	}
-	for row := 0; row < h; row++ {
-		for col := 0; col < w; col++ {
-			src := row*img.Stride + col*4
-			copy(rgb[(row*w+col)*3:(row*w+col)*3+3], img.Pix[src:src+3])
-		}
-	}
-	if y.boxes == nil {
-		y.boxes = make([]C.YoloBox, 1024)
-	}
-	boxes := y.boxes
-	n := int(C.yolo_model_detect(y.pointer, (*C.uchar)(unsafe.Pointer(&rgb[0])), C.int(w), C.int(h), 0.25, 0.35, &boxes[0], C.int(len(boxes))))
-	if n < 0 || n > len(boxes) {
-		return nil
-	}
+
+	result := C.detectYolo(
+		y.pointer,
+		(*C.uchar)(unsafe.Pointer(&img.Pix[0])),
+		C.int(img.Rect.Dx()),
+		C.int(img.Rect.Dy()),
+		C.float(0.35),
+		C.float(0.25),
+		C.int(640),
+	)
+	goResult := C.GoString(result)
+	C.free(unsafe.Pointer(result))
 	var results []Result
-	for _, box := range boxes[:n] {
-		label := int(box.cls)
-		if label < 0 || label >= len(y.labels) || y.labels[label] == "" {
+	err := json.Unmarshal([]byte(goResult), &results)
+	if err != nil {
+		return nil
+	}
+
+	var validResults []Result
+	for _, result := range results {
+		if strings.TrimSpace(result.Label) == "" {
 			continue
 		}
-		x, y0 := x1+int(box.x), y1+int(box.y)
-		width, height := int(box.w), int(box.h)
-		results = append(results, Result{X: x, Y: y0, Width: width, Height: height, CenterX: x + width/2, CenterY: y0 + height/2, Label: y.labels[label], Score: float64(box.score)})
+		result.X += x1
+		result.Y += y1
+		result.CenterX = result.X + result.Width/2
+		result.CenterY = result.Y + result.Height/2
+		validResults = append(validResults, result)
 	}
-	return results
+	return validResults
 }
 
 func (y *Yolo) Close() {
 	y.mutex.Lock()
 	defer y.mutex.Unlock()
-	y.rgb = nil
-	y.boxes = nil
-	if y.pointer != nil {
-		C.yolo_model_close(y.pointer)
-		y.pointer = nil
-	}
+	C.closeYolo(y.pointer)
 }
 
-func fileCheck(path string) {
-	if !files.Exists(path) {
-		fmt.Fprintln(os.Stderr, "[yolo] 缺少文件:"+path)
-		panic("__SCRIPT_STOPPED__")
+func fileCheck(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		_, _ = fmt.Fprintln(os.Stderr, "[yolo] 模型文件不可用:"+path)
+		return false
 	}
+	return true
 }

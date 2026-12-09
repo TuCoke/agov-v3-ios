@@ -2,13 +2,5 @@
 
 package core
 
-import "gomaton.dev/sdk/internal/businesspause"
-
-// WaitIfPaused parks a business caller at a cooperative checkpoint.
-func WaitIfPaused() { businesspause.Wait() }
-
-// SetPaused updates the cooperative pause state.
-func SetPaused(paused bool) { businesspause.SetPaused(paused) }
-
-// PauseSnapshot returns the current pause flag and monotonic epoch.
-func PauseSnapshot() (bool, uint64) { return businesspause.Snapshot() }
+// WaitIfPaused 保留共用检查点接口；iOS 沿用原有行为，不接入 Android 业务暂停协议。
+func WaitIfPaused() {}

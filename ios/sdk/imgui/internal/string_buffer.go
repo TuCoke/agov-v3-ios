@@ -1,5 +1,3 @@
-//go:build ios
-
 package internal
 
 // #include <memory.h>

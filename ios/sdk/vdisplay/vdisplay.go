@@ -1,13 +1,10 @@
-//go:build ios && cgo
-
 // Package vdisplay manages virtual displays and Java-native preview windows.
 package vdisplay
 
 import (
-	"strconv"
 	"sync"
 
-	"gomaton.dev/sdk/internal/vdisplayhost"
+	"gomaton.dev/sdk/core"
 )
 
 const (
@@ -50,17 +47,17 @@ var mu sync.Mutex
 var vdisplayMap = make(map[int]*Vdisplay)
 
 func init() {
-	vdisplayhost.VdisplayPreviewSetCallback(receivePreviewEvent)
-	vdisplayhost.VdisplayPrepare()
+	core.VdisplayPreviewSetCallback(receivePreviewEvent)
+	core.VdisplayPrepare()
 }
 
-type VdisplayInfo = vdisplayhost.VdisplayInfo
+type VdisplayInfo = core.VdisplayInfo
 
-func GetList() []VdisplayInfo { return vdisplayhost.VdisplayGetList() }
+func GetList() []VdisplayInfo { return core.VdisplayGetList() }
 
 // Create creates the virtual screen only. No ImGui/rendering window is initialized.
 func Create(width, height, dpi int) *Vdisplay {
-	id := vdisplayhost.VdisplayCreate(width, height)
+	id := core.VdisplayCreate(width, height, dpi)
 	if id < 1 {
 		return nil
 	}
@@ -85,8 +82,8 @@ func (v *Vdisplay) command(command, a, b int, text string) {
 
 // commandLocked requires op and a live display.
 func (v *Vdisplay) commandLocked(command, a, b int, text string) bool {
-	if !vdisplayhost.VdisplayPreview(v.displayId, command, a, b, text) {
-		vdisplayhost.LogE("AutoGoNativePreview", "Preview command failed, display="+strconv.Itoa(v.displayId))
+	if !core.VdisplayPreview(v.displayId, command, a, b, text) {
+		core.LogE("AutoGoNativePreview", "Preview command failed, display="+core.I2s(v.displayId))
 		return false
 	}
 	return true
@@ -101,10 +98,10 @@ func (v *Vdisplay) LaunchApp(packageName string) bool {
 	if !v.alive() {
 		return false
 	}
-	if !vdisplayhost.AppLaunch(packageName, v.displayId) {
+	if !core.AppLaunch(packageName, v.displayId) {
 		return false
 	}
-	vdisplayhost.VdisplayPreview(v.displayId, previewTitle, 0, 0, packageName)
+	core.VdisplayPreview(v.displayId, previewTitle, 0, 0, packageName)
 	return true
 }
 func (v *Vdisplay) SetTitle(title string) { v.command(previewTitle, 0, 0, title) }
@@ -195,7 +192,7 @@ func (v *Vdisplay) Destroy() {
 	delete(vdisplayMap, v.displayId)
 	mu.Unlock()
 	// Java destroys the preview before disposing capture and the source virtual display.
-	vdisplayhost.VdisplayDestroy(v.displayId)
+	core.VdisplayDestroy(v.displayId)
 }
 
 func receivePreviewEvent(displayId, action, x, y int) {
