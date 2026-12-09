@@ -5,18 +5,19 @@ import (
 	"time"
 
 	"gomaton.dev/sdk/core"
+	"gomaton.dev/sdk/internal/displayid"
 )
 
 func TouchDown(x, y, fingerID int, displayId ...int) {
-	core.MotionTouchDownWithPause(x, y, fingerID, core.ResolveDisplayID(displayId...))
+	core.MotionTouchDownWithPause(x, y, fingerID, displayid.First(displayId))
 }
 
 func TouchMove(x, y, fingerID int, displayId ...int) {
-	core.MotionTouchMove(x, y, fingerID, core.ResolveDisplayID(displayId...))
+	core.MotionTouchMove(x, y, fingerID, displayid.First(displayId))
 }
 
 func TouchUp(x, y, fingerID int, displayId ...int) {
-	core.MotionTouchUpWithPause(x, y, fingerID, core.ResolveDisplayID(displayId...))
+	core.MotionTouchUpWithPause(x, y, fingerID, displayid.First(displayId))
 }
 
 func Click(x, y, fingerID int, displayId ...int) {
@@ -33,12 +34,12 @@ func LongClick(x, y, duration, fingerID int, displayId ...int) {
 
 func Swipe(x1, y1, x2, y2, duration, fingerID int, displayId ...int) {
 	core.WaitIfPaused()
-	core.MotionSwipe(x1, y1, x2, y2, duration, fingerID, core.ResolveDisplayID(displayId...))
+	core.MotionSwipe(x1, y1, x2, y2, duration, fingerID, displayid.First(displayId))
 }
 
 func Swipe2(x1, y1, x2, y2, duration, fingerID int, displayId ...int) {
 	core.WaitIfPaused()
-	core.MotionSwipe2(x1, y1, x2, y2, duration, fingerID, core.ResolveDisplayID(displayId...))
+	core.MotionSwipe2(x1, y1, x2, y2, duration, fingerID, displayid.First(displayId))
 }
 
 func Home() {
@@ -47,7 +48,7 @@ func Home() {
 
 func Back(displayId ...int) {
 	core.WaitIfPaused()
-	core.MotionBack(core.ResolveDisplayID(displayId...))
+	core.MotionBack(displayid.First(displayId))
 }
 
 func Recents() {
@@ -85,16 +86,16 @@ func Camera() {
 
 func KeyAction(code int, displayId ...int) {
 	core.WaitIfPaused()
-	core.MotionKeyAction(code, core.ResolveDisplayID(displayId...))
+	core.MotionKeyAction(code, displayid.First(displayId))
 }
 
 func KeyActionDown(code int, displayId ...int) {
 	core.WaitIfPaused()
-	core.MotionKeyActionDown(code, core.ResolveDisplayID(displayId...))
+	core.MotionKeyActionDown(code, displayid.First(displayId))
 }
 
 func KeyActionUp(code int, displayId ...int) {
-	core.MotionKeyActionUp(code, core.ResolveDisplayID(displayId...))
+	core.MotionKeyActionUp(code, displayid.First(displayId))
 }
 
 func random(min, max int) int {

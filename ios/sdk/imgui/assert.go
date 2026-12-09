@@ -1,8 +1,11 @@
+//go:build ios
+
 package imgui
 
 import "C"
 import (
 	"fmt"
+	"sync"
 )
 
 // AssertHandler is a handler for an assertion that happened in the native part of ImGui.
@@ -24,6 +27,7 @@ Expression: %s
 `, err.File, err.Line, err.Expression)
 }
 
+var assertMu sync.RWMutex
 var assertHandler AssertHandler = func(expression string, file string, line int) {
 	panic(AssertionError{
 		Expression: expression,
@@ -36,12 +40,17 @@ var assertHandler AssertHandler = func(expression string, file string, line int)
 // Setting nil will disable special handling.
 // The default handler panics.
 func SetAssertHandler(handler AssertHandler) {
+	assertMu.Lock()
 	assertHandler = handler
+	assertMu.Unlock()
 }
 
 //export goImguiAssertHandler
 func goImguiAssertHandler(expression *C.char, file *C.char, line C.int) {
-	if assertHandler != nil {
-		assertHandler(C.GoString(expression), C.GoString(file), int(line))
+	assertMu.RLock()
+	handler := assertHandler
+	assertMu.RUnlock()
+	if handler != nil {
+		handler(C.GoString(expression), C.GoString(file), int(line))
 	}
 }

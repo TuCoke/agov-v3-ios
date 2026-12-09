@@ -1,24 +1,29 @@
-// Package ime 提供剪贴板、文本输入及输入法操作。
+//go:build ios
+
 package ime
 
-import "gomaton.dev/sdk/core"
+import (
+	"gomaton.dev/sdk/core"
+	"gomaton.dev/sdk/internal/displayid"
+)
 
-// 保留原 ime 包在 core 初始化完成后读取运行环境的时机。
-func init() { core.ImePrepare() }
-
-func GetClipText() string          { return core.ImeGetClipboard() }
-func SetClipText(text string) bool { return core.ImeSetClipboard(text) }
-
-// InputText 的 displayId 可选，默认 0（主屏幕）。
-func InputText(text string, displayId ...int) {
-	core.ImeSendText(text, core.ResolveDisplayID(displayId...))
+// GetClipText 获取剪贴板内容
+func GetClipText() string {
+	return core.ImeGetClipText()
 }
 
-// KeyAction 仅支持安卓；iOS 不执行。
-func KeyAction(code int) { core.ImeKeyAction(code) }
+// SetClipText 设置剪贴板内容
+func SetClipText(text string) bool {
+	return core.ImeSetClipText(text)
+}
 
-// GetIMEList 仅支持安卓；iOS 返回 nil。
-func GetIMEList() []string { return core.ImeGetList() }
+// InputText 向当前焦点控件输入文本
+func InputText(text string, displayIDs ...int) {
+	displayId := displayid.First(displayIDs)
+	core.ImeInputText(text, displayId)
+}
 
-// SetCurrentIME 仅支持安卓；iOS 不执行。
-func SetCurrentIME(packageName string) { core.ImeSetCurrent(packageName) }
+// Android input-method management has no iOS counterpart in the unified SDK.
+func KeyAction(code int)               {}
+func GetIMEList() []string             { return nil }
+func SetCurrentIME(packageName string) {}

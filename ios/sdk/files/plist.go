@@ -1,9 +1,10 @@
+//go:build ios
+
 package files
 
 import (
 	"bytes"
 	"os"
-	"path/filepath"
 
 	"gomaton.dev/sdk/files/plist"
 )
@@ -32,7 +33,7 @@ func WritePlist(path string, data map[string]interface{}) bool {
 	if err := plist.NewEncoder(&encoded).Encode(data); err != nil {
 		return false
 	}
-	if !EnsureDir(filepath.Dir(path)) {
+	if !EnsureDir(path) {
 		return false
 	}
 	return os.WriteFile(path, encoded.Bytes(), 0644) == nil

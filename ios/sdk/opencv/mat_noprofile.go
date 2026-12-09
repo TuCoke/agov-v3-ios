@@ -1,4 +1,4 @@
-//go:build !matprofile
+//go:build ios && !matprofile
 // +build !matprofile
 
 package opencv

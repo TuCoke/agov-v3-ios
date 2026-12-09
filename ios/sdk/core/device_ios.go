@@ -3,9 +3,9 @@
 package core
 
 /*
-#include "device_ios.h"
+#include "device_api_ios.h"
 #include <stdlib.h>
-#cgo ios LDFLAGS: -framework Foundation -framework SystemConfiguration
+#cgo ios LDFLAGS: -framework Foundation -framework SystemConfiguration -framework UserNotifications
 */
 import "C"
 import (

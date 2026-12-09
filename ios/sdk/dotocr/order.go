@@ -1,3 +1,5 @@
+//go:build ios || android
+
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Adapted from LLVM libc++ __algorithm/sort.h for compatibility with the old
 // mobile libraries. Tied keys in a dense line change both text order and the

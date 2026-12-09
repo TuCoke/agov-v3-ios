@@ -1,3 +1,5 @@
+//go:build ios
+
 package utils
 
 import (
@@ -10,27 +12,20 @@ import (
 	"gomaton.dev/sdk/core"
 )
 
-func LogI(label string, message ...any) {
-	core.UtilsLogI(label, message...)
-}
-
-func LogE(label string, message ...any) {
-	core.UtilsLogE(label, message...)
-}
-
-// Shell 仅支持 Android；iOS 不执行命令并返回空字符串。
-func Shell(cmd string) string {
-	return core.Shell(cmd)
-}
-
 func Toast(message string, x, y, duration int) {
 	core.Toast(message, x, y, duration)
 }
 
+// Alert 弹出系统级对话框，阻塞直到用户点击。
+// 返回 0 表示点击了 btn1，返回 1 表示点击了 btn2。
+// btn2Text 为空则只显示一个按钮。
 func Alert(title, content, btn1Text, btn2Text string) int {
 	return core.Alert(title, content, btn1Text, btn2Text)
 }
 
+// InputAlert 弹出带输入框的系统级对话框，阻塞等待用户输入。
+// 点击确认按钮返回 (输入内容, true)，点击取消返回 ("", false)。
+// placeholder 为输入框占位提示文字，defaultText 为输入框默认文本，btn2Text 为空则只显示一个按钮。
 func InputAlert(title, content, placeholder, defaultText, btn1Text, btn2Text string) (string, bool) {
 	return core.InputAlert(title, content, placeholder, defaultText, btn1Text, btn2Text)
 }
@@ -54,12 +49,13 @@ func Random(min, max int) int {
 	return min + int(nBig.Int64()) // 转换为 min ~ max 的范围
 }
 
-// Sleep 等待指定毫秒数；Android 保留业务暂停检查，iOS 沿用普通等待。
-// 正在进行的 Down/Move/Up 手势内部应使用 time.Sleep。
 func Sleep(i int) {
-	core.WaitIfPaused()
 	time.Sleep(time.Duration(i) * time.Millisecond)
-	core.WaitIfPaused()
+}
+
+// ExecBinary 以 root 权限启动一个二进制文件，返回子进程 PID，失败返回 -1。
+func ExecBinary(path string, args ...string) int {
+	return core.ExecBinary(path, args...)
 }
 
 func I2s(i int) string {
@@ -96,7 +92,7 @@ func S2b(s string) bool {
 	return b
 }
 
-// ExecBinary 后台启动二进制并返回子进程 PID，未能提交启动时返回 -1。
-func ExecBinary(path string, args ...string) int {
-	return core.ExecBinary(path, args...)
-}
+// Android-only calls retain the iOS behavior of the unified SDK.
+func LogI(label string, message ...any) {}
+func LogE(label string, message ...any) {}
+func Shell(cmd string) string           { return "" }

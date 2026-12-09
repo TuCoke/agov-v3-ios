@@ -152,8 +152,6 @@ func imagePayload(name string, data []byte) bool {
 
 func key(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
 
-func normalizeImageName(name string) string { return strings.TrimPrefix(key(name), "images/") }
-
 // Image returns the same preloaded byte-slice pointer on subsequent calls.
 // Treat the returned bytes as read-only, as the matching wrappers do.
 func Image(name string) *[]byte {
@@ -161,7 +159,9 @@ func Image(name string) *[]byte {
 	if state == nil {
 		return nil
 	}
-	entry := state.images[normalizeImageName(name)]
+	name = key(name)
+	name = strings.TrimPrefix(name, "images/")
+	entry := state.images[name]
 	if entry == nil {
 		return nil
 	}

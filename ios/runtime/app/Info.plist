@@ -43,7 +43,7 @@
 	<key>CFBundleExecutable</key>
 	<string>AGScript</string>
 	<key>CFBundleIdentifier</key>
-	<string>dev.agov.script</string>
+	<string>dev.gomaton.script</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleLocalizations</key>

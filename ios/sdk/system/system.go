@@ -1,14 +1,31 @@
+//go:build ios
+
 package system
 
 import (
-	"gomaton.dev/sdk/core"
 	"os"
+
+	"gomaton.dev/sdk/core"
 )
 
-func GetPid(processName string) int { return core.SystemGetPid(processName) }
-func GetMemoryUsage(pid int) int    { return core.SystemGetMemoryUsage(pid) }
-func GetCpuUsage(pid int) float64   { return core.SystemGetCpuUsage(pid) }
-func RestartSelf()                  { os.Exit(123) }
+func GetPid(processName string) int {
+	if processName == "" {
+		return os.Getpid()
+	}
+	return core.GetPidByName(processName)
+}
 
-// SetBootStart 仅支持 Android；iOS 不执行。
-func SetBootStart(enable bool) { core.SystemSetBootStart(enable) }
+func GetMemoryUsage(pid int) int {
+	return core.GetMemoryUsageKB(pid)
+}
+
+func GetCpuUsage(pid int) float64 {
+	return core.GetCpuUsage(pid)
+}
+
+func RestartSelf() {
+	os.Exit(123)
+}
+
+// SetBootStart is Android-only in the unified SDK.
+func SetBootStart(enable bool) {}

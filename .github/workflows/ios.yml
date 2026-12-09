@@ -20,7 +20,7 @@ jobs:
           go-version: '1.25.x'
           cache-dependency-path: ios/sdk/go.sum
       - name: SDK unit tests
-        run: go -C ios/sdk test -count=1 ./resource ./webui ./internal/businesspause ./core/runtimeenv ./internal/displayid ./internal/framebus ./internal/framebuffer ./internal/vdisplayhost
+        run: go -C ios/sdk test -count=1 ./apkctl ./resource ./webui ./internal/businesspause ./core/runtimeenv ./internal/displayid ./internal/framebus ./internal/framebuffer ./internal/vdisplayhost
       - name: Prepare build tools
         run: |
           command -v pwsh

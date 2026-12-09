@@ -1,6 +1,9 @@
+//go:build ios
+
 package dotocr
 
 import (
+	"gomaton.dev/sdk/internal/displayid"
 	"image"
 	"strings"
 
@@ -51,18 +54,18 @@ func SetDictFromResource(filename string) int {
 //	sim: 匹配相似度阈值（0.0 ~ 1.0），例如 0.8
 //	asJSON: 是否以 json 格式返回
 //	dictHandle: SetDict 或 SetDictFromResource 返回的字库句柄
-//	displayId: 可选，默认 0（主屏幕）。
 //
 // 返回值：
 //
 //	识别结果字符串（纯文本或 JSON 格式）
-func Ocr(x1, y1, x2, y2 int, threshold string, sim float32, asJSON bool, dictHandle int, displayId ...int) string {
+func Ocr(x1, y1, x2, y2 int, threshold string, sim float32, asJSON bool, dictHandle int, displayIDs ...int) string {
+	displayId := displayid.First(displayIDs)
 	dict, ok := lookupDictionary(dictHandle)
 	if !ok {
 		return ""
 	}
 
-	return ocr(images.CaptureScreen(x1, y1, x2, y2, displayId...), x1, y1, threshold, sim, asJSON, dict)
+	return ocr(images.CaptureScreen(x1, y1, x2, y2, displayId), x1, y1, threshold, sim, asJSON, dict)
 }
 
 // OcrFromImage 从图像对象进行 OCR 识别
@@ -141,18 +144,18 @@ func OcrFromPath(path string, threshold string, sim float32, asJSON bool, dictHa
 //	threshold: 阈值字符串，例如 "ffffff-101010"
 //	sim: 匹配相似度阈值
 //	dictHandle: SetDict 或 SetDictFromResource 返回的字库句柄
-//	displayId: 可选，默认 0（主屏幕）。
 //
 // 返回值：
 //
 //	找到时返回字符串第一个字符的坐标 (x, y)，未找到返回 (-1, -1)
-func FindStr(x1, y1, x2, y2 int, text, threshold string, sim float32, dictHandle int, displayId ...int) (int, int) {
+func FindStr(x1, y1, x2, y2 int, text, threshold string, sim float32, dictHandle int, displayIDs ...int) (int, int) {
+	displayId := displayid.First(displayIDs)
 	dict, ok := lookupDictionary(dictHandle)
 	if !ok {
 		return -1, -1
 	}
 
-	return findStr(images.CaptureScreen(x1, y1, x2, y2, displayId...), x1, y1, text, threshold, sim, dict)
+	return findStr(images.CaptureScreen(x1, y1, x2, y2, displayId), x1, y1, text, threshold, sim, dict)
 }
 
 // FindStrFromImage 在图像对象中查找指定字符串的位置

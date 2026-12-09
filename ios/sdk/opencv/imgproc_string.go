@@ -1,3 +1,5 @@
+//go:build ios || android
+
 package opencv
 
 func (c HistCompMethod) String() string {

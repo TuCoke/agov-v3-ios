@@ -1,3 +1,5 @@
+//go:build ios
+
 package plist
 
 type bplistTrailer struct {

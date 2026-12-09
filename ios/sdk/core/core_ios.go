@@ -3,20 +3,26 @@
 package core
 
 /*
-#include "core_ios.h"
+#include "core.h"
 #include <stdlib.h>
 #include <notify.h>
-#cgo ios LDFLAGS: -L${SRCDIR}/ios -lSTKit
+#cgo CFLAGS: -fno-objc-arc
+#cgo LDFLAGS: -framework ImageIO -framework NetworkExtension -framework CoreGraphics -framework QuartzCore -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework UIKit -framework Foundation
 */
 import "C"
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
-	"fmt"
+	"errors"
+	"gomaton.dev/sdk/internal/framebuffer"
+	"gomaton.dev/sdk/internal/framebus"
+	"gomaton.dev/sdk/internal/frameview"
+	"gomaton.dev/sdk/internal/vdisplayhost"
 	"image"
 	"math"
 	"math/big"
-	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,15 +30,40 @@ import (
 	"unsafe"
 )
 
-// ScreenshotRaw 截取屏幕原始 BGRA 像素数据（零拷贝）
+var screenshotMu sync.Mutex
+
+// ScreenshotRaw returns an owned BGRA snapshot including native row padding.
+// Its stride is len(data)/height when a frame is available.
 func ScreenshotRaw() (data []byte, width, height int) {
+	return screenshotRaw(nil)
+}
+
+func screenshotRaw(rotation *C.int) ([]byte, int, int) {
+	screenshotMu.Lock()
+	defer screenshotMu.Unlock()
 	var outW, outH, outBPR C.int
-	ptr := C.BridgeScreenshotRaw(&outW, &outH, &outBPR)
-	if ptr == nil {
+	ptr := C.BridgeScreenshotRaw(&outW, &outH, &outBPR, rotation)
+	defer C.free(ptr)
+	w, h, stride := int(outW), int(outH), int(outBPR)
+	if ptr == nil || framebuffer.SourceSize(w, h, stride) == 0 || h > math.MaxInt/stride {
 		return nil, 0, 0
 	}
-	length := int(outBPR) * int(outH)
-	return unsafe.Slice((*byte)(ptr), length), int(outW), int(outH)
+	return bytes.Clone(unsafe.Slice((*byte)(ptr), stride*h)), w, h
+}
+
+// MainCaptureInfo describes the pixels and rotation of a single capture.
+type MainCaptureInfo struct{ Width, Height, Stride, Rotation int }
+
+func CaptureMainScreen() (*image.NRGBA, MainCaptureInfo, error) {
+	var rotation C.int
+	data, w, h := screenshotRaw(&rotation)
+	if h == 0 {
+		return nil, MainCaptureInfo{}, errors.New("iOS main display returned no pixels")
+	}
+	stride := len(data) / h
+	framebuffer.BGRAToNRGBA(data, w, h, stride)
+	mainRenders.Add(1)
+	return &image.NRGBA{Pix: data, Stride: stride, Rect: image.Rect(0, 0, w, h)}, MainCaptureInfo{w, h, stride, int(rotation)}, nil
 }
 
 // Toast 显示系统级 Toast
@@ -42,15 +73,12 @@ func Toast(message string, x, y, duration int) {
 	C.BridgeShowToast(cs, C.float(x), C.float(y), C.int(duration))
 }
 
-// AppLaunch opens an app on the main screen, or on the optional virtual display.
+// AppLaunch 启动应用
 func AppLaunch(packageName string, displayId ...int) bool {
-	if len(displayId) > 1 || (len(displayId) == 1 && displayId[0] < 0) {
-		LogE("AutoGoVdisplay", "AppLaunch accepts at most one nonnegative display ID")
-		return false
+	if id := vdisplayhost.Target(displayId); id != 0 {
+		return id > 0 && vdisplayhost.AppLaunch(packageName, id)
 	}
-	if len(displayId) == 1 && displayId[0] > 0 {
-		return vdisplayLaunch(packageName, displayId[0])
-	}
+
 	cs := C.CString(packageName)
 	defer C.free(unsafe.Pointer(cs))
 	return C.BridgeOpenApp(cs) != 0
@@ -58,17 +86,8 @@ func AppLaunch(packageName string, displayId ...int) bool {
 
 // DeviceGetDisplayInfo 获取屏幕信息
 func DeviceGetDisplayInfo(displayId int) (width, height int, scale float64, rotation int) {
-	if displayId < 0 {
-		return 0, 0, 0, 0
-	}
-	if displayId > 0 {
-		rawFrameMu.Lock()
-		size, exists := rawFrameSizes[displayId]
-		rawFrameMu.Unlock()
-		if !exists {
-			return 0, 0, 0, 0
-		}
-		return size[0], size[1], 3, 0
+	if displayId != 0 {
+		return framebus.DisplayInfo(displayId)
 	}
 	var w, h C.double
 	C.BridgeNativeSize(&w, &h)
@@ -76,73 +95,44 @@ func DeviceGetDisplayInfo(displayId int) (width, height int, scale float64, rota
 	return int(w), int(h), float64(C.BridgeScreenScale()), rotQ * 90
 }
 
-const (
-	motionActionDown   = 0
-	motionActionUp     = 1
-	motionActionMove   = 2
-	motionActionCancel = 3
-)
-
-// motionTouch keeps virtual-display coordinates in source pixels. UP and CANCEL
-// use the host's cached contact coordinates, regardless of the public x/y values.
-func motionTouch(action, x, y, fingerID, displayId int) bool {
-	if displayId < 0 || fingerID < 0 || fingerID >= 10 {
-		LogE("AutoGoTouch", "touch: display ID must be nonnegative and finger ID must be between 0 and 9")
-		return false
-	}
-	if displayId > 0 {
-		parameters := map[string]any{
-			"displayId": displayId, "action": action, "fingerId": fingerID,
-		}
-		if action == motionActionDown || action == motionActionMove {
-			parameters["x"], parameters["y"] = x, y
-		}
-		return vdisplayRequest("touch", parameters, nil)
-	}
-	switch action {
-	case motionActionDown:
-		C.BridgeTouchDownFinger(C.double(x), C.double(y), C.int(fingerID))
-	case motionActionMove:
-		C.BridgeTouchMoveFinger(C.double(x), C.double(y), C.int(fingerID))
-	case motionActionUp:
-		C.BridgeTouchUpFinger(C.double(x), C.double(y), C.int(fingerID))
-	default:
-		LogE("AutoGoTouch", "touch: unsupported main-display action")
-		return false
-	}
-	return true
-}
-
-// MotionTouchDown presses a finger on the selected display; 0 is the main display.
-func MotionTouchDown(x, y, fingerID, displayId int) {
-	motionTouch(motionActionDown, x, y, fingerID, displayId)
-}
-
-// MotionTouchMove moves a finger on the selected display.
-func MotionTouchMove(x, y, fingerID, displayId int) {
-	motionTouch(motionActionMove, x, y, fingerID, displayId)
-}
-
-// MotionTouchUp releases a finger on the selected display.
-func MotionTouchUp(x, y, fingerID, displayId int) {
-	motionTouch(motionActionUp, x, y, fingerID, displayId)
-}
-
-func motionDurationValid(duration int) bool {
-	if duration < 0 || duration > 60_000 {
-		LogE("AutoGoTouch", "swipe: duration must be between 0 and 60000 milliseconds")
-		return false
-	}
-	return true
-}
-
-// MotionSwipe performs a linear swipe on the selected display.
-func MotionSwipe(x1, y1, x2, y2, duration, fingerID, displayId int) {
-	if !motionDurationValid(duration) || !motionTouch(motionActionDown, x1, y1, fingerID, displayId) {
+// MotionTouchDown 手指按下
+func MotionTouchDown(x, y, fingerID int, displayId int) {
+	if displayId != 0 {
+		vdisplayhost.Touch(displayId, 0, fingerID, x, y)
+		frameview.Invalidate(displayId)
 		return
 	}
-	dx := float64(x2) - float64(x1)
-	dy := float64(y2) - float64(y1)
+
+	C.BridgeTouchDownFinger(C.double(x), C.double(y), C.int(fingerID))
+}
+
+// MotionTouchMove 手指移动
+func MotionTouchMove(x, y, fingerID int, displayId int) {
+	if displayId != 0 {
+		vdisplayhost.Touch(displayId, 2, fingerID, x, y)
+		frameview.Invalidate(displayId)
+		return
+	}
+
+	C.BridgeTouchMoveFinger(C.double(x), C.double(y), C.int(fingerID))
+}
+
+// MotionTouchUp 手指弹起
+func MotionTouchUp(x, y, fingerID int, displayId int) {
+	if displayId != 0 {
+		vdisplayhost.Touch(displayId, 1, fingerID, x, y)
+		frameview.Invalidate(displayId)
+		return
+	}
+
+	C.BridgeTouchUpFinger(C.double(x), C.double(y), C.int(fingerID))
+}
+
+// MotionSwipe 线性滑动
+func MotionSwipe(x1, y1, x2, y2, duration, fingerID int, displayId int) {
+	MotionTouchDown(x1, y1, fingerID, displayId)
+	dx := float64(x2 - x1)
+	dy := float64(y2 - y1)
 	steps := duration / 10
 	if steps < 1 {
 		steps = 1
@@ -157,21 +147,14 @@ func MotionSwipe(x1, y1, x2, y2, duration, fingerID, displayId int) {
 		if toNext > 0 {
 			time.Sleep(time.Duration(toNext))
 		}
-		if !motionTouch(motionActionMove, x1+int(stepX*float64(i+1)), y1+int(stepY*float64(i+1)), fingerID, displayId) {
-			motionTouch(motionActionCancel, 0, 0, fingerID, displayId)
-			return
-		}
+		MotionTouchMove(x1+int(stepX*float64(i+1)), y1+int(stepY*float64(i+1)), fingerID, displayId)
 	}
-	if !motionTouch(motionActionUp, x2, y2, fingerID, displayId) {
-		motionTouch(motionActionCancel, 0, 0, fingerID, displayId)
-	}
+	MotionTouchUp(x2, y2, fingerID, displayId)
 }
 
-// MotionSwipe2 performs a Bezier swipe on the selected display.
-func MotionSwipe2(x1, y1, x2, y2, duration, fingerID, displayId int) {
-	if !motionDurationValid(duration) || !motionTouch(motionActionDown, x1, y1, fingerID, displayId) {
-		return
-	}
+// MotionSwipe2 贝塞尔曲线滑动（更拟人）
+func MotionSwipe2(x1, y1, x2, y2, duration, fingerID int, displayId int) {
+	MotionTouchDown(x1, y1, fingerID, displayId)
 
 	steps := duration / 10
 	if steps < 1 {
@@ -179,8 +162,8 @@ func MotionSwipe2(x1, y1, x2, y2, duration, fingerID, displayId int) {
 	}
 	sleepNs := int64(duration) * 1_000_000 / int64(steps)
 
-	dx := float64(x2) - float64(x1)
-	dy := float64(y2) - float64(y1)
+	dx := float64(x2 - x1)
+	dy := float64(y2 - y1)
 	length := math.Sqrt(dx*dx + dy*dy)
 	maxOffset := math.Min(length, 200) * 0.4
 	angle := math.Atan2(dy, dx) + math.Pi/2
@@ -189,8 +172,8 @@ func MotionSwipe2(x1, y1, x2, y2, duration, fingerID, displayId int) {
 	if n, err := rand.Int(rand.Reader, big.NewInt(1000)); err == nil {
 		randVal = (float64(n.Int64())/1000.0 - 0.5) * maxOffset
 	}
-	controlX := (float64(x1)+float64(x2))/2 + randVal*math.Cos(angle)
-	controlY := (float64(y1)+float64(y2))/2 + randVal*math.Sin(angle)
+	controlX := float64(x1+x2)/2 + randVal*math.Cos(angle)
+	controlY := float64(y1+y2)/2 + randVal*math.Sin(angle)
 
 	startTime := time.Now()
 	for i := 0; i <= steps; i++ {
@@ -203,18 +186,19 @@ func MotionSwipe2(x1, y1, x2, y2, duration, fingerID, displayId int) {
 		if toNext > 0 {
 			time.Sleep(time.Duration(toNext))
 		}
-		if !motionTouch(motionActionMove, int(bx), int(by), fingerID, displayId) {
-			motionTouch(motionActionCancel, 0, 0, fingerID, displayId)
-			return
-		}
+		MotionTouchMove(int(bx), int(by), fingerID, displayId)
 	}
-	if !motionTouch(motionActionUp, x2, y2, fingerID, displayId) {
-		motionTouch(motionActionCancel, 0, 0, fingerID, displayId)
-	}
+	MotionTouchUp(x2, y2, fingerID, displayId)
 }
 
-// MotionKeyAction 在主屏幕模拟按键。
-func MotionKeyAction(code, _ int) {
+// MotionKeyAction 按键操作
+// 3=HOME, 24=VOLUME_UP, 25=VOLUME_DOWN, 26=POWER
+func MotionKeyAction(code int, displayId int) {
+	if displayId != 0 {
+		vdisplayhost.LogE("motion", "targeted key unavailable")
+		return
+	}
+
 	switch code {
 	case 3: // HOME
 		C.BridgePressHome()
@@ -271,18 +255,20 @@ func ImeSetClipText(text string) bool {
 
 var imeInputMutex sync.Mutex
 
-// ImeInputText 串行向指定屏幕输入，不将虚拟屏失败回落到全局输入。
+// ImeInputText serializes input to the requested display.
 func ImeInputText(text string, displayId int) {
-	if displayId < 0 {
-		LogE("AutoGoIme", "displayId must be non-negative")
+	id := displayId
+	if id < 0 {
+		vdisplayhost.LogE("AutoGoIme", "expected a nonnegative display ID")
 		return
 	}
 	imeInputMutex.Lock()
 	defer imeInputMutex.Unlock()
-	if displayId > 0 {
-		vdisplayRequest("input-text", map[string]any{"displayId": displayId, "text": text}, nil)
+	if id != 0 {
+		vdisplayhost.InputText(id, text)
 		return
 	}
+
 	cs := C.CString(text)
 	defer C.free(unsafe.Pointer(cs))
 	C.BridgeInputText(cs)
@@ -455,8 +441,9 @@ func Alert(title, message, btn1, btn2 string) int {
 	return int(C.BridgeAlert(ct, cm, cb1, cb2))
 }
 
-// inputAlertIOS 的底层默认按钮为确认，备选按钮为取消。
-func inputAlertIOS(title, message, placeholder, defaultText, btn1, btn2 string) (string, bool) {
+// InputAlert 弹出带输入框的系统对话框，阻塞等待用户输入。
+// 点击 btn1 返回输入内容，点击 btn2(取消) 返回 ("", false)。
+func InputAlert(title, message, placeholder, defaultText, btn1, btn2 string) (string, bool) {
 	ct := C.CString(title)
 	cm := C.CString(message)
 	cp := C.CString(placeholder)
@@ -681,28 +668,69 @@ func HudSetText(id int, packed string) {
 
 // ─── 工具函数 ───
 
+func GoString(cStr *C.char) string {
+	if cStr == nil {
+		return ""
+	}
+	goStr := C.GoString(cStr)
+	C.free(unsafe.Pointer(cStr))
+	return goStr
+}
+
+func Random(min, max int) int {
+	if min > max {
+		min, max = max, min
+	}
+	delta := max - min + 1
+	if delta <= 0 {
+		return min
+	}
+	nBig, err := rand.Int(rand.Reader, big.NewInt(int64(delta)))
+	if err != nil {
+		panic(err)
+	}
+	return min + int(nBig.Int64())
+}
+
+func I2s(i int) string {
+	return strconv.Itoa(i)
+}
+
+func S2i(s string) int {
+	i, _ := strconv.Atoi(strings.TrimSpace(s))
+	return i
+}
+
 func NotifyPost(msg string) {
-	C.notify_post(C.CString(msg))
+	name := C.CString(msg)
+	defer C.free(unsafe.Pointer(name))
+	C.notify_post(name)
 }
 
 // ─── H264 Video Streaming ───
 
+var h264Mu sync.RWMutex
 var h264StreamCallback func([]byte)
 
 // H264StreamSetCallback 注册 H264 编码数据回调
 func H264StreamSetCallback(callback func([]byte)) {
+	h264Mu.Lock()
 	h264StreamCallback = callback
+	h264Mu.Unlock()
 	C.BridgeH264SetCallback()
 }
 
-//export goH264DataCallback
-func goH264DataCallback(data unsafe.Pointer, length C.int) {
-	if h264StreamCallback == nil || length <= 0 || data == nil {
-		return
+func deliverIOSPacket(data unsafe.Pointer, length C.int) {
+	h264Mu.RLock()
+	cb := h264StreamCallback
+	h264Mu.RUnlock()
+	if cb != nil && data != nil && length > 0 {
+		cb(C.GoBytes(data, length))
 	}
-	goData := C.GoBytes(data, length)
-	h264StreamCallback(goData)
 }
+
+//export goH264DataCallback
+func goH264DataCallback(data unsafe.Pointer, length C.int) { deliverIOSPacket(data, length) }
 
 // SetEncoderParams 设置编码器参数（分辨率/码率/帧率）
 func SetEncoderParams(resolution, bitrate, fps int) {
@@ -721,207 +749,12 @@ func StopEncoding() {
 
 // ─── Raw Frame Capture ───
 
-// Lifecycle changes and sink preparation share this lock. Pixel copies and
-// backpressure use a separate delivery gate that queries and teardown never take.
-var rawFrameMu sync.Mutex
-var rawFrameDelivery = make(chan struct{}, 1)
-var rawFrameCallback func(data []byte, width, height, displayId int)
-var rawFramePrepare func(data []byte, width, height, stride, displayId int) func()
+var mainEpoch, mainRenders, backgroundRenders, virtualRenders atomic.Uint64
+var backgroundActive atomic.Bool
 
-type rawFrameDisplay struct {
-	sequence  uint64
-	published uint64
-	ready     chan struct{}
-	retired   chan struct{}
-}
+//export agovInvalidateFrameCache
+func agovInvalidateFrameCache(display C.int) { frameview.Invalidate(int(display)) }
 
-func newRawFrameDisplay(sequence uint64) *rawFrameDisplay {
-	return &rawFrameDisplay{sequence: sequence, retired: make(chan struct{}), ready: make(chan struct{})}
-}
-
-var rawFrameMain = newRawFrameDisplay(0)
-var rawFrameDisplays = make(map[int]*rawFrameDisplay)
-var rawFrameSizes = make(map[int][2]int)
-var rawFrameConnectionEpoch atomic.Uint64
-
-func rawFrameClearDisplayLocked(displayId int) {
-	if rawFramePrepare != nil {
-		rawFramePrepare(nil, 0, 0, 0, displayId)
-	} else if rawFrameCallback != nil {
-		rawFrameCallback(nil, 0, 0, displayId)
-	}
-}
-
-func rawFrameClearVirtualLocked() {
-	for id, generation := range rawFrameDisplays {
-		close(generation.retired)
-		delete(rawFrameDisplays, id)
-		delete(rawFrameSizes, id)
-		rawFrameClearDisplayLocked(id)
-	}
-}
-
-func rawFrameObserveConnection(epoch uint64) {
-	if epoch == 0 || epoch <= rawFrameConnectionEpoch.Load() {
-		return
-	}
-	rawFrameMu.Lock()
-	defer rawFrameMu.Unlock()
-	if epoch > rawFrameConnectionEpoch.Load() {
-		rawFrameClearVirtualLocked()
-		// Publish only after all caches and ownership have been invalidated.
-		rawFrameConnectionEpoch.Store(epoch)
-	}
-}
-
-func RawFrameSetCallback(cb func(data []byte, width, height, displayId int)) {
-	rawFrameMu.Lock()
-	rawFrameCallback = cb
-	rawFramePrepare = nil
-	rawFrameMu.Unlock()
-	C.BridgeVdisplaySetReceiver()
-}
-
-// RawFrameSetSink is the internal two-phase handoff used by images. Prepare runs
-// under the lifecycle lock and must not block. A nil frame must invalidate its
-// generation synchronously and return nil. For pixels, the returned work runs
-// outside that lock and must validate its captured generation before publishing.
-// Work completes before the borrowed native pixels are released. User callbacks
-// must run on another goroutine; work may wait for bounded queue capacity.
-func RawFrameSetSink(prepare func(data []byte, width, height, stride, displayId int) func()) {
-	rawFrameMu.Lock()
-	rawFrameCallback = nil
-	rawFramePrepare = prepare
-	rawFrameMu.Unlock()
-	C.BridgeVdisplaySetReceiver()
-}
-
-func rawFrameRegisterDisplay(displayId, width, height int) {
-	rawFrameMu.Lock()
-	defer rawFrameMu.Unlock()
-	if previous := rawFrameDisplays[displayId]; previous != nil {
-		close(previous.retired)
-	}
-	rawFrameDisplays[displayId] = newRawFrameDisplay(0)
-	rawFrameSizes[displayId] = [2]int{width, height}
-	rawFrameClearDisplayLocked(displayId)
-}
-
-func rawFrameForgetDisplay(displayId int) {
-	rawFrameMu.Lock()
-	defer rawFrameMu.Unlock()
-	if previous := rawFrameDisplays[displayId]; previous != nil {
-		close(previous.retired)
-	}
-	delete(rawFrameDisplays, displayId)
-	delete(rawFrameSizes, displayId)
-	rawFrameClearDisplayLocked(displayId)
-}
-
-func deliverRawFrame(data unsafe.Pointer, width, height, stride, displayId int, sequence uint64, kind int) {
-	var generation *rawFrameDisplay
-	if displayId >= 0 && kind == 0 {
-		rawFrameMu.Lock()
-		generation = rawFrameMain
-		if displayId > 0 {
-			generation = rawFrameDisplays[displayId]
-		}
-		rawFrameMu.Unlock()
-		if generation == nil {
-			return
-		}
-		// Only pixel deliveries take this gate. Invalidation can cancel both a
-		// producer waiting for queue space and frames waiting to enter the gate.
-		select {
-		case rawFrameDelivery <- struct{}{}:
-			defer func() { <-rawFrameDelivery }()
-		case <-generation.retired:
-			return
-		}
-	}
-	var work func()
-	rawFrameMu.Lock()
-	defer func() {
-		rawFrameMu.Unlock()
-		if work != nil {
-			work()
-			if displayId > 0 {
-				rawFrameMu.Lock()
-				if rawFrameDisplays[displayId] == generation && generation != nil {
-					generation.published = sequence
-					close(generation.ready)
-					generation.ready = make(chan struct{})
-				}
-				rawFrameMu.Unlock()
-			}
-		}
-	}()
-	if displayId == -1 {
-		// A delayed disconnect must not clear a newer connection's displays.
-		epoch := rawFrameConnectionEpoch.Load()
-		if sequence != 0 && sequence < epoch {
-			return
-		}
-		rawFrameClearVirtualLocked()
-		if sequence > epoch {
-			rawFrameConnectionEpoch.Store(sequence)
-		}
-		return
-	}
-	if displayId < 0 {
-		return
-	}
-	if displayId > 0 {
-		current := rawFrameDisplays[displayId]
-		if current == nil || sequence <= current.sequence || (kind == 0 && generation != current) {
-			return
-		}
-		current.sequence = sequence
-	} else if kind == 0 && generation != rawFrameMain {
-		return
-	}
-	if kind != 0 {
-		// A scene can relaunch under the same ID; replace its generation while
-		// retaining sequence ordering. Disconnect and Destroy retire ownership.
-		if displayId > 0 {
-			close(rawFrameDisplays[displayId].retired)
-			rawFrameDisplays[displayId] = newRawFrameDisplay(sequence)
-		} else if rawFrameMain != nil {
-			close(rawFrameMain.retired)
-			rawFrameMain = newRawFrameDisplay(0)
-		}
-		rawFrameClearDisplayLocked(displayId)
-		return
-	}
-	if (rawFrameCallback == nil && rawFramePrepare == nil) || data == nil || width <= 0 || height <= 0 ||
-		width > 8192 || height > 8192 || int64(width)*int64(height) > 33554432 || stride < width*4 || stride > 8192*4 {
-		return
-	}
-	src := unsafe.Slice((*byte)(data), stride*height)
-	if rawFramePrepare != nil {
-		work = rawFramePrepare(src, width, height, stride, displayId)
-		return
-	}
-	if stride != width*4 {
-		packed := make([]byte, width*height*4)
-		for row := 0; row < height; row++ {
-			copy(packed[row*width*4:(row+1)*width*4], src[row*stride:row*stride+width*4])
-		}
-		src = packed
-	}
-	rawFrameCallback(src, width, height, displayId)
-}
-
-//export goVdisplayFrameCallback
-func goVdisplayFrameCallback(data unsafe.Pointer, width, height, stride, displayId C.int, sequence C.ulonglong, kind C.int) {
-	deliverRawFrame(data, int(width), int(height), int(stride), int(displayId), uint64(sequence), int(kind))
-}
-
-// RawFrameStart is a legacy compatibility no-op; no native push capture exists.
-func RawFrameStart() {}
-
-// MainScreenState contains metadata only. Dirty is valid for the LCD, never a hidden scene.
-// Cache keys must exclude render counters and use the state sampled BEFORE rendering.
 type MainScreenState struct {
 	Geometry                                                 [4]int
 	Dirty, Epoch, Renders, BackgroundRenders, VirtualRenders uint64
@@ -929,68 +762,53 @@ type MainScreenState struct {
 }
 
 func MainCaptureState() MainScreenState {
-	var geometry [4]C.int
-	var counters [7]C.uint64_t
-	ready := C.BridgeMainCaptureState(&geometry[0], &counters[0])
-	return MainScreenState{
-		Geometry: [4]int{int(geometry[0]), int(geometry[1]), int(geometry[2]), int(geometry[3])},
-		Dirty:    uint64(counters[0]), Epoch: uint64(counters[1]), Renders: uint64(counters[2]),
-		BackgroundRenders: uint64(counters[3]), BackgroundActive: counters[4] != 0,
-		HasDirty: counters[5] != 0, Ready: ready != 0, VirtualRenders: uint64(counters[6]),
-	}
+	w, h, _, rot := DeviceGetDisplayInfo(0)
+	return MainScreenState{Geometry: [4]int{w, h, w * 4, rot / 90}, Epoch: mainEpoch.Load(), Renders: mainRenders.Load(), BackgroundRenders: backgroundRenders.Load(), VirtualRenders: virtualRenders.Load(), Ready: w > 0 && h > 0, BackgroundActive: backgroundActive.Load()}
+}
+func RawFrameGeneration(id int) <-chan struct{} { return framebus.Generation(id) }
+func RawFrameSetSink(prepare func([]byte, int, int, int, int) func()) {
+	framebus.SetSink(prepare)
+	C.BridgeRawFrameSetCallback()
+}
+func RawFrameSetCallback(cb func([]byte, int, int, int)) {
+	framebus.SetCallback(cb)
+	C.BridgeRawFrameSetCallback()
 }
 
-// RawFrameGeneration is retired synchronously on teardown or scene invalidation.
-// It does not initiate capture or reconnect a missing display.
-func RawFrameGeneration(displayID int) <-chan struct{} {
-	rawFrameMu.Lock()
-	defer rawFrameMu.Unlock()
-	g := rawFrameDisplays[displayID]
-	if displayID == 0 {
-		g = rawFrameMain
-	}
-	if g == nil {
-		return nil
-	}
-	return g.retired
+type VirtualCaptureInfo struct {
+	Status    int
+	HasSource bool
 }
 
-// MainCaptureInfo identifies the geometry of the pixels returned by CaptureMainScreen.
-type MainCaptureInfo struct {
-	Width, Height, Stride, Rotation int
+func CaptureVirtualScreen(displayID int) (*image.NRGBA, VirtualCaptureInfo, error) {
+	img, status, source, err := vdisplayhost.DirectCapture(displayID)
+	if err == nil {
+		virtualRenders.Add(1)
+	}
+	return img, VirtualCaptureInfo{Status: status, HasSource: source}, err
 }
+func VdisplayCaptureNow(id int) bool { return vdisplayhost.CaptureSignal(id) == nil }
 
-// CaptureMainScreen writes native pixels directly into independently owned Go memory.
-// Geometry changes are reported as errors; caching is handled by images.
-func CaptureMainScreen() (*image.NRGBA, MainCaptureInfo, error) {
-	var info MainCaptureInfo
-	var expected [4]C.int
-	ready := C.BridgeMainCaptureGeometry(&expected[0])
-	w, h, stride := int(expected[0]), int(expected[1]), int(expected[2])
-	if ready == 0 || w <= 0 || h <= 0 || w > math.MaxInt/4 || stride != w*4 || h > math.MaxInt/stride {
-		return nil, info, fmt.Errorf("capture geometry unavailable or invalid: %dx%d stride=%d", w, h, stride)
+//export goRawFrameCallback
+func goRawFrameCallback(data unsafe.Pointer, width, height, stride C.int) {
+	w, h, s := int(width), int(height), int(stride)
+	n := framebuffer.SourceSize(w, h, s)
+	if data == nil || n == 0 {
+		return
 	}
-	img := image.NewNRGBA(image.Rect(0, 0, w, h))
-	var native C.BridgeMainCaptureMetrics
-	status := C.BridgeMainCaptureInto((*C.uint8_t)(unsafe.Pointer(&img.Pix[0])),
-		C.size_t(len(img.Pix)), &expected[0], &native)
-	runtime.KeepAlive(img)
-	info = MainCaptureInfo{Width: int(native.geometry[0]), Height: int(native.geometry[1]),
-		Stride: int(native.geometry[2]), Rotation: int(native.geometry[3]) * 90}
-	if status != 0 {
-		return nil, info, fmt.Errorf("capture rejected: status=%d expected=%v actual=%v", status, expected, native.geometry)
+	backgroundRenders.Add(1)
+	if work := framebus.Prepare(unsafe.Slice((*byte)(data), n), w, h, s, 0, 0); work != nil {
+		work()
 	}
-	return img, info, nil
+}
+func RawFrameStart() {
+	backgroundActive.Store(true)
+	C.BridgeRawFrameStart()
 }
 
 func RawFrameStop() {
-	// Cancel main-screen queue waits before native stop waits for capture work.
-	rawFrameMu.Lock()
-	if rawFrameMain != nil {
-		close(rawFrameMain.retired)
-	}
-	rawFrameMain = nil
-	rawFrameClearDisplayLocked(0)
-	rawFrameMu.Unlock()
 	C.BridgeRawFrameStop()
+	backgroundActive.Store(false)
+	mainEpoch.Add(1)
+	framebus.Register(0)
 }

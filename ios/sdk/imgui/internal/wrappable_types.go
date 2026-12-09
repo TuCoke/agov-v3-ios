@@ -1,3 +1,5 @@
+//go:build ios
+
 package internal
 
 import "unsafe"

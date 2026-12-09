@@ -1,10 +1,11 @@
+//go:build ios
+
 package files
 
 import (
 	"crypto/md5"
 	"encoding/hex"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,9 +84,9 @@ func Exists(path string) bool {
 	return err == nil
 }
 
-// EnsureDir 确保目录 path 本身存在，必要时递归创建；已有同名文件时返回 false。
+// EnsureDir 确保路径path所在的文件夹存在。如果该路径所在文件夹不存在，则创建该文件夹。
 func EnsureDir(path string) bool {
-	return path != "" && os.MkdirAll(path, 0755) == nil
+	return os.MkdirAll(filepath.Dir(path), 0755) == nil
 }
 
 // Read 读取文本文件path的所有内容并返回。
@@ -113,7 +114,6 @@ func Write(path, text string) {
 
 // WriteBytes 把bytes写入到文件path中。如果文件存在则覆盖，不存在则创建。
 func WriteBytes(path string, bytes []byte) {
-	Remove(path)
 	_ = os.WriteFile(path, bytes, 0644)
 }
 
@@ -149,14 +149,20 @@ func Copy(fromPath, toPath string) bool {
 	}
 	defer sourceFile.Close()
 
+	sourceInfo, err := sourceFile.Stat()
+	if err != nil || !sourceInfo.Mode().IsRegular() {
+		return false
+	}
+	if destInfo, err := os.Stat(toPath); err == nil && os.SameFile(sourceInfo, destInfo) {
+		return true
+	}
 	destFile, err := os.Create(toPath)
 	if err != nil {
 		return false
 	}
-	defer destFile.Close()
-
 	_, err = io.Copy(destFile, sourceFile)
-	return err == nil
+	closeErr := destFile.Close()
+	return err == nil && closeErr == nil
 }
 
 // Move 移动文件，返回是否移动成功。
@@ -211,21 +217,13 @@ func Remove(path string) bool {
 	return os.RemoveAll(path) == nil
 }
 
-// Path 相对路径基于 os.Args[0] 所在目录解析；绝对路径只做规范化。
-func Path(path string) string {
-	if filepath.IsAbs(path) {
-		return filepath.Clean(path)
-	}
-	if len(os.Args) == 0 || os.Args[0] == "" {
-		log.Print("[AutoGo/files] Path: os.Args[0] is empty")
-		return ""
-	}
-	entry, err := filepath.Abs(os.Args[0])
+// Path 返回相对路径对应的绝对路径。例如files.path("./1.png")，如果运行这个语句的脚本位于文件夹"/sdcard/脚本/"中，则返回"/sdcard/脚本/1.png"。
+func Path(relativePath string) string {
+	absolute, err := filepath.Abs(relativePath)
 	if err != nil {
-		log.Printf("[AutoGo/files] Path: %v", err)
 		return ""
 	}
-	return filepath.Join(filepath.Dir(entry), path)
+	return absolute
 }
 
 // ListDir 列出文件夹path下的所有文件和文件夹

@@ -1,37 +1,111 @@
-// Package hud 提供原生、触摸穿透的状态窗口。
+//go:build ios
+
 package hud
 
-import "gomaton.dev/sdk/core"
+import (
+	"strconv"
+	"strings"
+	"sync"
+
+	"gomaton.dev/sdk/core"
+)
 
 type TextItem struct {
 	TextColor string
 	Text      string
 }
-type HUD struct{ window *core.NativeOverlayWindow }
 
-// New 创建并显示状态窗口，默认布局和样式由平台原生实现提供。
-func New() *HUD         { return &HUD{window: core.NewNativeOverlay(core.NativeOverlayHUD)} }
-func (h *HUD) Destroy() { h.window.Destroy() }
+type HUD struct {
+	mu        sync.Mutex
+	id        int
+	isVisible bool
+}
+
+var (
+	nextID = 1
+	mu     sync.Mutex
+)
+
+func New() *HUD {
+	mu.Lock()
+	id := nextID
+	nextID++
+	mu.Unlock()
+
+	width, height, _, _ := core.DeviceGetDisplayInfo(0)
+
+	core.HudCreate(id)
+	core.HudSetPosition(id, 0, float32(height-50), float32(width), float32(height))
+	core.HudShow(id)
+
+	return &HUD{id: id, isVisible: true}
+}
+
+func (h *HUD) Destroy() {
+	core.HudDestroy(h.id)
+}
+
 func (h *HUD) SetText(items []TextItem) *HUD {
-	h.window.SetHUDText(len(items), func(i int) (string, string) {
-		return items[i].Text, items[i].TextColor
-	})
+	var parts []string
+	for _, item := range items {
+		if item.Text == "" {
+			continue
+		}
+		color := item.TextColor
+		if color == "" {
+			color = "#FFFFFF"
+		}
+		parts = append(parts, color+"\x1F"+item.Text)
+	}
+	core.HudSetText(h.id, strings.Join(parts, "\x1E"))
 	return h
 }
 
-// SetPosition 使用像素矩形，保留显式高度。
 func (h *HUD) SetPosition(x1, y1, x2, y2 int) *HUD {
-	h.window.Command(core.NativeOverlayHUDRect, []int{x1, y1, x2, y2})
+	core.HudSetPosition(h.id, float32(x1), float32(y1), float32(x2), float32(y2))
 	return h
 }
+
 func (h *HUD) SetBackgroundColor(color string) *HUD {
-	h.window.Command(core.NativeOverlayBackground, []string{color})
+	rgba := hexToRGBA(color)
+	core.HudSetBgColor(h.id, rgba[0], rgba[1], rgba[2], rgba[3])
 	return h
 }
+
 func (h *HUD) SetTextSize(size int) *HUD {
-	h.window.Command(core.NativeOverlayTextSize, []int{size})
+	core.HudSetFontSize(h.id, float32(size))
 	return h
 }
-func (h *HUD) Show()           { h.window.SetVisible(true) }
-func (h *HUD) Hide()           { h.window.SetVisible(false) }
-func (h *HUD) IsVisible() bool { return h.window.IsVisible() }
+
+func (h *HUD) Show() {
+	h.mu.Lock()
+	h.isVisible = true
+	h.mu.Unlock()
+	core.HudShow(h.id)
+}
+
+func (h *HUD) Hide() {
+	h.mu.Lock()
+	h.isVisible = false
+	h.mu.Unlock()
+	core.HudHide(h.id)
+}
+
+func (h *HUD) IsVisible() bool {
+	return core.HudIsVisible(h.id)
+}
+
+func hexToRGBA(hexColor string) [4]float32 {
+	hexColor = strings.TrimPrefix(hexColor, "#")
+	if len(hexColor) < 6 {
+		return [4]float32{1, 1, 1, 0.9}
+	}
+	r, _ := strconv.ParseInt(hexColor[0:2], 16, 64)
+	g, _ := strconv.ParseInt(hexColor[2:4], 16, 64)
+	b, _ := strconv.ParseInt(hexColor[4:6], 16, 64)
+	a := int64(230)
+	if len(hexColor) >= 8 {
+		a, _ = strconv.ParseInt(hexColor[6:8], 16, 64)
+	}
+	return [4]float32{float32(r) / 255, float32(g) / 255, float32(b) / 255, float32(a) / 255}
+}
