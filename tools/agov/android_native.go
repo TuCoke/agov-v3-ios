@@ -151,12 +151,39 @@ func buildAndroidNative(e env, o buildOpts, root, output, libs string) error {
 	if err = writeBuildText(work, config); err != nil {
 		return err
 	}
-	environment := buildEnvironment(os.Environ(), map[string]string{"GOOS": "android", "GOARCH": "arm64", "CGO_ENABLED": "1", "GOWORK": work, "CC": strconv.Quote(filepath.ToSlash(clang)) + " --target=aarch64-linux-android28", "CXX": strconv.Quote(filepath.ToSlash(clangxx)) + " --target=aarch64-linux-android28", "CGO_LDFLAGS": strconv.Quote("-L" + filepath.ToSlash(libs))})
+	goarch, clangTarget, err := androidTargetSpec(o.abi)
+	if err != nil {
+		return err
+	}
+	environment := buildEnvironment(os.Environ(), map[string]string{
+		"GOOS":        "android",
+		"GOARCH":      goarch,
+		"CGO_ENABLED": "1",
+		"GOWORK":      work,
+		"CC":          strconv.Quote(filepath.ToSlash(clang)) + " --target=" + clangTarget,
+		"CXX":         strconv.Quote(filepath.ToSlash(clangxx)) + " --target=" + clangTarget,
+		"CGO_CFLAGS":  strconv.Quote("-I" + filepath.ToSlash(filepath.Join(sdk, "core"))),
+		"CGO_LDFLAGS": strconv.Quote("-L" + filepath.ToSlash(libs)),
+	})
 	entry := filepath.Join(o.proj, "agov_generated_entry.go")
+	jniFile := filepath.Join(o.proj, "agov_generated_jni.c")
+	showUIFile := filepath.Join(o.proj, "agov_generated_showui.go")
 	if fileExists(entry) {
 		return fmt.Errorf("reserved build entry already exists: %s", entry)
 	}
-	replacements := map[string]string{entry: filepath.Join(root, "android", "export_.go")}
+	replacements := map[string]string{
+		entry:   filepath.Join(root, "android", "export_.go"),
+		jniFile: filepath.Join(root, "android", "jni_.c"),
+	}
+	noopShowUI := filepath.Join(stage, "showui_noop.go")
+	if err = writeBuildText(noopShowUI, "package main\nfunc _showUi() {}\n"); err != nil {
+		return err
+	}
+	if fileExists(filepath.Join(o.proj, "webui", "controls.go")) && fileExists(filepath.Join(root, "android", "showui_.go")) {
+		replacements[showUIFile] = filepath.Join(root, "android", "showui_.go")
+	} else {
+		replacements[showUIFile] = noopShowUI
+	}
 	if archive := filepath.Join(o.proj, "resources", "agov.rc"); fileExists(archive) {
 		replacements[filepath.Join(sdk, "resource", "autogo.rc")] = archive
 	}

@@ -29,7 +29,7 @@ import (
 	"time"
 )
 
-const version = "0.1.0"
+const version = "0.4.0"
 
 // env 解析出的工具链与目录。
 type env struct {
@@ -100,7 +100,7 @@ func main() {
 	// 否则若某条 adb 命令顺手 fork 出 server,server 会继承 agov 的 stdout/stderr 管道句柄赖着不放,
 	// 导致 IDE 工具窗/被管道接的终端一直等不到 EOF,agov 明明退出了却像卡死。
 	switch os.Args[1] {
-	case "run", "debug", "deploy", "sync-resources", "stop", "devices", "nodes":
+	case "run", "debug", "deploy", "sync-resources", "stop", "devices", "nodes", "displays", "screenshot", "inspect", "debug-adapter":
 		// 新电脑零配置:adb 没找到就自动下载(会打印进度到控制台),再拉起常驻服务。
 		// doctor 只报告不下载,故不在此列。
 		_ = ensureADB(&e)
@@ -130,6 +130,16 @@ func main() {
 		err = cmdSetup(&e)
 	case "nodes":
 		err = cmdNodes(e, os.Args[2:])
+	case "configure":
+		err = cmdConfigure(os.Args[2:])
+	case "displays":
+		err = cmdDisplays(e, os.Args[2:])
+	case "screenshot":
+		err = cmdScreenshot(e, os.Args[2:])
+	case "inspect":
+		err = cmdInspect(e, os.Args[2:])
+	case "debug-adapter":
+		err = cmdDebugAdapter(e, os.Args[2:])
 	case "doctor":
 		err = cmdDoctor(e, os.Args[2:])
 	case "version", "-v", "--version":
