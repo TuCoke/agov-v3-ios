@@ -1,5 +1,3 @@
-//go:build ios || android
-
 #include "dotocr.h"
 #include <float.h>
 #include <limits.h>

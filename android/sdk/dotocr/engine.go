@@ -1,5 +1,3 @@
-//go:build ios || android
-
 package dotocr
 
 /*
@@ -22,12 +20,12 @@ import (
 	"unsafe"
 )
 
-type packedGlyph struct {
+type glyph struct {
 	name   string
 	native C.DotGlyph
 }
 type dictionary struct {
-	glyphs []packedGlyph
+	glyphs []glyph
 	all    []C.DotGlyph
 	rows   []uint64
 }
@@ -47,9 +45,9 @@ func lookupDictionary(handle int) (*dictionary, bool) {
 	return registry.entries[handle-1], true
 }
 
-func parsePackedDictionary(content string) *dictionary {
+func registerDictionary(content string) int {
 	if len(content) == 0 || len(content) > 4000000 || !utf8.ValidString(content) || strings.IndexByte(content, 0) >= 0 {
-		return nil
+		return -1
 	}
 	sc := bufio.NewScanner(strings.NewReader(strings.TrimPrefix(content, "\uFEFF")))
 	sc.Buffer(make([]byte, 4096), 4000001)
@@ -63,19 +61,19 @@ func parsePackedDictionary(content string) *dictionary {
 		}
 		f := strings.SplitN(line, "$", 6)
 		if len(f) < 5 || strings.TrimSpace(f[0]) == "" || f[2] == "" || f[3] == "" {
-			return nil
+			return -1
 		}
 		w, e := strconv.Atoi(f[4])
 		if e != nil || w <= 0 || len(f[1]) == 0 || len(f[1])%2 != 0 {
-			return nil
+			return -1
 		}
 		pixels := len(f[1]) / 2 * 8
 		if pixels/w < 1 || w*(pixels/w) > 1000000 {
-			return nil
+			return -1
 		}
 		data, e := hex.DecodeString(f[1])
 		if e != nil {
-			return nil
+			return -1
 		}
 		records++
 		// The old reader inferred height from the last set bit, not the byte padding.
@@ -90,7 +88,7 @@ func parsePackedDictionary(content string) *dictionary {
 		pitch := (w + 63) / 64
 		start := len(d.rows)
 		if start > math.MaxInt32-h*pitch {
-			return nil
+			return -1
 		}
 		d.rows = append(d.rows, make([]uint64, h*pitch)...)
 		area := 0
@@ -106,10 +104,10 @@ func parsePackedDictionary(content string) *dictionary {
 		}
 		name, _, _ := strings.Cut(raw, "$")
 		id := len(d.glyphs)
-		d.glyphs = append(d.glyphs, packedGlyph{name, C.DotGlyph{w: C.int(w), h: C.int(h), area: C.int(area), offset: C.int(start), id: C.int(id)}})
+		d.glyphs = append(d.glyphs, glyph{name, C.DotGlyph{w: C.int(w), h: C.int(h), area: C.int(area), offset: C.int(start), id: C.int(id)}})
 	}
 	if records == 0 || sc.Err() != nil {
-		return nil
+		return -1
 	}
 	d.all = make([]C.DotGlyph, len(d.glyphs))
 	for i, g := range d.glyphs {
@@ -128,14 +126,6 @@ func parsePackedDictionary(content string) *dictionary {
 		}
 		return d.glyphs[a.id].name < d.glyphs[b.id].name
 	})
-	return d
-}
-
-func registerDictionary(content string) int {
-	d := parsePackedDictionary(content)
-	if d == nil {
-		return -1
-	}
 	registry.Lock()
 	defer registry.Unlock()
 	if len(registry.entries) == int(^uint(0)>>1) {
@@ -190,7 +180,7 @@ func colors(s string) []C.DotColor {
 }
 
 type hit struct {
-	g    *packedGlyph
+	g    *glyph
 	x, y int
 	sim  float32
 }
@@ -205,9 +195,9 @@ func recognize(img *image.NRGBA, startX, startY int, threshold string, sim float
 	if img == nil || len(img.Pix) == 0 || threshold == "" || len(d.all) == 0 {
 		return nil
 	}
-	// SubImage retains its parent stride; the final row needs only the visible pixels.
+	// The original ABI consumed width*height packed RGBA bytes, including for image variants.
 	w, h := img.Rect.Dx(), img.Rect.Dy()
-	if w <= 0 || h <= 0 || w > math.MaxInt32/4 || h > math.MaxInt32/w || img.Stride < w*4 || len(img.Pix) < w*4 || h-1 > (len(img.Pix)-w*4)/img.Stride {
+	if w <= 0 || h <= 0 || w > math.MaxInt32/4 || h > math.MaxInt32/w || h > len(img.Pix)/(w*4) {
 		return nil
 	}
 	gs := d.all
@@ -234,7 +224,7 @@ func recognize(img *image.NRGBA, startX, startY int, threshold string, sim float
 		}
 	}
 	var count C.size_t
-	r := C.dot_scan((*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(img.Pix))), C.int(w), C.int(h), C.size_t(img.Stride), unsafe.SliceData(cs), C.int(len(cs)), auto, C.float(sim), unsafe.SliceData(gs), C.int(len(gs)), (*C.uint64_t)(unsafe.Pointer(unsafe.SliceData(d.rows))), &count)
+	r := C.dot_scan((*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(img.Pix))), C.int(w), C.int(h), C.size_t(w*4), unsafe.SliceData(cs), C.int(len(cs)), auto, C.float(sim), unsafe.SliceData(gs), C.int(len(gs)), (*C.uint64_t)(unsafe.Pointer(unsafe.SliceData(d.rows))), &count)
 	if r == nil {
 		return nil
 	}

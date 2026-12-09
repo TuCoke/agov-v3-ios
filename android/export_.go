@@ -1,53 +1,72 @@
 package main
 
-// #include <stdlib.h>
-// extern char **environ;
-// static char **agov_environ(void) { return environ; }
 import "C"
 import (
-	"encoding/json"
-	_ "gomaton.dev/sdk"
 	"os"
-	"strconv"
-	"strings"
+	"os/signal"
 	"syscall"
 	"time"
 	"unsafe"
+
+	"gomaton.dev/sdk/core"
 )
 
-//export AGOVRun
-func AGOVRun() {
-	// A c-shared Go runtime may start without the app_process environment.
-	// Restore the inherited environment before scripts launch Android utilities.
-	var inherited []string
-	for ptr := C.agov_environ(); ptr != nil && *ptr != nil; ptr = (**C.char)(unsafe.Add(unsafe.Pointer(ptr), unsafe.Sizeof(*ptr))) {
-		inherited = append(inherited, C.GoString(*ptr))
-	}
-	for _, entry := range inherited {
-		key, value, ok := strings.Cut(entry, "=")
-		if ok {
-			if _, exists := os.LookupEnv(key); !exists {
-				_ = os.Setenv(key, value)
+func exitAutoGo(code int) {
+	core.ReleaseInputDevices()
+	os.Exit(code)
+}
+
+//export GoMain
+func GoMain() {
+	go func() {
+		defer core.VdisplayDestroy(-1)
+		time.Local = time.FixedZone("CST", 8*3600)
+		sigChan := make(chan os.Signal, 1)
+		signal.Notify(sigChan, syscall.SIGTERM, syscall.SIGINT)
+		go func() {
+			for sig := range sigChan {
+				switch sig {
+				case syscall.SIGTERM, syscall.SIGINT:
+					core.VdisplayDestroy(-1) // Ordered Java handoff before process exit.
+					if sig == syscall.SIGINT {
+						exitAutoGo(130)
+					}
+					exitAutoGo(143)
+				}
+			}
+		}()
+		_showUi()
+		if os.Getenv("IMAGESINIT") == "1" {
+			_ = os.Unsetenv("IMAGESINIT")
+			for !core.ScreenFrameReady(0) {
+				time.Sleep(10 * time.Millisecond)
 			}
 		}
-	}
-	var args []string
-	key := C.CString("AGOV_SCRIPT_ARGS")
-	defer C.free(unsafe.Pointer(key))
-	if json.Unmarshal([]byte(C.GoString(C.getenv(key))), &args) == nil && len(args) > 0 {
-		os.Args = args
-	}
-	// adb can lose the launcher before it forwards a shutdown signal.
-	// Compare the kernel parent with the original launcher even on first entry.
-	if parent, err := strconv.Atoi(os.Getenv("AGOV_LAUNCHER_PID")); err == nil && parent > 1 {
-		go func() {
-			for os.Getppid() == parent {
-				time.Sleep(250 * time.Millisecond)
-			}
-			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
-			time.Sleep(3 * time.Second)
-			os.Exit(143)
-		}()
-	}
-	main()
+		main()
+		core.VdisplayDestroy(-1) // Also drain virtual displays on normal main return.
+		exitAutoGo(0)
+	}()
+}
+
+//export DropScreenCache
+func DropScreenCache(displayId int) { core.DropScreenCache(displayId) }
+
+//export WriteH264Stream
+func WriteH264Stream(displayId int, data unsafe.Pointer, length int) {
+	core.WriteH264Stream(displayId, data, length)
+}
+
+//export WriteAudioStream
+func WriteAudioStream(data unsafe.Pointer, length int, pts int64, isConfig int) {
+	core.WriteAudioStream(data, length, pts, isConfig == 1)
+}
+
+//export AlertCallback
+func AlertCallback(i int) {
+	core.AlertCallback(i)
+}
+
+//export VdisplayPreviewEvent
+func VdisplayPreviewEvent(displayId, action, x, y int) {
+	core.EmitVdisplayPreviewEvent(displayId, action, x, y)
 }

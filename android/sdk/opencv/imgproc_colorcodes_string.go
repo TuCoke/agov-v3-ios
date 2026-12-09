@@ -1,5 +1,3 @@
-//go:build ios || android
-
 package opencv
 
 func (c ColorConversionCode) String() string {

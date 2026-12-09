@@ -1,6 +1,4 @@
-//go:build ios || android
-
-#include "ios_match.h"
+#include "match.h"
 #include <float.h>
 #include <limits.h>
 #include <math.h>
@@ -73,7 +71,7 @@ static int tile_size(int t, int results) {
     }
     return 0;
 }
-int ag_match_scores(const uint8_t *src, int w, int h, int ss, const uint8_t *tpl, int tw, int th, int ts,
+int ag_match(const uint8_t *src, int w, int h, int ss, const uint8_t *tpl, int tw, int th, int ts,
              int gray, int key, float *out) {
     if (w < tw || h < th || tw < 1 || th < 1)
         return 0;

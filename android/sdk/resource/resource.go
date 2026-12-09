@@ -35,12 +35,10 @@ type CompareColor struct {
 	DisplayID int
 }
 type archiveState struct {
-	images       map[string]*[]byte
-	decoded      map[*[]byte]*imageResource
-	decodedBytes atomic.Uint64
-	texts        map[string]string
-	find         map[string]FindColor
-	compare      map[string]CompareColor
+	images  map[string]*imageResource
+	texts   map[string]string
+	find    map[string]FindColor
+	compare map[string]CompareColor
 }
 
 var active atomic.Pointer[archiveState]
@@ -48,7 +46,7 @@ var active atomic.Pointer[archiveState]
 func init() { UseArchive(embedded) }
 
 func empty() *archiveState {
-	return &archiveState{images: map[string]*[]byte{}, decoded: map[*[]byte]*imageResource{}, texts: map[string]string{}, find: map[string]FindColor{}, compare: map[string]CompareColor{}}
+	return &archiveState{images: map[string]*imageResource{}, texts: map[string]string{}, find: map[string]FindColor{}, compare: map[string]CompareColor{}}
 }
 
 // UseArchive atomically replaces the entire project snapshot. Invalid/missing data
@@ -108,8 +106,7 @@ func decodeArchive(data []byte) (*archiveState, bool) {
 			}
 			key := strings.TrimPrefix(name, "images/")
 			if key != "" && !strings.ContainsAny(key, "/\\") {
-				state.images[key] = &payload
-				state.decoded[&payload] = &imageResource{data: payload}
+				state.images[key] = &imageResource{data: payload}
 			}
 		} else if utf8.Valid(payload) && !bytes.ContainsRune(payload, 0) {
 			state.texts[name] = strings.TrimPrefix(string(payload), "\uFEFF")
@@ -117,7 +114,7 @@ func decodeArchive(data []byte) (*archiveState, bool) {
 	}
 	// Bare names are aliases only when a single format exists. Explicit extensions
 	// always select their exact cached bytes, never whichever ZIP member came last.
-	aliases := map[string]*[]byte{}
+	aliases := map[string]*imageResource{}
 	ambiguous := map[string]bool{}
 	for filename, payload := range state.images {
 		stem := filename[:strings.LastIndexByte(filename, '.')]
@@ -155,6 +152,8 @@ func imagePayload(name string, data []byte) bool {
 
 func key(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
 
+func normalizeImageName(name string) string { return strings.TrimPrefix(key(name), "images/") }
+
 // Image returns the same preloaded byte-slice pointer on subsequent calls.
 // Treat the returned bytes as read-only, as the matching wrappers do.
 func Image(name string) *[]byte {
@@ -162,9 +161,11 @@ func Image(name string) *[]byte {
 	if state == nil {
 		return nil
 	}
-	name = key(name)
-	name = strings.TrimPrefix(name, "images/")
-	return state.images[name]
+	entry := state.images[normalizeImageName(name)]
+	if entry == nil {
+		return nil
+	}
+	return &entry.data
 }
 func Text(name string) (string, bool) {
 	state := active.Load()
