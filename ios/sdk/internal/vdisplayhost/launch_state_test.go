@@ -92,6 +92,24 @@ func TestNativeSourceAcknowledgement(t *testing.T) {
 	}
 }
 
+func TestLaunchTimeoutReportsColdStartStage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	err := waitLaunchSource(ctx, "test.app", 3, time.Millisecond, func() (launchSource, error) {
+		return launchSource{ContextSource: "frontboard", BundleID: "test.app", Generation: 3,
+			LaunchMode: "cold-start", LaunchPhase: "waiting-render-context", PreviousPID: 41,
+			PID: 42, TargetRestarted: true}, nil
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"mode=cold-start", "phase=waiting-render-context", "previousPID=41", "pid=42", "context=0", "restarted=true"} {
+		if !strings.Contains(err.Error(), part) {
+			t.Fatalf("missing %q: %v", part, err)
+		}
+	}
+}
+
 func TestLaunchNeedsTargetRenderContext(t *testing.T) {
 	base := launchSource{ContextSource: "frontboard", BundleID: "test.app", SceneID: "scene", PID: 42, ContextID: 7}
 	for _, tc := range []struct {

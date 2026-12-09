@@ -15,6 +15,16 @@ static kern_return_t ASRegister(NSString *name,mach_port_t port) {
     return publish && bootstrap ? publish(*bootstrap,name.UTF8String,port) : KERN_NOT_SUPPORTED;
 }
 
+static kern_return_t ASCheckPublication(NSString *name) {
+    kern_return_t (*lookup)(mach_port_t,const char *,mach_port_t *)=dlsym(RTLD_DEFAULT,"bootstrap_look_up");
+    mach_port_t *bootstrap=dlsym(RTLD_DEFAULT,"bootstrap_port");
+    if (!lookup || !bootstrap) return KERN_NOT_SUPPORTED;
+    mach_port_t port=MACH_PORT_NULL;
+    kern_return_t result=lookup(*bootstrap,name.UTF8String,&port);
+    if (MACH_PORT_VALID(port)) mach_port_deallocate(mach_task_self(),port);
+    return result;
+}
+
 static SEL ASSelector(id object,NSString *name) {
     SEL selector=NSSelectorFromString(name);
     if (![object respondsToSelector:selector])
@@ -43,6 +53,8 @@ static void ASVoid(id object,NSString *name) {
     mach_port_t _port;
     pid_t _clientPID;
     NSUInteger _initializationRequests;
+    NSUInteger _connectionAttempts,_rejectedConnections;
+    kern_return_t _publicationLookup;
     BOOL _published,_invalidated;
 }
 - (NSString *)machName { return _machName; }
@@ -50,7 +62,8 @@ static void ASVoid(id object,NSString *name) {
 - (NSDictionary *)diagnostics {
     [_lock lock];
     NSDictionary *result=@{@"clientPID":@(_clientPID),@"requests":@(_initializationRequests),
-        @"published":@(_published),@"invalidated":@(_invalidated)};
+        @"published":@(_published),@"invalidated":@(_invalidated),
+        @"connections":@(_connectionAttempts),@"rejected":@(_rejectedConnections),@"selfLookupStatus":@(_publicationLookup)};
     [_lock unlock];
     return result;
 }
@@ -100,7 +113,8 @@ static void ASVoid(id object,NSString *name) {
             ASSet(config,@"setDelegate:",weakServer);
         });
         ASVoid(server->_listener,@"activate");
-        id endpoint=[ASGet(server->_listener,@"endpoint") valueForKey:@"_endpoint"];
+        // Match the reference's KVC access, including runtime-only properties.
+        id endpoint=[[server->_listener valueForKey:@"endpoint"] valueForKey:@"_endpoint"];
         mach_port_t (*copyPort)(void *)=dlsym(RTLD_DEFAULT,"xpc_endpoint_copy_listener_port_4sim");
         if (!endpoint || !copyPort)
             @throw [NSException exceptionWithName:@"ApplicationSupportUnavailable" reason:@"Initialization endpoint publication unavailable" userInfo:nil];
@@ -112,6 +126,10 @@ static void ASVoid(id object,NSString *name) {
         if (result!=KERN_SUCCESS)
             @throw [NSException exceptionWithName:@"ApplicationSupportUnavailable" reason:[NSString stringWithFormat:@"Cannot publish initialization endpoint (%d)",result] userInfo:nil];
         server->_published=YES;
+        server->_publicationLookup=ASCheckPublication(server->_machName);
+        if (server->_publicationLookup!=KERN_SUCCESS)
+            @throw [NSException exceptionWithName:@"ApplicationSupportUnavailable"
+                reason:[NSString stringWithFormat:@"Published initialization endpoint cannot be looked up in host bootstrap (%d)",server->_publicationLookup] userInfo:nil];
         NSLog(@"[app-support] initialization endpoint ready for %@ scene=%@",bundle,sceneID);
         return server;
     } @catch (NSException *exception) {
@@ -122,6 +140,7 @@ static void ASVoid(id object,NSString *name) {
     }
 }
 - (void)listener:(id)listener didReceiveConnection:(id)connection withContext:(id)context {
+    [_lock lock];_connectionAttempts++;[_lock unlock];
     @try {
         id identity=ASCall(NSClassFromString(@"RBSProcessIdentity"),@"identityForEmbeddedApplicationIdentifier:",_bundleID);
         id predicate=ASCall(NSClassFromString(@"RBSProcessPredicate"),@"predicateMatchingIdentity:",identity);
@@ -135,6 +154,7 @@ static void ASVoid(id object,NSString *name) {
         if (accepted) _clientPID=pid;
         [_lock unlock];
         if (!accepted) {
+            [_lock lock];_rejectedConnections++;[_lock unlock];
             NSLog(@"[app-support] rejected initialization peer bundle=%@ pid=%d expected=%d",_bundleID,pid,expected);
             ASVoid(connection,@"invalidate"); return;
         }
@@ -164,6 +184,7 @@ static void ASVoid(id object,NSString *name) {
         [_lock unlock];
         ASVoid(connection,@"activate");
     } @catch (NSException *exception) {
+        [_lock lock];_rejectedConnections++;[_lock unlock];
         NSLog(@"[app-support] connection rejected: %@",exception.reason);
         @try { ASVoid(connection,@"invalidate"); } @catch (NSException *ignored) {}
     }

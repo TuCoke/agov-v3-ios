@@ -1,0 +1,7 @@
+build/
+sdk/
+.openidea/
+.agov-ios-build-*/
+.agov-ios-session.json
+autogo.local.json
+test-output/

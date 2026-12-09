@@ -6,6 +6,8 @@
 #include <mach/message.h>
 #include <signal.h>
 #include <errno.h>
+#include <unistd.h>
+#include <string.h>
 
 // These declarations describe the ABI. Classes are resolved after loading the
 // frameworks because they are unavailable on some supported iOS versions.
@@ -52,6 +54,9 @@ static id AGDisplayConfiguration(CGSize size) {
 + (instancetype)connectRunningBundle:(NSString *)bundle size:(CGSize)size sceneID:(NSString *)sceneID
                       configuration:(id)configuration error:(NSError **)error;
 - (void)connectPendingBundle:(NSString *)bundle size:(CGSize)size attempt:(NSUInteger)attempt;
+- (void)waitForPreviousProcess:(id)identity size:(CGSize)size;
+- (void)beginColdLaunch:(id)identity size:(CGSize)size;
+- (void)failLaunch:(NSString *)reason;
 @end
 
 @implementation AGFrontBoardScene {
@@ -67,6 +72,121 @@ static id AGDisplayConfiguration(CGSize size) {
     NSString *_sceneID;
     NSString *_bundle;
     int _pid;
+    int _previousPID;
+    BOOL _targetRestarted;
+    NSString *_launchPhase;
+    CFTimeInterval _exitDeadline;
+    NSUInteger _providerCalls;
+    int _providerPID;
+}
+- (void)failLaunch:(NSString *)reason {
+    if (_disconnected || _failure.length) return;
+    NSString *phase=_launchPhase ?: @"unknown";
+    _failure=[NSString stringWithFormat:@"Cold launch failed during %@: %@",phase,reason];
+    _launchPhase=@"failed";
+    NSLog(@"[FrontBoard] %@ (bundle=%@ previousPID=%d restarted=%d)",_failure,_bundle,_previousPID,_targetRestarted);
+    [self disconnect];
+}
+- (void)waitForPreviousProcess:(id)identity size:(CGSize)size {
+    if (_disconnected || _failure.length) return;
+    BOOL exited=_previousPID<=1;
+    if (!exited) {
+        int result=kill(_previousPID,0);
+        int code=errno;
+        exited=result<0 && code==ESRCH;
+        if (result<0 && code!=ESRCH && code!=EPERM) {
+            [self failLaunch:[NSString stringWithFormat:@"Cannot check old PID %d: %s",_previousPID,strerror(code)]];
+            return;
+        }
+    }
+    if (exited) { [self beginColdLaunch:identity size:size]; return; }
+    if (CACurrentMediaTime()>=_exitDeadline) {
+        [self failLaunch:[NSString stringWithFormat:@"Old PID %d did not exit within 3 seconds",_previousPID]];
+        return;
+    }
+    __weak AGFrontBoardScene *weakSelf=self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,50*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        [weakSelf waitForPreviousProcess:identity size:size];
+    });
+}
+- (void)beginColdLaunch:(id)identity size:(CGSize)size {
+    if (_disconnected || _failure.length) return;
+    @try {
+        _launchPhase=@"initializing";
+        NSError *initializationError=nil;
+        _initializationServer=[AGApplicationSupportServer startForBundle:_bundle sceneID:_sceneID
+            configuration:_configuration error:&initializationError];
+        if (!_initializationServer) @throw [NSException exceptionWithName:@"ApplicationSupportUnavailable"
+            reason:initializationError.localizedDescription ?: @"Target UIKit initialization failed" userInfo:nil];
+        NSDictionary *environment=@{@"APPLICATION_SUPPORT_SERVICE_MACH_NAME":_initializationServer.machName};
+        id manager=AGCall(NSClassFromString(@"FBProcessManager"),@"sharedInstance");
+        __weak AGFrontBoardScene *weakSelf=self;
+        id (^provider)(void)=^id {
+            AGFrontBoardScene *owner=weakSelf;
+            if (!owner || owner->_disconnected || owner->_failure.length) return nil;
+            @try {
+                @synchronized(owner) {owner->_providerCalls++;}
+                id context=[NSClassFromString(@"FBMutableProcessExecutionContext") new];
+                SEL setIdentity=NSSelectorFromString(@"setIdentity:");
+                SEL setEnvironment=NSSelectorFromString(@"setEnvironment:");
+                SEL setIntent=NSSelectorFromString(@"setLaunchIntent:");
+                if (![context respondsToSelector:setIdentity] || ![context respondsToSelector:setEnvironment] ||
+                    ![context respondsToSelector:setIntent])
+                    @throw [NSException exceptionWithName:@"ABIUnavailable" reason:@"Execution context launch setters unavailable" userInfo:nil];
+                ((void(*)(id,SEL,id))objc_msgSend)(context,setIdentity,identity);
+                ((void(*)(id,SEL,id))objc_msgSend)(context,setEnvironment,environment);
+                ((void(*)(id,SEL,NSInteger))objc_msgSend)(context,setIntent,4);
+                NSDictionary *received=[context valueForKey:@"environment"];
+                if (![received isKindOfClass:NSDictionary.class] ||
+                    ![received[@"APPLICATION_SUPPORT_SERVICE_MACH_NAME"] isEqual:owner->_initializationServer.machName])
+                    @throw [NSException exceptionWithName:@"EnvironmentUnavailable" reason:@"Execution context did not retain the UIKit initialization endpoint" userInfo:nil];
+                if (owner->_disconnected) return nil;
+                id process=AGCall1(manager,@"launchProcessWithContext:",context);
+                if (!process) @throw [NSException exceptionWithName:@"LaunchUnavailable" reason:@"Process manager returned no target process" userInfo:nil];
+                SEL pid=NSSelectorFromString(@"pid");
+                int launchedPID=[process respondsToSelector:pid] ? ((int(*)(id,SEL))objc_msgSend)(process,pid) : 0;
+                @synchronized(owner) {owner->_providerPID=launchedPID;}
+                NSLog(@"[FrontBoard] execution provider applied initialization environment bundle=%@ returnedPID=%d",owner->_bundle,launchedPID);
+                return process;
+            } @catch (NSException *exception) {
+                NSString *reason=[NSString stringWithFormat:@"Process execution provider: %@",exception.reason ?: exception.name];
+                dispatch_async(dispatch_get_main_queue(),^{[weakSelf failLaunch:reason];});
+                return nil;
+            }
+        };
+        SEL initialize=NSSelectorFromString(@"initWithProcessIdentity:executionContextProvider:");
+        _transaction=((id(*)(id,SEL,id,id))objc_msgSend)([NSClassFromString(@"FBApplicationProcessLaunchTransaction") alloc],initialize,identity,provider);
+        if (!_transaction) @throw [NSException exceptionWithName:@"LaunchUnavailable" reason:@"Process transaction allocation failed" userInfo:nil];
+        void (^complete)(void)=^{
+            dispatch_async(dispatch_get_main_queue(),^{
+                AGFrontBoardScene *owner=weakSelf;
+                if (!owner || owner->_disconnected || owner->_hostedScene || owner->_failure.length) return;
+                owner->_launchPhase=@"connecting-scene";
+                [owner connectPendingBundle:owner->_bundle size:size attempt:0];
+            });
+        };
+        SEL completion=NSSelectorFromString(@"setCompletionBlock:");
+        if (![_transaction respondsToSelector:completion] || ![_transaction respondsToSelector:NSSelectorFromString(@"begin")])
+            @throw [NSException exceptionWithName:@"ABIUnavailable" reason:@"Process transaction callbacks unavailable" userInfo:nil];
+        ((void(*)(id,SEL,id))objc_msgSend)(_transaction,completion,complete);
+        _launchPhase=@"launching-process";
+        AGVoid(_transaction,@"begin");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,15*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+            AGFrontBoardScene *owner=weakSelf;
+            if (!owner || owner->_disconnected || owner->_failure.length) return;
+            NSDictionary *source=[owner->_hostedScene sourceInfo];
+            if ([source[@"contextId"] unsignedIntValue]) {owner->_launchPhase=@"ready";return;}
+            NSDictionary *initialization=[owner->_initializationServer diagnostics];
+            NSUInteger calls=0;int providerPID=0;
+            @synchronized(owner) {calls=owner->_providerCalls;providerPID=owner->_providerPID;}
+            NSString *reason=[NSString stringWithFormat:@"No target render context within 15 seconds; providerCalls=%lu providerPID=%d initialization=%@",
+                (unsigned long)calls,providerPID,initialization ?: @{}];
+            [owner failLaunch:reason];
+        });
+        NSLog(@"[FrontBoard] cold launch transaction started bundle=%@ previousPID=%d",_bundle,_previousPID);
+    } @catch (NSException *exception) {
+        [self failLaunch:exception.reason ?: exception.name];
+    }
 }
 - (void)connectPendingBundle:(NSString *)bundle size:(CGSize)size attempt:(NSUInteger)attempt {
     if (_disconnected || _hostedScene || _failure.length) return;
@@ -85,12 +205,17 @@ static id AGDisplayConfiguration(CGSize size) {
             });
             return;
         }
-        _failure=failure.localizedDescription ?: @"Scene connection failed";
-        [_initializationServer invalidate];
-        NSLog(@"[FrontBoard] transaction completed, scene failed: %@",_failure);
+        [self failLaunch:failure.localizedDescription ?: @"Scene connection failed"];
+        return;
+    }
+    if ((_previousPID>1 && content->_pid==_previousPID) ||
+        (_initializationServer.clientPID>1 && content->_pid!=_initializationServer.clientPID)) {
+        [content disconnect];
+        [self failLaunch:@"RunningBoard returned a process different from this cold launch initialization client"];
         return;
     }
     _hostedScene=content;
+    _launchPhase=@"waiting-render-context";
     [self addChildViewController:content];
     content.view.transform=CGAffineTransformIdentity;
     content.view.frame=self.view.bounds;
@@ -114,76 +239,53 @@ static id AGDisplayConfiguration(CGSize size) {
             if (!dlopen(path.UTF8String,RTLD_LAZY|RTLD_GLOBAL))
                 @throw [NSException exceptionWithName:@"FrameworkUnavailable" reason:name userInfo:nil];
         }
+        pending->_launchPhase=@"preflight";
         id identity=AGCall1(NSClassFromString(@"RBSProcessIdentity"),@"identityForEmbeddedApplicationIdentifier:",bundle);
-        // A live process must not go through another launch transaction. This
-        // preserves its PID; connecting a new scene is still distinct from
-        // transferring the scene currently owned by SpringBoard.
-        id predicate=AGCall1(NSClassFromString(@"RBSProcessPredicate"),@"predicateMatchingIdentity:",identity);
-        Class handleClass=NSClassFromString(@"RBSProcessHandle");
-        SEL lookup=NSSelectorFromString(@"handleForPredicate:error:");
-        NSError *lookupError=nil;
-        id handle=[handleClass respondsToSelector:lookup] ?
-            ((id(*)(id,SEL,id,NSError **))objc_msgSend)(handleClass,lookup,predicate,&lookupError) : nil;
-        SEL pidSelector=NSSelectorFromString(@"pid");
-        int runningPID=[handle respondsToSelector:pidSelector] ?
-            ((int(*)(id,SEL))objc_msgSend)(handle,pidSelector) : 0;
-        if (runningPID>1) {
-            NSLog(@"[FrontBoard] connecting existing process pid=%d without relaunch",runningPID);
-            // If attachment fails, return the error. Do not silently retry by
-            // killing/relaunching the app and losing its current page.
-            return [self connectRunningBundle:bundle size:size sceneID:nil configuration:nil error:error];
-        }
-        pending->_sceneID=[NSString stringWithFormat:@"dev.gomaton.display.%@.%@",bundle,NSUUID.UUID.UUIDString];
-        pending->_configuration=AGDisplayConfiguration(size);
-        NSError *initializationError=nil;
-        pending->_initializationServer=[AGApplicationSupportServer startForBundle:bundle sceneID:pending->_sceneID
-            configuration:pending->_configuration error:&initializationError];
-        if (!pending->_initializationServer) @throw [NSException exceptionWithName:@"ApplicationSupportUnavailable"
-            reason:initializationError.localizedDescription ?: @"Target UIKit initialization failed" userInfo:nil];
-        NSDictionary *environment=@{@"APPLICATION_SUPPORT_SERVICE_MACH_NAME":pending->_initializationServer.machName};
         id manager=AGCall(NSClassFromString(@"FBProcessManager"),@"sharedInstance");
         Class transactionClass=NSClassFromString(@"FBApplicationProcessLaunchTransaction");
         SEL initialize=NSSelectorFromString(@"initWithProcessIdentity:executionContextProvider:");
-        if (!identity || ![transactionClass instancesRespondToSelector:initialize])
-            @throw [NSException exceptionWithName:@"ABIUnavailable" reason:@"Process launch transaction unavailable" userInfo:nil];
-        id (^provider)(void)=^id {
-            id context=[NSClassFromString(@"FBMutableProcessExecutionContext") new];
-            [context setValue:identity forKey:@"identity"];
-            [context setValue:environment forKey:@"environment"];
-            [context setValue:@4 forKey:@"launchIntent"];
-            return AGCall1(manager,@"launchProcessWithContext:",context);
-        };
-        pending->_transaction=((id(*)(id,SEL,id,id))objc_msgSend)([transactionClass alloc],initialize,identity,provider);
-        __weak AGFrontBoardScene *weakPending=pending;
-        void (^complete)(void)=^{
-            dispatch_async(dispatch_get_main_queue(),^{
-                AGFrontBoardScene *owner=weakPending;
-                if (!owner || owner->_disconnected) return;
-                [owner connectPendingBundle:bundle size:size attempt:0];
-            });
-        };
         SEL completion=NSSelectorFromString(@"setCompletionBlock:");
-        if (![pending->_transaction respondsToSelector:completion] ||
-            ![pending->_transaction respondsToSelector:NSSelectorFromString(@"begin")])
-            @throw [NSException exceptionWithName:@"ABIUnavailable" reason:@"Process transaction callbacks unavailable" userInfo:nil];
-        ((void(*)(id,SEL,id))objc_msgSend)(pending->_transaction,completion,complete);
-        AGVoid(pending->_transaction,@"begin");
-        // Match the host's bounded launch transaction model. A transaction
-        // that never calls completion must not remain "pending" forever.
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,10*NSEC_PER_SEC),dispatch_get_main_queue(),^{
-            AGFrontBoardScene *owner=weakPending;
-            if (!owner || owner->_disconnected || owner->_hostedScene || owner->_failure.length) return;
-            owner->_failure=@"Application process launch transaction timed out; target was not restarted";
-            [owner->_initializationServer invalidate];
-            @try { AGVoid(owner->_transaction,@"cancel"); }
-            @catch (NSException *exception) { NSLog(@"[FrontBoard] launch cancellation failed: %@",exception.reason); }
-            NSLog(@"[FrontBoard] %@",owner->_failure);
-        });
+        Class handleClass=NSClassFromString(@"RBSProcessHandle");
+        SEL lookup=NSSelectorFromString(@"handleForPredicate:error:");
+        // Check our launch ABI and display geometry before ending any target.
+        if (!identity || ![handleClass respondsToSelector:lookup] ||
+            ![transactionClass instancesRespondToSelector:initialize] ||
+            ![transactionClass instancesRespondToSelector:completion] ||
+            ![transactionClass instancesRespondToSelector:NSSelectorFromString(@"begin")] ||
+            ![manager respondsToSelector:NSSelectorFromString(@"launchProcessWithContext:")])
+            @throw [NSException exceptionWithName:@"ABIUnavailable" reason:@"Cold launch process APIs unavailable" userInfo:nil];
+        pending->_sceneID=[NSString stringWithFormat:@"dev.gomaton.display.%@.%@",bundle,NSUUID.UUID.UUIDString];
+        pending->_configuration=AGDisplayConfiguration(size);
+        id predicate=AGCall1(NSClassFromString(@"RBSProcessPredicate"),@"predicateMatchingIdentity:",identity);
+        if (!predicate) @throw [NSException exceptionWithName:@"IdentityUnavailable" reason:@"Target process predicate unavailable" userInfo:nil];
+        NSError *lookupError=nil;
+        id handle=((id(*)(id,SEL,id,NSError **))objc_msgSend)(handleClass,lookup,predicate,&lookupError);
+        SEL pidSelector=NSSelectorFromString(@"pid");
+        pending->_previousPID=[handle respondsToSelector:pidSelector] ?
+            ((int(*)(id,SEL))objc_msgSend)(handle,pidSelector) : 0;
+        if (pending->_previousPID==1 || pending->_previousPID==getpid())
+            @throw [NSException exceptionWithName:@"InvalidTarget" reason:@"Refusing to restart PID 1 or this host" userInfo:nil];
+        pending->_launchPhase=@"waiting-process-exit";
+        if (pending->_previousPID>1) {
+            NSLog(@"[FrontBoard] cold launch: ending previous target bundle=%@ pid=%d",bundle,pending->_previousPID);
+            int result=kill(pending->_previousPID,SIGKILL);
+            int code=errno;
+            if (result<0 && code!=ESRCH)
+                @throw [NSException exceptionWithName:@"ProcessStopFailed"
+                    reason:[NSString stringWithFormat:@"Cannot stop old PID %d: %s",pending->_previousPID,strerror(code)] userInfo:nil];
+            pending->_targetRestarted=result==0;
+        }
+        pending->_exitDeadline=CACurrentMediaTime()+3.0;
+        // No sleeping on UIKit's thread. Disconnect invalidates every weak callback.
+        __weak AGFrontBoardScene *weakPending=pending;
+        dispatch_async(dispatch_get_main_queue(),^{[weakPending waitForPreviousProcess:identity size:size];});
         return pending;
     } @catch (NSException *exception) {
+        NSString *reason=[NSString stringWithFormat:@"Cold launch failed during %@: %@",
+            pending->_launchPhase ?: @"preflight",exception.reason ?: exception.name];
         [pending disconnect];
         if (error) *error=[NSError errorWithDomain:@"dev.gomaton.frontboard" code:2 userInfo:@{
-            NSLocalizedDescriptionKey:exception.reason ?: exception.name}];
+            NSLocalizedDescriptionKey:reason}];
         return nil;
     }
 }
@@ -292,6 +394,18 @@ static id AGDisplayConfiguration(CGSize size) {
 // render context. Expose that distinction instead of declaring a frame ready.
 static uint32_t AGRemoteContext(CALayer *layer) {
     if ([layer isKindOfClass:NSClassFromString(@"CALayerHost")]) {
+        // AutoGo's native lookup uses KVC. Some runtime revisions expose the
+        // value through KVC even when respondsToSelector(contextId) is false.
+        @try {
+            id value=[layer valueForKey:@"contextId"];
+            if ([value respondsToSelector:@selector(unsignedIntValue)]) {
+                uint32_t context=[value unsignedIntValue];
+                if (context) return context;
+            }
+        } @catch (NSException *exception) {
+            // A private property may be absent on another OS; retain the
+            // typed getter and child traversal instead of accepting any layer.
+        }
         SEL get=NSSelectorFromString(@"contextId");
         if ([layer respondsToSelector:get]) {
             uint32_t context=((uint32_t(*)(id,SEL))objc_msgSend)(layer,get);
@@ -306,15 +420,25 @@ static uint32_t AGRemoteContext(CALayer *layer) {
 }
 - (NSDictionary *)sourceInfo {
     if (_failure.length) return @{@"bundleId":_bundle ?: @"",@"contextSource":@"frontboard",
-        @"contextId":@0,@"pending":@NO,@"error":_failure};
+        @"contextId":@0,@"pending":@NO,@"error":_failure,@"launchPhase":@"failed",
+        @"launchMode":@"cold-start",@"previousPID":@(_previousPID),@"targetRestarted":@(_targetRestarted)};
     if (_hostedScene) {
         NSMutableDictionary *source=[[_hostedScene sourceInfo] mutableCopy];
+        BOOL ready=[source[@"contextId"] unsignedIntValue]!=0;
+        if (ready) _launchPhase=@"ready";
+        source[@"pending"]=@(!ready && ![source[@"error"] length]);
+        source[@"launchPhase"]=_launchPhase ?: @"waiting-render-context";
+        source[@"launchMode"]=@"cold-start";
+        source[@"previousPID"]=@(_previousPID);
+        source[@"targetRestarted"]=@(_targetRestarted);
+        @synchronized(self) {source[@"providerCalls"]=@(_providerCalls);source[@"providerPID"]=@(_providerPID);}
         if (_initializationServer) source[@"initialization"]=[_initializationServer diagnostics];
         return source;
     }
-    if (_transaction) return @{@"bundleId":_bundle ?: @"", @"contextId":@0,
+    if (_transaction || _launchPhase.length) return @{@"bundleId":_bundle ?: @"", @"contextId":@0,
         @"contextAvailable":@NO, @"pending":_failure.length ? @NO : @YES,
-        @"error":_failure ?: @"", @"contextSource":@"frontboard"};
+        @"error":_failure ?: @"", @"contextSource":@"frontboard",@"launchMode":@"cold-start",
+        @"launchPhase":_launchPhase ?: @"initializing",@"previousPID":@(_previousPID),@"targetRestarted":@(_targetRestarted)};
     if (_pid>1 && kill(_pid,0)<0 && errno==ESRCH) {
         return @{@"sceneId":_sceneID ?: @"",@"bundleId":_bundle ?: @"",@"pid":@(_pid),
             @"contextSource":@"frontboard",@"contextId":@0,@"pending":@NO,
@@ -350,8 +474,8 @@ static uint32_t AGRemoteContext(CALayer *layer) {
         NSLog(@"FrontBoard presenter cleanup: %@",exception.reason);
     }
     _presenter=nil;
-    // Release only this host's scene. Keep the application's original scene
-    // and process alive.
+    // Release only this host's scene. Closing or failing a display never kills
+    // the new process; the previous process was stopped only at explicit launch.
     if (_scene) {
         id manager=AGCall(NSClassFromString(@"FBSceneManager"),@"sharedInstance");
         SEL destroy=NSSelectorFromString(@"destroyScene:withTransitionContext:");

@@ -9,14 +9,18 @@ import (
 // Internal launch acknowledgement. A request accepted by FrontBoard is not
 // sufficient evidence that the target application supplied a render context.
 type launchSource struct {
-	ContextSource string     `json:"contextSource"`
-	BundleID      string     `json:"bundleId"`
-	SceneID       string     `json:"sceneId"`
-	ContextID     uint32     `json:"contextId"`
-	PID           int        `json:"pid"`
-	Pending       sourceFlag `json:"pending"`
-	Error         string     `json:"error"`
-	Generation    uint64     `json:"generation"`
+	ContextSource   string     `json:"contextSource"`
+	BundleID        string     `json:"bundleId"`
+	SceneID         string     `json:"sceneId"`
+	ContextID       uint32     `json:"contextId"`
+	PID             int        `json:"pid"`
+	Pending         sourceFlag `json:"pending"`
+	Error           string     `json:"error"`
+	Generation      uint64     `json:"generation"`
+	LaunchMode      string     `json:"launchMode"`
+	LaunchPhase     string     `json:"launchPhase"`
+	PreviousPID     int        `json:"previousPID"`
+	TargetRestarted sourceFlag `json:"targetRestarted"`
 }
 
 // Require the same remote identity across two observations. A request receipt,
@@ -26,13 +30,17 @@ func waitLaunchSource(ctx context.Context, bundle string, generation uint64, int
 	defer timer.Stop()
 	var previous launchSource
 	var previousReady bool
+	timeoutError := func(err error) error {
+		return fmt.Errorf("waiting for %s render context (mode=%s phase=%s pid=%d previousPID=%d context=%d restarted=%t): %w",
+			bundle, previous.LaunchMode, previous.LaunchPhase, previous.PID, previous.PreviousPID, previous.ContextID, bool(previous.TargetRestarted), err)
+	}
 	for {
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("waiting for %s render context: %w", bundle, err)
+			return timeoutError(err)
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("waiting for %s render context: %w", bundle, ctx.Err())
+			return timeoutError(ctx.Err())
 		case <-timer.C:
 		}
 		source, err := poll()

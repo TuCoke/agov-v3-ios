@@ -184,7 +184,9 @@ func AppLaunch(bundleID string, displayID int) bool {
 			finish("Could not attach the remote presenter for initialization")
 			return false
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		// Native launch: at most 3s old-process exit + 15s initialization.
+		// Leave transport headroom so the host reports its actual failing stage.
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		err := waitLaunchSource(ctx, bundleID, reply.Generation, 25*time.Millisecond, func() (launchSource, error) {
 			var source launchSource
@@ -195,7 +197,7 @@ func AppLaunch(bundleID string, displayID int) bool {
 		})
 		if err != nil {
 			finish(err.Error())
-			LogE("AutoGoVdisplay", "launch: "+err.Error()+"; target was not restarted")
+			LogE("AutoGoVdisplay", "launch: "+err.Error()+"; failed launch rolled back; no automatic second restart")
 			return false
 		}
 		if !finish("") {

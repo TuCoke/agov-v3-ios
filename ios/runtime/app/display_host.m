@@ -653,9 +653,22 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
                 NSLog(@"[副屏复用] display=%@ pid=%@ context=%@ generation=%llu",key,source[@"pid"] ?: @0,source[@"contextId"] ?: @0,(unsigned long long)display.generation);
                 return @{@"sourceReused":@YES,@"source":source,@"generation":@(display.generation),@"_connectionEpoch":@1};
             }
-            if (error) *error=[NSError errorWithDomain:@"dev.gomaton.display" code:4 userInfo:@{
-                NSLocalizedDescriptionKey:[source[@"error"] length] ? source[@"error"] : @"Existing app scene has no render context; not restarting the app"}];
-            return nil;
+            if (![source[@"error"] length]) {
+                if (error) *error=[NSError errorWithDomain:@"dev.gomaton.display" code:4 userInfo:@{
+                    NSLocalizedDescriptionKey:@"Existing scene lost its render context; destroy the old display before a new cold launch"}];
+                return nil;
+            }
+            // Only another explicit LaunchApp may retry a failed transaction.
+            // Detach the failed owned scene before creating a fresh generation.
+            AGCancelVirtualTouches(key.intValue);
+            [_keyboardPanel closeDisplay:key.intValue];
+            [_textInput forgetDisplay:key.intValue];
+            [(AGFrontBoardScene *)display.content disconnect];
+            [display.preview setHostedView:nil];
+            [display.preview hidePreview];
+            display.preparingLaunch=NO;
+            display.attached=NO;
+            display.bundleID=nil;
         }
         if (external) {
             for (NSNumber *otherID in _displays) {
