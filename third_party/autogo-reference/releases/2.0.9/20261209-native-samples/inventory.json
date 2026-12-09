@@ -1,0 +1,109 @@
+{
+  "Artifact": "autogo.exe",
+  "ArtifactSHA256": "7254e13f61f41035be735263aa6c554e7776f200f6b0c7d3140fd7c176ac8ed7",
+  "ArtifactBytes": 213469696,
+  "Archives": 5,
+  "Files": [
+    {
+      "Path": "archive-01/classes.dex",
+      "Bytes": 12176,
+      "SHA256": "887e5596f9edb126101c24cff171a2dbab7c4ebf67d196c3b2bde3004538264b"
+    },
+    {
+      "Path": "archive-03/AutoGo/core/ios/libSTKit.a",
+      "Bytes": 308688,
+      "SHA256": "044adfd48f39a8461346e0420068f91c7e364f1b31511c002033c87c6b515e07"
+    },
+    {
+      "Path": "archive-03/AutoGo/core/rhino.dex",
+      "Bytes": 1193568,
+      "SHA256": "8dfc0b4be45bda58c70abec7a5279f53d0848dcda9bd65a08211aab512d592f3"
+    },
+    {
+      "Path": "archive-03/platforms/android/Release/classes.dex",
+      "Bytes": 312016,
+      "SHA256": "5ae6235bc4cab1fd47cbf0ae77e10a21cb83043f040c9650c520a9edbfa3f557"
+    },
+    {
+      "Path": "archive-03/platforms/ios/shell/AutoGoRunner.app/AutoGoRunner",
+      "Bytes": 439008,
+      "SHA256": "dc5d570a84d8a37880c1b726195a692ea052927df2fb6f6a4051d6de5584679b"
+    },
+    {
+      "Path": "archive-03/platforms/ios/shell/AutoGoRunner.app/agoverlayd",
+      "Bytes": 447136,
+      "SHA256": "4013e2c58cd4cda27ca84a810a99bed333b79a206c5b46cd291a7ef7f26f1be7"
+    },
+    {
+      "Path": "archive-03/platforms/ios/shell/AutoGoRunner.app/floatball",
+      "Bytes": 241056,
+      "SHA256": "3415473a667c3d38c3195039bac4673596f19abab328fffa0ab55c96abe10878"
+    },
+    {
+      "Path": "archive-04/app-release/assets/shell.dex",
+      "Bytes": 11363,
+      "SHA256": "6853f348b0ec09ce4ad577d14e2bd9b88a4a37181266edc239b4a467812fab3c"
+    },
+    {
+      "Path": "archive-04/app-release/classes.dex",
+      "Bytes": 7809648,
+      "SHA256": "f8c9087e15e94d19e8d07324d2f7f066c0a650302bc5928324d0e83690df0ccd"
+    },
+    {
+      "Path": "archive-04/app-release/classes2.dex",
+      "Bytes": 9023640,
+      "SHA256": "52c24dc91c9a3dacc2aa342ab9c89436e92633a84972e96c4f23afb10a5bdf5f"
+    },
+    {
+      "Path": "archive-04/app-release/classes3.dex",
+      "Bytes": 4189472,
+      "SHA256": "a39ec5956b22f86de5c7dd7041a4c370a7c59348e5ad9f3a6dccda197a447800"
+    },
+    {
+      "Path": "archive-05/resources/libs/arm64-v8a/libc++_shared.so",
+      "Bytes": 1794776,
+      "SHA256": "46b51d661454b9cfaf42c1dc90893b5ad601b7a7ffc2e09d44bb3cc9d20e7ae2"
+    },
+    {
+      "Path": "archive-05/resources/libs/arm64-v8a/libgoeval.so",
+      "Bytes": 15974248,
+      "SHA256": "c62eed37479876ab29bdf55489fc0a9649aee7071f85bc1d235c09bdc4a3e089"
+    },
+    {
+      "Path": "archive-05/resources/libs/arm64-v8a/libimgui.so",
+      "Bytes": 2369344,
+      "SHA256": "f3bd5fd3e2975a20b003d3a45a53ea9e39b700d9cf1ce6231da75dcceac3efa9"
+    },
+    {
+      "Path": "archive-05/resources/libs/arm64-v8a/libncnn.so",
+      "Bytes": 4618112,
+      "SHA256": "78d87845cda34d5aabbb4a19df215668909df9a28b7ad02fd2ec6bbc1ea12e72"
+    },
+    {
+      "Path": "archive-05/resources/libs/arm64-v8a/libopencv_core.so",
+      "Bytes": 4011472,
+      "SHA256": "3166d0a2459572d7f91d5b2dd9bd023e14e54e9c4b96fb0064ba72bf6d8c977e"
+    },
+    {
+      "Path": "archive-05/resources/libs/arm64-v8a/libopencv_imgcodecs.so",
+      "Bytes": 1726488,
+      "SHA256": "d5ce110b8ab2c12650856e70fe3ebc2f4cb4ec5c243d1ac72f9b461469d68be0"
+    },
+    {
+      "Path": "archive-05/resources/libs/arm64-v8a/libopencv_imgproc.so",
+      "Bytes": 3444008,
+      "SHA256": "2f9de83dab8dbf88dd80456cdef68e73655921d56adfc03665e0588e49f66a45"
+    },
+    {
+      "Path": "archive-05/resources/libs/arm64-v8a/libppocr.so",
+      "Bytes": 24498536,
+      "SHA256": "15e98562ad15754b7ed78ae5d40a73d28344018021f31594bb251ca7cb570643"
+    },
+    {
+      "Path": "archive-05/resources/libs/arm64-v8a/libyolo.so",
+      "Bytes": 647120,
+      "SHA256": "f0cd15e5d2b28e62115e90286ebe10cb7fbb81aa526debdcaced492eba67f506"
+    }
+  ],
+  "Scope": "Selected iOS host/STKit, Android DEX and ARM64 native samples; not source code or a full release backup. No signing/session data. Never executed by this tool."
+}

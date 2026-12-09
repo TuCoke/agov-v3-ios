@@ -17,6 +17,9 @@
 
 ## 后续导入
 
+另存的 `releases/2.0.9/20261209-native-samples/` 是供重新反编译的编译后二进制样本，包含iOS宿主/STKit、Android DEX和SDK ARM64库，与可读源码快照分开。每个样本的来源和SHA256见其inventory.json。
+`tools/reference-arm64` 提供带离线依赖的Go静态分析工具；`tools/reference-binaries` 可从原更新EXE重新提取选定样本。原始213 MB EXE没有放入Git，要继续反编译CLI本身仍需另行持有同哈希更新包。
+
 使用仓库 `tools/reference-import` 的 Go 工具，传入版本和唯一快照名称，可重复指定不同分类的输入。示例（从该工具目录运行）：
 
 ```powershell
