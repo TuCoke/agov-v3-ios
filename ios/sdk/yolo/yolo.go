@@ -6,7 +6,7 @@ package yolo
 #cgo android,arm64 LDFLAGS: -lyolo -lncnn
 #cgo android,amd64 LDFLAGS: -lyolo -lncnn
 #cgo android,386 LDFLAGS: -lyolo -lncnn
-#cgo ios,arm64 LDFLAGS: -lyolo -lncnn
+#cgo ios,arm64 LDFLAGS: -L${SRCDIR}/../../../out/ios/vision -lagov_yolo -lncnn -lc++
 */
 import "C"
 import (

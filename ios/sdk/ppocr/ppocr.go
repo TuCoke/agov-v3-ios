@@ -6,7 +6,7 @@ package ppocr
 #cgo android,arm64 LDFLAGS: -lppocr -lncnn
 #cgo android,amd64 LDFLAGS: -lppocr -lncnn
 #cgo android,386 LDFLAGS: -lppocr -lncnn
-#cgo ios,arm64 LDFLAGS: -lppocr -lncnn
+#cgo ios,arm64 LDFLAGS: -L${SRCDIR}/../../../out/ios/vision -lagov_ppocr -lncnn -lc++
 */
 import "C"
 import (

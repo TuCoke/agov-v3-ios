@@ -5,5 +5,5 @@ package imgui
 // #cgo android,arm64 LDFLAGS: -limgui
 // #cgo android,amd64 LDFLAGS: -limgui
 // #cgo android,386 LDFLAGS: -limgui
-// #cgo ios LDFLAGS: -limgui
+// #cgo ios LDFLAGS: -L${SRCDIR}/../../../out/ios/imgui -lagov_imgui -lc++
 import "C"

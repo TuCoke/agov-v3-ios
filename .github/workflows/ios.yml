@@ -34,7 +34,7 @@ jobs:
           path: |
             out/ios/vision
             out/ios/imgui
-          key: ${{ matrix.sdk }}-arm64-${{ env.XCODE_BUILD }}-${{ hashFiles('tools/ios_toolchain.ps1', 'tools/build_ios_vision.ps1', 'tools/package_ios_vision.ps1', 'tools/build_ios_imgui.ps1', 'ios/native/**', 'ios/imgui/**', 'ios/sdk/imgui/includes/**', 'ios/sdk/opencv/opencv2/**') }}
+          key: ${{ matrix.sdk }}-arm64-${{ env.XCODE_BUILD }}-${{ hashFiles('tools/ios_toolchain.ps1', 'tools/build_ios_vision.ps1', 'tools/package_ios_vision.ps1', 'tools/build_ios_imgui.ps1', 'ios/native/**', 'ios/imgui/**', 'ios/sdk/imgui/includes/**', 'ios/sdk/opencv/include-ios/**') }}
       - name: Build native archives from source
         if: steps.native.outputs.cache-hit != 'true'
         shell: pwsh
