@@ -137,7 +137,11 @@ func cmdUpdateSDK(e env, args []string) error {
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return errors.New("项目 sdk 必须是普通目录")
 		}
-		if resolved, err := filepath.EvalSymlinks(target); err != nil || !sameDirectoryPath(resolved, target) {
+		resolvedProject, pErr := filepath.EvalSymlinks(project)
+		if pErr != nil {
+			resolvedProject = project
+		}
+		if resolved, err := filepath.EvalSymlinks(target); err != nil || !sameDirectoryPath(resolved, filepath.Join(resolvedProject, "sdk")) {
 			return errors.New("项目 sdk 必须是项目内的普通目录")
 		}
 		old, err := readModule(e, target)
