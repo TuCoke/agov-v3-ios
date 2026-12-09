@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"gomaton.dev/sdk/internal/businesspause"
 )
 
 const (
@@ -318,7 +320,25 @@ func resolveEventCallback(event jsMessageEvent) func() {
 	defer handlerMu.RUnlock()
 
 	if event.ContextID == lifecycleContextID {
-		return lifecycleHandlers[LifecycleEvent(event.Message)]
+		lifecycle := LifecycleEvent(event.Message)
+		userHandler := lifecycleHandlers[lifecycle]
+		switch lifecycle {
+		case EventPause:
+			return func() {
+				businesspause.SetPaused(true)
+				if userHandler != nil {
+					userHandler()
+				}
+			}
+		case EventResume, EventStop:
+			return func() {
+				businesspause.SetPaused(false)
+				if userHandler != nil {
+					userHandler()
+				}
+			}
+		}
+		return userHandler
 	}
 
 	handler := messageHandler

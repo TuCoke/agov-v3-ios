@@ -2,6 +2,7 @@
 #import "control_pipe.h"
 #import "frame_pipe.h"
 #import "group_transport.h"
+#import "jetsam_guard.h"
 #include <spawn.h>
 #include <fcntl.h>
 #include <sys/wait.h>
@@ -22,6 +23,7 @@ NSDictionary *AGWorkerEval(NSString *context,NSString *script) {
     return [upstream request:@"script.eval" parameters:@{@"context":context,@"script":script} error:NULL] ?: @{@"status":@3};
 }
 int AGRunWorker(void) {
+    AGBypassJetsam();
     upstream=[[AGControlPipe alloc] initWithConnectedFD:3];
     if (!AGInstallVirtualDisplayHost([AGWorkerDisplay new])) return 1;
     [AGFramePipe consumeFD:4 epoch:1 mapDisplay:nil onDisconnect:nil];

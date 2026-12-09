@@ -4,6 +4,7 @@
 #import "system_overlay.h"
 #import "overlay_runner.h"
 #import "host_ui.h"
+#import "jetsam_guard.h"
 #import <TargetConditionals.h>
 #include <dlfcn.h>
 #include <spawn.h>
@@ -337,6 +338,7 @@ static void AGProbeRootFrontBoard(void) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
+        AGBypassJetsam();
         if (argc==2 && strcmp(argv[1],"--ag-ax-init")==0) {
             int (*initializeAX)(void)=dlsym(RTLD_DEFAULT,"AXInitializeMobileServices");
             return initializeAX ? initializeAX() : 78;
