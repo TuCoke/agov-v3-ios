@@ -21,6 +21,10 @@ type virtualCaptureTarget struct {
 }
 
 func captureDirect(id int, lookup func(int) (virtualCaptureTarget, bool), render func(virtualCaptureTarget, *image.NRGBA) int) (*image.NRGBA, int, bool, error) {
+	return captureDirectFormat(id, lookup, render, false)
+}
+
+func captureDirectFormat(id int, lookup func(int) (virtualCaptureTarget, bool), render func(virtualCaptureTarget, *image.NRGBA) int, encoderBGRA bool) (*image.NRGBA, int, bool, error) {
 	if id <= 0 || id > 1<<31-1 {
 		return nil, -1, false, errors.New("invalid display ID")
 	}
@@ -32,7 +36,8 @@ func captureDirect(id int, lookup func(int) (virtualCaptureTarget, bool), render
 	if t.DisplayID != id || !has || t.SceneID == "" || t.ConnectionEpoch == 0 || t.Width <= 0 || t.Height <= 0 || t.Width > 8192 || t.Height > 8192 || t.Width*t.Height > 33554432 {
 		return nil, -2, has, errors.New("invalid source target")
 	}
-	if t.Scale != 2 && t.Scale != 3 {
+	localHost := encoderBGRA && t.Scale == 1 && t.Generation != 0 && t.ContextSource == "" && t.ContextID == uint32(id) && t.SceneID == fmt.Sprint(id)
+	if t.Scale != 2 && t.Scale != 3 && !localHost {
 		return nil, -1, true, fmt.Errorf("unsupported source scale %g", t.Scale)
 	}
 	img := image.NewNRGBA(image.Rect(0, 0, t.Width, t.Height))

@@ -11,13 +11,51 @@ extern int AXBootstrap(void) __attribute__((weak_import));
 #import <objc/message.h>
 #include <dlfcn.h>
 #include <mach/mach.h>
+#include <string.h>
+#include <math.h>
 
 // CALayer's CPU renderer omits remote CALayerHost content. Ask the compositor
 // to render just this presentation layer, never the main display (which also
 // contains the preview and would recursively capture itself).
 // ABI and layer identity follow WebKit's QuartzCoreSPI.h / WKWebViewIOS.mm:
 // CARenderServerRenderLayerWithTransform(port, contextId, layer address, ...).
-static UIImage *AGRemotePresentationImage(UIView *view, CGSize pixels) {
+static CFTypeRef AGCreatePresentationSurface(CGSize pixels) CF_RETURNS_RETAINED;
+static CFTypeRef AGCreatePresentationSurface(CGSize pixels) {
+    if(!isfinite(pixels.width)||!isfinite(pixels.height)||pixels.width<1||pixels.height<1||
+       pixels.width>8192||pixels.height>8192||pixels.width*pixels.height>33554432)return NULL;
+    typedef CFTypeRef (*CreateSurface)(CFDictionaryRef);
+    CreateSurface create=(CreateSurface)dlsym(RTLD_DEFAULT,"IOSurfaceCreate");
+    if(!create)return NULL;
+    size_t width=pixels.width,height=pixels.height;
+    return create((__bridge CFDictionaryRef)@{
+        @"IOSurfaceWidth":@(width),@"IOSurfaceHeight":@(height),
+        @"IOSurfaceBytesPerElement":@4,@"IOSurfaceBytesPerRow":@(width*4),
+        @"IOSurfaceAllocSize":@(width*height*4),@"IOSurfacePixelFormat":@((uint32_t)0x42475241)});
+}
+// A process-wide retained-surface budget, distinct from queued and VT buffers.
+static NSUInteger AGRetainedSurfaceBytes;
+@interface AGCaptureSurface : NSObject
+@property(nonatomic,strong) id surface;
+@property(nonatomic) NSUInteger bytes;
++ (instancetype)forPixels:(CGSize)pixels;
+@end
+@implementation AGCaptureSurface
++ (instancetype)forPixels:(CGSize)pixels {
+    NSUInteger minimum=(NSUInteger)pixels.width*(NSUInteger)pixels.height*4;
+    if(minimum>16u*1024*1024)return nil;
+    @synchronized(self) {
+        if(AGRetainedSurfaceBytes+minimum>64u*1024*1024)return nil;
+        CFTypeRef raw=AGCreatePresentationSurface(pixels);if(!raw)return nil;
+        size_t (*allocated)(CFTypeRef)=dlsym(RTLD_DEFAULT,"IOSurfaceGetAllocSize");
+        NSUInteger bytes=allocated ? allocated(raw) : minimum;
+        if(bytes>16u*1024*1024 || AGRetainedSurfaceBytes+bytes>64u*1024*1024){CFRelease(raw);return nil;}
+        AGCaptureSurface *lease=[self new];lease.surface=CFBridgingRelease(raw);lease.bytes=bytes;
+        AGRetainedSurfaceBytes+=bytes;return lease;
+    }
+}
+- (void)dealloc { @synchronized(AGCaptureSurface.class){AGRetainedSurfaceBytes-=self.bytes;} }
+@end
+static UIImage *AGRemotePresentationImage(UIView *view, CGSize pixels,CFTypeRef reusableSurface) {
     if (!view.window || CGRectIsEmpty(view.bounds) || !isfinite(pixels.width) ||
         !isfinite(pixels.height) || pixels.width < 1 || pixels.height < 1 ||
         pixels.width > 8192 || pixels.height > 8192 || pixels.width*pixels.height > 33554432) return nil;
@@ -38,11 +76,25 @@ static UIImage *AGRemotePresentationImage(UIView *view, CGSize pixels) {
     CreateImage image=(CreateImage)dlsym(RTLD_DEFAULT,"UICreateCGImageFromIOSurface");
     if (!create || !render || !image) return nil;
     size_t width=(size_t)pixels.width,height=(size_t)pixels.height;
-    CFTypeRef surface=create((__bridge CFDictionaryRef)@{
-        @"IOSurfaceWidth":@(width),@"IOSurfaceHeight":@(height),
-        @"IOSurfaceBytesPerElement":@4,@"IOSurfaceBytesPerRow":@(width*4),
-        @"IOSurfaceAllocSize":@(width*height*4),@"IOSurfacePixelFormat":@((uint32_t)0x42475241)});
+    CFTypeRef surface=reusableSurface ? CFRetain(reusableSurface) : AGCreatePresentationSurface(pixels);
     if (!surface) return nil;
+    if(reusableSurface) {
+        typedef int (*SurfaceLock)(CFTypeRef,uint32_t,uint32_t*);
+        typedef void *(*SurfaceBase)(CFTypeRef);
+        typedef size_t (*SurfaceSize)(CFTypeRef);
+        SurfaceLock lock=(SurfaceLock)dlsym(RTLD_DEFAULT,"IOSurfaceLock"),unlock=(SurfaceLock)dlsym(RTLD_DEFAULT,"IOSurfaceUnlock");
+        SurfaceBase base=(SurfaceBase)dlsym(RTLD_DEFAULT,"IOSurfaceGetBaseAddress");
+        SurfaceSize size=(SurfaceSize)dlsym(RTLD_DEFAULT,"IOSurfaceGetAllocSize");
+        BOOL cleared=NO;
+        if(lock&&unlock&&base&&size&&!lock(surface,0,NULL)) {
+            void *bytes=base(surface);size_t length=size(surface);
+            BOOL valid=bytes && length>=width*height*4;
+            if(valid)memset(bytes,0,length);
+            int status=unlock(surface,0,NULL);
+            cleared=valid&&!status;
+        }
+        if(!cleared){CFRelease(surface);surface=AGCreatePresentationSurface(pixels);if(!surface)return nil;}
+    }
     [view layoutIfNeeded];
     [CATransaction flush];
     CATransform3D transform=CATransform3DMakeScale(width/view.bounds.size.width,height/view.bounds.size.height,1);
@@ -66,6 +118,17 @@ static UIImage *AGRemotePresentationImage(UIView *view, CGSize pixels) {
 @property(nonatomic) uint64_t sequence;
 @property(nonatomic) uint64_t generation;
 @property(nonatomic) BOOL preparingLaunch;
+@property(nonatomic,strong) UIGraphicsImageRenderer *renderer;
+@property(nonatomic) CGSize rendererPixels;
+@property(nonatomic) CGFloat rendererScale;
+@property(nonatomic) CFTimeInterval nextPreviewFrame;
+@property(nonatomic) uint64_t previewFrames;
+// This surface never backs a published preview image. Only synchronous copies
+// borrow it, and their temporary CGImages die before the next main-thread call.
+@property(nonatomic,strong) AGCaptureSurface *captureSurface;
+@property(nonatomic) CGSize captureSurfacePixels;
+@property(nonatomic) uint64_t captureSurfaceGeneration;
+@property(nonatomic,weak) UIView *captureSurfaceView;
 @property(nonatomic, strong) UIViewController *content;
 @property(nonatomic, weak) UIView<UIKeyInput> *textTarget;
 @property(nonatomic, strong) AGDisplayPreview *preview;
@@ -82,6 +145,8 @@ static UIImage *AGRemotePresentationImage(UIView *view, CGSize pixels) {
     int _lastID;
     BOOL _remote;
     CADisplayLink *_refresh;
+    NSArray<AGApplicationDisplay *> *_previewOrder;
+    NSUInteger _previewCursor;
     NSCondition *_frameCapacity;
     dispatch_queue_t _media;
     AGFramePipe *_framePipe;
@@ -102,6 +167,7 @@ static UIImage *AGRemotePresentationImage(UIView *view, CGSize pixels) {
         _container = container;
         _factory = [factory copy];
         _displays = [NSMutableDictionary dictionary];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(discardCaptureSurfaces) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
         _remote=fd>=0;
         _framePipe=_remote ? [[AGFramePipe alloc] initWithWriterFD:fd] : [AGFramePipe new];
         if (!_framePipe) return nil;
@@ -145,30 +211,53 @@ static UIImage *AGRemotePresentationImage(UIView *view, CGSize pixels) {
     return source;
 }
 
+- (void)discardCaptureSurfaces {
+    if(!NSThread.isMainThread){dispatch_async(dispatch_get_main_queue(),^{[self discardCaptureSurfaces];});return;}
+    for(AGApplicationDisplay *d in _displays.allValues){d.captureSurface=nil;d.renderer=nil;}
+}
+- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
+
 - (UIImage *)render:(AGApplicationDisplay *)display {
     // Remote compositor layers must be acquired from their scene context.
     // UIKit layer snapshots do not contain their pixels.
     if ([display.content isKindOfClass:AGFrontBoardScene.class])
-        return AGRemotePresentationImage(display.content.view,display.pixels);
+        return AGRemotePresentationImage(display.content.view,display.pixels,NULL);
     UIView *view = display.content.view;
     if (!view || (display.attached && !view.window) || CGRectIsEmpty(view.bounds)) return nil;
     [view layoutIfNeeded];
-    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
-    format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
-    format.scale = display.scale;
-    format.opaque = YES;
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:display.pixels format:format];
-    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+    if (!display.renderer || !CGSizeEqualToSize(display.rendererPixels,display.pixels) || display.rendererScale!=display.scale) {
+        UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+        format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
+        format.scale = display.scale;
+        format.opaque = YES;
+        display.renderer = [[UIGraphicsImageRenderer alloc] initWithSize:display.pixels format:format];
+        display.rendererPixels=display.pixels;display.rendererScale=display.scale;
+    }
+    return [display.renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
         CGContextScaleCTM(context.CGContext,display.pixels.width/view.bounds.size.width,display.pixels.height/view.bounds.size.height);
         [view.layer renderInContext:context.CGContext];
     }];
 }
 
-- (void)refreshVisibleDisplays {
-    for (AGApplicationDisplay *display in _displays.allValues) {
-        if (display.content && display.preview.window && display.preview.wantsFrame) {
-            @autoreleasepool { [display.preview presentImage:[self render:display].CGImage]; }
+- (void)refreshVisibleDisplays:(CADisplayLink *)clock {
+    if(!_previewOrder)_previewOrder=_displays.allValues;
+    NSUInteger count=_previewOrder.count;if(!count)return;
+    CFTimeInterval now=clock.timestamp,interval=clock.targetTimestamp-clock.timestamp;
+    if(now<=0)now=CACurrentMediaTime();if(interval<=0||interval>1)interval=1.0/60;
+    NSUInteger budget=MAX(1,(NSUInteger)ceil(count*15.0*interval)),rendered=0;
+    NSUInteger start=_previewCursor%count;
+    for(NSUInteger scan=0;scan<count;scan++) {
+        NSUInteger index=(start+scan)%count;
+        AGApplicationDisplay *display=_previewOrder[index];
+        if(!display.content||!display.preview.window||!display.preview.wantsFrame||now+0.001<display.nextPreviewFrame)continue;
+        @autoreleasepool {
+            UIImage *image=[self render:display];
+            [display.preview presentImage:image.CGImage];
+            if(image)display.previewFrames++;
         }
+        display.nextPreviewFrame=display.nextPreviewFrame<=0 ? now+1.0/15 : MAX(display.nextPreviewFrame+1.0/15,now+1.0/60);
+        _previewCursor=(index+1)%count;
+        if(++rendered>=budget)break;
     }
 }
 
@@ -195,14 +284,68 @@ static UIImage *AGRemotePresentationImage(UIView *view, CGSize pixels) {
 }
 
 - (BOOL)copyPixels:(AGApplicationDisplay *)display into:(void *)destination {
+    return [self copyPixels:display into:destination bgra:NO];
+}
+- (UIImage *)remoteCopyImage:(AGApplicationDisplay *)display {
+    UIView *view=display.content.view;
+    if(!display.captureSurface || !CGSizeEqualToSize(display.captureSurfacePixels,display.pixels) ||
+        display.captureSurfaceGeneration!=display.generation || display.captureSurfaceView!=view) {
+        display.captureSurface=nil;display.captureSurface=[AGCaptureSurface forPixels:display.pixels];
+        display.captureSurfacePixels=display.pixels;
+        display.captureSurfaceGeneration=display.generation;display.captureSurfaceView=view;
+    }
+    return AGRemotePresentationImage(view,display.pixels,(__bridge CFTypeRef)display.captureSurface.surface);
+}
+- (BOOL)copyPixels:(AGApplicationDisplay *)display into:(void *)destination bgra:(BOOL)bgra {
+    if ([display.content isKindOfClass:AGFrontBoardScene.class]) {
+        if(!NSThread.isMainThread || !destination)return NO;
+        @autoreleasepool {
+            UIImage *image=[self remoteCopyImage:display];
+            if(!image)return NO;
+            size_t w=display.pixels.width,h=display.pixels.height;
+            CGColorSpaceRef rgb=CGColorSpaceCreateDeviceRGB();
+            CGBitmapInfo fmt=bgra ? kCGImageAlphaNoneSkipFirst|kCGBitmapByteOrder32Little : kCGImageAlphaNoneSkipLast|kCGBitmapByteOrder32Big;
+            CGContextRef context=rgb ? CGBitmapContextCreate(destination,w,h,8,w*4,rgb,fmt) : NULL;
+            if(rgb)CGColorSpaceRelease(rgb);
+            if(!context)return NO;
+            CGContextDrawImage(context,CGRectMake(0,0,w,h),image.CGImage);
+            CGContextRelease(context);
+            uint8_t *p=destination;for(size_t i=3;i<w*h*4;i+=4)p[i]=255;
+            return YES;
+        }
+    }
+    // A local opaque UIKit page can draw straight into the caller's storage.
+    // Remote CALayerHost pixels still require the compositor path below.
+    UIView *view=display.content.view;
+    if (destination && ![display.content isKindOfClass:AGFrontBoardScene.class] && display.scale==1 &&
+        view && (!display.attached || view.window) && !CGRectIsEmpty(view.bounds)) {
+        size_t width=display.pixels.width,height=display.pixels.height;
+        if (!width || !height) return NO;
+        [view layoutIfNeeded];
+        CGColorSpaceRef rgb=CGColorSpaceCreateDeviceRGB();
+        CGBitmapInfo format=bgra ? (kCGImageAlphaNoneSkipFirst|kCGBitmapByteOrder32Little) : (kCGImageAlphaNoneSkipLast|kCGBitmapByteOrder32Big);
+        CGContextRef context=rgb ? CGBitmapContextCreate(destination,width,height,8,width*4,rgb,format) : NULL;
+        if(rgb)CGColorSpaceRelease(rgb);
+        if(!context)return NO;
+        // Match the opaque renderer's black background and UIKit coordinates.
+        CGContextSetRGBFillColor(context,0,0,0,1);
+        CGContextFillRect(context,CGRectMake(0,0,width,height));
+        CGContextTranslateCTM(context,0,height);
+        CGContextScaleCTM(context,width/view.bounds.size.width,-(CGFloat)height/view.bounds.size.height);
+        [view.layer renderInContext:context];
+        CGContextRelease(context);
+        uint8_t *pixels=destination;
+        for(size_t i=3;i<width*height*4;i+=4)pixels[i]=255;
+        return YES;
+    }
     UIImage * __attribute__((objc_precise_lifetime)) image = [self render:display];
     CGImageRef frame = image.CGImage;
     if (!frame) return NO;
     size_t width = CGImageGetWidth(frame), height = CGImageGetHeight(frame);
     if (width != display.pixels.width || height != display.pixels.height) return NO;
     CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
-    CGContextRef context = CGBitmapContextCreate(destination,width,height,8,width*4,rgb,
-                                kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
+    CGBitmapInfo format=bgra ? (kCGImageAlphaNoneSkipFirst|kCGBitmapByteOrder32Little) : (kCGImageAlphaNoneSkipLast|kCGBitmapByteOrder32Big);
+    CGContextRef context = CGBitmapContextCreate(destination,width,height,8,width*4,rgb,format);
     CGColorSpaceRelease(rgb);
     if (!context) return NO;
     CGContextDrawImage(context,CGRectMake(0,0,width,height),frame);
@@ -216,6 +359,34 @@ static UIImage *AGRemotePresentationImage(UIView *view, CGSize pixels) {
     if (!display || display.generation!=generation || display.pixels.width!=w || display.pixels.height!=h) return -5;
     return [self copyPixels:display into:pixels] ? 0 : -1;
 }
+- (int)copyDisplayBGRA:(int)identifier generation:(uint64_t)generation width:(int)w height:(int)h into:(void *)pixels {
+    AGApplicationDisplay *display=_displays[@(identifier)];
+    if(!pixels || !display || display.generation!=generation || display.pixels.width!=w || display.pixels.height!=h)return -5;
+    return [self copyPixels:display into:pixels bgra:YES] ? 0 : -1;
+}
+- (int)copyDisplayROI:(int)identifier generation:(uint64_t)generation width:(int)w height:(int)h x:(int)x y:(int)y regionWidth:(int)rw regionHeight:(int)rh into:(void *)pixels {
+    AGApplicationDisplay *display=_displays[@(identifier)];
+    if(!NSThread.isMainThread||!pixels||!display||display.generation!=generation||display.pixels.width!=w||display.pixels.height!=h)return -5;
+    if(x<0||y<0||rw<=0||rh<=0||rw>w||rh>h||x>w-rw||y>h-rh)return -2;
+    @autoreleasepool {
+        UIView *view=display.content.view;
+        if(!view || (display.attached&&!view.window) || CGRectIsEmpty(view.bounds))return -1;
+        CGColorSpaceRef rgb=CGColorSpaceCreateDeviceRGB();
+        CGContextRef c=rgb ? CGBitmapContextCreate(pixels,rw,rh,8,(size_t)rw*4,rgb,kCGImageAlphaNoneSkipLast|kCGBitmapByteOrder32Big) : NULL;
+        if(rgb)CGColorSpaceRelease(rgb);if(!c)return -1;
+        if(![display.content isKindOfClass:AGFrontBoardScene.class] && display.scale==1){
+            [view layoutIfNeeded];CGContextSetRGBFillColor(c,0,0,0,1);CGContextFillRect(c,CGRectMake(0,0,rw,rh));
+            CGContextTranslateCTM(c,-x,rh+y);CGContextScaleCTM(c,w/view.bounds.size.width,-h/view.bounds.size.height);
+            [view.layer renderInContext:c];
+        }else{
+            UIImage *image=[display.content isKindOfClass:AGFrontBoardScene.class] ? [self remoteCopyImage:display] : [self render:display];
+            if(!image || CGImageGetWidth(image.CGImage)!=(size_t)w || CGImageGetHeight(image.CGImage)!=(size_t)h){CGContextRelease(c);return -1;}
+            CGContextTranslateCTM(c,-x,rh+y-h);CGContextDrawImage(c,CGRectMake(0,0,w,h),image.CGImage);
+        }
+        CGContextRelease(c);uint8_t *p=pixels;for(size_t i=3;i<(size_t)rw*rh*4;i+=4)p[i]=255;
+        return 0;
+    }
+}
 
 - (NSDictionary *)capture:(AGApplicationDisplay *)display identifier:(int)identifier {
     size_t width=display.pixels.width,height=display.pixels.height;
@@ -223,9 +394,9 @@ static UIImage *AGRemotePresentationImage(UIView *view, CGSize pixels) {
     if (![self copyPixels:display into:bytes.mutableBytes]) return nil;
     uint64_t sequence = ++display.sequence;
     dispatch_async(_media,^{
-        [self releaseFrameBytes:bytes.length];
         AGFrameFields f={identifier,(uint32_t)width,(uint32_t)height,(uint32_t)width*4,sequence,0};
         [self->_framePipe send:f pixels:bytes];
+        [self releaseFrameBytes:bytes.length];
     });
     return @{@"sequence":@(sequence), @"_connectionEpoch":@1};
 }
@@ -452,6 +623,7 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
         display.content.view.frame=(CGRect){CGPointZero,display.pixels};
         display.content.view.backgroundColor=UIColor.blackColor;
         _displays[key]=display;
+        _previewOrder=nil;
         return @{@"displayId":key,@"_connectionEpoch":@1};
     }
     if ([op isEqual:@"primary-node-action"]) {
@@ -520,6 +692,8 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
         [_keyboardPanel closeDisplay:key.intValue];
         [_textInput forgetDisplay:key.intValue];
         display.generation++;
+        display.captureSurface=nil;
+        display.renderer=nil;
         display.nodeToken=NSUUID.UUID.UUIDString;
         display.nodeViews=[NSMapTable strongToWeakObjectsMapTable];
         display.nodeKeys=[NSMapTable weakToStrongObjectsMapTable];
@@ -584,9 +758,10 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
         }
         if (![display.preview applyCommand:command a:[p[@"a"] intValue] b:[p[@"b"] intValue]
                                       text:p[@"text"] inContainer:_container]) return nil;
+        if(command==1)display.nextPreviewFrame=0;
         if (command==1 && !_refresh && ![display.content isKindOfClass:AGFrontBoardScene.class]) {
-            _refresh=[CADisplayLink displayLinkWithTarget:self selector:@selector(refreshVisibleDisplays)];
-            _refresh.preferredFramesPerSecond=15;
+            _refresh=[CADisplayLink displayLinkWithTarget:self selector:@selector(refreshVisibleDisplays:)];
+            _refresh.preferredFramesPerSecond=60;
             [_refresh addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         }
     } else if ([op isEqual:@"keyboard-open"]) {
@@ -661,6 +836,8 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
         if ((display.attached && !display.content.viewIfLoaded.window) || !p[@"text"] || !field || ![field isDescendantOfView:display.content.view] ||
             editableView(field,display.content.view)!=field) return nil;
         [field insertText:p[@"text"]];
+    } else if ([op isEqual:@"preview-stats"]) {
+        return @{@"frames":@(display.previewFrames)};
     } else if ([op isEqual:@"capture-target"]) {
         if (!display.content) return nil;
         if ([display.content isKindOfClass:AGFrontBoardScene.class]) {
@@ -684,6 +861,7 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
         if ([display.content isKindOfClass:AGFrontBoardScene.class])
             [(AGFrontBoardScene *)display.content disconnect];
         [_displays removeObjectForKey:key];
+        _previewOrder=nil;
         uint64_t finalSequence=++display.sequence;
         dispatch_async(_media,^{ AGFrameFields f={key.unsignedIntValue,0,0,0,finalSequence,1}; [self->_framePipe send:f pixels:nil]; });
     } else return nil;

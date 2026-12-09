@@ -31,7 +31,12 @@ ag_ios_result AGCapture(NSDictionary *args);
 NSDictionary *AGCaptureProbe(NSArray *displayNames,int width,int height);
 // 返回独立拥有的图像，调用者必须 CGImageRelease；采集资源在内部串行保护。
 CGImageRef AGCopyScreenImage(int width, int height, NSString **error);
+// Retained source image plus the same oriented geometry used by ScreenshotRaw.
+CGImageRef AGCopyMainScreenSource(int *width, int *height, int *rotation);
 void AGReleaseCaptureSurface(void);
+void AGInvalidateCaptureImage(void);
+void AGInvalidateAfterInput(void);
+void AGMainCaptureStats(uint64_t *renders,uint64_t *hits);
 void AGDrawImage(CGContextRef context, CGImageRef image, int width, int height, int rotation);
 // 编码与原始帧回调只在回调期间借用数据，跨回调保留时必须复制。
 typedef void (*AGH264Callback)(const uint8_t *, int);

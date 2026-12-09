@@ -331,6 +331,10 @@ static ag_ios_result AGInputBody(NSString *op, NSDictionary *args) {
 }
 
 ag_ios_result AGInput(NSString *op,NSDictionary *args){
-    if(AGInputWriteRequired(op))return AGWithInputLease(^{return AGInputBody(op,args);});
+    if(AGInputWriteRequired(op)){
+        AGInvalidateAfterInput();
+        ag_ios_result result=AGWithInputLease(^{return AGInputBody(op,args);});
+        AGInvalidateAfterInput();return result;
+    }
     return AGInputBody(op,args);
 }

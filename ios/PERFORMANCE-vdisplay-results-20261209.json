@@ -1,0 +1,89 @@
+{
+  "secondary-direct": [
+    {
+      "Round": 1,
+      "DisplayID": 1,
+      "Packets": 75,
+      "WallSeconds": 5.04891375,
+      "CPUSeconds": 1.452975,
+      "AllocatedBytes": 276815072,
+      "GCCount": 37
+    },
+    {
+      "Round": 2,
+      "DisplayID": 1,
+      "Packets": 74,
+      "WallSeconds": 5.029107958,
+      "CPUSeconds": 1.4648830000000004,
+      "AllocatedBytes": 273099160,
+      "GCCount": 36
+    },
+    {
+      "Round": 3,
+      "DisplayID": 1,
+      "Packets": 75,
+      "WallSeconds": 5.047737542,
+      "CPUSeconds": 1.4281069999999998,
+      "AllocatedBytes": 276787640,
+      "GCCount": 34
+    }
+  ],
+  "secondary-after": [
+    {
+      "Round": 1,
+      "DisplayID": 1,
+      "Packets": 75,
+      "WallSeconds": 5.048884708,
+      "CPUSeconds": 1.629163,
+      "AllocatedBytes": 276815640,
+      "GCCount": 36
+    },
+    {
+      "Round": 2,
+      "DisplayID": 1,
+      "Packets": 75,
+      "WallSeconds": 5.050305375,
+      "CPUSeconds": 1.691471,
+      "AllocatedBytes": 276793912,
+      "GCCount": 36
+    },
+    {
+      "Round": 3,
+      "DisplayID": 1,
+      "Packets": 75,
+      "WallSeconds": 5.051160791,
+      "CPUSeconds": 1.6615220000000006,
+      "AllocatedBytes": 276793112,
+      "GCCount": 36
+    }
+  ],
+  "secondary-direct-check": [
+    {
+      "Round": 1,
+      "DisplayID": 1,
+      "Packets": 75,
+      "WallSeconds": 5.06004025,
+      "CPUSeconds": 1.53921,
+      "AllocatedBytes": 276809344,
+      "GCCount": 37
+    },
+    {
+      "Round": 2,
+      "DisplayID": 1,
+      "Packets": 75,
+      "WallSeconds": 5.048413166,
+      "CPUSeconds": 1.474967,
+      "AllocatedBytes": 276793048,
+      "GCCount": 36
+    },
+    {
+      "Round": 3,
+      "DisplayID": 1,
+      "Packets": 75,
+      "WallSeconds": 5.0560505,
+      "CPUSeconds": 1.5237479999999999,
+      "AllocatedBytes": 276792216,
+      "GCCount": 36
+    }
+  ]
+}

@@ -24,16 +24,30 @@ static id unpack(ag_ios_result result) {
 
 extern int proc_pidpath(int pid, void *buffer, uint32_t buffersize);
 
-void *BridgeScreenshotRaw(int *outWidth, int *outHeight, int *outBytesPerRow, int *outRotation) {
+static CGImageRef copyMainScreenSource(int *outWidth,int *outHeight,int *outRotation,BOOL fresh) {
     @autoreleasepool {
         NSDictionary *info = unpack(AGDisplayInfo());
         int w = [info[@"width"] intValue], h = [info[@"height"] intValue];
         if (w <= 0 || h <= 0 || (uint64_t)w*h > 32000000) return NULL;
         NSString *failure = nil;
+        // Public/raw screenshots already have their own Go reuse window.
+        // Force a new source here rather than stacking two 15 ms windows.
+        if(fresh)AGInvalidateCaptureImage();
         CGImageRef image = AGCopyScreenImage(w,h,&failure);
         if (!image) { NSLog(@"AGOV capture: %@", failure); return NULL; }
         int rotation = [info[@"rotation"] intValue];
         if (rotation & 1) { int tmp=w; w=h; h=tmp; }
+        *outWidth=w;*outHeight=h;*outRotation=rotation;
+        return image;
+    }
+}
+CGImageRef AGCopyMainScreenSource(int *w,int *h,int *rotation){return copyMainScreenSource(w,h,rotation,NO);}
+
+void *BridgeScreenshotRaw(int *outWidth, int *outHeight, int *outBytesPerRow, int *outRotation) {
+    @autoreleasepool {
+        int w=0,h=0,rotation=0;
+        CGImageRef image=copyMainScreenSource(&w,&h,&rotation,YES);
+        if (!image) return NULL;
         void *pixels = calloc(h, (size_t)w*4);
         CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
         CGContextRef context = pixels ? CGBitmapContextCreate(pixels,w,h,8,w*4,rgb,kCGBitmapByteOrder32Little|kCGImageAlphaPremultipliedFirst) : NULL;

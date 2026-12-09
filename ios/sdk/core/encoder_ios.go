@@ -10,9 +10,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"gomaton.dev/sdk/internal/encoderpolicy"
 	"gomaton.dev/sdk/internal/stream"
 	"gomaton.dev/sdk/internal/vdisplayhost"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 )
@@ -25,6 +27,18 @@ func encoderPixels(id int) ([]byte, int, int, error) {
 	}
 	Mutex.Lock(id)
 	defer Mutex.Unlock(id)
+	if vdisplayhost.EncoderBGRAAvailable() {
+		pixels, w, h, status, err := vdisplayhost.CaptureEncoderBGRA(id)
+		if err == nil {
+			virtualRenders.Add(1)
+			return pixels, w, h, nil
+		}
+		// Unsupported rendering can use the existing same-display fallback.
+		// Retired or replaced source identities must never be retried as pixels.
+		if status != -1 {
+			return nil, 0, 0, fmt.Errorf("capture BGRA display %d: %w", id, err)
+		}
+	}
 	frame, info, err := CaptureVirtualScreen(id)
 	if err != nil && info.HasSource && info.Status == -1 {
 		frame, err = vdisplayhost.Capture(id)
@@ -45,6 +59,7 @@ func runAVC(ctx context.Context, c stream.Config) error {
 }
 
 var avcOwner sync.Mutex
+var avcOutputCount atomic.Uint64
 var avcPacketLock sync.RWMutex
 var avcPacketCallback func([]byte)
 
@@ -79,6 +94,7 @@ func runAVCPackets(ctx context.Context, c stream.Config, callback func([]byte) e
 		}
 	}()
 	start := time.Now()
+	var policy encoderpolicy.Policy
 	tick := time.NewTicker(time.Second / time.Duration(fps))
 	defer tick.Stop()
 	for {
@@ -88,6 +104,69 @@ func runAVCPackets(ctx context.Context, c stream.Config, callback func([]byte) e
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-tick.C:
+		}
+		pending := int(C.agov_avc_pending(session))
+		if width > 0 && height > 0 {
+			limit := max(1, min(4, (32<<20)/(width*height*4)))
+			if pending >= limit {
+				pending = 4
+			}
+		}
+		switch policy.Step(time.Now(), avcOutputCount.Load(), pending) {
+		case encoderpolicy.Skip:
+			continue
+		case encoderpolicy.Recover:
+			C.agov_avc_abort(session)
+			session = nil
+			width, height = 0, 0
+			continue
+		case encoderpolicy.Fail:
+			// A stalled codec must not enter the normal draining destructor.
+			C.agov_avc_abort(session)
+			session = nil
+			return errors.New("H.264 encoder produced no output after three recoveries")
+		}
+		if c.DisplayID == 0 {
+			w, h := C.int(width), C.int(height)
+			status := C.agov_avc_capture_main(&session, &w, &h, C.int(bitrate), C.int64_t(time.Since(start).Microseconds()))
+			width, height = int(w), int(h)
+			if status != 0 {
+				return fmt.Errorf("capture/encode main display: OSStatus %d", status)
+			}
+			continue
+		}
+		if vdisplayhost.EncoderBGRAAvailable() {
+			var prepared unsafe.Pointer
+			var force C.int
+			Mutex.Lock(c.DisplayID)
+			status, err := vdisplayhost.WithEncoderTarget(c.DisplayID, func(id int, generation uint64, w, h int) int {
+				if session == nil || width != w || height != h {
+					force = 1
+					if session != nil {
+						s := C.agov_avc_finish(session)
+						session = nil
+						if s != 0 {
+							return int(s)
+						}
+					}
+					width, height = w, h
+				}
+				return int(C.agov_avc_prepare_secondary(&session, C.int(w), C.int(h), C.int(bitrate), C.int(id), C.uint64_t(generation), &prepared))
+			})
+			Mutex.Unlock(c.DisplayID)
+			if err == nil {
+				s := C.agov_avc_submit_prepared(session, prepared, C.int64_t(time.Since(start).Microseconds()), force)
+				C.agov_avc_discard_prepared(prepared)
+				if s != 0 {
+					return fmt.Errorf("submit secondary native frame: %d", s)
+				}
+				virtualRenders.Add(1)
+				continue
+			}
+			C.agov_avc_discard_prepared(prepared)
+			if status != -1 {
+				return err
+			}
 		}
 		pixels, w, h, err := encoderPixels(c.DisplayID)
 		if err != nil {
@@ -121,6 +200,9 @@ func runAVCPackets(ctx context.Context, c stream.Config, callback func([]byte) e
 
 //export agovIOSPacket
 func agovIOSPacket(p unsafe.Pointer, length C.int) {
+	if p != nil && length > 1 {
+		avcOutputCount.Add(1)
+	}
 	avcPacketLock.RLock()
 	cb := avcPacketCallback
 	avcPacketLock.RUnlock()

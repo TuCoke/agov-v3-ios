@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"gomaton.dev/sdk/internal/frameview"
 	"gomaton.dev/sdk/internal/vdisplayhost"
 )
 
@@ -47,6 +48,9 @@ func (n *UiObject) nativeAction(op int, text string, start, end int) bool {
 	}
 	if n.currentNative() == nil {
 		return false
+	}
+	if op != 0 && op != 101 {
+		defer frameview.Invalidate(n.displayId)
 	}
 	value := C.CString(text)
 	defer C.free(unsafe.Pointer(value))

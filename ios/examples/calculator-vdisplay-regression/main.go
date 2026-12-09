@@ -93,6 +93,12 @@ func run() error {
 		fmt.Printf("[PASS] round=%d displayId=%d PID=%d; preview restored, source %d×%d\n", round, id, pid, w, h)
 	}
 	after := images.CaptureScreen(w*9/10, h*3/4, w-8, h*3/4+40, 0)
+	if err := captureStress(id, w, h); err != nil {
+		return err
+	}
+	if err := captureVideo(id, w, h); err != nil {
+		return err
+	}
 	if err := shot("calculator-secondary", id); err != nil {
 		return err
 	}

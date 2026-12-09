@@ -6,7 +6,11 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"gomaton.dev/sdk/internal/colorcount"
 	"gomaton.dev/sdk/internal/displayid"
+	"gomaton.dev/sdk/internal/frameview"
+	"gomaton.dev/sdk/internal/imagework"
+	"gomaton.dev/sdk/internal/vdisplayhost"
 	"gomaton.dev/sdk/resource"
 	"image"
 	"image/color"
@@ -27,13 +31,15 @@ import (
 )
 
 var capCb func(*image.NRGBA)
-var startCallbackStream sync.Once
+var callbackWorker sync.Once
+var callbackChanges = make(chan struct{}, 1)
 
 type screenCapture struct {
-	img        *image.NRGBA // Immutable after publication; never exposed to callers.
-	fallback   *image.NRGBA // Requested media reply, not yet published by screenImage.
-	main       core.MainScreenState
-	capturedAt time.Time // Successful capture completion; cache reads never extend this window.
+	img            *image.NRGBA // Immutable after publication; never exposed to callers.
+	fallback       *image.NRGBA // Requested media reply, not yet published by screenImage.
+	main           core.MainScreenState
+	capturedAt     time.Time // Successful capture completion; cache reads never extend this window.
+	fallbackLogged bool
 }
 
 const captureReuseWindow = 15 * time.Millisecond
@@ -44,6 +50,8 @@ var (
 )
 
 func init() {
+	frameview.SetSource(screenImage)
+	frameview.SetInvalidator(invalidateCachedFrame)
 	core.RawFrameSetSink(receiveFrame)
 }
 
@@ -155,10 +163,14 @@ func screenImage(displayId int) *image.NRGBA {
 		var m core.VirtualCaptureInfo
 		img, m, err = core.CaptureVirtualScreen(displayId)
 		if err != nil && m.Status == -1 && m.HasSource {
-			core.LogE("AutoGoImages", "direct source capture unsupported; requesting host snapshot fallback")
 			capMu.Lock()
+			report := !capture.fallbackLogged
+			capture.fallbackLogged = true
 			capture.fallback = nil
 			capMu.Unlock()
+			if report {
+				core.LogE("AutoGoImages", "direct source capture unsupported; requesting host snapshot fallback")
+			}
 			if core.VdisplayCaptureNow(displayId) {
 				capMu.Lock()
 				if capImages[displayId] == capture {
@@ -226,19 +238,55 @@ func SetCallback(callback func(img *image.NRGBA)) {
 	capMu.Lock()
 	capCb = callback
 	capMu.Unlock()
-	if callback != nil {
-		startCallbackStream.Do(func() { go core.RawFrameStart() })
+	// Serialize/coalesce native transitions outside both the metadata lock and
+	// the native callback thread. Stop may wait for that native thread to drain.
+	callbackWorker.Do(func() {
+		go func() {
+			owned := false
+			for range callbackChanges {
+				capMu.RLock()
+				wanted := capCb != nil
+				capMu.RUnlock()
+				if wanted {
+					if !owned && !core.MainCaptureState().BackgroundActive {
+						owned = true
+					}
+					if owned {
+						core.RawFrameStart()
+					}
+				} else if owned {
+					core.RawFrameStop()
+					owned = false
+				}
+			}
+		}()
+	})
+	select {
+	case callbackChanges <- struct{}{}:
+	default:
 	}
 }
 
 // CaptureScreen synchronously refreshes the selected screen and returns independent
-// pixels. For 15 ms after a successful capture, each display reuses its internal
-// frame without querying native state. After that, main-screen dirty hits avoid
+// pixels. Small explicit virtual-screen regions use a fresh native ROI copy.
+// Other requests reuse each display's internal frame for 15 ms after capture,
+// without querying native state. After that, main-screen dirty hits avoid
 // render/readback; virtual screens capture because no change token is verified.
 // Cache reads do not extend the window. Returned pixels are always independent.
 // Failure outside the reuse window returns nil, not old pixels.
 func CaptureScreen(x1, y1, x2, y2 int, displayIDs ...int) *image.NRGBA {
 	displayId := displayid.First(displayIDs)
+	if displayId > 0 && x2 > 0 && y2 > 0 {
+		core.Mutex.Lock(displayId)
+		im, status, _ := vdisplayhost.CaptureROI(displayId, x1, y1, x2, y2)
+		core.Mutex.Unlock(displayId)
+		if status == 0 {
+			return im
+		}
+		if status != -1 {
+			return nil
+		}
+	}
 	capimg := screenImage(displayId)
 	if capimg == nil {
 		return nil
@@ -350,12 +398,21 @@ func GetColorCountInRegion(x1, y1, x2, y2 int, colorStr string, sim float32, dis
 	colorStr = strings.ReplaceAll(colorStr, "#", "")
 	colorStr = strings.ReplaceAll(colorStr, " ", "")
 	colorStr = strings.ReplaceAll(colorStr, `"`, "")
-	img := CaptureScreen(x1, y1, x2, y2, displayId)
+	// The cached frame is immutable. Read it directly rather than making the
+	// public CaptureScreen copy; its ownership guarantee remains unchanged.
+	img := screenImage(displayId)
 	if img == nil {
 		return 0
 	}
-	width := img.Rect.Dx()
-	height := img.Rect.Dy()
+	if x2 == 0 || x2 > img.Rect.Dx() {
+		x2 = img.Rect.Dx()
+	}
+	if y2 == 0 || y2 > img.Rect.Dy() {
+		y2 = img.Rect.Dy()
+	}
+	if x1 < 0 || y1 < 0 || x1 >= x2 || y1 >= y2 {
+		return 0
+	}
 	var c2s, c3s []color.NRGBA
 	arr := strings.Split(colorStr, "|")
 	for _, str := range arr {
@@ -363,19 +420,7 @@ func GetColorCountInRegion(x1, y1, x2, y2 int, colorStr string, sim float32, dis
 		c2s = append(c2s, c2)
 		c3s = append(c3s, c3)
 	}
-	s := 0
-	for i := 0; i < height; i++ {
-		for j := 0; j < width; j++ {
-			c1 := getPixFromData(&img.Pix, width, j, i)
-			for t := 0; t < len(c2s); t++ {
-				if isColorMatch(c1, c2s[t], c3s[t]) {
-					s++
-					break
-				}
-			}
-		}
-	}
-	return s
+	return colorcount.Count(img, x1, y1, x2, y2, c2s, c3s)
 }
 
 func DetectsMultiColors(colors string, sim float32, displayIDs ...int) bool {
@@ -569,11 +614,13 @@ func ToNrgba(img image.Image) *image.NRGBA {
 	}
 	bounds := img.Bounds()
 	nrgbaImg := image.NewNRGBA(bounds)
-	var wg sync.WaitGroup
-	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-		wg.Add(1)
-		go func(y int) {
-			defer wg.Done()
+	imagework.Rows(bounds.Min.Y, bounds.Max.Y, bounds.Dx(), func(first, last int) {
+		for y := first; y < last; y++ {
+			if rgba, ok := img.(*image.RGBA); ok {
+				src, dst := rgba.PixOffset(bounds.Min.X, y), nrgbaImg.PixOffset(bounds.Min.X, y)
+				copy(nrgbaImg.Pix[dst:dst+bounds.Dx()*4], rgba.Pix[src:src+bounds.Dx()*4])
+				continue
+			}
 			for x := bounds.Min.X; x < bounds.Max.X; x++ {
 				srcColor := img.At(x, y)
 				r, g, b, a := srcColor.RGBA()
@@ -583,9 +630,8 @@ func ToNrgba(img image.Image) *image.NRGBA {
 				nrgbaImg.Pix[i+2] = uint8(b >> 8)
 				nrgbaImg.Pix[i+3] = uint8(a >> 8)
 			}
-		}(y)
-	}
-	wg.Wait()
+		}
+	})
 	return nrgbaImg
 }
 
@@ -667,19 +713,12 @@ func Clip(img *image.NRGBA, x1, y1, x2, y2 int) *image.NRGBA {
 	width := x2 - x1
 	height := y2 - y1
 	newImg := image.NewNRGBA(image.Rect(0, 0, width, height))
-	var wg sync.WaitGroup
-	for y := 0; y < height; y++ {
-		wg.Add(1)
-		go func(y int) {
-			defer wg.Done()
-			for x := 0; x < width; x++ {
-				srcIdx := (y1+y)*img.Stride + (x1+x)*4
-				dstIdx := y*newImg.Stride + x*4
-				copy(newImg.Pix[dstIdx:dstIdx+4], img.Pix[srcIdx:srcIdx+4])
-			}
-		}(y)
-	}
-	wg.Wait()
+	imagework.Rows(0, height, width, func(first, last int) {
+		for y := first; y < last; y++ {
+			src, dst := img.PixOffset(x1, y1+y), y*newImg.Stride
+			copy(newImg.Pix[dst:dst+width*4], img.Pix[src:src+width*4])
+		}
+	})
 	return newImg
 }
 
@@ -698,67 +737,64 @@ func Rotate(img *image.NRGBA, degree int) *image.NRGBA {
 func Grayscale(img *image.NRGBA) *image.Gray {
 	bounds := img.Bounds()
 	grayImg := image.NewGray(bounds)
-	var wg sync.WaitGroup
-	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-		wg.Add(1)
-		go func(y int) {
-			defer wg.Done()
+	imagework.Rows(bounds.Min.Y, bounds.Max.Y, bounds.Dx(), func(first, last int) {
+		for y := first; y < last; y++ {
 			for x := bounds.Min.X; x < bounds.Max.X; x++ {
-				originalColor := img.At(x, y)
-				grayColor := color.GrayModel.Convert(originalColor)
-				grayImg.Set(x, y, grayColor)
+				i := img.PixOffset(x, y)
+				grayImg.Pix[grayImg.PixOffset(x, y)] = imagework.Gray8(img.Pix[i : i+4])
 			}
-		}(y)
-	}
-	wg.Wait()
+		}
+	})
 	return grayImg
 }
 
 func ApplyThreshold(img *image.NRGBA, threshold, maxVal int, typ string) *image.Gray {
 	bounds := img.Bounds()
 	grayImg := image.NewGray(bounds)
-	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-		for x := bounds.Min.X; x < bounds.Max.X; x++ {
-			originalColor := color.GrayModel.Convert(img.At(x, y)).(color.Gray)
-			pixel := originalColor.Y
-			var newPixel uint8
-			switch typ {
-			case "BINARY":
-				if int(pixel) > threshold {
-					newPixel = uint8(maxVal)
-				} else {
-					newPixel = 0
-				}
-			case "BINARY_INV":
-				if int(pixel) > threshold {
-					newPixel = 0
-				} else {
-					newPixel = uint8(maxVal)
-				}
-			case "TRUNC":
-				if int(pixel) > threshold {
-					newPixel = uint8(threshold)
-				} else {
+	imagework.Rows(bounds.Min.Y, bounds.Max.Y, bounds.Dx(), func(first, last int) {
+		for y := first; y < last; y++ {
+			for x := bounds.Min.X; x < bounds.Max.X; x++ {
+				i := img.PixOffset(x, y)
+				pixel := imagework.Gray8(img.Pix[i : i+4])
+				var newPixel uint8
+				switch typ {
+				case "BINARY":
+					if int(pixel) > threshold {
+						newPixel = uint8(maxVal)
+					} else {
+						newPixel = 0
+					}
+				case "BINARY_INV":
+					if int(pixel) > threshold {
+						newPixel = 0
+					} else {
+						newPixel = uint8(maxVal)
+					}
+				case "TRUNC":
+					if int(pixel) > threshold {
+						newPixel = uint8(threshold)
+					} else {
+						newPixel = pixel
+					}
+				case "TOZERO":
+					if int(pixel) > threshold {
+						newPixel = pixel
+					} else {
+						newPixel = 0
+					}
+				case "TOZERO_INV":
+					if int(pixel) > threshold {
+						newPixel = 0
+					} else {
+						newPixel = pixel
+					}
+				default:
 					newPixel = pixel
 				}
-			case "TOZERO":
-				if int(pixel) > threshold {
-					newPixel = pixel
-				} else {
-					newPixel = 0
-				}
-			case "TOZERO_INV":
-				if int(pixel) > threshold {
-					newPixel = 0
-				} else {
-					newPixel = pixel
-				}
-			default:
-				newPixel = pixel
+				grayImg.Set(x, y, color.Gray{Y: newPixel})
 			}
-			grayImg.Set(x, y, color.Gray{Y: newPixel})
 		}
-	}
+	})
 	return grayImg
 }
 
@@ -766,11 +802,19 @@ func ApplyAdaptiveThreshold(img *image.NRGBA, maxValue float64, adaptiveMethod s
 	bounds := img.Bounds()
 	grayImg := Grayscale(img) // 先将图像灰度化
 	dstImg := image.NewGray(bounds)
-	var wg sync.WaitGroup
-	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-		wg.Add(1)
-		go func(y int) {
-			defer wg.Done()
+	var weights []float64
+	radius := blockSize / 2
+	if adaptiveMethod == "GAUSSIAN_C" && blockSize > 0 && blockSize <= 64 {
+		size := 2*radius + 1
+		weights = make([]float64, size*size)
+		for j := -radius; j <= radius; j++ {
+			for i := -radius; i <= radius; i++ {
+				weights[(j+radius)*size+i+radius] = math.Exp(-float64(i*i+j*j) / (2 * float64(blockSize*blockSize)))
+			}
+		}
+	}
+	imagework.Rows(bounds.Min.Y, bounds.Max.Y, bounds.Dx(), func(first, last int) {
+		for y := first; y < last; y++ {
 			for x := bounds.Min.X; x < bounds.Max.X; x++ {
 				var sum, sumWeight, mean float64
 				for j := -blockSize / 2; j <= blockSize/2; j++ {
@@ -780,7 +824,12 @@ func ApplyAdaptiveThreshold(img *image.NRGBA, maxValue float64, adaptiveMethod s
 						if xx >= bounds.Min.X && xx < bounds.Max.X && yy >= bounds.Min.Y && yy < bounds.Max.Y {
 							pixel := grayImg.GrayAt(xx, yy).Y
 							if adaptiveMethod == "GAUSSIAN_C" {
-								weight := math.Exp(-(float64(i*i + j*j)) / (2.0 * float64(blockSize*blockSize)))
+								var weight float64
+								if weights != nil {
+									weight = weights[(j+radius)*(2*radius+1)+i+radius]
+								} else {
+									weight = math.Exp(-(float64(i*i + j*j)) / (2.0 * float64(blockSize*blockSize)))
+								}
 								sum += float64(pixel) * weight
 								sumWeight += weight
 							} else {
@@ -818,23 +867,19 @@ func ApplyAdaptiveThreshold(img *image.NRGBA, maxValue float64, adaptiveMethod s
 
 				dstImg.SetGray(x, y, color.Gray{Y: newPixel})
 			}
-		}(y)
-	}
-	wg.Wait()
+		}
+	})
 	return dstImg
 }
 
 func ApplyBinarization(img *image.NRGBA, threshold int) *image.Gray {
 	bounds := img.Bounds()
 	grayImg := image.NewGray(bounds)
-	var wg sync.WaitGroup
-	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-		wg.Add(1)
-		go func(y int) {
-			defer wg.Done()
+	imagework.Rows(bounds.Min.Y, bounds.Max.Y, bounds.Dx(), func(first, last int) {
+		for y := first; y < last; y++ {
 			for x := bounds.Min.X; x < bounds.Max.X; x++ {
-				originalColor := color.GrayModel.Convert(img.At(x, y)).(color.Gray)
-				pixel := originalColor.Y
+				i := img.PixOffset(x, y)
+				pixel := imagework.Gray8(img.Pix[i : i+4])
 				var newPixel uint8
 				if int(pixel) > threshold {
 					newPixel = uint8(255)
@@ -843,9 +888,8 @@ func ApplyBinarization(img *image.NRGBA, threshold int) *image.Gray {
 				}
 				grayImg.SetGray(x, y, color.Gray{Y: newPixel})
 			}
-		}(y)
-	}
-	wg.Wait()
+		}
+	})
 	return grayImg
 }
 
@@ -945,7 +989,7 @@ func genRange(dir, x1, y1, x2, y2 int) opRange2D {
 // FindImage returns the best non-scaled template match in a screen region.
 func FindImage(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayIDs ...int) (int, int) {
 	displayId := displayid.First(displayIDs)
-	return firstMatch(matchImage(CaptureScreen(x1, y1, x2, y2, displayId), x1, y1, template, isGray, isTransparent, sim, false))
+	return firstMatch(matchImage(frameview.Read(x1, y1, x2, y2, displayId), x1, y1, template, isGray, isTransparent, sim, false))
 }
 
 // FindImageFromResource uses the same matcher with a preloaded image resource.
@@ -955,7 +999,7 @@ func FindImageFromResource(x1, y1, x2, y2 int, name string, isGray, isTransparen
 	if t == nil {
 		return -1, -1
 	}
-	return firstMatch(matchDecodedImage(CaptureScreen(x1, y1, x2, y2, displayId), x1, y1, t, isGray, isTransparent, sim, false))
+	return firstMatch(matchDecodedImage(frameview.Read(x1, y1, x2, y2, displayId), x1, y1, t, isGray, isTransparent, sim, false))
 }
 
 // FindImageFromImage searches in memory; coordinates are relative to the image origin.
@@ -966,5 +1010,5 @@ func FindImageFromImage(img *image.NRGBA, template *[]byte, isGray, isTransparen
 // FindImageAll returns non-overlapping matches in descending similarity order.
 func FindImageAll(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayIDs ...int) []Point {
 	displayId := displayid.First(displayIDs)
-	return matchImage(CaptureScreen(x1, y1, x2, y2, displayId), x1, y1, template, isGray, isTransparent, sim, true)
+	return matchImage(frameview.Read(x1, y1, x2, y2, displayId), x1, y1, template, isGray, isTransparent, sim, true)
 }

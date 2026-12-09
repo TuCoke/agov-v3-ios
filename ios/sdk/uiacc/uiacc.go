@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"gomaton.dev/sdk/internal/frameview"
 	"os"
 	"regexp"
 	"strings"
@@ -924,6 +925,9 @@ func (n *UiObject) GetMultiLine() bool { return n != nil && (n.MultiLine || n.Cl
 func (n *UiObject) action(name, text string, start, end int) bool {
 	if n == nil || n.lease == nil || n.lease.released.Load() {
 		return false
+	}
+	if n.nativeHandle == 0 && name != "valid" && name != "focused" {
+		defer frameview.Invalidate(n.displayId)
 	}
 	if n.nativeHandle != 0 {
 		ops := map[string]int{"valid": 0, "setText": 10, "selection": 11, "copy": 12, "cut": 13, "paste": 14, "scrollForward": 20, "scrollBackward": 21, "focused": 101, "show": 3}

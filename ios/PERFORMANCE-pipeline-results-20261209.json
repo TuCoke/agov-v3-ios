@@ -1,0 +1,192 @@
+{
+  "Date": "2026-12-09",
+  "Device": "iPhone12,1 / iOS 16.5.1",
+  "Workload": "real main home screen, 828x1792, 15 FPS, 1.5 Mbps configured; three 5-second sessions before/after",
+  "Baseline": "previous pooled encoder plus Go ScreenshotRaw round trip",
+  "Optimized": "same native raw capture and encoder, full-frame C-to-Go clone removed for DisplayID 0",
+  "CPUUnit": "100%=one logical core, process only",
+  "AllocationUnit": "cumulative Go allocation, not all native allocations or RSS",
+  "BaselineSamples": [
+    {
+      "Round": 1,
+      "Width": 828,
+      "Height": 1792,
+      "FPS": 15,
+      "Bitrate": 1500000,
+      "Packets": 75,
+      "Bytes": 543361,
+      "WallSeconds": 5.0612185,
+      "CPUSeconds": 1.197448,
+      "CPUPercentOneCore": 23.659282838707718,
+      "PacketsPerSecond": 14.818565924391528,
+      "AllocatedBytes": 446594680,
+      "GCCount": 38,
+      "RSSStartBytes": 50855936,
+      "RSSEndBytes": 68026368
+    },
+    {
+      "Round": 2,
+      "Width": 828,
+      "Height": 1792,
+      "FPS": 15,
+      "Bitrate": 1500000,
+      "Packets": 75,
+      "Bytes": 537883,
+      "WallSeconds": 5.058427,
+      "CPUSeconds": 1.264404,
+      "CPUPercentOneCore": 24.99599183698806,
+      "PacketsPerSecond": 14.826743570679186,
+      "AllocatedBytes": 446578872,
+      "GCCount": 67,
+      "RSSStartBytes": 69107712,
+      "RSSEndBytes": 71729152
+    },
+    {
+      "Round": 3,
+      "Width": 828,
+      "Height": 1792,
+      "FPS": 15,
+      "Bitrate": 1500000,
+      "Packets": 75,
+      "Bytes": 542672,
+      "WallSeconds": 5.060991708,
+      "CPUSeconds": 1.2489969999999997,
+      "CPUPercentOneCore": 24.67889836740273,
+      "PacketsPerSecond": 14.819229970570028,
+      "AllocatedBytes": 446582584,
+      "GCCount": 54,
+      "RSSStartBytes": 71827456,
+      "RSSEndBytes": 71794688
+    }
+  ],
+  "OptimizedSamples": [
+    {
+      "Round": 1,
+      "Width": 828,
+      "Height": 1792,
+      "FPS": 15,
+      "Bitrate": 1500000,
+      "Packets": 75,
+      "Bytes": 545093,
+      "WallSeconds": 5.059024583,
+      "CPUSeconds": 1.070783,
+      "CPUPercentOneCore": 21.165799502105322,
+      "PacketsPerSecond": 14.824992203442708,
+      "AllocatedBytes": 1154208,
+      "GCCount": 0,
+      "RSSStartBytes": 50626560,
+      "RSSEndBytes": 55443456
+    },
+    {
+      "Round": 2,
+      "Width": 828,
+      "Height": 1792,
+      "FPS": 15,
+      "Bitrate": 1500000,
+      "Packets": 75,
+      "Bytes": 544380,
+      "WallSeconds": 5.066054333,
+      "CPUSeconds": 1.1163569999999998,
+      "CPUPercentOneCore": 22.036025013156916,
+      "PacketsPerSecond": 14.804420772089653,
+      "AllocatedBytes": 1142288,
+      "GCCount": 0,
+      "RSSStartBytes": 61210624,
+      "RSSEndBytes": 61620224
+    },
+    {
+      "Round": 3,
+      "Width": 828,
+      "Height": 1792,
+      "FPS": 15,
+      "Bitrate": 1500000,
+      "Packets": 75,
+      "Bytes": 538772,
+      "WallSeconds": 5.061475958,
+      "CPUSeconds": 1.029633,
+      "CPUPercentOneCore": 20.342544517525496,
+      "PacketsPerSecond": 14.817812160395132,
+      "AllocatedBytes": 1133984,
+      "GCCount": 0,
+      "RSSStartBytes": 61800448,
+      "RSSEndBytes": 61784064
+    }
+  ],
+  "CPUReductionPercent": 13.349579880797592,
+  "GoAllocationReductionPercent": 99.7439474313406,
+  "BaselineDecoded": [
+    {
+      "error": "",
+      "finalBarVerified": false,
+      "frames": 75,
+      "height": 1792,
+      "phase": "main-1",
+      "visibleFrameVerified": true,
+      "width": 828
+    },
+    {
+      "error": "",
+      "finalBarVerified": false,
+      "frames": 75,
+      "height": 1792,
+      "phase": "main-2",
+      "visibleFrameVerified": true,
+      "width": 828
+    },
+    {
+      "error": "",
+      "finalBarVerified": false,
+      "frames": 75,
+      "height": 1792,
+      "phase": "main-3",
+      "visibleFrameVerified": true,
+      "width": 828
+    }
+  ],
+  "OptimizedDecoded": [
+    {
+      "error": "",
+      "finalBarVerified": false,
+      "frames": 75,
+      "height": 1792,
+      "phase": "main-1",
+      "staticRegionRGBMAE": 0.0002693933963479626,
+      "visibleFrameVerified": true,
+      "width": 828
+    },
+    {
+      "error": "",
+      "finalBarVerified": false,
+      "frames": 75,
+      "height": 1792,
+      "phase": "main-2",
+      "staticRegionRGBMAE": 0.0002693933963479626,
+      "visibleFrameVerified": true,
+      "width": 828
+    },
+    {
+      "error": "",
+      "finalBarVerified": false,
+      "frames": 75,
+      "height": 1792,
+      "phase": "main-3",
+      "staticRegionRGBMAE": 0.004303266687749628,
+      "visibleFrameVerified": true,
+      "width": 828
+    }
+  ],
+  "Files": [
+    {
+      "File": "ios/sdk/core/encoder_ios.go",
+      "SHA256": "2438DB04450513BFD86A0C352DEA23CB3B8BAE61DE3691E2CBB0BC7DA06B3430"
+    },
+    {
+      "File": "ios/sdk/core/encoder_ios.m",
+      "SHA256": "2E6BFB16F54FFD28EA7C08781DD516FD145B32A1F599FF2587506CFE4A381507"
+    },
+    {
+      "File": "ios/sdk/core/encoder_ios.h",
+      "SHA256": "957DF3A5733150D08BA4A81BEE887D264413D03E31B898C3A9B5DEFF72CD0B0C"
+    }
+  ]
+}

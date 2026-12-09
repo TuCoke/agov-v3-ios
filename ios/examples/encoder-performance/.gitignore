@@ -1,0 +1,4 @@
+build/
+.agov-ios-build-*/
+sdk/
+.openidea/

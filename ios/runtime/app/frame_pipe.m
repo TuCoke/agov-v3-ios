@@ -1,6 +1,7 @@
 #import "frame_pipe.h"
 #import "host.h"
 #import "socket_io.h"
+#include <sys/time.h>
 
 static BOOL receiveFrame(int fd,uint64_t epoch,int (^map)(int)) {
     uint8_t prefix[4],header[40];
@@ -35,6 +36,12 @@ static BOOL receiveFrame(int fd,uint64_t epoch,int (^map)(int)) {
 - (instancetype)initWithWriterFD:(int)fd {
     if ((self=[super init])) {
         _writer=fd;
+        // A stopped media consumer must not pin the serial media queue and its
+        // frame reservations indefinitely. Partial-write timeout retires the
+        // connection below; never continue a truncated wire frame.
+        struct timeval timeout={3,0};
+        int noSignal=1;
+        if(setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout))<0 || setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&noSignal,sizeof(noSignal))<0)return nil;
         self.connected=YES;
     }
     return self;

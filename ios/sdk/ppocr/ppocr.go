@@ -12,6 +12,8 @@ import "gomaton.dev/sdk/internal/displayid"
 import "C"
 import (
 	"encoding/json"
+	"gomaton.dev/sdk/internal/frameview"
+	"gomaton.dev/sdk/internal/workbudget"
 	"image"
 	"strings"
 	"sync"
@@ -24,6 +26,7 @@ type Ppocr struct {
 	handle  unsafe.Pointer
 	mutex   sync.Mutex
 	version int
+	packed  []byte
 }
 
 type Result struct {
@@ -60,7 +63,7 @@ func New(version string) *Ppocr {
 
 func (p *Ppocr) Ocr(x1, y1, x2, y2 int, colorStr string, displayIDs ...int) []Result {
 	displayId := displayid.First(displayIDs)
-	return p.ocr(images.CaptureScreen(x1, y1, x2, y2, displayId), x1, y1, colorStr)
+	return p.ocr(frameview.Read(x1, y1, x2, y2, displayId), x1, y1, colorStr)
 }
 
 func (p *Ppocr) OcrFromImage(img *image.NRGBA, colorStr string) []Result {
@@ -82,6 +85,8 @@ func (p *Ppocr) ocr(img *image.NRGBA, x1, y1 int, colorStr string) []Result {
 	if p.handle == nil || img == nil || img.Rect.Empty() {
 		return nil
 	}
+	release := workbudget.Enter()
+	defer release()
 
 	colorStr = strings.ReplaceAll(colorStr, "-", ",")
 
@@ -98,7 +103,15 @@ func (p *Ppocr) ocr(img *image.NRGBA, x1, y1 int, colorStr string) []Result {
 	}
 	pixels := img.Pix
 	if img.Stride != w*4 {
-		pixels = make([]byte, w*h*4)
+		n := w * h * 4
+		if n <= 16<<20 {
+			if cap(p.packed) < n {
+				p.packed = make([]byte, n)
+			}
+			pixels = p.packed[:n]
+		} else {
+			pixels = make([]byte, n)
+		}
 		for y := 0; y < h; y++ {
 			copy(pixels[y*w*4:(y+1)*w*4], img.Pix[y*img.Stride:y*img.Stride+w*4])
 		}
@@ -138,6 +151,7 @@ func (p *Ppocr) ocr(img *image.NRGBA, x1, y1 int, colorStr string) []Result {
 func (p *Ppocr) Close() {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
+	p.packed = nil
 	if p.handle != nil {
 		C.ppocr_close(p.handle)
 		p.handle = nil

@@ -5,6 +5,9 @@
 #import <mach/mach.h>
 #import <TargetConditionals.h>
 #include <pthread.h>
+#include <stdatomic.h>
+#include <time.h>
+#include <notify.h>
 #include <unistd.h>   // getuid/geteuid：截图失败时把运行身份带进错误信息
 
 // 【IOSurface 在 iOS 上不是公开头文件】
@@ -39,6 +42,20 @@ static BOOL AGRenderSucceeded(int result) {
 static pthread_mutex_t captureMutex = PTHREAD_MUTEX_INITIALIZER;
 static IOSurfaceRef surface;
 static size_t surfaceW, surfaceH;
+static CGImageRef recentImage;
+static int recentW,recentH,recentRotation;
+static uint64_t recentAt,recentEpoch;
+static _Atomic uint64_t captureEpoch=1,physicalCaptures,reusedCaptures;
+extern void agovInvalidateFrameCache(int);
+void AGInvalidateCaptureImage(void){atomic_fetch_add(&captureEpoch,1);}
+void AGInvalidateAfterInput(void){AGInvalidateCaptureImage();agovInvalidateFrameCache(0);}
+void AGMainCaptureStats(uint64_t *renders,uint64_t *hits){if(renders)*renders=atomic_load(&physicalCaptures);if(hits)*hits=atomic_load(&reusedCaptures);}
+// Caller owns captureMutex. Keep immutable pixels, never the reusable surface.
+static void rememberImage(CGImageRef image,int w,int h,int rotation,uint64_t epoch){
+ if(recentImage)CGImageRelease(recentImage);
+ recentImage=CGImageRetain(image);recentW=w;recentH=h;recentRotation=rotation;recentEpoch=epoch;
+ recentAt=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);atomic_fetch_add(&physicalCaptures,1);
+}
 
 // 只在第一次使用时解析一次；任一符号缺失就整体不可用，返回 NULL，不假装成功。
 static AGIOSurfaceCreate surfaceCreate;
@@ -58,6 +75,14 @@ static int AGScreenSurfaceReady(void) {
         surfaceBytesPerRow = (AGIOSurfaceGetBytesPerRow)AGSymbol("IOSurfaceGetBytesPerRow");
         surfaceBaseAddress = (AGIOSurfaceGetBaseAddress)AGSymbol("IOSurfaceGetBaseAddress");
         ready = (surfaceCreate && surfaceLock && surfaceUnlock && surfaceBytesPerRow && surfaceBaseAddress) ? 1 : 0;
+        NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
+        for(NSString *name in @[UIApplicationWillResignActiveNotification,UIApplicationDidBecomeActiveNotification])
+            [center addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note){AGInvalidateCaptureImage();}];
+        [center addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:nil usingBlock:^(NSNotification *note){
+            AGInvalidateCaptureImage();agovInvalidateFrameCache(-1);dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{AGReleaseCaptureSurface();});
+        }];
+        static int screenToken;
+        notify_register_dispatch("com.apple.springboard.hasBlankedScreen",&screenToken,dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^(int token){AGInvalidateCaptureImage();});
     });
     return ready;
 }
@@ -66,6 +91,8 @@ void AGReleaseCaptureSurface(void) {
     pthread_mutex_lock(&captureMutex);
     if (surface) { CFRelease(surface); surface = NULL; }
     surfaceW = surfaceH = 0;
+    if(recentImage){CGImageRelease(recentImage);recentImage=NULL;}
+    recentAt=0;AGInvalidateCaptureImage();
     pthread_mutex_unlock(&captureMutex);
 }
 
@@ -76,8 +103,11 @@ CGImageRef AGCopyScreenImage(int width, int height, NSString **error) {
     if (!AGScreenSurfaceReady()) { *error = @"IOSurface 接口不可用"; return NULL; }
     if (width <= 0 || height <= 0 || width > 8192 || height > 8192 || (uint64_t)width * height * 4 > 64 * 1024 * 1024) { *error = @"原生屏幕尺寸无效或超过内存限制"; return NULL; }
     pthread_mutex_lock(&captureMutex);
+    int rotation=AGScreenRotation();uint64_t epoch=atomic_load(&captureEpoch);
     CGImageRef image = NULL;
     @try {
+        uint64_t now=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if(recentImage && recentW==width && recentH==height && recentRotation==rotation && recentEpoch==epoch && now-recentAt<15000000){atomic_fetch_add(&reusedCaptures,1);return CGImageRetain(recentImage);}
         if (!surface || surfaceW != width || surfaceH != height) {
             if (surface) { CFRelease(surface); surface = NULL; }
             size_t stride = ((size_t)width * 4 + 63) & ~(size_t)63;
@@ -116,7 +146,7 @@ CGImageRef AGCopyScreenImage(int width, int height, NSString **error) {
             CGImageRef source=createImage(surface);
             if(source){CGColorSpaceRef color=CGColorSpaceCreateDeviceRGB();CGContextRef copy=CGBitmapContextCreate(NULL,width,height,8,0,color,kCGImageAlphaPremultipliedFirst|kCGBitmapByteOrder32Little);CGColorSpaceRelease(color);
                 if(copy){CGContextDrawImage(copy,CGRectMake(0,0,width,height),source);image=CGBitmapContextCreateImage(copy);CGContextRelease(copy);}CGImageRelease(source);
-                if(image)return image;
+                if(image){rememberImage(image,width,height,rotation,epoch);return image;}
             }
         }
         if (surfaceLock(surface, AGIOSurfaceLockReadOnly, NULL) != 0) { *error = @"无法锁定截图缓冲区"; return NULL; }
@@ -131,6 +161,7 @@ CGImageRef AGCopyScreenImage(int width, int height, NSString **error) {
         image = CGImageCreate(width, height, 8, 32, stride, color, kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little, provider, NULL, false, kCGRenderingIntentDefault);
         CGColorSpaceRelease(color); CGDataProviderRelease(provider); [copy release];
         if (!image) *error = @"无法创建截图图像";
+        else rememberImage(image,width,height,rotation,epoch);
     } @finally { pthread_mutex_unlock(&captureMutex); }
     return image;
 }
@@ -153,6 +184,7 @@ ag_ios_result AGCapture(NSDictionary *args) {
     NSDictionary *info = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:display.data length:display.length] options:0 error:NULL]; free(display.data);
     int nativeW = [info[@"width"] intValue], nativeH = [info[@"height"] intValue];
     int rotation = [args[@"autoRotation"] boolValue] ? [info[@"rotation"] intValue] : [args[@"rotation"] intValue], maximum = [args[@"maxSize"] intValue];
+    AGInvalidateCaptureImage();
     NSString *error = nil; CGImageRef source = AGCopyScreenImage(nativeW, nativeH, &error);
     if (!source) return AGError(3, error);
     int w = rotation % 2 ? nativeH : nativeW, h = rotation % 2 ? nativeW : nativeH;

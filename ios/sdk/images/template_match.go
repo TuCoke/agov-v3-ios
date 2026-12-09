@@ -8,11 +8,16 @@ package images
 */
 import "C"
 import (
+	"gomaton.dev/sdk/internal/matchwork"
+	"gomaton.dev/sdk/internal/templatecache"
 	"image"
 	"math"
 	"sort"
 	"unsafe"
 )
+
+// One result workspace, at most 4 MiB retained; larger searches are not cached.
+var scoreWorkspace = matchwork.NewScorePool(1 << 20)
 
 func firstMatch(p []Point) (int, int) {
 	if len(p) == 0 {
@@ -33,10 +38,17 @@ func matchImage(img *image.NRGBA, ox, oy int, b *[]byte, gray, key bool, sim flo
 	if !matchLayout(img) || b == nil || len(*b) == 0 || math.IsNaN(float64(sim)) {
 		return nil
 	}
-	return matchDecodedImage(img, ox, oy, ReadFromBytes(*b), gray, key, sim, all)
+	release := matchwork.Enter()
+	defer release()
+	return matchDecodedImageCore(img, ox, oy, templatecache.Default.Get(*b, ReadFromBytes), gray, key, sim, all)
 }
 
 func matchDecodedImage(img *image.NRGBA, ox, oy int, t *image.NRGBA, gray, key bool, sim float32, all bool) []Point {
+	release := matchwork.Enter()
+	defer release()
+	return matchDecodedImageCore(img, ox, oy, t, gray, key, sim, all)
+}
+func matchDecodedImageCore(img *image.NRGBA, ox, oy int, t *image.NRGBA, gray, key bool, sim float32, all bool) []Point {
 	if !matchLayout(img) || math.IsNaN(float64(sim)) || !matchLayout(t) {
 		return nil
 	}
@@ -52,7 +64,8 @@ func matchDecodedImage(img *image.NRGBA, ox, oy int, t *image.NRGBA, gray, key b
 	if key {
 		k = 1
 	}
-	scores := make([]float32, nx*ny)
+	scores := scoreWorkspace.Get(nx * ny)
+	defer scoreWorkspace.Put(scores)
 	threshold := float32(.5) + sim*.5
 	if C.ag_match_scores((*C.uint8_t)(unsafe.Pointer(&img.Pix[0])), C.int(w), C.int(h), C.int(img.Stride), (*C.uint8_t)(unsafe.Pointer(&t.Pix[0])), C.int(tw), C.int(th), C.int(t.Stride), g, k, (*C.float)(unsafe.Pointer(&scores[0]))) == 0 {
 		return nil

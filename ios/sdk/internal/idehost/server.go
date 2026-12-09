@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"gomaton.dev/sdk/app"
 	"gomaton.dev/sdk/images"
+	"gomaton.dev/sdk/internal/packetbudget"
 	"gomaton.dev/sdk/internal/stream"
 	"gomaton.dev/sdk/motion"
 	"gomaton.dev/sdk/uiacc"
@@ -242,20 +243,40 @@ func (s *server) encode(w http.ResponseWriter, r *http.Request, id int) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	packets := make(chan []byte, 4)
+	budget := packetbudget.New(8 << 20)
 	done := make(chan error, 1)
 	go func() {
 		done <- stream.CapturePackets(ctx, stream.Config{DisplayID: id, Width: 720, Height: 1280, Bitrate: 1500000, FPS: 15}, func(b []byte) error {
+			if !budget.Acquire(len(b)) {
+				return errors.New("Video byte budget exceeded")
+			}
 			select {
 			case packets <- b:
 				return nil
 			case <-ctx.Done():
+				budget.Release(len(b))
 				return ctx.Err()
 			default:
+				budget.Release(len(b))
 				return errors.New("Video consumer cannot keep up")
 			}
 		})
 	}()
-	defer func() { cancel(); <-done; s.input.Lock(); s.release(); s.input.Unlock() }()
+	defer func() {
+		cancel()
+		<-done
+		for {
+			select {
+			case b := <-packets:
+				budget.Release(len(b))
+			default:
+				s.input.Lock()
+				s.release()
+				s.input.Unlock()
+				return
+			}
+		}
+	}()
 	// Validate the encoder before committing response headers.
 	var first []byte
 	select {
@@ -290,13 +311,17 @@ func (s *server) encode(w http.ResponseWriter, r *http.Request, id int) {
 		}
 		return nil
 	}
-	if send(first) != nil {
+	firstErr := send(first)
+	budget.Release(len(first))
+	if firstErr != nil {
 		return
 	}
 	for {
 		select {
 		case b := <-packets:
-			if send(b) != nil {
+			err := send(b)
+			budget.Release(len(b))
+			if err != nil {
 				return
 			}
 		case err := <-done:

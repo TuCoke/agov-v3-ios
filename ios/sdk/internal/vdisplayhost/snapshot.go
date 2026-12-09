@@ -17,6 +17,7 @@ type snapshot struct {
 	frame           *image.NRGBA
 	closedEpoch     bool
 	retired         bool
+	signalOnly      bool // Immutable after registration; no owned pixel result needed.
 }
 
 func newSnapshot() *snapshot { return &snapshot{changed: make(chan struct{})} }
@@ -77,12 +78,16 @@ func (r *captureRegistry) observe(epoch uint64) bool {
 }
 
 func (r *captureRegistry) begin(id int) *snapshot {
+	return r.beginMode(id, false)
+}
+func (r *captureRegistry) beginMode(id int, signalOnly bool) *snapshot {
 	r.Lock()
 	defer r.Unlock()
 	if r.pending[id] != nil {
 		return nil
 	}
 	s := newSnapshot()
+	s.signalOnly = signalOnly
 	s.publish(r.epoch, 0, nil, r.disconnected)
 	r.pending[id] = s
 	return s

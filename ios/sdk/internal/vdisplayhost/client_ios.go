@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"gomaton.dev/sdk/internal/framebus"
+	"gomaton.dev/sdk/internal/frameview"
 	"log"
 	"sync"
 	"time"
@@ -21,6 +22,16 @@ import (
 type VdisplayInfo struct {
 	DisplayId  int    `json:"displayId"`
 	TopPackage string `json:"topPackage"`
+}
+
+func PreviewFrames(id int) (uint64, error) {
+	var result struct {
+		Frames uint64 `json:"frames"`
+	}
+	if !vdisplayRequest("preview-stats", map[string]any{"displayId": id}, &result) {
+		return 0, fmt.Errorf("preview statistics unavailable for %d", id)
+	}
+	return result.Frames, nil
 }
 
 // LogE writes bridge and host failures to the process error log.
@@ -234,6 +245,7 @@ func VdisplayPreviewSetCallback(callback func(displayId, action, x, y int)) {
 
 //export goVdisplayTouchCallback
 func goVdisplayTouchCallback(displayId, action, x, y C.int) {
+	frameview.Invalidate(int(displayId))
 	vdisplayCallbackMu.RLock()
 	callback := vdisplayCallback
 	vdisplayCallbackMu.RUnlock()

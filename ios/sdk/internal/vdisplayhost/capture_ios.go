@@ -9,6 +9,7 @@ import (
 	"errors"
 	"gomaton.dev/sdk/internal/framebus"
 	"image"
+	"sync/atomic"
 	"time"
 	"unsafe"
 )
@@ -16,6 +17,72 @@ import (
 // Captures on different displays may overlap. A request only accepts its exact
 // sequence and epoch, including when the frame arrives before the JSON reply.
 var captures = captureRegistry{pending: make(map[int]*snapshot)}
+var roiCaptures, roiOutputBytes atomic.Uint64
+
+func ROIStats() (uint64, uint64) { return roiCaptures.Load(), roiOutputBytes.Load() }
+
+// WithEncoderTarget validates both ends of synchronous native preparation.
+// The consumer must not submit prepared pixels asynchronously until this returns.
+func WithEncoderTarget(id int, prepare func(int, uint64, int, int) int) (int, error) {
+	lookup := func() (virtualCaptureTarget, bool) {
+		var t virtualCaptureTarget
+		ok := vdisplayRequest("capture-target", map[string]any{"displayId": id}, &t)
+		return t, ok
+	}
+	return prepareEncoderTarget(id, lookup, prepare)
+}
+
+// EncoderBGRAAvailable avoids allocating a speculative full frame for older hosts.
+func EncoderBGRAAvailable() bool { return C.BridgeLocalDisplayBGRAAvailable() != 0 }
+
+// CaptureROI returns independently owned pixels for a small requested region.
+// Unsupported hosts/large regions retain the existing full-frame path.
+func CaptureROI(id, x1, y1, x2, y2 int) (*image.NRGBA, int, error) {
+	retired := framebus.Generation(id)
+	if retired == nil {
+		return nil, -5, errors.New("ROI display retired")
+	}
+	if C.BridgeLocalDisplayROIAvailable() == 0 {
+		return nil, -1, errors.New("native ROI unavailable")
+	}
+	var result *image.NRGBA
+	status, err := WithEncoderTarget(id, func(id int, generation uint64, w, h int) int {
+		region, status := smallRegion(w, h, x1, y1, x2, y2)
+		if status != 0 {
+			return status
+		}
+		x1, y1 = region.Min.X, region.Min.Y
+		rw, rh := region.Dx(), region.Dy()
+		result = image.NewNRGBA(image.Rect(0, 0, rw, rh))
+		return int(C.BridgeCopyLocalDisplayROI(C.int(id), C.uint64_t(generation), C.int(w), C.int(h), C.int(x1), C.int(y1), C.int(rw), C.int(rh), unsafe.Pointer(&result.Pix[0])))
+	})
+	if err != nil {
+		return nil, status, err
+	}
+	select {
+	case <-retired:
+		return nil, -5, errors.New("ROI source retired during capture")
+	default:
+	}
+	roiCaptures.Add(1)
+	roiOutputBytes.Add(uint64(len(result.Pix)))
+	return result, 0, nil
+}
+
+// CaptureEncoderBGRA is internal raw storage, never an NRGBA public image.
+func CaptureEncoderBGRA(id int) ([]byte, int, int, int, error) {
+	img, status, _, err := captureDirectFormat(id, func(id int) (virtualCaptureTarget, bool) {
+		var t virtualCaptureTarget
+		ok := vdisplayRequest("capture-target", map[string]any{"displayId": id}, &t)
+		return t, ok
+	}, func(t virtualCaptureTarget, img *image.NRGBA) int {
+		return int(C.BridgeCopyLocalDisplayBGRA(C.int(t.DisplayID), C.uint64_t(t.Generation), C.int(t.Width), C.int(t.Height), unsafe.Pointer(&img.Pix[0])))
+	}, true)
+	if err != nil {
+		return nil, 0, 0, status, err
+	}
+	return img.Pix, img.Rect.Dx(), img.Rect.Dy(), 0, nil
+}
 
 func DirectCapture(id int) (*image.NRGBA, int, bool, error) {
 	return captureDirect(id, func(id int) (virtualCaptureTarget, bool) {
@@ -27,10 +94,17 @@ func DirectCapture(id int) (*image.NRGBA, int, bool, error) {
 	})
 }
 func Capture(display int) (*image.NRGBA, error) {
+	return captureMode(display, false)
+}
+
+// CaptureSignal waits until the sink has consumed the requested media frame,
+// without allocating a second pixel copy that its caller immediately discards.
+func CaptureSignal(display int) error { _, err := captureMode(display, true); return err }
+func captureMode(display int, signalOnly bool) (*image.NRGBA, error) {
 	if display <= 0 {
 		return nil, errors.New("invalid secondary display ID")
 	}
-	s := captures.begin(display)
+	s := captures.beginMode(display, signalOnly)
 	if s == nil {
 		return nil, errors.New("capture already pending on display")
 	}
@@ -86,7 +160,10 @@ func goVirtualDisplayFrame(data unsafe.Pointer, w, h, stride, id C.int, epoch, s
 		work()
 	}
 	if s != nil {
-		frame := copyFrame(src, int(w), int(h), int(stride))
+		frame := &image.NRGBA{}
+		if !s.signalOnly {
+			frame = copyFrame(src, int(w), int(h), int(stride))
+		}
 		s.publish(uint64(epoch), uint64(sequence), frame, false)
 	}
 }

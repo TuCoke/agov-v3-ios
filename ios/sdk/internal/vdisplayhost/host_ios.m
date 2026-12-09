@@ -101,3 +101,31 @@ int BridgeCopyLocalDisplay(int display,uint64_t generation,int w,int h,void *pix
         return status;
     }
 }
+
+int BridgeLocalDisplayBGRAAvailable(void) {
+    @synchronized(NSProcessInfo.class) {
+        return [provider respondsToSelector:@selector(copyDisplayBGRA:generation:width:height:into:)] ? 1 : 0;
+    }
+}
+int BridgeCopyLocalDisplayBGRA(int display,uint64_t generation,int w,int h,void *pixels) {
+    @autoreleasepool {
+        id<AGVirtualDisplayHost> host;
+        @synchronized(NSProcessInfo.class) {host=provider;}
+        if(![host respondsToSelector:@selector(copyDisplayBGRA:generation:width:height:into:)])return -1;
+        __block int status=-1;
+        void (^render)(void)=^{status=[host copyDisplayBGRA:display generation:generation width:w height:h into:pixels];};
+        if(NSThread.isMainThread)render();else dispatch_sync(dispatch_get_main_queue(),render);
+        return status;
+    }
+}
+int BridgeLocalDisplayROIAvailable(void){@synchronized(NSProcessInfo.class){return [provider respondsToSelector:@selector(copyDisplayROI:generation:width:height:x:y:regionWidth:regionHeight:into:)];}}
+int BridgeCopyLocalDisplayROI(int display,uint64_t generation,int w,int h,int x,int y,int rw,int rh,void *pixels){
+ @autoreleasepool{
+  id<AGVirtualDisplayHost> host;@synchronized(NSProcessInfo.class){host=provider;}
+  if(![host respondsToSelector:@selector(copyDisplayROI:generation:width:height:x:y:regionWidth:regionHeight:into:)])return -1;
+  __block int status=-1;
+  void (^render)(void)=^{status=[host copyDisplayROI:display generation:generation width:w height:h x:x y:y regionWidth:rw regionHeight:rh into:pixels];};
+  if(NSThread.isMainThread)render();else dispatch_sync(dispatch_get_main_queue(),render);
+  return status;
+ }
+}

@@ -17,6 +17,7 @@ var globalCallback func()
 var consoleCallbacks = make(map[int]func())
 var hudCallbacks = make(map[int]func())
 var vdisplayCallbacks = make(map[int]func())
+var consoleDraws, hudDraws, vdisplayDraws []func()
 
 func Init() error {
 	if C.cimgui_ios_init() == 0 {
@@ -41,31 +42,37 @@ func ConsoleRegister(id int, callback func()) {
 	callbackMu.Lock()
 	defer callbackMu.Unlock()
 	consoleCallbacks[id] = callback
+	consoleDraws = snapshotRenderCallbacks(consoleCallbacks)
 }
 func ConsoleUnregister(id int) {
 	callbackMu.Lock()
 	defer callbackMu.Unlock()
 	delete(consoleCallbacks, id)
+	consoleDraws = snapshotRenderCallbacks(consoleCallbacks)
 }
 func HudRegister(id int, callback func()) {
 	callbackMu.Lock()
 	defer callbackMu.Unlock()
 	hudCallbacks[id] = callback
+	hudDraws = snapshotRenderCallbacks(hudCallbacks)
 }
 func HudUnregister(id int) {
 	callbackMu.Lock()
 	defer callbackMu.Unlock()
 	delete(hudCallbacks, id)
+	hudDraws = snapshotRenderCallbacks(hudCallbacks)
 }
 func VdisplayRegister(id int, callback func()) {
 	callbackMu.Lock()
 	defer callbackMu.Unlock()
 	vdisplayCallbacks[id] = callback
+	vdisplayDraws = snapshotRenderCallbacks(vdisplayCallbacks)
 }
 func VdisplayUnregister(id int) {
 	callbackMu.Lock()
 	defer callbackMu.Unlock()
 	delete(vdisplayCallbacks, id)
+	vdisplayDraws = snapshotRenderCallbacks(vdisplayCallbacks)
 }
 
 // 调用方持有 mu；空集合不分配，回调执行时不持锁，允许回调内注销或更换回调。
@@ -91,9 +98,9 @@ func goRenderCallback(userData unsafe.Pointer) {
 		callback()
 	}
 	callbackMu.Lock()
-	previews := snapshotRenderCallbacks(vdisplayCallbacks)
-	consoles := snapshotRenderCallbacks(consoleCallbacks)
-	huds := snapshotRenderCallbacks(hudCallbacks)
+	previews := vdisplayDraws
+	consoles := consoleDraws
+	huds := hudDraws
 	callbackMu.Unlock()
 	for _, callbacks := range [][]func(){previews, consoles, huds} {
 		for _, draw := range callbacks {

@@ -183,7 +183,11 @@ func newIOSAcceptanceViewer(dir string) (*iosAcceptanceViewer, func(), error) {
 			select {
 			case data := <-ch:
 				if len(data) > 0 && data[0] == '{' {
-					fmt.Fprintf(w, "event: reset\ndata: %s\n\n", data)
+					event := "reset"
+					if bytes.HasPrefix(data, []byte(`{"flush":`)) {
+						event = "flush"
+					}
+					fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
 				} else {
 					fmt.Fprintf(w, "data: %s\n\n", base64.StdEncoding.EncodeToString(data))
 				}
@@ -238,6 +242,20 @@ func (v *iosAcceptanceViewer) packet(p []byte) {
 	for ch := range v.clients {
 		select {
 		case ch <- copy:
+		default:
+		}
+	}
+}
+
+// Finite evidence replays must drain delayed decoder output at end of stream.
+// Live video does not flush between packets.
+func (v *iosAcceptanceViewer) flushDecoder() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	raw, _ := json.Marshal(map[string]string{"flush": v.active})
+	for ch := range v.clients {
+		select {
+		case ch <- raw:
 		default:
 		}
 	}

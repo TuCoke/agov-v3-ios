@@ -17,6 +17,7 @@ import (
 	"errors"
 	"gomaton.dev/sdk/internal/framebuffer"
 	"gomaton.dev/sdk/internal/framebus"
+	"gomaton.dev/sdk/internal/frameview"
 	"gomaton.dev/sdk/internal/vdisplayhost"
 	"image"
 	"math"
@@ -98,6 +99,7 @@ func DeviceGetDisplayInfo(displayId int) (width, height int, scale float64, rota
 func MotionTouchDown(x, y, fingerID int, displayId int) {
 	if displayId != 0 {
 		vdisplayhost.Touch(displayId, 0, fingerID, x, y)
+		frameview.Invalidate(displayId)
 		return
 	}
 
@@ -108,6 +110,7 @@ func MotionTouchDown(x, y, fingerID int, displayId int) {
 func MotionTouchMove(x, y, fingerID int, displayId int) {
 	if displayId != 0 {
 		vdisplayhost.Touch(displayId, 2, fingerID, x, y)
+		frameview.Invalidate(displayId)
 		return
 	}
 
@@ -118,6 +121,7 @@ func MotionTouchMove(x, y, fingerID int, displayId int) {
 func MotionTouchUp(x, y, fingerID int, displayId int) {
 	if displayId != 0 {
 		vdisplayhost.Touch(displayId, 1, fingerID, x, y)
+		frameview.Invalidate(displayId)
 		return
 	}
 
@@ -748,6 +752,9 @@ func StopEncoding() {
 var mainEpoch, mainRenders, backgroundRenders, virtualRenders atomic.Uint64
 var backgroundActive atomic.Bool
 
+//export agovInvalidateFrameCache
+func agovInvalidateFrameCache(display C.int) { frameview.Invalidate(int(display)) }
+
 type MainScreenState struct {
 	Geometry                                                 [4]int
 	Dirty, Epoch, Renders, BackgroundRenders, VirtualRenders uint64
@@ -780,7 +787,7 @@ func CaptureVirtualScreen(displayID int) (*image.NRGBA, VirtualCaptureInfo, erro
 	}
 	return img, VirtualCaptureInfo{Status: status, HasSource: source}, err
 }
-func VdisplayCaptureNow(id int) bool { _, err := vdisplayhost.Capture(id); return err == nil }
+func VdisplayCaptureNow(id int) bool { return vdisplayhost.CaptureSignal(id) == nil }
 
 //export goRawFrameCallback
 func goRawFrameCallback(data unsafe.Pointer, width, height, stride C.int) {

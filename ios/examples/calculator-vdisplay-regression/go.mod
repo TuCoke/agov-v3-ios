@@ -1,4 +1,4 @@
-module script.local/calculator-vdisplay-regression
+module gomaton.dev/sdk/examples/calculator-vdisplay-regression
 
 go 1.25.0
 

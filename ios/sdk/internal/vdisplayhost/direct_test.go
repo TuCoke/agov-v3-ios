@@ -54,3 +54,37 @@ func TestDirectCaptureContract(t *testing.T) {
 		})
 	}
 }
+
+func TestEncoderLocalTargetGuards(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*virtualCaptureTarget)
+		stale  bool
+		want   int
+	}{
+		{"local", nil, false, 0},
+		{"no generation", func(v *virtualCaptureTarget) { v.Generation = 0 }, false, -1},
+		{"remote", func(v *virtualCaptureTarget) { v.ContextSource = "remote" }, false, -1},
+		{"different context", func(v *virtualCaptureTarget) { v.ContextID++ }, false, -1},
+		{"different scene", func(v *virtualCaptureTarget) { v.SceneID = "other" }, false, -1},
+		{"retired", nil, true, -5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := virtualCaptureTarget{DisplayID: 7, ContextID: 7, SceneID: "7", Generation: 1, Width: 2, Height: 3, Scale: 1, ConnectionEpoch: 1}
+			if tc.change != nil {
+				tc.change(&v)
+			}
+			queries := 0
+			img, status, _, _ := captureDirectFormat(7, func(int) (virtualCaptureTarget, bool) {
+				queries++
+				if queries == 2 && tc.stale {
+					v.Generation++
+				}
+				return v, true
+			}, func(virtualCaptureTarget, *image.NRGBA) int { return 0 }, true)
+			if status != tc.want || (img != nil) != (status == 0) {
+				t.Fatalf("status=%d image=%v", status, img != nil)
+			}
+		})
+	}
+}

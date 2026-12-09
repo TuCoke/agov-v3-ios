@@ -12,6 +12,8 @@ import "gomaton.dev/sdk/internal/displayid"
 import "C"
 import (
 	"fmt"
+	"gomaton.dev/sdk/internal/frameview"
+	"gomaton.dev/sdk/internal/workbudget"
 	"image"
 	"math"
 	"os"
@@ -27,6 +29,8 @@ type Yolo struct {
 	pointer unsafe.Pointer
 	labels  []string
 	mutex   sync.Mutex
+	rgb     []byte
+	boxes   []C.YoloBox
 }
 
 type Result struct {
@@ -78,7 +82,7 @@ func New(version string, cpuThreadNum int, paramPath, binPath, labels string) *Y
 
 func (y *Yolo) Detect(x1, y1, x2, y2 int, displayIDs ...int) []Result {
 	displayId := displayid.First(displayIDs)
-	return y.detect(images.CaptureScreen(x1, y1, x2, y2, displayId), x1, y1)
+	return y.detect(frameview.Read(x1, y1, x2, y2, displayId), x1, y1)
 }
 
 func (y *Yolo) DetectFromImage(img *image.NRGBA) []Result {
@@ -100,18 +104,32 @@ func (y *Yolo) detect(img *image.NRGBA, x1, y1 int) []Result {
 	if y.pointer == nil || img == nil || img.Rect.Empty() {
 		return nil
 	}
+	release := workbudget.Enter()
+	defer release()
 	w, h := img.Rect.Dx(), img.Rect.Dy()
 	if w > 8192 || h > 8192 || w*h > 33554432 {
 		return nil
 	}
-	rgb := make([]byte, w*h*3)
+	nBytes := w * h * 3
+	var rgb []byte
+	if nBytes <= 16<<20 {
+		if cap(y.rgb) < nBytes {
+			y.rgb = make([]byte, nBytes)
+		}
+		rgb = y.rgb[:nBytes]
+	} else {
+		rgb = make([]byte, nBytes)
+	}
 	for row := 0; row < h; row++ {
 		for col := 0; col < w; col++ {
 			src := row*img.Stride + col*4
 			copy(rgb[(row*w+col)*3:(row*w+col)*3+3], img.Pix[src:src+3])
 		}
 	}
-	boxes := make([]C.YoloBox, 1024)
+	if y.boxes == nil {
+		y.boxes = make([]C.YoloBox, 1024)
+	}
+	boxes := y.boxes
 	n := int(C.yolo_model_detect(y.pointer, (*C.uchar)(unsafe.Pointer(&rgb[0])), C.int(w), C.int(h), 0.25, 0.35, &boxes[0], C.int(len(boxes))))
 	if n < 0 || n > len(boxes) {
 		return nil
@@ -132,6 +150,8 @@ func (y *Yolo) detect(img *image.NRGBA, x1, y1 int) []Result {
 func (y *Yolo) Close() {
 	y.mutex.Lock()
 	defer y.mutex.Unlock()
+	y.rgb = nil
+	y.boxes = nil
 	if y.pointer != nil {
 		C.yolo_model_close(y.pointer)
 		y.pointer = nil
