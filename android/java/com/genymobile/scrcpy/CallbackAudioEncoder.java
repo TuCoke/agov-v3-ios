@@ -95,45 +95,59 @@ public final class CallbackAudioEncoder {
         }
     }
 
-    public void runBlocking() throws Exception {
-        if (android.os.Build.VERSION.SDK_INT < 30 || stopRequested) return;
-        capture.checkCompatibility();
-        MediaCodec codec = MediaCodec.createEncoderByType("audio/mp4a-latm");
-        try {
-            mediaCodecThread = new HandlerThread("audio-codec");
-            mediaCodecThread.start();
-            codec.setCallback(new EncoderCallback(), new android.os.Handler(mediaCodecThread.getLooper()));
-            codec.configure(createFormat(bitRate), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-            capture.start();
-            codec.start();
-            inputThread = new Thread(() -> {
-                try { inputThread(codec, capture); }
-                catch (Exception failure) { if (!stopRequested) android.util.Log.w("AudioServer","PCM input failed",failure); }
-                finally { end(); }
-            }, "audio-input");
-            outputThread = new Thread(() -> {
-                try { outputThread(codec); }
-                catch (Exception failure) { if (!stopRequested) android.util.Log.w("AudioServer","AAC output failed",failure); }
-                finally { end(); }
-            }, "audio-output");
-            inputThread.start();
-            outputThread.start();
-            waitEnded();
-        } finally {
-            stopRequested = true;
-            if (inputThread != null) inputThread.interrupt();
-            if (outputThread != null) outputThread.interrupt();
-            try { capture.stop(); }
-            finally {
-                if (mediaCodecThread != null) { mediaCodecThread.interrupt(); mediaCodecThread.quitSafely(); }
-                try {
-                    if (inputThread != null) inputThread.join();
-                    if (outputThread != null) outputThread.join();
-                    if (mediaCodecThread != null) mediaCodecThread.join();
-                } finally { codec.release(); }
-            }
-        }
+    /* JADX WARN: Multi-variable type inference failed */
+    /* JADX WARN: Removed duplicated region for block: B:102:? A[SYNTHETIC] */
+    /* JADX WARN: Removed duplicated region for block: B:55:0x00e3  */
+    /* JADX WARN: Removed duplicated region for block: B:60:0x00f0  */
+    /* JADX WARN: Removed duplicated region for block: B:63:0x00f7  */
+    /* JADX WARN: Removed duplicated region for block: B:66:0x00fe A[Catch: InterruptedException -> 0x010f, TryCatch #5 {InterruptedException -> 0x010f, blocks: (B:64:0x00fa, B:66:0x00fe, B:67:0x0101, B:69:0x0105, B:70:0x0108, B:72:0x010c), top: B:87:0x00fa }] */
+    /* JADX WARN: Removed duplicated region for block: B:69:0x0105 A[Catch: InterruptedException -> 0x010f, TryCatch #5 {InterruptedException -> 0x010f, blocks: (B:64:0x00fa, B:66:0x00fe, B:67:0x0101, B:69:0x0105, B:70:0x0108, B:72:0x010c), top: B:87:0x00fa }] */
+    /* JADX WARN: Removed duplicated region for block: B:72:0x010c A[Catch: InterruptedException -> 0x010f, TRY_LEAVE, TryCatch #5 {InterruptedException -> 0x010f, blocks: (B:64:0x00fa, B:66:0x00fe, B:67:0x0101, B:69:0x0105, B:70:0x0108, B:72:0x010c), top: B:87:0x00fa }] */
+    /* JADX WARN: Removed duplicated region for block: B:74:0x0111  */
+    /* JADX WARN: Removed duplicated region for block: B:79:0x011d  */
+    /* JADX WARN: Type inference failed for: r2v1, types: [com.genymobile.scrcpy.CallbackAudioEncoder$1] */
+    /* JADX WARN: Type inference failed for: r2v11 */
+    /* JADX WARN: Type inference failed for: r2v12 */
+    /* JADX WARN: Type inference failed for: r2v3 */
+    /* JADX WARN: Type inference failed for: r2v4 */
+    /* JADX WARN: Type inference failed for: r2v5 */
+    /* JADX WARN: Type inference failed for: r2v7 */
+    /*
+        Code decompiled incorrectly, please refer to instructions dump.
+        To view partially-correct add '--show-bad-code' argument
+    */
+    public void runBlocking() throws java.lang.Throwable {
+        /*
+            Method dump skipped, instructions count: 289
+            To view this dump add '--comments-level debug' option
+        */
+        throw new UnsupportedOperationException("Method not decompiled: com.genymobile.scrcpy.CallbackAudioEncoder.runBlocking():void");
     }
+
+    /* renamed from: lambda$runBlocking$0$com-genymobile-scrcpy-CallbackAudioEncoder, reason: not valid java name */
+    /* synthetic */ void m27lambda$runBlocking$0$comgenymobilescrcpyCallbackAudioEncoder(MediaCodec mediaCodec) {
+        try {
+            inputThread(mediaCodec, this.capture);
+        } catch (IOException | InterruptedException unused) {
+        } catch (Throwable th) {
+            end();
+            throw th;
+        }
+        end();
+    }
+
+    /* renamed from: lambda$runBlocking$1$com-genymobile-scrcpy-CallbackAudioEncoder, reason: not valid java name */
+    /* synthetic */ void m28lambda$runBlocking$1$comgenymobilescrcpyCallbackAudioEncoder(MediaCodec mediaCodec) {
+        try {
+            outputThread(mediaCodec);
+        } catch (InterruptedException unused) {
+        } catch (Throwable th) {
+            end();
+            throw th;
+        }
+        end();
+    }
+
     public void stop() {
         this.stopRequested = true;
         end();

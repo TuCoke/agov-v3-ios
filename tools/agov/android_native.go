@@ -49,9 +49,16 @@ func compileAndroidDex(root, stage, jdk, androidJar, d8 string) error {
 	if err != nil {
 		return err
 	}
-	rhino := filepath.Join(root, "android", "deps", "rhino.jar")
+	var stubSources []string
+	if stubsDir := filepath.Join(root, "android", "java-stubs"); dirExists(stubsDir) {
+		stubSources, err = sourceFiles(stubsDir, ".java")
+		if err != nil {
+			return err
+		}
+	}
 	self, _ := os.Executable()
-	files := append([]string{self, androidJar, d8, rhino, filepath.Join(jdk, "release")}, sources...)
+	files := append([]string{self, androidJar, d8, filepath.Join(jdk, "release")}, stubSources...)
+	files = append(files, sources...)
 	key, err := fingerprintFiles(files)
 	if err != nil {
 		return err
@@ -67,11 +74,27 @@ func compileAndroidDex(root, stage, jdk, androidJar, d8 string) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
+	classpath := androidJar
+	if len(stubSources) > 0 {
+		stubsOut := filepath.Join(tmp, "stubs")
+		if err = os.MkdirAll(stubsOut, 0755); err != nil {
+			return err
+		}
+		stubArgs := append([]string{"--release", "8", "-encoding", "UTF-8", "-classpath", androidJar, "-d", stubsOut}, stubSources...)
+		stubArgsFile := filepath.Join(tmp, "stubs.args")
+		if err = javaArgs(stubArgsFile, stubArgs); err != nil {
+			return err
+		}
+		if _, err = buildOutput("", nil, javac, "@"+stubArgsFile); err != nil {
+			return err
+		}
+		classpath = stubsOut + string(os.PathListSeparator) + classpath
+	}
 	classes := filepath.Join(tmp, "classes")
 	if err = os.MkdirAll(classes, 0755); err != nil {
 		return err
 	}
-	args := append([]string{"--release", "8", "-encoding", "UTF-8", "-classpath", androidJar + string(os.PathListSeparator) + rhino, "-d", classes}, sources...)
+	args := append([]string{"--release", "8", "-encoding", "UTF-8", "-classpath", classpath, "-d", classes}, sources...)
 	file := filepath.Join(tmp, "javac.args")
 	if err = javaArgs(file, args); err != nil {
 		return err
@@ -83,7 +106,7 @@ func compileAndroidDex(root, stage, jdk, androidJar, d8 string) error {
 	if err != nil {
 		return err
 	}
-	args = append([]string{"-cp", d8, "com.android.tools.r8.D8", "--min-api", "28", "--lib", androidJar, "--output", tmp, rhino}, classFiles...)
+	args = append([]string{"-cp", d8, "com.android.tools.r8.D8", "--min-api", "25", "--lib", androidJar, "--output", tmp}, classFiles...)
 	file = filepath.Join(tmp, "d8.args")
 	if err = javaArgs(file, args); err != nil {
 		return err

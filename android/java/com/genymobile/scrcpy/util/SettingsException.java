@@ -1,0 +1,11 @@
+package com.genymobile.scrcpy.util;
+
+public class SettingsException extends Exception {
+    private static String createMessage(String str, String str2, String str3, String str4) {
+        return "Could not access settings: " + str + " " + str2 + " " + str3 + (str4 != null ? " " + str4 : "");
+    }
+
+    public SettingsException(String str, String str2, String str3, String str4, Throwable th) {
+        super(createMessage(str, str2, str3, str4), th);
+    }
+}
