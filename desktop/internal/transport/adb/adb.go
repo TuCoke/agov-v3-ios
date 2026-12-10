@@ -45,9 +45,11 @@ func (s *Service) ADBPath() string {
 }
 
 func ResolveADBPath() string {
-	if env := strings.TrimSpace(os.Getenv("AGOV_ADB")); env != "" {
-		if _, err := os.Stat(env); err == nil {
-			return env
+	for _, envKey := range []string{"AGOV_ADB", "OPENIDEA_ADB"} {
+		if env := strings.TrimSpace(os.Getenv(envKey)); env != "" {
+			if _, err := os.Stat(env); err == nil {
+				return env
+			}
 		}
 	}
 	if exe, err := os.Executable(); err == nil {
@@ -63,11 +65,14 @@ func ResolveADBPath() string {
 		}
 	}
 	for _, candidate := range []string{
-		`E:\Code\autoagent-ide-v3\target\release\toolchains\adb\adb.exe`,
 		filepath.Join(os.Getenv("ANDROID_HOME"), "platform-tools", "adb.exe"),
+		filepath.Join(os.Getenv("ANDROID_SDK_ROOT"), "platform-tools", "adb.exe"),
 		filepath.Join(os.Getenv("LOCALAPPDATA"), "Android", "Sdk", "platform-tools", "adb.exe"),
+		`D:\Program Files\AS_SDK\platform-tools\adb.exe`,
+		`D:\11\platform-tools\adb.exe`,
+		`C:\platform-tools\adb.exe`,
 	} {
-		if candidate != "" {
+		if candidate != "" && !strings.HasPrefix(candidate, string(os.PathSeparator)+"platform-tools") {
 			if _, err := os.Stat(candidate); err == nil {
 				return candidate
 			}
