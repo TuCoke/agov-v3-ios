@@ -226,116 +226,48 @@ public final class WindowInputChannels {
             To view partially-correct add '--show-bad-code' argument
         */
         public void closeInternal() throws java.lang.Exception {
-            /*
-                r10 = this;
-                java.lang.String r0 = "release"
-                boolean r1 = r10.closed
-                if (r1 == 0) goto L7
-                return
-            L7:
-                r1 = 1
-                r10.closed = r1
-                dev.agov.server.window.WindowInputChannels$Api r1 = dev.agov.server.window.WindowInputChannels.Api.INSTANCE
-                r8 = 0
-                r9 = 0
-                android.os.IBinder r2 = r10.token     // Catch: java.lang.Throwable -> L34
-                if (r2 == 0) goto L32
-                java.lang.Object r2 = r10.surface     // Catch: java.lang.Throwable -> L34
-                java.lang.String r3 = "isValid"
-                java.lang.Class[] r4 = new java.lang.Class[r9]     // Catch: java.lang.Throwable -> L34
-                java.lang.Object[] r5 = new java.lang.Object[r9]     // Catch: java.lang.Throwable -> L34
-                java.lang.Object r2 = r1.call(r2, r3, r4, r5)     // Catch: java.lang.Throwable -> L34
-                java.lang.Boolean r2 = (java.lang.Boolean) r2     // Catch: java.lang.Throwable -> L34
-                boolean r2 = r2.booleanValue()     // Catch: java.lang.Throwable -> L34
-                if (r2 == 0) goto L32
-                java.lang.Object r3 = r10.surface     // Catch: java.lang.Throwable -> L34
-                android.os.IBinder r5 = r10.applicationToken     // Catch: java.lang.Throwable -> L34
-                dev.agov.server.window.WindowInputChannels$Config r6 = r10.config     // Catch: java.lang.Throwable -> L34
-                r7 = 1
-                r4 = 0
-                r2 = r1
-                r2.publish(r3, r4, r5, r6, r7)     // Catch: java.lang.Throwable -> L34
-            L32:
-                r2 = r8
-                goto L35
-            L34:
-                r2 = move-exception
-            L35:
-                android.os.IBinder r3 = r10.token     // Catch: java.lang.Throwable -> L5e
-                if (r3 == 0) goto L3c
-                r1.removeChannel(r3)     // Catch: java.lang.Throwable -> L5e
-            L3c:
-                r10.token = r8
-                java.lang.Object r3 = r10.surface     // Catch: java.lang.Throwable -> L48
-                java.lang.Class[] r4 = new java.lang.Class[r9]     // Catch: java.lang.Throwable -> L48
-                java.lang.Object[] r5 = new java.lang.Object[r9]     // Catch: java.lang.Throwable -> L48
-                r1.call(r3, r0, r4, r5)     // Catch: java.lang.Throwable -> L48
-                goto L50
-            L48:
-                r0 = move-exception
-                if (r2 != 0) goto L4d
-            L4b:
-                r2 = r0
-                goto L50
-            L4d:
-                r2.addSuppressed(r0)
-            L50:
-                java.util.concurrent.ConcurrentHashMap r0 = dev.agov.server.window.WindowInputChannels.access$300()
-                int r1 = r10.layerId
-                java.lang.Integer r1 = java.lang.Integer.valueOf(r1)
-                r0.remove(r1, r10)
-                goto L76
-            L5e:
-                r3 = move-exception
-                if (r2 != 0) goto L63
-                r2 = r3
-                goto L66
-            L63:
-                r2.addSuppressed(r3)     // Catch: java.lang.Throwable -> L85
-            L66:
-                r10.token = r8
-                java.lang.Object r3 = r10.surface     // Catch: java.lang.Throwable -> L72
-                java.lang.Class[] r4 = new java.lang.Class[r9]     // Catch: java.lang.Throwable -> L72
-                java.lang.Object[] r5 = new java.lang.Object[r9]     // Catch: java.lang.Throwable -> L72
-                r1.call(r3, r0, r4, r5)     // Catch: java.lang.Throwable -> L72
-                goto L50
-            L72:
-                r0 = move-exception
-                if (r2 != 0) goto L4d
-                goto L4b
-            L76:
-                boolean r0 = r2 instanceof java.lang.Error
-                if (r0 != 0) goto L82
-                if (r2 != 0) goto L7d
-                return
-            L7d:
-                java.lang.RuntimeException r0 = dev.agov.server.window.WindowInputChannels.access$400(r2)
-                throw r0
-            L82:
-                java.lang.Error r2 = (java.lang.Error) r2
-                throw r2
-            L85:
-                r3 = move-exception
-                r10.token = r8
-                java.lang.Object r4 = r10.surface     // Catch: java.lang.Throwable -> L92
-                java.lang.Class[] r5 = new java.lang.Class[r9]     // Catch: java.lang.Throwable -> L92
-                java.lang.Object[] r6 = new java.lang.Object[r9]     // Catch: java.lang.Throwable -> L92
-                r1.call(r4, r0, r5, r6)     // Catch: java.lang.Throwable -> L92
-                goto L99
-            L92:
-                r0 = move-exception
-                if (r2 != 0) goto L96
-                goto L99
-            L96:
-                r2.addSuppressed(r0)
-            L99:
-                java.util.concurrent.ConcurrentHashMap r0 = dev.agov.server.window.WindowInputChannels.access$300()
-                int r1 = r10.layerId
-                java.lang.Integer r1 = java.lang.Integer.valueOf(r1)
-                r0.remove(r1, r10)
-                throw r3
-            */
-            throw new UnsupportedOperationException("Method not decompiled: dev.agov.server.window.WindowInputChannels.Registration.closeInternal():void");
+            if (this.closed) {
+                return;
+            }
+            this.closed = true;
+            Api api = Api.INSTANCE;
+            Throwable failure = null;
+            try {
+                if (this.token != null && Boolean.TRUE.equals(api.call(this.surface, "isValid", new Class[0]))) {
+                    api.publish(this.surface, null, this.applicationToken, this.config, true);
+                }
+            } catch (Throwable th) {
+                failure = th;
+            }
+            try {
+                if (this.token != null) {
+                    api.removeChannel(this.token);
+                }
+            } catch (Throwable th) {
+                if (failure == null) {
+                    failure = th;
+                } else {
+                    failure.addSuppressed(th);
+                }
+            } finally {
+                this.token = null;
+                try {
+                    api.call(this.surface, "release", new Class[0]);
+                } catch (Throwable th) {
+                    if (failure == null) {
+                        failure = th;
+                    } else {
+                        failure.addSuppressed(th);
+                    }
+                }
+                REGISTRATIONS.remove(Integer.valueOf(this.layerId), this);
+            }
+            if (failure instanceof Error) {
+                throw (Error) failure;
+            }
+            if (failure != null) {
+                throw asRuntime(failure);
+            }
         }
     }
 

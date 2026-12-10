@@ -117,11 +117,87 @@ public final class CallbackAudioEncoder {
         To view partially-correct add '--show-bad-code' argument
     */
     public void runBlocking() throws java.lang.Throwable {
-        /*
-            Method dump skipped, instructions count: 289
-            To view this dump add '--comments-level debug' option
-        */
-        throw new UnsupportedOperationException("Method not decompiled: com.genymobile.scrcpy.CallbackAudioEncoder.runBlocking():void");
+        final MediaCodec mediaCodec = MediaCodec.createEncoderByType("audio/mp4a-latm");
+        this.mediaCodecThread = new HandlerThread("audio-encoder");
+        this.mediaCodecThread.start();
+        try {
+            this.capture.checkCompatibility();
+            this.capture.start();
+            mediaCodec.setCallback(new MediaCodec.Callback() {
+                @Override
+                public void onInputBufferAvailable(MediaCodec codec, int index) {
+                    try {
+                        CallbackAudioEncoder.this.inputTasks.put(new InputTask(index));
+                    } catch (InterruptedException unused) {
+                        CallbackAudioEncoder.this.end();
+                    }
+                }
+
+                @Override
+                public void onOutputBufferAvailable(MediaCodec codec, int index, MediaCodec.BufferInfo info) {
+                    try {
+                        CallbackAudioEncoder.this.outputTasks.put(new OutputTask(index, info));
+                    } catch (InterruptedException unused) {
+                        CallbackAudioEncoder.this.end();
+                    }
+                }
+
+                @Override
+                public void onError(MediaCodec codec, MediaCodec.CodecException e) {
+                    CallbackAudioEncoder.this.end();
+                }
+
+                @Override
+                public void onOutputFormatChanged(MediaCodec codec, MediaFormat format) {
+                }
+            }, new android.os.Handler(this.mediaCodecThread.getLooper()));
+            mediaCodec.configure(createFormat(this.bitRate), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            mediaCodec.start();
+            this.inputThread = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    m27lambda$runBlocking$0$comgenymobilescrcpyCallbackAudioEncoder(mediaCodec);
+                }
+            }, "audio-input");
+            this.outputThread = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    m28lambda$runBlocking$1$comgenymobilescrcpyCallbackAudioEncoder(mediaCodec);
+                }
+            }, "audio-output");
+            this.inputThread.start();
+            this.outputThread.start();
+            synchronized (this) {
+                while (!this.ended && !this.stopRequested) {
+                    wait();
+                }
+            }
+        } finally {
+            this.stopRequested = true;
+            if (this.inputThread != null) {
+                this.inputThread.interrupt();
+                try {
+                    this.inputThread.join(1000);
+                } catch (InterruptedException ignored) {
+                }
+            }
+            if (this.outputThread != null) {
+                this.outputThread.interrupt();
+                try {
+                    this.outputThread.join(1000);
+                } catch (InterruptedException ignored) {
+                }
+            }
+            try {
+                mediaCodec.stop();
+            } catch (IllegalStateException ignored) {
+            }
+            mediaCodec.release();
+            this.capture.stop();
+            if (this.mediaCodecThread != null) {
+                this.mediaCodecThread.quitSafely();
+            }
+        }
     }
 
     /* renamed from: lambda$runBlocking$0$com-genymobile-scrcpy-CallbackAudioEncoder, reason: not valid java name */

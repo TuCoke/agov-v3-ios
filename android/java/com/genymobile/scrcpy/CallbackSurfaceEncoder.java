@@ -58,127 +58,57 @@ public class CallbackSurfaceEncoder {
         To view partially-correct add '--show-bad-code' argument
     */
     private void streamCapture() throws java.lang.Exception {
-        /*
-            r9 = this;
-            r0 = 0
-            r9.stopRequested = r0
-            com.genymobile.scrcpy.video.VideoCodec r1 = com.genymobile.scrcpy.video.VideoCodec.H264
-            android.media.MediaCodec r2 = createMediaCodec(r1)
-            java.lang.String r1 = r1.getMimeType()
-            int r3 = r9.videoBitRate
-            float r4 = r9.maxFps
-            android.media.MediaFormat r1 = createFormat(r1, r3, r4)
-            com.genymobile.scrcpy.video.SurfaceCapture r3 = r9.capture
-            com.genymobile.scrcpy.video.CaptureReset r4 = r9.reset
-            r3.init(r4)
-            r3 = 1
-            r4 = r3
-        L1e:
-            if (r4 == 0) goto Lcb
-            boolean r4 = r9.stopRequested     // Catch: java.lang.Throwable -> Lc1
-            if (r4 != 0) goto Lcb
-            com.genymobile.scrcpy.video.CaptureReset r4 = r9.reset     // Catch: java.lang.Throwable -> Lc1
-            r4.consumeReset()     // Catch: java.lang.Throwable -> Lc1
-            com.genymobile.scrcpy.video.SurfaceCapture r4 = r9.capture     // Catch: java.lang.Throwable -> Lc1
-            r4.prepare()     // Catch: java.lang.Throwable -> Lc1
-            com.genymobile.scrcpy.video.SurfaceCapture r4 = r9.capture     // Catch: java.lang.Throwable -> Lc1
-            com.genymobile.scrcpy.device.Size r4 = r4.getSize()     // Catch: java.lang.Throwable -> Lc1
-            java.lang.String r5 = "width"
-            int r6 = r4.getWidth()     // Catch: java.lang.Throwable -> Lc1
-            r1.setInteger(r5, r6)     // Catch: java.lang.Throwable -> Lc1
-            java.lang.String r5 = "height"
-            int r4 = r4.getHeight()     // Catch: java.lang.Throwable -> Lc1
-            r1.setInteger(r5, r4)     // Catch: java.lang.Throwable -> Lc1
-            r4 = 0
-            r2.configure(r1, r4, r4, r3)     // Catch: java.lang.Throwable -> La0
-            android.view.Surface r5 = r2.createInputSurface()     // Catch: java.lang.Throwable -> La0
-            com.genymobile.scrcpy.video.SurfaceCapture r6 = r9.capture     // Catch: java.lang.Throwable -> L9d
-            r6.start(r5)     // Catch: java.lang.Throwable -> L9d
-            r2.start()     // Catch: java.lang.Throwable -> L98
-            r9.runningMediaCodec = r2     // Catch: java.lang.Throwable -> L96
-            com.genymobile.scrcpy.video.CaptureReset r6 = r9.reset     // Catch: java.lang.Throwable -> L96
-            r6.setRunningMediaCodec(r2)     // Catch: java.lang.Throwable -> L96
-            com.genymobile.scrcpy.video.CaptureReset r6 = r9.reset     // Catch: java.lang.Throwable -> L96
-            boolean r6 = r6.consumeReset()     // Catch: java.lang.Throwable -> L96
-            if (r6 != 0) goto L6e
-            boolean r6 = r9.stopRequested     // Catch: java.lang.Throwable -> L96
-            if (r6 != 0) goto L6e
-            com.genymobile.scrcpy.CallbackStreamer r6 = r9.streamer     // Catch: java.lang.Throwable -> L96
-            r9.encode(r2, r6)     // Catch: java.lang.Throwable -> L96
-        L6e:
-            com.genymobile.scrcpy.video.SurfaceCapture r6 = r9.capture     // Catch: java.lang.Throwable -> L96
-            boolean r6 = r6.isClosed()     // Catch: java.lang.Throwable -> L96
-            if (r6 != 0) goto L7c
-            boolean r6 = r9.stopRequested     // Catch: java.lang.Throwable -> L96
-            if (r6 != 0) goto L7c
-            r6 = r3
-            goto L7d
-        L7c:
-            r6 = r0
-        L7d:
-            r9.runningMediaCodec = r4     // Catch: java.lang.Throwable -> Lc1
-            com.genymobile.scrcpy.video.CaptureReset r7 = r9.reset     // Catch: java.lang.Throwable -> Lc1
-            r7.setRunningMediaCodec(r4)     // Catch: java.lang.Throwable -> Lc1
-            com.genymobile.scrcpy.video.SurfaceCapture r4 = r9.capture     // Catch: java.lang.Throwable -> Lc1
-            r4.stop()     // Catch: java.lang.Throwable -> Lc1
-            r2.stop()     // Catch: java.lang.IllegalStateException -> L8c java.lang.Throwable -> Lc1
-        L8c:
-            r2.reset()     // Catch: java.lang.Throwable -> Lc1
-            if (r5 == 0) goto L94
-            r5.release()     // Catch: java.lang.Throwable -> Lc1
-        L94:
-            r4 = r6
-            goto L1e
-        L96:
-            r0 = move-exception
-            goto La4
-        L98:
-            r1 = move-exception
-            r8 = r1
-            r1 = r0
-            r0 = r8
-            goto La5
-        L9d:
-            r1 = move-exception
-            r3 = r0
-            goto La3
-        La0:
-            r1 = move-exception
-            r3 = r0
-            r5 = r4
-        La3:
-            r0 = r1
-        La4:
-            r1 = r3
-        La5:
-            r9.runningMediaCodec = r4     // Catch: java.lang.Throwable -> Lc1
-            com.genymobile.scrcpy.video.CaptureReset r6 = r9.reset     // Catch: java.lang.Throwable -> Lc1
-            r6.setRunningMediaCodec(r4)     // Catch: java.lang.Throwable -> Lc1
-            if (r3 == 0) goto Lb3
-            com.genymobile.scrcpy.video.SurfaceCapture r3 = r9.capture     // Catch: java.lang.Throwable -> Lc1
-            r3.stop()     // Catch: java.lang.Throwable -> Lc1
-        Lb3:
-            if (r1 == 0) goto Lb8
-            r2.stop()     // Catch: java.lang.IllegalStateException -> Lb8 java.lang.Throwable -> Lc1
-        Lb8:
-            r2.reset()     // Catch: java.lang.Throwable -> Lc1
-            if (r5 == 0) goto Lc0
-            r5.release()     // Catch: java.lang.Throwable -> Lc1
-        Lc0:
-            throw r0     // Catch: java.lang.Throwable -> Lc1
-        Lc1:
-            r0 = move-exception
-            r2.release()
-            com.genymobile.scrcpy.video.SurfaceCapture r1 = r9.capture
-            r1.release()
-            throw r0
-        Lcb:
-            r2.release()
-            com.genymobile.scrcpy.video.SurfaceCapture r0 = r9.capture
-            r0.release()
-            return
-        */
-        throw new UnsupportedOperationException("Method not decompiled: com.genymobile.scrcpy.CallbackSurfaceEncoder.streamCapture():void");
+        this.stopRequested = false;
+        com.genymobile.scrcpy.video.VideoCodec codec = com.genymobile.scrcpy.video.VideoCodec.H264;
+        MediaCodec mediaCodec = createMediaCodec(codec);
+        MediaFormat format = createFormat(codec.getMimeType(), this.videoBitRate, this.maxFps);
+        this.capture.init(this.reset);
+        try {
+            boolean alive = true;
+            while (alive && !this.stopRequested) {
+                this.reset.consumeReset();
+                this.capture.prepare();
+                com.genymobile.scrcpy.device.Size size = this.capture.getSize();
+                format.setInteger("width", size.getWidth());
+                format.setInteger("height", size.getHeight());
+                android.view.Surface surface = null;
+                boolean captureStarted = false;
+                boolean codecStarted = false;
+                try {
+                    mediaCodec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                    surface = mediaCodec.createInputSurface();
+                    this.capture.start(surface);
+                    captureStarted = true;
+                    mediaCodec.start();
+                    codecStarted = true;
+                    this.runningMediaCodec = mediaCodec;
+                    this.reset.setRunningMediaCodec(mediaCodec);
+                    if (!this.reset.consumeReset() && !this.stopRequested) {
+                        encode(mediaCodec, this.streamer);
+                    }
+                    alive = !this.capture.isClosed() && !this.stopRequested;
+                } finally {
+                    this.runningMediaCodec = null;
+                    this.reset.setRunningMediaCodec(null);
+                    if (captureStarted) {
+                        this.capture.stop();
+                    }
+                    if (codecStarted) {
+                        try {
+                            mediaCodec.stop();
+                        } catch (IllegalStateException ignored) {
+                        }
+                    }
+                    mediaCodec.reset();
+                    if (surface != null) {
+                        surface.release();
+                    }
+                }
+            }
+        } finally {
+            mediaCodec.release();
+            this.capture.release();
+        }
     }
 
     private void encode(MediaCodec mediaCodec, CallbackStreamer callbackStreamer) {

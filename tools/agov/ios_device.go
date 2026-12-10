@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-type nativeIOSSession struct{ Token, UDID, Bundle, DeviceTool string }
+type nativeIOSSession struct{ Token, UDID, Bundle, DeviceTool, Host string }
 
 func iosSessionCachePath(udid, bundle string) string {
 	base, err := os.UserConfigDir()
@@ -80,7 +80,9 @@ func nativeIOSRequest(base string, s nativeIOSSession, method, path string, body
 	if e != nil {
 		return nil, e
 	}
-	req.Header.Set("Authorization", "Bearer "+s.Token)
+	if s.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+s.Token)
+	}
 	timeout := 120 * time.Second
 	if path == "/v1/status" {
 		timeout = 2 * time.Second
@@ -102,6 +104,9 @@ func nativeIOSRequest(base string, s nativeIOSSession, method, path string, body
 }
 
 func forwardIOS(s nativeIOSSession) (string, func(), error) {
+	if s.Host != "" {
+		return strings.TrimRight(s.Host, "/"), func() {}, nil
+	}
 	listener, e := net.Listen("tcp4", "127.0.0.1:0")
 	if e != nil {
 		return "", nil, e
@@ -210,16 +215,32 @@ func cmdNativeIOS(mode, root, chain string, args []string) error {
 	path := ".agov-ios-session.json"
 	s := nativeIOSSession{}
 	if mode == "connect" {
-		tool, e := deviceTool()
-		if e != nil {
-			return e
-		}
 		requested := os.Getenv("AGOV_IOS_UDID")
 		if len(args) == 2 && args[1] != "usb" {
 			requested = args[1]
 		}
-		if strings.Contains(requested, ":") {
-			return fmt.Errorf("use USB or an iPhone UDID; wireless IDE transport is not configured")
+		if strings.Contains(requested, ":") || net.ParseIP(requested) != nil {
+			host := requested
+			if net.ParseIP(host) != nil {
+				host = host + ":8820"
+			}
+			if !strings.HasPrefix(host, "http://") && !strings.HasPrefix(host, "https://") {
+				host = "http://" + host
+			}
+			s = nativeIOSSession{Host: strings.TrimRight(host, "/"), Token: os.Getenv("AGOV_DEV_TOKEN")}
+			if _, e := nativeIOSRequest(s.Host, s, "GET", "/v1/status", nil); e != nil {
+				return fmt.Errorf("connect iOS host %s: %w", s.Host, e)
+			}
+			data, _ := json.Marshal(s)
+			if e := os.WriteFile(path, data, 0600); e != nil {
+				return e
+			}
+			fmt.Printf("已连接 iOS 宿主（直连 %s）\n", s.Host)
+			return nil
+		}
+		tool, e := deviceTool()
+		if e != nil {
+			return e
 		}
 		id, e := selectIOSDevice(tool, requested)
 		if e != nil {

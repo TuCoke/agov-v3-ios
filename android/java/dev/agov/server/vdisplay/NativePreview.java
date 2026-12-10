@@ -1426,108 +1426,40 @@ public final class NativePreview {
             Code decompiled incorrectly, please refer to instructions dump.
             To view partially-correct add '--show-bad-code' argument
         */
-        boolean inject(int r24) {
-            /*
-                r23 = this;
-                r1 = r23
-                r0 = r24
-                java.lang.String r15 = "Preview input failed display="
-                android.view.MotionEvent$PointerCoords[] r2 = r1.coordinates
-                r14 = 0
-                r2 = r2[r14]
-                int r3 = r1.lastX
-                float r3 = (float) r3
-                r2.x = r3
-                android.view.MotionEvent$PointerCoords[] r2 = r1.coordinates
-                r2 = r2[r14]
-                int r3 = r1.lastY
-                float r3 = (float) r3
-                r2.y = r3
-                android.view.MotionEvent$PointerCoords[] r2 = r1.coordinates
-                r2 = r2[r14]
-                r3 = 1065353216(0x3f800000, float:1.0)
-                r13 = 1
-                if (r0 == r13) goto L28
-                r4 = 3
-                if (r0 != r4) goto L26
-                goto L28
-            L26:
-                r4 = r3
-                goto L29
-            L28:
-                r4 = 0
-            L29:
-                r2.pressure = r4
-                android.view.MotionEvent$PointerCoords[] r2 = r1.coordinates
-                r2 = r2[r14]
-                r2.size = r3
-                long r2 = r1.downTime
-                long r4 = android.os.SystemClock.uptimeMillis()
-                android.view.MotionEvent$PointerProperties[] r8 = r1.properties
-                android.view.MotionEvent$PointerCoords[] r9 = r1.coordinates
-                r16 = 4098(0x1002, float:5.743E-42)
-                r17 = 0
-                r7 = 1
-                r10 = 0
-                r11 = 0
-                r12 = 1065353216(0x3f800000, float:1.0)
-                r18 = 1065353216(0x3f800000, float:1.0)
-                r19 = 0
-                r20 = 0
-                r6 = r24
-                r21 = r13
-                r13 = r18
-                r14 = r19
-                r22 = r15
-                r15 = r20
-                android.view.MotionEvent r2 = android.view.MotionEvent.obtain(r2, r4, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15, r16, r17)
-                int r3 = r1.id     // Catch: java.lang.Throwable -> L83 java.lang.RuntimeException -> L85
-                boolean r3 = com.genymobile.scrcpy.wrappers.InputManager.setDisplayId(r2, r3)     // Catch: java.lang.Throwable -> L83 java.lang.RuntimeException -> L85
-                if (r3 == 0) goto L72
-                com.genymobile.scrcpy.wrappers.InputManager r3 = com.genymobile.scrcpy.wrappers.ServiceManager.getInputManager()     // Catch: java.lang.Throwable -> L83 java.lang.RuntimeException -> L85
-                r4 = 0
-                boolean r3 = r3.injectInputEvent(r2, r4)     // Catch: java.lang.RuntimeException -> L70 java.lang.Throwable -> L83
-                if (r3 == 0) goto L73
-                r14 = r21
-                goto L74
-            L70:
-                r0 = move-exception
-                goto L87
-            L72:
-                r4 = 0
-            L73:
-                r14 = r4
-            L74:
-                if (r14 == 0) goto L7f
-                int r3 = r1.id     // Catch: java.lang.RuntimeException -> L70 java.lang.Throwable -> L83
-                int r5 = r1.lastX     // Catch: java.lang.RuntimeException -> L70 java.lang.Throwable -> L83
-                int r6 = r1.lastY     // Catch: java.lang.RuntimeException -> L70 java.lang.Throwable -> L83
-                dev.agov.GoJni.VdisplayPreviewEvent(r3, r0, r5, r6)     // Catch: java.lang.RuntimeException -> L70 java.lang.Throwable -> L83
-            L7f:
-                r2.recycle()
-                return r14
-            L83:
-                r0 = move-exception
-                goto La1
-            L85:
-                r0 = move-exception
-                r4 = 0
-            L87:
-                java.lang.String r3 = "AutoGoNativePreview"
-                java.lang.StringBuilder r5 = new java.lang.StringBuilder     // Catch: java.lang.Throwable -> L83
-                r6 = r22
-                r5.<init>(r6)     // Catch: java.lang.Throwable -> L83
-                int r6 = r1.id     // Catch: java.lang.Throwable -> L83
-                java.lang.StringBuilder r5 = r5.append(r6)     // Catch: java.lang.Throwable -> L83
-                java.lang.String r5 = r5.toString()     // Catch: java.lang.Throwable -> L83
-                android.util.Log.w(r3, r5, r0)     // Catch: java.lang.Throwable -> L83
-                r2.recycle()
-                return r4
-            La1:
-                r2.recycle()
-                throw r0
-            */
-            throw new UnsupportedOperationException("Method not decompiled: dev.agov.server.vdisplay.NativePreview.Window.inject(int):boolean");
+        boolean inject(int action) {
+            this.coordinates[0].x = (float) this.lastX;
+            this.coordinates[0].y = (float) this.lastY;
+            this.coordinates[0].pressure = (action == 1 || action == 3) ? 0.0f : 1.0f;
+            this.coordinates[0].size = 1.0f;
+            android.view.MotionEvent event = android.view.MotionEvent.obtain(
+                this.downTime,
+                android.os.SystemClock.uptimeMillis(),
+                action,
+                1,
+                this.properties,
+                this.coordinates,
+                0,
+                0,
+                1.0f,
+                1.0f,
+                0,
+                0,
+                4098,
+                0
+            );
+            try {
+                boolean ok = com.genymobile.scrcpy.wrappers.InputManager.setDisplayId(event, this.id)
+                    && com.genymobile.scrcpy.wrappers.ServiceManager.getInputManager().injectInputEvent(event, 0);
+                if (ok) {
+                    dev.agov.GoJni.VdisplayPreviewEvent(this.id, action, this.lastX, this.lastY);
+                }
+                return ok;
+            } catch (RuntimeException e) {
+                android.util.Log.w("AutoGoNativePreview", "Preview input failed display=" + this.id, e);
+                return false;
+            } finally {
+                event.recycle();
+            }
         }
 
         void cancel() {

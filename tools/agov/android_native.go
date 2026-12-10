@@ -233,7 +233,7 @@ func buildAndroidNative(e env, o buildOpts, root, output, libs string) error {
 		return err
 	}
 	preview := filepath.Join(native, "libpreview.so")
-	if _, err = buildOutput("", nil, clangxx, "--target=aarch64-linux-android28", "-std=c++17", "-O2", "-shared", "-fPIC", "-static-libstdc++", "-Wl,-z,defs", "-I", filepath.Join(sdk, "imgui"), filepath.Join(root, "android", "native", "preview", "window.cpp"), "-ldl", "-lGLESv1_CM", "-o", preview); err != nil {
+	if _, err = buildOutput("", nil, clangxx, "--target=aarch64-linux-android28", "-std=c++17", "-O2", "-shared", "-fPIC", "-static-libstdc++", "-Wl,-z,defs", "-I", filepath.Join(sdk, "imgui"), "-I", filepath.Join(sdk, "imgui", "includes"), filepath.Join(root, "android", "native", "preview", "window.cpp"), "-ldl", "-lGLESv1_CM", "-o", preview); err != nil {
 		return err
 	}
 	selected := map[string]bool{"libpreview.so": true}

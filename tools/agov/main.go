@@ -184,7 +184,7 @@ func resolveEnv() env {
 	e.home = findHome()
 	e.repo = filepath.Dir(e.home)
 	e.sdkReal = scriptModule(e.home)
-	e.stub = filepath.Join(e.home, "v3", "stub")
+	e.stub = stubModule(e.home)
 	e.goBin = firstExist(os.Getenv("AGOV_GO"), portableTool("go", "bin", "go"+exeSuffix()), which("go"), `C:\Program Files\Go\bin\go.exe`, "go")
 	e.ndk = firstExist(os.Getenv("AGOV_NDK"), portableTool("android", ndkVer), `C:\Users\Public\android-ndk-r27c`)
 	e.adb = firstExist(adbCandidates(e.repo)...)
@@ -235,6 +235,9 @@ func adbCandidates(repo string) []string {
 	}
 	// agov setup 自动下载的 platform-tools(新电脑零配置的落点)
 	add(filepath.Join(autogovDir(), "platform-tools", "platform-tools", exe))
+	if runtime.GOOS == "windows" {
+		add(`C:\Users\Public\android-sdk\platform-tools\adb.exe`)
+	}
 	add("adb")
 	return c
 }
@@ -244,7 +247,20 @@ func scriptModule(home string) string {
 	if home == "" {
 		return ""
 	}
-	for _, dir := range []string{filepath.Join("v3", "android", "sdk")} {
+	for _, dir := range []string{filepath.Join("android", "sdk"), filepath.Join("v3", "android", "sdk")} {
+		path := filepath.Join(home, dir)
+		if fileExists(filepath.Join(path, "go.mod")) {
+			return path
+		}
+	}
+	return ""
+}
+
+func stubModule(home string) string {
+	if home == "" {
+		return ""
+	}
+	for _, dir := range []string{filepath.Join("android", "ide-sdk"), filepath.Join("v3", "stub")} {
 		path := filepath.Join(home, dir)
 		if fileExists(filepath.Join(path, "go.mod")) {
 			return path
@@ -259,9 +275,13 @@ func findHome() string {
 		return h
 	}
 	var cands []string
+	if v3 := os.Getenv("AGOV_V3_ROOT"); v3 != "" {
+		cands = append(cands, v3)
+	}
 	if exe, err := os.Executable(); err == nil {
 		d := filepath.Dir(exe)
-		cands = append(cands, d, filepath.Dir(d), filepath.Join(d, "sdk"))
+		parent := filepath.Dir(d)
+		cands = append(cands, d, parent, filepath.Join(d, "sdk"), filepath.Join(parent, "platform"), filepath.Join(filepath.Dir(parent), "platform"))
 	}
 	if cwd, err := os.Getwd(); err == nil {
 		for d := cwd; ; {
@@ -274,7 +294,7 @@ func findHome() string {
 		}
 	}
 	for _, c := range cands {
-		if scriptModule(c) != "" && fileExists(filepath.Join(c, "v3", "stub", "go.mod")) {
+		if scriptModule(c) != "" && stubModule(c) != "" {
 			return c
 		}
 	}
@@ -603,6 +623,17 @@ func parseOpts(args []string) buildOpts {
 		o.proj, _ = os.Getwd()
 	}
 	o.proj, _ = filepath.Abs(o.proj)
+	if strings.EqualFold(filepath.Base(o.proj), "sdk") && fileExists(filepath.Join(filepath.Dir(o.proj), "go.mod")) {
+		if raw, err := os.ReadFile(filepath.Join(o.proj, "go.mod")); err == nil {
+			for _, line := range strings.Split(string(raw), "\n") {
+				t := strings.TrimSpace(line)
+				if t == "module gomaton.dev/sdk" || strings.HasPrefix(t, "module gomaton.dev/sdk ") {
+					o.proj = filepath.Dir(o.proj)
+					break
+				}
+			}
+		}
+	}
 	return o
 }
 
@@ -827,6 +858,9 @@ func buildWith(e env, o buildOpts) (string, error) {
 		return "", fmt.Errorf("v3 supports the Android ARM64 launcher; abi=%s debug=%v jni=%v garble=%v", o.abi, o.debug, o.jni, o.garble)
 	}
 	root := filepath.Join(e.home, "v3")
+	if !dirExists(filepath.Join(root, "android", "java")) && dirExists(filepath.Join(e.home, "android", "java")) {
+		root = e.home
+	}
 	output := filepath.Join(o.proj, "build", o.abi, filepath.Base(o.proj))
 	if o.debug {
 		output = filepath.Join(o.proj, "build", o.abi, "debug", filepath.Base(o.proj))

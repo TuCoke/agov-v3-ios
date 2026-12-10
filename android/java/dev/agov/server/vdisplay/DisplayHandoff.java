@@ -58,7 +58,11 @@ public final class DisplayHandoff {
             } catch (Exception unused) {
             }
             displayHandoff.close();
-            log("unavailable; using legacy lifecycle: " + e);
+            Throwable cause = e;
+            while (cause.getCause() != null && cause != cause.getCause()) {
+                cause = cause.getCause();
+            }
+            log("unavailable; using legacy lifecycle: " + cause);
             return null;
         }
     }
@@ -80,9 +84,15 @@ public final class DisplayHandoff {
         int i4 = -1;
         for (String str : command("cmd companiondevice list " + this.user).split("\n")) {
             if (str.toLowerCase(Locale.ROOT).contains(this.mac.toLowerCase(Locale.ROOT))) {
+                // Android 13: "<id> | <pkg> | <mac> ..."; Android 14+: "<pkg> <mac> <id>"
                 Matcher matcher = Pattern.compile("^\\s*(\\d+)\\s*\\|").matcher(str);
                 if (matcher.find()) {
                     i4 = Integer.parseInt(matcher.group(1));
+                } else {
+                    Matcher tail = Pattern.compile("(\\d+)\\s*$").matcher(str.trim());
+                    if (tail.find()) {
+                        i4 = Integer.parseInt(tail.group(1));
+                    }
                 }
             }
         }
@@ -93,12 +103,18 @@ public final class DisplayHandoff {
         Object objNewInstance2 = Class.forName("android.companion.virtual.VirtualDeviceParams$Builder").getConstructor(new Class[0]).newInstance(new Object[0]);
         invoke(objNewInstance2, "setName", "AutoGoDisplay-" + this.id);
         this.device = invoke(objNewInstance, "createVirtualDevice", Integer.valueOf(i4), invoke(objNewInstance2, "build", new Object[0]));
-        Object objNewInstance3 = Class.forName("android.hardware.input.VirtualTouchscreenConfig$Builder").getConstructor(Integer.TYPE, Integer.TYPE).newInstance(Integer.valueOf(i), Integer.valueOf(i2));
-        invoke(objNewInstance3, "setInputDeviceName", "AutoGoDisplayTouch-" + this.id);
-        invoke(objNewInstance3, "setAssociatedDisplayId", Integer.valueOf(this.id));
-        invoke(objNewInstance3, "setVendorId", 4660);
-        invoke(objNewInstance3, "setProductId", 1);
-        this.touch = invoke(this.device, "createVirtualTouchscreen", invoke(objNewInstance3, "build", new Object[0]));
+        try {
+            Object objNewInstance3 = Class.forName("android.hardware.input.VirtualTouchscreenConfig$Builder").getConstructor(Integer.TYPE, Integer.TYPE).newInstance(Integer.valueOf(i), Integer.valueOf(i2));
+            invoke(objNewInstance3, "setInputDeviceName", "AutoGoDisplayTouch-" + this.id);
+            invoke(objNewInstance3, "setAssociatedDisplayId", Integer.valueOf(this.id));
+            invoke(objNewInstance3, "setVendorId", 4660);
+            invoke(objNewInstance3, "setProductId", 1);
+            this.touch = invoke(this.device, "createVirtualTouchscreen", invoke(objNewInstance3, "build", new Object[0]));
+        } catch (Exception unused) {
+            // Android 14+ / HyperOS rejects createVirtualTouchscreen for displays not owned by VirtualDevice.
+            // Clean up the unused VirtualDevice + association, but keep DisplayHandoff active for task handoff & compat.
+            close();
+        }
     }
 
     public boolean launch(String str) {

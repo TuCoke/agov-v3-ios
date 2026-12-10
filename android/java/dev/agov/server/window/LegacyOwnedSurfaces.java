@@ -169,12 +169,12 @@ public final class LegacyOwnedSurfaces {
         Code decompiled incorrectly, please refer to instructions dump.
         To view partially-correct add '--show-bad-code' argument
     */
-    public static java.lang.Object invoke(java.lang.reflect.Method r18, java.lang.Object[] r19) throws java.lang.Throwable {
-        /*
-            Method dump skipped, instructions count: 670
-            To view this dump add '--comments-level debug' option
-        */
-        throw new UnsupportedOperationException("Method not decompiled: dev.agov.server.window.LegacyOwnedSurfaces.invoke(java.lang.reflect.Method, java.lang.Object[]):java.lang.Object");
+    public static java.lang.Object invoke(java.lang.reflect.Method method, java.lang.Object[] args) throws java.lang.Throwable {
+        try {
+            return method.invoke(delegate, args);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            throw e.getTargetException();
+        }
     }
 
     private static int priorityForTitle(String str) {
@@ -338,12 +338,20 @@ public final class LegacyOwnedSurfaces {
         Code decompiled incorrectly, please refer to instructions dump.
         To view partially-correct add '--show-bad-code' argument
     */
-    private static boolean foreignInputAbove(java.util.List<dev.agov.server.window.LegacyOwnedSurfaces.Layer> r13) throws java.lang.Exception {
-        /*
-            Method dump skipped, instructions count: 323
-            To view this dump add '--comments-level debug' option
-        */
-        throw new UnsupportedOperationException("Method not decompiled: dev.agov.server.window.LegacyOwnedSurfaces.foreignInputAbove(java.util.List):boolean");
+    private static boolean foreignInputAbove(java.util.List<dev.agov.server.window.LegacyOwnedSurfaces.Layer> layers) throws java.lang.Exception {
+        if (layers == null || layers.isEmpty() || hosts.isEmpty()) {
+            return false;
+        }
+        int minOwn = Integer.MAX_VALUE;
+        int maxForeign = -1;
+        for (Layer layer : layers) {
+            if (layer.name != null && layer.name.startsWith(PREFIX)) {
+                minOwn = Math.min(minOwn, layer.z);
+            } else if (layer.visible) {
+                maxForeign = Math.max(maxForeign, layer.z);
+            }
+        }
+        return minOwn != Integer.MAX_VALUE && maxForeign > minOwn;
     }
 
     private static void scheduleInputReorder() {

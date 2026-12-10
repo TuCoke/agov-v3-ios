@@ -1,7 +1,31 @@
 #import "host_ui.h"
 #import "overlay_runner.h"
 #import <TargetConditionals.h>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
 #include <objc/message.h>
+
+static NSString *hostLanAddress(void) {
+    NSString *fallback = nil;
+    struct ifaddrs *addrs = NULL;
+    if (getifaddrs(&addrs) == 0) {
+        for (struct ifaddrs *p = addrs; p != NULL; p = p->ifa_next) {
+            if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET) continue;
+            char buf[INET_ADDRSTRLEN] = {0};
+            struct sockaddr_in *sin = (struct sockaddr_in *)p->ifa_addr;
+            if (!inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf))) continue;
+            NSString *ip = @(buf);
+            if ([ip hasPrefix:@"127."]) continue;
+            if (p->ifa_name && strcmp(p->ifa_name, "en0") == 0) {
+                freeifaddrs(addrs);
+                return [NSString stringWithFormat:@"%@:8820", ip];
+            }
+            if (!fallback) fallback = [NSString stringWithFormat:@"%@:8820", ip];
+        }
+        freeifaddrs(addrs);
+    }
+    return fallback ?: @"127.0.0.1:8820";
+}
 
 static void hostRequest(NSString *route, NSString *method, NSData *body, void (^done)(NSData *,NSString *)) {
     const char *token=getenv("AGOV_DEV_TOKEN");
@@ -130,7 +154,7 @@ static void hostRequest(NSString *route, NSString *method, NSData *body, void (^
     cell.detailTextLabel.numberOfLines=0;cell.detailTextLabel.text=nil;cell.accessoryType=UITableViewCellAccessoryNone;
     if(path.section==0) {
         cell.textLabel.text=path.row==0 ? [NSString stringWithFormat:@"%@ · iOS %@",UIDevice.currentDevice.model,UIDevice.currentDevice.systemVersion] : self.status;
-        cell.detailTextLabel.text=path.row==0 ? [NSString stringWithFormat:@"宿主 %@ (%@)",NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"],NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"]] : @"Windows IDE → 自有 agov CLI → USB → 手机宿主";
+        cell.detailTextLabel.text=path.row==0 ? [NSString stringWithFormat:@"宿主 %@ (%@)",NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"],NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"]] : [NSString stringWithFormat:@"局域网直连: %@（无需 iTunes）", hostLanAddress()];
     } else if(path.section==1) {
         cell.textLabel.text=@[@"启动已上传项目",@"停止项目与预览",@"运行 IPA 内置脚本"][path.row];
     } else {

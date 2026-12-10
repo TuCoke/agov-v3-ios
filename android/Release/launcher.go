@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -29,12 +30,20 @@ func run() (int, error) {
 		return 1, err
 	}
 	defer os.RemoveAll(dir)
-	dexPath, libPath := filepath.Join(dir, "classes.dex"), filepath.Join(dir, "script.so")
+	dexPath, libPath := filepath.Join(dir, "script.dex"), filepath.Join(dir, "script.so")
 	if err := os.WriteFile(dexPath, dex, 0400); err != nil {
 		return 1, err
 	}
 	if err := os.WriteFile(libPath, library, 0500); err != nil {
 		return 1, err
+	}
+	appRunPath := strings.TrimSuffix(libPath, ".so")
+	if selfExe, err := os.Executable(); err == nil {
+		if err := os.Symlink(selfExe, appRunPath); err != nil {
+			_ = os.WriteFile(appRunPath, nil, 0500)
+		}
+	} else {
+		_ = os.WriteFile(appRunPath, nil, 0500)
 	}
 	entries, err := native.ReadDir("native")
 	if err != nil {
@@ -56,13 +65,13 @@ func run() (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	cmd := exec.Command("/system/bin/app_process64", "/system/bin", "dev.agov.runtime.ScriptMain", libPath)
+	cmd := exec.Command("/system/bin/app_process64", "/system/bin", "dev.agov.server.Main", libPath)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	searchPath := dir
 	if inherited := os.Getenv("LD_LIBRARY_PATH"); inherited != "" {
 		searchPath += ":" + inherited
 	}
-	cmd.Env = append(os.Environ(), "LD_LIBRARY_PATH="+searchPath, "AGOV_PREVIEW_RENDERER="+filepath.Join(dir, "libpreview.so"), "AGOV_FRAMEWORK_DEX="+dexPath, "CLASSPATH="+dexPath, "AGOV_SCRIPT_ARGS="+string(args), "AGOV_LAUNCHER_PID="+strconv.Itoa(os.Getpid()))
+	cmd.Env = append(os.Environ(), "APPRUNPATH="+strings.TrimSuffix(libPath, ".so"), "LD_LIBRARY_PATH="+searchPath, "AGOV_PREVIEW_RENDERER="+filepath.Join(dir, "libpreview.so"), "AGOV_FRAMEWORK_DEX="+dexPath, "CLASSPATH="+dexPath, "AGOV_SCRIPT_ARGS="+string(args), "AGOV_LAUNCHER_PID="+strconv.Itoa(os.Getpid()))
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGHUP, syscall.SIGTERM, os.Interrupt)
 	defer signal.Stop(stop)

@@ -301,62 +301,46 @@ public final class Device {
         Code decompiled incorrectly, please refer to instructions dump.
         To view partially-correct add '--show-bad-code' argument
     */
-    public static byte[] getAppIconBytes(android.content.pm.PackageManager r3, java.lang.String r4) throws android.content.pm.PackageManager.NameNotFoundException, java.io.IOException {
-        /*
-            r0 = 128(0x80, float:1.8E-43)
-            r1 = 0
-            android.content.pm.ApplicationInfo r4 = r3.getApplicationInfo(r4, r0)     // Catch: android.content.pm.PackageManager.NameNotFoundException -> L5d
-            int r0 = r4.icon     // Catch: java.lang.Exception -> L16
-            if (r0 == 0) goto L16
-            android.content.res.Resources r0 = r3.getResourcesForApplication(r4)     // Catch: java.lang.Exception -> L16
-            int r2 = r4.icon     // Catch: java.lang.Exception -> L16
-            android.graphics.drawable.Drawable r0 = r0.getDrawable(r2, r1)     // Catch: java.lang.Exception -> L16
-            goto L17
-        L16:
-            r0 = r1
-        L17:
-            if (r0 != 0) goto L1f
-            android.graphics.drawable.Drawable r0 = r4.loadIcon(r3)     // Catch: java.lang.Exception -> L1e
-            goto L1f
-        L1e:
-            return r1
-        L1f:
-            if (r0 != 0) goto L22
-            return r1
-        L22:
-            android.graphics.Bitmap r3 = drawableToBitmap(r0)
-            java.io.ByteArrayOutputStream r4 = new java.io.ByteArrayOutputStream
-            r4.<init>()
-            android.graphics.Bitmap$CompressFormat r0 = android.graphics.Bitmap.CompressFormat.PNG     // Catch: java.lang.Throwable -> L43 java.lang.Exception -> L51
-            r2 = 100
-            r3.compress(r0, r2, r4)     // Catch: java.lang.Throwable -> L43 java.lang.Exception -> L51
-            byte[] r0 = r4.toByteArray()     // Catch: java.lang.Throwable -> L43 java.lang.Exception -> L51
-            r4.close()     // Catch: java.io.IOException -> L39
-        L39:
-            boolean r4 = r3.isRecycled()
-            if (r4 != 0) goto L42
-            r3.recycle()
-        L42:
-            return r0
-        L43:
-            r0 = move-exception
-            r4.close()     // Catch: java.io.IOException -> L47
-        L47:
-            boolean r4 = r3.isRecycled()
-            if (r4 != 0) goto L50
-            r3.recycle()
-        L50:
-            throw r0
-        L51:
-            r4.close()     // Catch: java.io.IOException -> L54
-        L54:
-            boolean r4 = r3.isRecycled()
-            if (r4 != 0) goto L5d
-            r3.recycle()
-        L5d:
-            return r1
-        */
-        throw new UnsupportedOperationException("Method not decompiled: com.genymobile.scrcpy.device.Device.getAppIconBytes(android.content.pm.PackageManager, java.lang.String):byte[]");
+    public static byte[] getAppIconBytes(android.content.pm.PackageManager pm, java.lang.String pkg) throws android.content.pm.PackageManager.NameNotFoundException, java.io.IOException {
+        android.content.pm.ApplicationInfo appInfo;
+        try {
+            appInfo = pm.getApplicationInfo(pkg, 128);
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return null;
+        }
+        Drawable drawable = null;
+        try {
+            if (appInfo.icon != 0) {
+                drawable = pm.getResourcesForApplication(appInfo).getDrawable(appInfo.icon, null);
+            }
+        } catch (Exception ignored) {
+        }
+        if (drawable == null) {
+            try {
+                drawable = appInfo.loadIcon(pm);
+            } catch (Exception e) {
+                return null;
+            }
+        }
+        if (drawable == null) {
+            return null;
+        }
+        Bitmap bitmap = drawableToBitmap(drawable);
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        try {
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
+            return out.toByteArray();
+        } catch (Exception e) {
+            return null;
+        } finally {
+            try {
+                out.close();
+            } catch (java.io.IOException ignored) {
+            }
+            if (!bitmap.isRecycled()) {
+                bitmap.recycle();
+            }
+        }
     }
 
     private static Bitmap drawableToBitmap(Drawable drawable) {

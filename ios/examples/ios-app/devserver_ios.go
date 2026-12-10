@@ -67,10 +67,11 @@ func AGStartDevService() C.int {
 	}
 	dir := C.GoString(p)
 	C.free(unsafe.Pointer(p))
-	listener, err := net.Listen("tcp4", "127.0.0.1:8820")
+	lanOpen := os.Getenv("AGOV_DEV_LAN") == "1"
+	listener, err := net.Listen("tcp4", "0.0.0.0:8820")
 	for deadline := time.Now().Add(2 * time.Second); errors.Is(err, syscall.EADDRINUSE) && time.Now().Before(deadline); {
 		time.Sleep(100 * time.Millisecond)
-		listener, err = net.Listen("tcp4", "127.0.0.1:8820")
+		listener, err = net.Listen("tcp4", "0.0.0.0:8820")
 	}
 	if err != nil {
 		fmt.Println("development service:", err)
@@ -89,7 +90,16 @@ func AGStartDevService() C.int {
 		}
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+key)) != 1 {
+		authorized := subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+key)) == 1
+		if !authorized && lanOpen {
+			host, _, splitErr := net.SplitHostPort(r.RemoteAddr)
+			if splitErr == nil {
+				if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsPrivate()) {
+					authorized = true
+				}
+			}
+		}
+		if !authorized {
 			http.NotFound(w, r)
 			return
 		}

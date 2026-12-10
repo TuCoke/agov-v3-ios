@@ -30,12 +30,47 @@ public class Main {
         Code decompiled incorrectly, please refer to instructions dump.
         To view partially-correct add '--show-bad-code' argument
     */
-    public static boolean screenshotVirtualDisplay(int r19, java.lang.String r20) throws java.lang.Exception {
-        /*
-            Method dump skipped, instructions count: 340
-            To view this dump add '--comments-level debug' option
-        */
-        throw new UnsupportedOperationException("Method not decompiled: dev.agov.vdm.Main.screenshotVirtualDisplay(int, java.lang.String):boolean");
+    public static boolean screenshotVirtualDisplay(int displayId, String outputPath) throws java.lang.Exception {
+        com.genymobile.scrcpy.device.DisplayInfo info = ServiceManager.getDisplayManager().getDisplayInfo(displayId);
+        if (info == null) {
+            return false;
+        }
+        int width = info.getSize().getWidth();
+        int height = info.getSize().getHeight();
+        if (width <= 0 || height <= 0) {
+            return false;
+        }
+        android.os.HandlerThread thread = new android.os.HandlerThread("vdm-screenshot");
+        thread.start();
+        ImageReader reader = ImageReader.newInstance(width, height, android.graphics.PixelFormat.RGBA_8888, 2);
+        final AtomicReference<Bitmap> ref = new AtomicReference<>();
+        final CountDownLatch latch = new CountDownLatch(1);
+        android.hardware.display.VirtualDisplay vd = null;
+        try {
+            reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
+                @Override
+                public void onImageAvailable(ImageReader imageReader) {
+                    lambda$screenshotVirtualDisplay$0(ref, latch, imageReader);
+                }
+            }, new android.os.Handler(thread.getLooper()));
+            vd = ServiceManager.getDisplayManager().createVirtualDisplay("agov-vdm-cap", width, height, displayId, reader.getSurface());
+            latch.await(3, java.util.concurrent.TimeUnit.SECONDS);
+            Bitmap bmp = ref.get();
+            if (bmp == null) {
+                return false;
+            }
+            try {
+                return saveBitmapToFile(bmp, outputPath);
+            } finally {
+                bmp.recycle();
+            }
+        } finally {
+            if (vd != null) {
+                vd.release();
+            }
+            reader.close();
+            thread.quitSafely();
+        }
     }
 
     static /* synthetic */ void lambda$screenshotVirtualDisplay$0(AtomicReference atomicReference, CountDownLatch countDownLatch, ImageReader imageReader) {

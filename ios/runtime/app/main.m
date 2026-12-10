@@ -314,6 +314,7 @@ static void AGProbeRootFrontBoard(void) {
         NSString *token=[[[NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""] lowercaseString]
             stringByAppendingString:[[NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""] lowercaseString]];
         setenv("AGOV_DEV_TOKEN",token.UTF8String,1);
+        setenv("AGOV_DEV_LAN","1",1);
     }
     if (developmentHost && !TARGET_OS_SIMULATOR && getenv("AGOV_DEV_TOKEN")) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
         NSError *error=nil;

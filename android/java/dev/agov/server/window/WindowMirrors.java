@@ -196,96 +196,41 @@ public final class WindowMirrors {
         To view partially-correct add '--show-bad-code' argument
     */
     public void readTopology() throws java.io.IOException {
-        /*
-            r8 = this;
-            android.os.Handler r0 = r8.worker
-            if (r0 == 0) goto Lb0
-            android.os.Looper r1 = android.os.Looper.myLooper()
-            android.os.Looper r2 = r0.getLooper()
-            if (r1 == r2) goto L10
-            goto Lb0
-        L10:
-            int r1 = r8.generation
-            java.lang.ProcessBuilder r2 = new java.lang.ProcessBuilder     // Catch: java.lang.Exception -> La8
-            r3 = 4
-            java.lang.String[] r3 = new java.lang.String[r3]     // Catch: java.lang.Exception -> La8
-            java.lang.String r4 = "dumpsys"
-            r5 = 0
-            r3[r5] = r4     // Catch: java.lang.Exception -> La8
-            java.lang.String r4 = "-t"
-            r5 = 1
-            r3[r5] = r4     // Catch: java.lang.Exception -> La8
-            java.lang.String r4 = "2"
-            r6 = 2
-            r3[r6] = r4     // Catch: java.lang.Exception -> La8
-            java.lang.String r4 = "display"
-            r6 = 3
-            r3[r6] = r4     // Catch: java.lang.Exception -> La8
-            r2.<init>(r3)     // Catch: java.lang.Exception -> La8
-            java.lang.ProcessBuilder r2 = r2.redirectErrorStream(r5)     // Catch: java.lang.Exception -> La8
-            java.lang.Process r2 = r2.start()     // Catch: java.lang.Exception -> La8
-            java.lang.StringBuilder r3 = new java.lang.StringBuilder     // Catch: java.lang.Exception -> La8
-            r3.<init>()     // Catch: java.lang.Exception -> La8
-            java.io.BufferedReader r4 = new java.io.BufferedReader     // Catch: java.lang.Exception -> La8
-            java.io.InputStreamReader r5 = new java.io.InputStreamReader     // Catch: java.lang.Exception -> La8
-            java.io.InputStream r6 = r2.getInputStream()     // Catch: java.lang.Exception -> La8
-            r5.<init>(r6)     // Catch: java.lang.Exception -> La8
-            r4.<init>(r5)     // Catch: java.lang.Exception -> La8
-        L49:
-            java.lang.String r5 = r4.readLine()     // Catch: java.lang.Throwable -> L9e
-            if (r5 == 0) goto L6c
-            int r6 = r3.length()     // Catch: java.lang.Throwable -> L9e
-            r7 = 2097152(0x200000, float:2.938736E-39)
-            if (r6 > r7) goto L61
-            java.lang.StringBuilder r5 = r3.append(r5)     // Catch: java.lang.Throwable -> L9e
-            r6 = 10
-            r5.append(r6)     // Catch: java.lang.Throwable -> L9e
-            goto L49
-        L61:
-            r2.destroy()     // Catch: java.lang.Throwable -> L9e
-            java.lang.IllegalStateException r0 = new java.lang.IllegalStateException     // Catch: java.lang.Throwable -> L9e
-            java.lang.String r1 = "Display dump too large"
-            r0.<init>(r1)     // Catch: java.lang.Throwable -> L9e
-            throw r0     // Catch: java.lang.Throwable -> L9e
-        L6c:
-            r4.close()     // Catch: java.lang.Exception -> La8
-            int r2 = r2.waitFor()     // Catch: java.lang.Exception -> La8
-            if (r2 != 0) goto L96
-            java.lang.String r2 = "Display Devices:"
-            int r2 = r3.indexOf(r2)     // Catch: java.lang.Exception -> La8
-            if (r2 < 0) goto L96
-            java.lang.String r2 = r3.toString()     // Catch: java.lang.Exception -> La8
-            android.view.Display r3 = r8.source     // Catch: java.lang.Exception -> La8
-            int r3 = r3.getDisplayId()     // Catch: java.lang.Exception -> La8
-            java.util.List r2 = parseTargets(r2, r3)     // Catch: java.lang.Exception -> La8
-            android.os.Handler r3 = r8.main     // Catch: java.lang.Exception -> La8
-            dev.agov.server.window.WindowMirrors$$ExternalSyntheticLambda0 r4 = new dev.agov.server.window.WindowMirrors$$ExternalSyntheticLambda0     // Catch: java.lang.Exception -> La8
-            r4.<init>()     // Catch: java.lang.Exception -> La8
-            r3.post(r4)     // Catch: java.lang.Exception -> La8
-            goto Lb0
-        L96:
-            java.lang.IllegalStateException r0 = new java.lang.IllegalStateException     // Catch: java.lang.Exception -> La8
-            java.lang.String r1 = "Could not read display topology"
-            r0.<init>(r1)     // Catch: java.lang.Exception -> La8
-            throw r0     // Catch: java.lang.Exception -> La8
-        L9e:
-            r0 = move-exception
-            r4.close()     // Catch: java.lang.Throwable -> La3
-            goto La7
-        La3:
-            r1 = move-exception
-            r0.addSuppressed(r1)     // Catch: java.lang.Exception -> La8
-        La7:
-            throw r0     // Catch: java.lang.Exception -> La8
-        La8:
-            r0 = move-exception
-            java.lang.String r1 = "AutoGoWindowMirrors"
-            java.lang.String r2 = "Capture mirror topology unavailable; local window is unaffected"
-            android.util.Log.w(r1, r2, r0)
-        Lb0:
-            return
-        */
-        throw new UnsupportedOperationException("Method not decompiled: dev.agov.server.window.WindowMirrors.readTopology():void");
+        final Handler handler = this.worker;
+        if (handler == null || Looper.myLooper() != handler.getLooper()) {
+            return;
+        }
+        final int gen = this.generation;
+        try {
+            Process proc = new ProcessBuilder("dumpsys", "-t", "2", "display").redirectErrorStream(true).start();
+            StringBuilder sb = new StringBuilder();
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(proc.getInputStream()))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (sb.length() > 2097152) {
+                        proc.destroy();
+                        throw new IllegalStateException("Display dump too large");
+                    }
+                    sb.append(line).append('\n');
+                }
+            }
+            if (proc.waitFor() != 0 || sb.indexOf("Display Devices:") < 0) {
+                throw new IllegalStateException("Could not read display topology");
+            }
+            final List<Target> parsed = parseTargets(sb.toString(), this.source.getDisplayId());
+            this.main.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        WindowMirrors.this.m26lambda$readTopology$0$comautogoserverwindowWindowMirrors(handler, gen, parsed);
+                    } catch (Throwable th) {
+                        Log.w(TAG, "Capture mirror reconcile failed; local window is unaffected", th);
+                    }
+                }
+            });
+        } catch (Exception e) {
+            Log.w(TAG, "Capture mirror topology unavailable; local window is unaffected", e);
+        }
     }
 
     /* renamed from: lambda$readTopology$0$com-autogo-server-window-WindowMirrors, reason: not valid java name */
@@ -308,11 +253,25 @@ public final class WindowMirrors {
         To view partially-correct add '--show-bad-code' argument
     */
     private void reconcile() throws java.lang.Throwable {
-        /*
-            Method dump skipped, instructions count: 980
-            To view this dump add '--comments-level debug' option
-        */
-        throw new UnsupportedOperationException("Method not decompiled: dev.agov.server.window.WindowMirrors.reconcile():void");
+        Iterator<Map.Entry<Integer, MirrorDisplay>> it = this.mirrorDisplays.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<Integer, MirrorDisplay> entry = it.next();
+            Target t = this.targets.get(entry.getKey());
+            if (t == null || !t.id.equals(entry.getValue().id)) {
+                removeSurface(entry.getValue().surface);
+                it.remove();
+            }
+        }
+        for (Root root : this.roots.values()) {
+            Iterator<Map.Entry<Integer, Object>> mit = root.mirrors.entrySet().iterator();
+            while (mit.hasNext()) {
+                Map.Entry<Integer, Object> entry = mit.next();
+                if (!this.targets.containsKey(entry.getKey())) {
+                    removeSurface(entry.getValue());
+                    mit.remove();
+                }
+            }
+        }
     }
 
     private static final class MirrorDisplay {

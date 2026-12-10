@@ -288,70 +288,42 @@ public class GoJni {
         Code decompiled incorrectly, please refer to instructions dump.
         To view partially-correct add '--show-bad-code' argument
     */
-    private static java.lang.String getTopPackageOnDisplay(int r5) throws java.lang.IllegalAccessException, java.lang.IllegalArgumentException, java.lang.reflect.InvocationTargetException {
-        /*
-            initAtmCache()
-            java.lang.Object r0 = dev.agov.GoJni.cachedAtm
-            r1 = 0
-            if (r0 == 0) goto L7f
-            int r2 = dev.agov.GoJni.atmMode
-            if (r2 != 0) goto Le
-            goto L7f
-        Le:
-            r3 = 1
-            r4 = 0
-            if (r2 != r3) goto L25
-            java.lang.reflect.Method r2 = dev.agov.GoJni.cachedGetRootTaskInfo     // Catch: java.lang.Exception -> L7f
-            java.lang.Integer r5 = java.lang.Integer.valueOf(r5)     // Catch: java.lang.Exception -> L7f
-            java.lang.Integer r3 = java.lang.Integer.valueOf(r4)     // Catch: java.lang.Exception -> L7f
-            java.lang.Object[] r5 = new java.lang.Object[]{r5, r3}     // Catch: java.lang.Exception -> L7f
-            java.lang.Object r5 = r2.invoke(r0, r5)     // Catch: java.lang.Exception -> L7f
-            goto L48
-        L25:
-            r3 = 2
-            if (r2 != r3) goto L47
-            java.lang.reflect.Method r2 = dev.agov.GoJni.cachedGetAllRootTaskInfos     // Catch: java.lang.Exception -> L7f
-            java.lang.Integer r5 = java.lang.Integer.valueOf(r5)     // Catch: java.lang.Exception -> L7f
-            java.lang.Object[] r5 = new java.lang.Object[]{r5}     // Catch: java.lang.Exception -> L7f
-            java.lang.Object r5 = r2.invoke(r0, r5)     // Catch: java.lang.Exception -> L7f
-            boolean r0 = r5 instanceof java.util.List     // Catch: java.lang.Exception -> L7f
-            if (r0 == 0) goto L47
-            java.util.List r5 = (java.util.List) r5     // Catch: java.lang.Exception -> L7f
-            boolean r0 = r5.isEmpty()     // Catch: java.lang.Exception -> L7f
-            if (r0 != 0) goto L47
-            java.lang.Object r5 = r5.get(r4)     // Catch: java.lang.Exception -> L7f
-            goto L48
-        L47:
-            r5 = r1
-        L48:
-            if (r5 == 0) goto L7f
-            java.lang.reflect.Field r0 = dev.agov.GoJni.cachedTopActivityField     // Catch: java.lang.Exception -> L7f
-            if (r0 != 0) goto L5a
-            java.lang.Class r0 = r5.getClass()     // Catch: java.lang.Exception -> L7f
-            java.lang.String r2 = "topActivity"
-            java.lang.reflect.Field r0 = r0.getField(r2)     // Catch: java.lang.Exception -> L7f
-            dev.agov.GoJni.cachedTopActivityField = r0     // Catch: java.lang.Exception -> L7f
-        L5a:
-            java.lang.reflect.Field r0 = dev.agov.GoJni.cachedTopActivityField     // Catch: java.lang.Exception -> L7f
-            java.lang.Object r5 = r0.get(r5)     // Catch: java.lang.Exception -> L7f
-            if (r5 == 0) goto L7f
-            java.lang.reflect.Method r0 = dev.agov.GoJni.cachedGetPackageName     // Catch: java.lang.Exception -> L7f
-            if (r0 != 0) goto L74
-            java.lang.Class r0 = r5.getClass()     // Catch: java.lang.Exception -> L7f
-            java.lang.String r2 = "getPackageName"
-            java.lang.Class[] r3 = new java.lang.Class[r4]     // Catch: java.lang.Exception -> L7f
-            java.lang.reflect.Method r0 = r0.getMethod(r2, r3)     // Catch: java.lang.Exception -> L7f
-            dev.agov.GoJni.cachedGetPackageName = r0     // Catch: java.lang.Exception -> L7f
-        L74:
-            java.lang.reflect.Method r0 = dev.agov.GoJni.cachedGetPackageName     // Catch: java.lang.Exception -> L7f
-            java.lang.Object[] r2 = new java.lang.Object[r4]     // Catch: java.lang.Exception -> L7f
-            java.lang.Object r5 = r0.invoke(r5, r2)     // Catch: java.lang.Exception -> L7f
-            java.lang.String r5 = (java.lang.String) r5     // Catch: java.lang.Exception -> L7f
-            return r5
-        L7f:
-            return r1
-        */
-        throw new UnsupportedOperationException("Method not decompiled: dev.agov.GoJni.getTopPackageOnDisplay(int):java.lang.String");
+    private static java.lang.String getTopPackageOnDisplay(int displayId) {
+        try {
+            initAtmCache();
+            Object atm = cachedAtm;
+            if (atm == null || atmMode == 0) {
+                return null;
+            }
+            Object info = null;
+            if (atmMode == 1) {
+                info = cachedGetRootTaskInfo.invoke(atm, Integer.valueOf(displayId), Integer.valueOf(0));
+            } else if (atmMode == 2) {
+                Object res = cachedGetAllRootTaskInfos.invoke(atm, Integer.valueOf(displayId));
+                if (res instanceof java.util.List) {
+                    java.util.List<?> list = (java.util.List<?>) res;
+                    if (!list.isEmpty()) {
+                        info = list.get(0);
+                    }
+                }
+            }
+            if (info == null) {
+                return null;
+            }
+            if (cachedTopActivityField == null) {
+                cachedTopActivityField = info.getClass().getField("topActivity");
+            }
+            Object comp = cachedTopActivityField.get(info);
+            if (comp == null) {
+                return null;
+            }
+            if (cachedGetPackageName == null) {
+                cachedGetPackageName = comp.getClass().getMethod("getPackageName");
+            }
+            return (String) cachedGetPackageName.invoke(comp);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     public static synchronized boolean appLaunch(String str, int i) {
