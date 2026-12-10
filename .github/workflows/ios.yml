@@ -27,6 +27,13 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           echo "XCODE_BUILD=$(xcodebuild -version | tail -1 | awk '{print $NF}')" >> "$GITHUB_ENV"
+          BUILD_NUM=$((GITHUB_RUN_NUMBER + 1))
+          APP_VERSION="$((BUILD_NUM / 10)).$((BUILD_NUM % 10))"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          echo "AGOV_IOS_BUILD_NUMBER=$BUILD_NUM" >> "$GITHUB_ENV"
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=$SHORT_SHA" >> "$GITHUB_ENV"
+          echo "iOS build version: v${APP_VERSION} (build ${BUILD_NUM}, commit ${SHORT_SHA})"
       - uses: actions/cache/restore@v4
         id: native
         with:
@@ -60,6 +67,6 @@ jobs:
         run: ./tools/build_ios_app.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: AGScript-unsigned-arm64
+          name: AGScript-unsigned-arm64-v${{ env.APP_VERSION }}-${{ env.SHORT_SHA }}
           path: out/ios/AGScript-unsigned.ipa
           if-no-files-found: error
