@@ -77,12 +77,12 @@ type StreamQualityConfig struct {
 
 func DefaultQualityConfig() StreamQualityConfig {
 	return StreamQualityConfig{
-		WallWidth:      320,
-		WallQuality:    45,
-		WallFPS:        6,
-		ControlMaxSide: 1280,
-		ControlBitrate: 3500000,
-		ControlFPS:     30,
+		WallWidth:      240,
+		WallQuality:    38,
+		WallFPS:        4,
+		ControlMaxSide: 960,
+		ControlBitrate: 1500000,
+		ControlFPS:     24,
 	}
 }
 
@@ -137,22 +137,22 @@ func (h *StreamHub) GetQualityConfig() StreamQualityConfig {
 // UpdateQualityConfig applies new wall/control quality settings immediately and restarts active streams cleanly.
 func (h *StreamHub) UpdateQualityConfig(cfg StreamQualityConfig) {
 	if cfg.WallWidth < 160 {
-		cfg.WallWidth = 320
+		cfg.WallWidth = 240
 	}
 	if cfg.WallQuality < 20 || cfg.WallQuality > 95 {
-		cfg.WallQuality = 45
+		cfg.WallQuality = 38
 	}
 	if cfg.WallFPS < 1 || cfg.WallFPS > 30 {
-		cfg.WallFPS = 6
+		cfg.WallFPS = 4
 	}
 	if cfg.ControlMaxSide < 480 {
-		cfg.ControlMaxSide = 1280
+		cfg.ControlMaxSide = 960
 	}
 	if cfg.ControlBitrate < 500000 {
-		cfg.ControlBitrate = 3500000
+		cfg.ControlBitrate = 1500000
 	}
 	if cfg.ControlFPS < 10 || cfg.ControlFPS > 60 {
-		cfg.ControlFPS = 30
+		cfg.ControlFPS = 24
 	}
 
 	h.cfgMu.Lock()

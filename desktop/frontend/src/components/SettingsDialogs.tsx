@@ -52,15 +52,15 @@ export function GlobalSettingsDialog({
             <div className="form-row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
               <div className="settings-sec-title" style={{ marginBottom: 0 }}>小屏画面设置（省带宽图片流 · 静止画面 0 流量跳帧）</div>
               <div className="form-row" style={{ gap: 4 }}>
-                <button className="btn btn-sm" onClick={() => setForm((f) => ({ ...f, wallFps: 4, wallRes: 240, wallQuality: 38 }))}>百机极省流</button>
+                <button className="btn btn-sm btn-primary" onClick={() => setForm((f) => ({ ...f, wallFps: 4, wallRes: 240, wallQuality: 38 }))}>极致省流(默认)</button>
                 <button className="btn btn-sm" onClick={() => setForm((f) => ({ ...f, wallFps: 6, wallRes: 320, wallQuality: 45 }))}>均衡推荐</button>
                 <button className="btn btn-sm" onClick={() => setForm((f) => ({ ...f, wallFps: 12, wallRes: 480, wallQuality: 62 }))}>清晰流畅</button>
               </div>
             </div>
             <div className="form-row">
-              <label className="field-inline">帧率 <input type="number" className="input" value={form.wallFps} onChange={(e) => set('wallFps', Number(e.target.value) || 6)} /></label>
-              <label className="field-inline">宽度(px) <input type="number" className="input" value={form.wallRes} onChange={(e) => set('wallRes', Number(e.target.value) || 320)} /></label>
-              <label className="field-inline">画质(20-95) <input type="number" className="input" value={form.wallQuality} onChange={(e) => set('wallQuality', Number(e.target.value) || 45)} /></label>
+              <label className="field-inline">帧率 <input type="number" className="input" value={form.wallFps} onChange={(e) => set('wallFps', Number(e.target.value) || 4)} /></label>
+              <label className="field-inline">宽度(px) <input type="number" className="input" value={form.wallRes} onChange={(e) => set('wallRes', Number(e.target.value) || 240)} /></label>
+              <label className="field-inline">画质(20-95) <input type="number" className="input" value={form.wallQuality} onChange={(e) => set('wallQuality', Number(e.target.value) || 38)} /></label>
             </div>
           </div>
 
@@ -68,15 +68,15 @@ export function GlobalSettingsDialog({
             <div className="form-row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
               <div className="settings-sec-title" style={{ marginBottom: 0 }}>大屏画面设置（v4 SDK 硬件 H.264 + AAC 音频）</div>
               <div className="form-row" style={{ gap: 4 }}>
-                <button className="btn btn-sm" onClick={() => setForm((f) => ({ ...f, controlFps: 24, controlRes: 960, controlBitrate: 1500000 }))}>省流 720p</button>
+                <button className="btn btn-sm btn-primary" onClick={() => setForm((f) => ({ ...f, controlFps: 24, controlRes: 960, controlBitrate: 1500000 }))}>极致省流(默认)</button>
                 <button className="btn btn-sm" onClick={() => setForm((f) => ({ ...f, controlFps: 30, controlRes: 1280, controlBitrate: 3500000 }))}>高清 1080p</button>
                 <button className="btn btn-sm" onClick={() => setForm((f) => ({ ...f, controlFps: 60, controlRes: 1600, controlBitrate: 6000000 }))}>超清 60帧</button>
               </div>
             </div>
             <div className="form-row" style={{ flexWrap: 'wrap' }}>
-              <label className="field-inline">帧率 <input type="number" className="input" value={form.controlFps} onChange={(e) => set('controlFps', Number(e.target.value) || 30)} /></label>
-              <label className="field-inline">长边(px) <input type="number" className="input" value={form.controlRes} onChange={(e) => set('controlRes', Number(e.target.value) || 1280)} /></label>
-              <label className="field-inline">码率(Mbps) <input type="number" step="0.5" className="input" value={Number((form.controlBitrate / 1000000).toFixed(1))} onChange={(e) => set('controlBitrate', Math.max(500000, Math.round((Number(e.target.value) || 2) * 1000000)))} /></label>
+              <label className="field-inline">帧率 <input type="number" className="input" value={form.controlFps} onChange={(e) => set('controlFps', Number(e.target.value) || 24)} /></label>
+              <label className="field-inline">长边(px) <input type="number" className="input" value={form.controlRes} onChange={(e) => set('controlRes', Number(e.target.value) || 960)} /></label>
+              <label className="field-inline">码率(Mbps) <input type="number" step="0.5" className="input" value={Number((form.controlBitrate / 1000000).toFixed(1))} onChange={(e) => set('controlBitrate', Math.max(500000, Math.round((Number(e.target.value) || 1.5) * 1000000)))} /></label>
               <label className="field-inline">窗口高度 <input type="number" className="input" value={form.controlHeight} onChange={(e) => set('controlHeight', Number(e.target.value) || 740)} /></label>
             </div>
             <div className="form-row" style={{ flexWrap: 'wrap', marginTop: 8 }}>

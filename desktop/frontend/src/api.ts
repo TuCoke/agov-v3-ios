@@ -190,12 +190,12 @@ export interface GlobalSettings {
 
 export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   theme: 'dark',
-  wallFps: 6,
-  wallRes: 320,
-  wallQuality: 45,
-  controlFps: 30,
-  controlRes: 1280,
-  controlBitrate: 3500000,
+  wallFps: 4,
+  wallRes: 240,
+  wallQuality: 38,
+  controlFps: 24,
+  controlRes: 960,
+  controlBitrate: 1500000,
   controlHeight: 740,
   controlAutoTop: false,
   controlRememberPos: true,
