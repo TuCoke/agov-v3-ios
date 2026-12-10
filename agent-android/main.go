@@ -710,7 +710,11 @@ func handleDestroyVDisplay(w http.ResponseWriter, r *http.Request) {
 	delete(vdMeta, id)
 	vdMu.Unlock()
 	if ok && vd != nil {
+		go core.StopEncoding(id)
 		vd.Destroy()
+	} else {
+		go core.StopEncoding(id)
+		core.VdisplayDestroy(id)
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

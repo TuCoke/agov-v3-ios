@@ -754,3 +754,48 @@ button, input, select, textarea { font: inherit; color: inherit; }
   color: var(--text-0); padding: 7px 14px; border-radius: 8px; font-size: 12px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
 }
+
+/* Virtual Display Chip with Delete Button & Small Screen Double-Click Hint */
+.ctrl-chip-wrap {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+}
+.ctrl-chip-wrap.active { border-color: var(--accent); background: var(--accent); }
+.ctrl-chip-wrap .ctrl-chip { border: none; border-radius: 0; }
+.ctrl-chip-del {
+  background: transparent;
+  border: none;
+  border-left: 1px solid rgba(255, 255, 255, 0.16);
+  color: inherit;
+  padding: 2px 5px;
+  font-size: 11px;
+  cursor: pointer;
+  line-height: 1;
+}
+.ctrl-chip-del:hover { background: var(--red); color: #fff; }
+
+.screen-dbl-hint {
+  position: absolute;
+  left: 50%;
+  top: 6px;
+  transform: translateX(-50%);
+  background: rgba(10, 12, 18, 0.72);
+  color: #dbeafe;
+  font-size: 10px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  border: 1px solid rgba(96, 165, 250, 0.35);
+  pointer-events: none;
+  white-space: nowrap;
+  opacity: 0.82;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+.screen-box:hover .screen-dbl-hint {
+  opacity: 1;
+  background: rgba(37, 99, 235, 0.88);
+  color: #fff;
+}

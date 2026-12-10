@@ -468,19 +468,24 @@ export default function App() {
                       </button>
                     </div>
 
-                    <div className="screen-box" onDoubleClick={() => openControlWindow(d)}>
+                    <div className="screen-box" title="双击打开大屏操控" onDoubleClick={() => openControlWindow(d)}>
                       {d.online ? (
-                        <VideoPlayer
-                          deviceId={d.id}
-                          displayId={0}
-                          profile="wall"
-                          active={d.online}
-                          interactive={smallTouch}
-                          onTap={(x, y) => api.syncInput(syncTargets, { action: 'tap', displayId: 0, x, y })}
-                          onSwipe={(x1, y1, x2, y2, dur) =>
-                            api.syncInput(syncTargets, { action: 'swipe', displayId: 0, x: x1, y: y1, x2, y2, durationMs: dur })
-                          }
-                        />
+                        <>
+                          <VideoPlayer
+                            deviceId={d.id}
+                            displayId={0}
+                            profile="wall"
+                            active={d.online}
+                            interactive={smallTouch}
+                            onTap={(x, y) => api.syncInput(syncTargets, { action: 'tap', displayId: 0, x, y })}
+                            onSwipe={(x1, y1, x2, y2, dur) =>
+                              api.syncInput(syncTargets, { action: 'swipe', displayId: 0, x: x1, y: y1, x2, y2, durationMs: dur })
+                            }
+                          />
+                          <div className="screen-dbl-hint">
+                            {smallTouch ? '小屏触控中 · 双击打开大屏' : '双击打开大屏操控'}
+                          </div>
+                        </>
                       ) : (
                         <div className="muted" style={{ textAlign: 'center', padding: 12 }}>
                           <div>设备已离线</div>

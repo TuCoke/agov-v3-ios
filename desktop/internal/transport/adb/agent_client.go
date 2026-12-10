@@ -317,8 +317,11 @@ func (s *Service) AgentInput(ctx context.Context, serial string, in protocol.Nor
 }
 
 func (s *Service) AgentCreateVDisplay(ctx context.Context, serial string, width, height, dpi int, appBundle string) (*protocol.DisplayInfo, error) {
-	if _, err := s.DeployAndStartAgent(ctx, serial); err != nil {
-		return nil, err
+	// Only deploy/start if agov-agent is not already reachable; NEVER kill an active agent (which would wipe existing virtual displays & streams)!
+	if st, err := s.AgentStatus(ctx, serial); err != nil || !st.OK {
+		if _, err := s.DeployAndStartAgent(ctx, serial); err != nil {
+			return nil, err
+		}
 	}
 	body, _ := json.Marshal(map[string]any{
 		"width":     width,

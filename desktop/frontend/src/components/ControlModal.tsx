@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react'
-import { api, Device, GlobalSettings, KeyMappingItem, NormalizedInput, RecordedScript } from '../api'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { api, AppPackage, Device, GlobalSettings, KeyMappingItem, NormalizedInput, RecordedScript } from '../api'
 import VideoPlayer from './VideoPlayer'
 import AudioPlayer from './AudioPlayer'
 
@@ -49,6 +49,64 @@ export function ControlModal({
     { id: 'k-w', type: 'key', key: 'Space', x: 0.85, y: 0.82 },
     { id: 'k-stick', type: 'stick', key: 'WASD', x: 0.2, y: 0.78, radius: 0.1 },
   ])
+
+  // Virtual display creation with App picker
+  const [showVDisplayPicker, setShowVDisplayPicker] = useState(false)
+  const [vdApps, setVdApps] = useState<AppPackage[]>([])
+  const [vdAppsLoading, setVdAppsLoading] = useState(false)
+  const [vdAppSearch, setVdAppSearch] = useState('')
+  const [vdSelectedPkg, setVdSelectedPkg] = useState('')
+  const [vdCreating, setVdCreating] = useState(false)
+
+  const filteredVdApps = useMemo(() => {
+    if (!vdAppSearch.trim()) return vdApps
+    const kw = vdAppSearch.trim().toLowerCase()
+    return vdApps.filter((a) => a.packageName.toLowerCase().includes(kw) || a.label.toLowerCase().includes(kw))
+  }, [vdApps, vdAppSearch])
+
+  const openVDisplayPicker = async () => {
+    setShowVDisplayPicker(true)
+    setVdAppSearch('')
+    setVdSelectedPkg('')
+    setVdAppsLoading(true)
+    try {
+      const list = await api.listDeviceApps(device.id, false)
+      setVdApps(list)
+    } catch (e) {
+      onToast(`获取应用列表失败: ${(e as Error).message}`)
+    } finally {
+      setVdAppsLoading(false)
+    }
+  }
+
+  const confirmCreateVDisplay = async () => {
+    setVdCreating(true)
+    try {
+      const info = await api.createVDisplay(device.id, vdSelectedPkg)
+      setShowVDisplayPicker(false)
+      onRefreshDevices()
+      onChangeWin({ displayId: info.displayId })
+      onToast(vdSelectedPkg ? `已创建虚拟屏 #${info.displayId} 并启动 ${vdSelectedPkg}` : `已创建空白虚拟屏 #${info.displayId}`)
+    } catch (e) {
+      onToast((e as Error).message)
+    } finally {
+      setVdCreating(false)
+    }
+  }
+
+  const destroyVDisplay = async (displayId: number) => {
+    if (!window.confirm(`确定销毁虚拟屏 #${displayId} 吗？`)) return
+    try {
+      await api.destroyVDisplay(device.id, displayId)
+      if (win.displayId === displayId) {
+        onChangeWin({ displayId: 0 })
+      }
+      onRefreshDevices()
+      onToast(`已销毁虚拟屏 #${displayId}`)
+    } catch (e) {
+      onToast((e as Error).message)
+    }
+  }
 
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null)
   const targets = syncEnabled && syncTargetIds.length > 0 ? syncTargetIds : [device.id]
@@ -136,17 +194,6 @@ export function ControlModal({
     }
   }
 
-  const createVDisplay = async () => {
-    try {
-      const info = await api.createVDisplay(device.id)
-      onRefreshDevices()
-      onChangeWin({ displayId: info.displayId })
-      onToast(`已创建虚拟屏 #${info.displayId}`)
-    } catch (e) {
-      onToast((e as Error).message)
-    }
-  }
-
   const winW = win.landscape ? Math.round(settings.controlHeight * 1.15) : Math.round(settings.controlHeight * 0.52)
   const winH = win.landscape ? Math.round(settings.controlHeight * 0.66) : settings.controlHeight
 
@@ -194,16 +241,32 @@ export function ControlModal({
       <div className="ctrl-subbar">
         <div className="ctrl-disp-tabs">
           {(device.displays || [{ displayId: 0, name: '主屏', virtual: false }]).map((dp) => (
-            <button
-              key={dp.displayId}
-              className={`ctrl-chip ${win.displayId === dp.displayId ? 'active' : ''}`}
-              onClick={() => onChangeWin({ displayId: dp.displayId })}
-            >
-              {dp.virtual ? `虚#${dp.displayId}` : '主屏'}
-            </button>
+            <span key={dp.displayId} className={`ctrl-chip-wrap ${win.displayId === dp.displayId ? 'active' : ''}`}>
+              <button
+                className={`ctrl-chip ${win.displayId === dp.displayId ? 'active' : ''}`}
+                title={dp.appBundle ? `${dp.name} (${dp.appBundle})` : dp.name}
+                onClick={() => onChangeWin({ displayId: dp.displayId })}
+              >
+                {dp.virtual
+                  ? `虚#${dp.displayId}${dp.appBundle ? ' ' + dp.appBundle.split('.').pop() : ''}`
+                  : '主屏'}
+              </button>
+              {dp.virtual && (
+                <button
+                  className="ctrl-chip-del"
+                  title={`销毁虚拟屏 #${dp.displayId}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    destroyVDisplay(dp.displayId)
+                  }}
+                >
+                  ×
+                </button>
+              )}
+            </span>
           ))}
           {device.platform === 'android' && (
-            <button className="ctrl-chip" title="新建虚拟屏" onClick={createVDisplay}>+虚屏</button>
+            <button className="ctrl-chip" title="选择 App 创建虚拟屏" onClick={openVDisplayPicker}>+虚屏</button>
           )}
         </div>
         <div className="ctrl-disp-tabs">
@@ -275,6 +338,49 @@ export function ControlModal({
                 {it.key}
               </div>
             ))}
+          </div>
+        )}
+
+        {showVDisplayPicker && (
+          <div className="ctrl-drawer" style={{ maxHeight: 320 }}>
+            <div className="form-row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+              <b style={{ fontSize: 12 }}>选择 App 创建虚拟屏幕</b>
+              <button className="btn btn-sm" onClick={() => setShowVDisplayPicker(false)}>取消</button>
+            </div>
+            <input
+              className="input"
+              style={{ marginBottom: 6, height: 26, fontSize: 12 }}
+              placeholder="搜索手机已装应用包名或名称..."
+              value={vdAppSearch}
+              onChange={(e) => setVdAppSearch(e.target.value)}
+            />
+            <div style={{ maxHeight: 165, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 3, marginBottom: 8 }}>
+              <div
+                className={`file-row ${vdSelectedPkg === '' ? 'selected' : ''}`}
+                style={{ padding: '4px 8px' }}
+                onClick={() => setVdSelectedPkg('')}
+              >
+                <span style={{ fontSize: 12 }}>空白虚拟屏（不自动启动应用）</span>
+              </div>
+              {vdAppsLoading ? (
+                <div className="muted" style={{ padding: 12, textAlign: 'center', fontSize: 11 }}>正在获取手机应用列表…</div>
+              ) : (
+                filteredVdApps.map((a) => (
+                  <div
+                    key={a.packageName}
+                    className={`file-row ${vdSelectedPkg === a.packageName ? 'selected' : ''}`}
+                    style={{ padding: '4px 8px' }}
+                    onClick={() => setVdSelectedPkg(a.packageName)}
+                  >
+                    <span style={{ fontSize: 12 }}>{a.label}</span>
+                    <span className="muted mono" style={{ fontSize: 10 }}>{a.packageName}</span>
+                  </div>
+                ))
+              )}
+            </div>
+            <button className="btn btn-sm btn-primary" style={{ width: '100%', justifyContent: 'center' }} disabled={vdCreating} onClick={confirmCreateVDisplay}>
+              {vdCreating ? '创建中…' : vdSelectedPkg ? `创建虚拟屏并启动 ${vdSelectedPkg.split('.').pop()}` : '创建空白虚拟屏'}
+            </button>
           </div>
         )}
 
