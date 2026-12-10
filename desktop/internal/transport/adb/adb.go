@@ -68,6 +68,13 @@ func ResolveADBPath() string {
 			}
 		}
 	}
+	// Prefer the shared .autogov platform-tools adb first so OpenIDEA and AGOV Cloud never fight over mismatched ADB server versions!
+	if home, err := os.UserHomeDir(); err == nil {
+		shared := filepath.Join(home, ".autogov", "platform-tools", "platform-tools", "adb.exe")
+		if _, err := os.Stat(shared); err == nil {
+			return shared
+		}
+	}
 	if exe, err := os.Executable(); err == nil {
 		dir := filepath.Dir(exe)
 		for _, rel := range []string{
