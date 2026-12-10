@@ -1,0 +1,432 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"io/fs"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"autogov.dev/agov-cloud/desktop/internal/files"
+	"autogov.dev/agov-cloud/desktop/internal/media"
+	"autogov.dev/agov-cloud/desktop/internal/script"
+	"autogov.dev/agov-cloud/desktop/internal/storage"
+	"autogov.dev/agov-cloud/desktop/internal/transport"
+	"autogov.dev/agov-cloud/desktop/internal/ws"
+	"autogov.dev/agov-cloud/shared/protocol"
+)
+
+type Server struct {
+	Store     *storage.Store
+	Hub       *ws.Hub
+	Transport *transport.Manager
+	Media     *media.Service
+	Scripts   *script.Service
+	Files     *files.Service
+	staticFS  fs.FS
+}
+
+func NewServer(dataDir string, staticFS fs.FS) (*Server, error) {
+	st, err := storage.Open(dataDir + "/agov-cloud.db")
+	if err != nil {
+		return nil, err
+	}
+	hub := ws.NewHub()
+	mgr := transport.NewManager(st, func(devs []protocol.Device) {
+		hub.Broadcast(protocol.EventEnvelope{Type: "devices.updated", Payload: devs})
+	})
+	mediaSvc := media.NewService(mgr)
+	scriptSvc := script.NewService(st, mgr, mediaSvc, dataDir, hub.Broadcast)
+	fileSvc := files.NewService(mgr)
+
+	return &Server{
+		Store:     st,
+		Hub:       hub,
+		Transport: mgr,
+		Media:     mediaSvc,
+		Scripts:   scriptSvc,
+		Files:     fileSvc,
+		staticFS:  staticFS,
+	}, nil
+}
+
+func (s *Server) Close() error {
+	return s.Store.Close()
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	// WebSocket event stream
+	mux.Handle("/ws", s.Hub)
+
+	// Health & Environment Check
+	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{
+			"status":  "ok",
+			"version": "4.0.0-phase1",
+			"adbPath": s.Transport.ADB().ADBPath(),
+		})
+	})
+
+	// Groups
+	mux.HandleFunc("GET /api/groups", func(w http.ResponseWriter, r *http.Request) {
+		list, err := s.Store.ListGroups()
+		if err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		writeJSON(w, 200, list)
+	})
+	mux.HandleFunc("POST /api/groups", func(w http.ResponseWriter, r *http.Request) {
+		var g protocol.DeviceGroup
+		if err := json.NewDecoder(r.Body).Decode(&g); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if g.ID == "" {
+			g.ID = "grp-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+		}
+		if err := s.Store.UpsertGroup(g); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, g)
+	})
+	mux.HandleFunc("DELETE /api/groups/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Store.DeleteGroup(r.PathValue("id")); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+
+	// Devices
+	mux.HandleFunc("GET /api/devices", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, s.Transport.List())
+	})
+	mux.HandleFunc("POST /api/devices/refresh", func(w http.ResponseWriter, r *http.Request) {
+		_ = s.Transport.Refresh(r.Context())
+		writeJSON(w, 200, s.Transport.List())
+	})
+	mux.HandleFunc("POST /api/devices/ios", func(w http.ResponseWriter, r *http.Request) {
+		var req protocol.AddIOSDeviceRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		dev, err := s.Transport.AddIOSDevice(r.Context(), req)
+		if dev == nil && err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"device": dev, "warning": errString(err)})
+	})
+	mux.HandleFunc("PATCH /api/devices/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var req protocol.UpdateDeviceRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if err := s.Transport.UpdateDevice(r.PathValue("id"), req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("DELETE /api/devices/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Transport.DeleteDevice(r.PathValue("id")); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+
+	// Screen frame & Sync Input & Quick Actions
+	mux.HandleFunc("GET /api/devices/{id}/screen", func(w http.ResponseWriter, r *http.Request) {
+		displayID, _ := strconv.Atoi(r.URL.Query().Get("displayId"))
+		maxAgeMs, _ := strconv.Atoi(r.URL.Query().Get("maxAgeMs"))
+		if maxAgeMs <= 0 {
+			maxAgeMs = 350
+		}
+		data, ct, err := s.Media.GetFrame(r.Context(), r.PathValue("id"), displayID, time.Duration(maxAgeMs)*time.Millisecond)
+		if err != nil {
+			writeErr(w, 502, err)
+			return
+		}
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(data)
+	})
+	mux.HandleFunc("POST /api/input/sync", func(w http.ResponseWriter, r *http.Request) {
+		var req protocol.SyncInputRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if len(req.DeviceIDs) > 0 {
+			s.Scripts.RecordInputIfActive(req.DeviceIDs[0], req.Input)
+		}
+		errs := s.Media.BroadcastInput(r.Context(), req)
+		writeJSON(w, 200, map[string]any{"errors": errs})
+	})
+	mux.HandleFunc("POST /api/devices/quick-action", func(w http.ResponseWriter, r *http.Request) {
+		var req protocol.QuickActionRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		errs := map[string]string{}
+		for _, id := range req.DeviceIDs {
+			if err := s.Transport.QuickAction(r.Context(), id, req.Action, req.Params); err != nil {
+				errs[id] = err.Error()
+			}
+		}
+		writeJSON(w, 200, map[string]any{"errors": errs})
+	})
+
+	// Window geometry
+	mux.HandleFunc("GET /api/window-geometry/{id}", func(w http.ResponseWriter, r *http.Request) {
+		g, err := s.Store.GetWindowGeometry(r.PathValue("id"))
+		if err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		writeJSON(w, 200, g)
+	})
+	mux.HandleFunc("POST /api/window-geometry", func(w http.ResponseWriter, r *http.Request) {
+		var g protocol.WindowGeometry
+		if err := json.NewDecoder(r.Body).Decode(&g); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if err := s.Store.SaveWindowGeometry(g); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+
+	// Scripts & Tasks
+	mux.HandleFunc("GET /api/scripts", func(w http.ResponseWriter, r *http.Request) {
+		list, err := s.Scripts.ListScripts()
+		if err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		writeJSON(w, 200, list)
+	})
+	mux.HandleFunc("POST /api/scripts/upload", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(256 << 20); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		file, hdr, err := r.FormFile("file")
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		defer file.Close()
+		rec, err := s.Scripts.ImportPackage(hdr.Filename, file)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, rec)
+	})
+	mux.HandleFunc("DELETE /api/scripts/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Scripts.DeleteScript(r.PathValue("id")); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/tasks/run", func(w http.ResponseWriter, r *http.Request) {
+		var req protocol.BatchTaskRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		runs, err := s.Scripts.RunBatch(req)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, runs)
+	})
+	mux.HandleFunc("POST /api/tasks/stop", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			DeviceIDs []string `json:"deviceIds"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		s.Scripts.StopDevices(r.Context(), req.DeviceIDs)
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("GET /api/tasks", func(w http.ResponseWriter, r *http.Request) {
+		list, err := s.Store.ListTaskRuns(100)
+		if err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		writeJSON(w, 200, list)
+	})
+
+	// Recorder (小白操作录制)
+	mux.HandleFunc("GET /api/recorder", func(w http.ResponseWriter, r *http.Request) {
+		list, _ := s.Store.ListRecordedScripts()
+		writeJSON(w, 200, map[string]any{
+			"status":  s.Scripts.RecorderStatus(),
+			"scripts": list,
+		})
+	})
+	mux.HandleFunc("POST /api/recorder/start", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			DeviceID string `json:"deviceId"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		s.Scripts.StartRecording(req.DeviceID)
+		writeJSON(w, 200, s.Scripts.RecorderStatus())
+	})
+	mux.HandleFunc("POST /api/recorder/stop", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name string `json:"name"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		rec, err := s.Scripts.StopAndSaveRecording(req.Name)
+		if err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		writeJSON(w, 200, rec)
+	})
+	mux.HandleFunc("POST /api/recorder/replay", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			RecordID  string   `json:"recordId"`
+			DeviceIDs []string `json:"deviceIds"`
+			JitterMs  int      `json:"jitterMs"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if err := s.Scripts.ReplayRecorded(context.Background(), req.RecordID, req.DeviceIDs, req.JitterMs); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("DELETE /api/recorder/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Store.DeleteRecordedScript(r.PathValue("id")); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+
+	// Files
+	mux.HandleFunc("GET /api/files/local", func(w http.ResponseWriter, r *http.Request) {
+		list, err := s.Files.ListLocal(r.URL.Query().Get("dir"))
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, list)
+	})
+	mux.HandleFunc("GET /api/files/device/{id}", func(w http.ResponseWriter, r *http.Request) {
+		list, err := s.Files.ListDevice(r.Context(), r.PathValue("id"), r.URL.Query().Get("dir"))
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, list)
+	})
+	mux.HandleFunc("POST /api/files/push", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Items []protocol.BatchFileAssignItem `json:"items"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		errs := s.Files.BatchPush(r.Context(), req.Items)
+		writeJSON(w, 200, map[string]any{"errors": errs})
+	})
+	mux.HandleFunc("POST /api/files/pull", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			DeviceID   string `json:"deviceId"`
+			RemotePath string `json:"remotePath"`
+			LocalPath  string `json:"localPath"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if err := s.Files.Pull(r.Context(), req.DeviceID, req.RemotePath, req.LocalPath); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+
+	// Logs
+	mux.HandleFunc("GET /api/logs", func(w http.ResponseWriter, r *http.Request) {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		writeJSON(w, 200, s.Scripts.RecentLogs(r.URL.Query().Get("deviceId"), limit))
+	})
+	mux.HandleFunc("DELETE /api/logs", func(w http.ResponseWriter, r *http.Request) {
+		s.Scripts.ClearLogs()
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+
+	// Embedded SPA static files
+	if s.staticFS != nil {
+		fileServer := http.FileServer(http.FS(s.staticFS))
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			p := strings.TrimPrefix(r.URL.Path, "/")
+			if p == "" {
+				p = "index.html"
+			}
+			if _, err := fs.Stat(s.staticFS, p); err != nil {
+				r.URL.Path = "/"
+			}
+			fileServer.ServeHTTP(w, r)
+		})
+	}
+
+	return withCORS(mux)
+}
+
+func withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, status int, err error) {
+	writeJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}

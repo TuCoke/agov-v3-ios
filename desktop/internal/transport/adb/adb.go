@@ -1,0 +1,506 @@
+package adb
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"autogov.dev/agov-cloud/shared/agpkg"
+	"autogov.dev/agov-cloud/shared/protocol"
+)
+
+var (
+	sizeRe    = regexp.MustCompile(`(\d+)x(\d+)`)
+	batteryRe = regexp.MustCompile(`level:\s*(\d+)`)
+)
+
+type Service struct {
+	adbPath string
+	mu      sync.Mutex
+	running map[string]context.CancelFunc // deviceID -> cancel running script
+}
+
+func NewService() *Service {
+	return &Service{
+		adbPath: ResolveADBPath(),
+		running: make(map[string]context.CancelFunc),
+	}
+}
+
+func (s *Service) ADBPath() string {
+	return s.adbPath
+}
+
+func ResolveADBPath() string {
+	if env := strings.TrimSpace(os.Getenv("AGOV_ADB")); env != "" {
+		if _, err := os.Stat(env); err == nil {
+			return env
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		for _, rel := range []string{
+			filepath.Join(dir, "adb", "adb.exe"),
+			filepath.Join(dir, "tools", "adb", "adb.exe"),
+			filepath.Join(dir, "adb.exe"),
+		} {
+			if _, err := os.Stat(rel); err == nil {
+				return rel
+			}
+		}
+	}
+	for _, candidate := range []string{
+		`E:\Code\autoagent-ide-v3\target\release\toolchains\adb\adb.exe`,
+		filepath.Join(os.Getenv("ANDROID_HOME"), "platform-tools", "adb.exe"),
+		filepath.Join(os.Getenv("LOCALAPPDATA"), "Android", "Sdk", "platform-tools", "adb.exe"),
+	} {
+		if candidate != "" {
+			if _, err := os.Stat(candidate); err == nil {
+				return candidate
+			}
+		}
+	}
+	if p, err := exec.LookPath("adb"); err == nil {
+		return p
+	}
+	return "adb"
+}
+
+func (s *Service) run(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := silentCmd(ctx, s.adbPath, args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return out, fmt.Errorf("adb %s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return out, nil
+}
+
+func (s *Service) Discover(ctx context.Context) ([]protocol.Device, error) {
+	cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	out, err := s.run(cctx, "devices", "-l")
+	if err != nil {
+		return nil, err
+	}
+	var devices []protocol.Device
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] == "List" || fields[0] == "*" {
+			continue
+		}
+		serial, state := fields[0], fields[1]
+		if state != "device" {
+			continue
+		}
+		model := serial
+		for _, f := range fields[2:] {
+			if strings.HasPrefix(f, "model:") {
+				model = strings.ReplaceAll(strings.TrimPrefix(f, "model:"), "_", " ")
+			}
+		}
+		transport := protocol.TransportUSB
+		if strings.Contains(serial, ":") {
+			transport = protocol.TransportLAN
+		}
+		w, h := s.querySize(ctx, serial)
+		bat := s.queryBattery(ctx, serial)
+		osVer := s.queryProp(ctx, serial, "ro.build.version.release")
+		devices = append(devices, protocol.Device{
+			ID:        serial,
+			Platform:  protocol.PlatformAndroid,
+			Transport: transport,
+			Endpoint:  serial,
+			Model:     model,
+			OSVersion: osVer,
+			Online:    true,
+			Battery:   bat,
+			Width:     w,
+			Height:    h,
+			Displays: []protocol.DisplayInfo{
+				{DisplayID: 0, Name: "物理主屏", Width: w, Height: h, Virtual: false},
+			},
+			LastSeen: time.Now().UTC(),
+		})
+	}
+	return devices, nil
+}
+
+func (s *Service) querySize(ctx context.Context, serial string) (int, int) {
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := s.run(cctx, "-s", serial, "shell", "wm", "size")
+	if err != nil {
+		return 1080, 2400
+	}
+	matches := sizeRe.FindAllStringSubmatch(string(out), -1)
+	if len(matches) == 0 {
+		return 1080, 2400
+	}
+	last := matches[len(matches)-1]
+	w, _ := strconv.Atoi(last[1])
+	h, _ := strconv.Atoi(last[2])
+	if w <= 0 || h <= 0 {
+		return 1080, 2400
+	}
+	return w, h
+}
+
+func (s *Service) queryBattery(ctx context.Context, serial string) int {
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := s.run(cctx, "-s", serial, "shell", "dumpsys", "battery")
+	if err != nil {
+		return -1
+	}
+	m := batteryRe.FindStringSubmatch(string(out))
+	if len(m) < 2 {
+		return -1
+	}
+	v, err := strconv.Atoi(m[1])
+	if err != nil {
+		return -1
+	}
+	return v
+}
+
+func (s *Service) queryProp(ctx context.Context, serial, prop string) string {
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := s.run(cctx, "-s", serial, "shell", "getprop", prop)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (s *Service) Screenshot(ctx context.Context, serial string) ([]byte, string, error) {
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := silentCmd(cctx, s.adbPath, "-s", serial, "exec-out", "screencap", "-p")
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return nil, "", fmt.Errorf("screencap %s: %w", serial, err)
+	}
+	data := out.Bytes()
+	if len(data) < 8 {
+		return nil, "", errors.New("empty screenshot")
+	}
+	return data, "image/png", nil
+}
+
+func (s *Service) SendInput(ctx context.Context, serial string, w, h int, in protocol.NormalizedInput) error {
+	if w <= 0 || h <= 0 {
+		w, h = s.querySize(ctx, serial)
+	}
+	clamp := func(v float64) float64 {
+		if v < 0 {
+			return 0
+		}
+		if v > 1 {
+			return 1
+		}
+		return v
+	}
+	px := int(math.Round(clamp(in.X) * float64(w)))
+	py := int(math.Round(clamp(in.Y) * float64(h)))
+
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	switch in.Action {
+	case "tap":
+		_, err := s.run(cctx, "-s", serial, "shell", "input", "tap", strconv.Itoa(px), strconv.Itoa(py))
+		return err
+	case "swipe":
+		px2 := int(math.Round(clamp(in.X2) * float64(w)))
+		py2 := int(math.Round(clamp(in.Y2) * float64(h)))
+		dur := in.Duration
+		if dur <= 0 {
+			dur = 260
+		}
+		_, err := s.run(cctx, "-s", serial, "shell", "input", "swipe",
+			strconv.Itoa(px), strconv.Itoa(py), strconv.Itoa(px2), strconv.Itoa(py2), strconv.Itoa(dur))
+		return err
+	case "key":
+		code := mapKeyCode(in.Key)
+		if code == "" {
+			return fmt.Errorf("unsupported key: %s", in.Key)
+		}
+		_, err := s.run(cctx, "-s", serial, "shell", "input", "keyevent", code)
+		return err
+	case "text":
+		escaped := strings.ReplaceAll(in.Text, " ", "%s")
+		_, err := s.run(cctx, "-s", serial, "shell", "input", "text", escaped)
+		return err
+	default:
+		return fmt.Errorf("unsupported input action: %s", in.Action)
+	}
+}
+
+func mapKeyCode(key string) string {
+	switch strings.ToLower(key) {
+	case "home":
+		return "3"
+	case "back":
+		return "4"
+	case "recent", "app_switch":
+		return "187"
+	case "power":
+		return "26"
+	case "vol_up":
+		return "24"
+	case "vol_down":
+		return "25"
+	case "enter":
+		return "66"
+	case "del", "backspace":
+		return "67"
+	default:
+		if _, err := strconv.Atoi(key); err == nil {
+			return key
+		}
+		return ""
+	}
+}
+
+func (s *Service) QuickAction(ctx context.Context, serial, action string, params map[string]any) error {
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	switch action {
+	case "screen_off":
+		_, err := s.run(cctx, "-s", serial, "shell", "input", "keyevent", "223")
+		return err
+	case "screen_on":
+		_, err := s.run(cctx, "-s", serial, "shell", "input", "keyevent", "224")
+		return err
+	case "clear_bg":
+		_, err := s.run(cctx, "-s", serial, "shell", "am", "kill-all")
+		return err
+	case "reboot":
+		_, err := s.run(cctx, "-s", serial, "reboot")
+		return err
+	case "reset_res":
+		_, err := s.run(cctx, "-s", serial, "shell", "wm", "size", "reset")
+		return err
+	case "set_res":
+		val, _ := params["size"].(string)
+		if val == "" {
+			val = "720x1280"
+		}
+		_, err := s.run(cctx, "-s", serial, "shell", "wm", "size", val)
+		return err
+	case "wifi_adb":
+		_, err := s.run(cctx, "-s", serial, "tcpip", "5555")
+		return err
+	case "open_url":
+		u, _ := params["url"].(string)
+		if u == "" {
+			return errors.New("url is required")
+		}
+		_, err := s.run(cctx, "-s", serial, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", u)
+		return err
+	case "open_dev":
+		_, err := s.run(cctx, "-s", serial, "shell", "am", "start", "-a", "android.settings.APPLICATION_DEVELOPMENT_SETTINGS")
+		return err
+	case "open_acc":
+		_, err := s.run(cctx, "-s", serial, "shell", "am", "start", "-a", "android.settings.ACCESSIBILITY_SETTINGS")
+		return err
+	case "proxy_set":
+		addr, _ := params["proxy"].(string)
+		if addr == "" {
+			return errors.New("proxy address required")
+		}
+		_, err := s.run(cctx, "-s", serial, "shell", "settings", "put", "global", "http_proxy", addr)
+		return err
+	case "proxy_clear":
+		_, err := s.run(cctx, "-s", serial, "shell", "settings", "put", "global", "http_proxy", ":0")
+		return err
+	default:
+		return fmt.Errorf("unsupported quick action: %s", action)
+	}
+}
+
+func (s *Service) ListFiles(ctx context.Context, serial, dir string) ([]protocol.FileEntry, error) {
+	if dir == "" {
+		dir = "/sdcard"
+	}
+	cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	out, err := s.run(cctx, "-s", serial, "shell", "ls", "-la", dir)
+	if err != nil {
+		return nil, err
+	}
+	entries := []protocol.FileEntry{}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "total ") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 7 {
+			continue
+		}
+		name := fields[len(fields)-1]
+		if name == "." || name == ".." {
+			continue
+		}
+		isDir := strings.HasPrefix(fields[0], "d")
+		var size int64
+		if len(fields) >= 5 {
+			size, _ = strconv.ParseInt(fields[4], 10, 64)
+		}
+		entries = append(entries, protocol.FileEntry{
+			Name:  name,
+			Path:  strings.TrimRight(dir, "/") + "/" + name,
+			IsDir: isDir,
+			Size:  size,
+		})
+	}
+	return entries, nil
+}
+
+func (s *Service) PushFile(ctx context.Context, serial, localPath, remotePath string) error {
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	_, err := s.run(cctx, "-s", serial, "push", localPath, remotePath)
+	return err
+}
+
+func (s *Service) PullFile(ctx context.Context, serial, remotePath, localPath string) error {
+	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
+		return err
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	_, err := s.run(cctx, "-s", serial, "pull", remotePath, localPath)
+	return err
+}
+
+// DeployAndRun unpacks a .agpkg, pushes android-arm64 + resources to /data/local/tmp/agov-cloud/<id>, and streams logs.
+func (s *Service) DeployAndRun(ctx context.Context, serial string, pkgPath, scriptID string, params map[string]any, onLog func(level, line string)) (int, error) {
+	stage, err := os.MkdirTemp("", "agov-cloud-and-*")
+	if err != nil {
+		return -1, err
+	}
+	defer os.RemoveAll(stage)
+
+	if err := agpkg.ExtractTo(pkgPath, stage); err != nil {
+		return -1, err
+	}
+	binLocal := filepath.Join(stage, "bin", "android-arm64")
+	if _, err := os.Stat(binLocal); err != nil {
+		return -1, errors.New("script package missing bin/android-arm64")
+	}
+
+	remoteDir := "/data/local/tmp/agov-cloud/" + sanitizeID(scriptID)
+	if _, err := s.run(ctx, "-s", serial, "shell", "mkdir", "-p", remoteDir); err != nil {
+		return -1, err
+	}
+	onLog("info", "正在推送 Android 脚本程序到 "+remoteDir)
+	if err := s.PushFile(ctx, serial, binLocal, remoteDir+"/script"); err != nil {
+		return -1, err
+	}
+	resDir := filepath.Join(stage, "resources")
+	if st, err := os.Stat(resDir); err == nil && st.IsDir() {
+		onLog("info", "正在同步资源目录 resources/")
+		if err := s.PushFile(ctx, serial, resDir, remoteDir+"/"); err != nil {
+			return -1, err
+		}
+	}
+	if params != nil {
+		raw, _ := json.Marshal(params)
+		pFile := filepath.Join(stage, "task_params.json")
+		if err := os.WriteFile(pFile, raw, 0o644); err == nil {
+			_ = s.PushFile(ctx, serial, pFile, remoteDir+"/task_params.json")
+		}
+	}
+	if _, err := s.run(ctx, "-s", serial, "shell", "chmod", "+x", remoteDir+"/script"); err != nil {
+		return -1, err
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	s.mu.Lock()
+	if prev, ok := s.running[serial]; ok {
+		prev()
+	}
+	s.running[serial] = cancel
+	s.mu.Unlock()
+	defer func() {
+		cancel()
+		s.mu.Lock()
+		delete(s.running, serial)
+		s.mu.Unlock()
+	}()
+
+	onLog("info", "脚本已启动")
+	shellCmd := fmt.Sprintf("cd %s && AGOV_TASK_PARAMS=%s/task_params.json ./script", remoteDir, remoteDir)
+	cmd := silentCmd(runCtx, s.adbPath, "-s", serial, "shell", shellCmd)
+	stdout, _ := cmd.StdoutPipe()
+	stderr, _ := cmd.StderrPipe()
+	if err := cmd.Start(); err != nil {
+		return -1, err
+	}
+
+	var wg sync.WaitGroup
+	readPipe := func(r io.Reader, level string) {
+		defer wg.Done()
+		sc := bufio.NewScanner(r)
+		sc.Buffer(make([]byte, 64*1024), 1024*1024)
+		for sc.Scan() {
+			onLog(level, sc.Text())
+		}
+	}
+	wg.Add(2)
+	go readPipe(stdout, "info")
+	go readPipe(stderr, "error")
+	wg.Wait()
+
+	if err := cmd.Wait(); err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return ee.ExitCode(), err
+		}
+		return -1, err
+	}
+	return 0, nil
+}
+
+func (s *Service) StopScript(ctx context.Context, serial string) error {
+	s.mu.Lock()
+	if cancel, ok := s.running[serial]; ok {
+		cancel()
+		delete(s.running, serial)
+	}
+	s.mu.Unlock()
+	cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	_, _ = s.run(cctx, "-s", serial, "shell", "pkill", "-f", "/data/local/tmp/agov-cloud/")
+	return nil
+}
+
+func sanitizeID(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "default"
+	}
+	return b.String()
+}
