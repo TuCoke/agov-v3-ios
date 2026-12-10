@@ -10,6 +10,7 @@ import {
   ProvisionResult,
   SavedCommand,
   ScriptRecord,
+  TrafficSnapshot,
 } from './api'
 import VideoPlayer from './components/VideoPlayer'
 import { DeviceContextMenu, GroupContextMenu, UserMenuDropdown } from './components/ContextMenus'
@@ -17,7 +18,7 @@ import { BootScriptDialog, BulkDeviceNoDialog, BulkRemarkDialog, OfflineDevicesD
 import { ScriptConsoleDialog } from './components/ScriptConsoleDialog'
 import { AppOpsDialog } from './components/AppOpsDialog'
 import { FileManagerAndDistributeDialog, TextDistributeDialog } from './components/FileAndTextDialogs'
-import { GlobalSettingsDialog, NetworkSettingsDialog, ScanDevicesDialog } from './components/SettingsDialogs'
+import { formatSpeed, GlobalSettingsDialog, NetworkSettingsDialog, ScanDevicesDialog, TrafficMonitorDialog } from './components/SettingsDialogs'
 import { ControlModal, ControlWindowState } from './components/ControlModal'
 
 type DialogKind =
@@ -35,6 +36,7 @@ type DialogKind =
   | 'bulkNo'
   | 'bulkRemark'
   | 'bootScript'
+  | 'traffic'
 
 export default function App() {
   const [devices, setDevices] = useState<Device[]>([])
@@ -43,6 +45,15 @@ export default function App() {
   const [commands, setCommands] = useState<SavedCommand[]>([])
   const [cloud, setCloud] = useState<CloudConfig>({ serverUrl: 'http://127.0.0.1:18900' })
   const [settings, setSettings] = useState<GlobalSettings>(DEFAULT_GLOBAL_SETTINGS)
+  const [traffic, setTraffic] = useState<TrafficSnapshot>({
+    totalBps: 0,
+    wallBps: 0,
+    controlBps: 0,
+    audioBps: 0,
+    activeWall: 0,
+    activeControl: 0,
+    totalBytes: 0,
+  })
 
   // Main layout state
   const [sideCollapsed, setSideCollapsed] = useState(false)
@@ -124,6 +135,8 @@ export default function App() {
         const msg = JSON.parse(ev.data)
         if (msg.type === 'devices.updated' && Array.isArray(msg.payload)) {
           setDevices(msg.payload)
+        } else if (msg.type === 'traffic.tick' && msg.payload) {
+          setTraffic(msg.payload)
         }
       } catch {
         // ignore
@@ -537,6 +550,9 @@ export default function App() {
         <span style={{ cursor: 'pointer' }} onClick={() => setDialog('cloud')}>
           服务端:<span className="sb-pill blue">{cloud.serverUrl || '未配置'}</span>
         </span>
+        <span style={{ cursor: 'pointer' }} title="点击查看百机带宽推算与各路流明细" onClick={() => setDialog('traffic')}>
+          实时流量:<span className="sb-pill green mono">{formatSpeed(traffic.totalBps)}</span>
+        </span>
         <span style={{ marginLeft: 'auto' }}>
           会员状态:
           <span className="sb-pill amber" onClick={() => setDialog('cloud')}>
@@ -697,6 +713,14 @@ export default function App() {
           commands={commands}
           onClose={() => setDialog(null)}
           onDone={(m) => { loadAll(); showToast(m) }}
+        />
+      )}
+      {dialog === 'traffic' && (
+        <TrafficMonitorDialog
+          traffic={traffic}
+          settings={settings}
+          onOpenSettings={() => setDialog('settings')}
+          onClose={() => setDialog(null)}
         />
       )}
       {dialog === 'offline' && (

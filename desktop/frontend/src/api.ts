@@ -151,6 +151,16 @@ export interface ScanDeviceResult {
   online: boolean
 }
 
+export interface TrafficSnapshot {
+  totalBps: number
+  wallBps: number
+  controlBps: number
+  audioBps: number
+  activeWall: number
+  activeControl: number
+  totalBytes: number
+}
+
 export interface GlobalSettings {
   theme: 'dark' | 'light'
   wallFps: number
@@ -158,6 +168,7 @@ export interface GlobalSettings {
   wallQuality: number
   controlFps: number
   controlRes: number
+  controlBitrate: number
   controlHeight: number
   controlAutoTop: boolean
   controlRememberPos: boolean
@@ -179,11 +190,12 @@ export interface GlobalSettings {
 
 export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   theme: 'dark',
-  wallFps: 8,
-  wallRes: 360,
-  wallQuality: 50,
+  wallFps: 6,
+  wallRes: 320,
+  wallQuality: 45,
   controlFps: 30,
   controlRes: 1280,
+  controlBitrate: 3500000,
   controlHeight: 740,
   controlAutoTop: false,
   controlRememberPos: true,

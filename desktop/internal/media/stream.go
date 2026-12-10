@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"autogov.dev/agov-cloud/desktop/internal/transport"
@@ -65,6 +66,36 @@ type deviceStream struct {
 	cancel     context.CancelFunc
 }
 
+type StreamQualityConfig struct {
+	WallWidth      int `json:"wallWidth"`
+	WallQuality    int `json:"wallQuality"`
+	WallFPS        int `json:"wallFps"`
+	ControlMaxSide int `json:"controlMaxSide"`
+	ControlBitrate int `json:"controlBitrate"`
+	ControlFPS     int `json:"controlFps"`
+}
+
+func DefaultQualityConfig() StreamQualityConfig {
+	return StreamQualityConfig{
+		WallWidth:      320,
+		WallQuality:    45,
+		WallFPS:        6,
+		ControlMaxSide: 1280,
+		ControlBitrate: 3500000,
+		ControlFPS:     30,
+	}
+}
+
+type TrafficSnapshot struct {
+	TotalBps      int64 `json:"totalBps"`
+	WallBps       int64 `json:"wallBps"`
+	ControlBps    int64 `json:"controlBps"`
+	AudioBps      int64 `json:"audioBps"`
+	ActiveWall    int   `json:"activeWall"`
+	ActiveControl int   `json:"activeControl"`
+	TotalBytes    int64 `json:"totalBytes"`
+}
+
 type StreamHub struct {
 	mgr      *transport.Manager
 	mediaSvc *Service
@@ -72,17 +103,129 @@ type StreamHub struct {
 
 	mu      sync.Mutex
 	streams map[string]*deviceStream
+
+	cfgMu   sync.RWMutex
+	quality StreamQualityConfig
+
+	wallBytes    atomic.Int64
+	controlBytes atomic.Int64
+	audioBytes   atomic.Int64
+
+	statMu   sync.RWMutex
+	lastStat TrafficSnapshot
 }
 
 func NewStreamHub(mgr *transport.Manager, mediaSvc *Service) *StreamHub {
-	return &StreamHub{
+	h := &StreamHub{
 		mgr:      mgr,
 		mediaSvc: mediaSvc,
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
 		streams: make(map[string]*deviceStream),
+		quality: DefaultQualityConfig(),
 	}
+	return h
+}
+
+func (h *StreamHub) GetQualityConfig() StreamQualityConfig {
+	h.cfgMu.RLock()
+	defer h.cfgMu.RUnlock()
+	return h.quality
+}
+
+// UpdateQualityConfig applies new wall/control quality settings immediately and restarts active streams cleanly.
+func (h *StreamHub) UpdateQualityConfig(cfg StreamQualityConfig) {
+	if cfg.WallWidth < 160 {
+		cfg.WallWidth = 320
+	}
+	if cfg.WallQuality < 20 || cfg.WallQuality > 95 {
+		cfg.WallQuality = 45
+	}
+	if cfg.WallFPS < 1 || cfg.WallFPS > 30 {
+		cfg.WallFPS = 6
+	}
+	if cfg.ControlMaxSide < 480 {
+		cfg.ControlMaxSide = 1280
+	}
+	if cfg.ControlBitrate < 500000 {
+		cfg.ControlBitrate = 3500000
+	}
+	if cfg.ControlFPS < 10 || cfg.ControlFPS > 60 {
+		cfg.ControlFPS = 30
+	}
+
+	h.cfgMu.Lock()
+	changed := h.quality != cfg
+	h.quality = cfg
+	h.cfgMu.Unlock()
+
+	if !changed {
+		return
+	}
+	// Restart active streams so new bitrate/resolution/fps takes effect immediately
+	h.mu.Lock()
+	for k, ds := range h.streams {
+		ds.cancel()
+		delete(h.streams, k)
+	}
+	h.mu.Unlock()
+}
+
+// StartTrafficLoop samples real-time bandwidth every second and invokes onTick.
+func (h *StreamHub) StartTrafficLoop(ctx context.Context, onTick func(TrafficSnapshot)) {
+	go func() {
+		ticker := time.NewTicker(1 * time.Second)
+		defer ticker.Stop()
+		var prevWall, prevCtrl, prevAudio int64
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				curWall := h.wallBytes.Load()
+				curCtrl := h.controlBytes.Load()
+				curAudio := h.audioBytes.Load()
+				dw := curWall - prevWall
+				dc := curCtrl - prevCtrl
+				da := curAudio - prevAudio
+				prevWall, prevCtrl, prevAudio = curWall, curCtrl, curAudio
+
+				h.mu.Lock()
+				var aw, ac int
+				for _, ds := range h.streams {
+					if ds.profile == "control" {
+						ac++
+					} else {
+						aw++
+					}
+				}
+				h.mu.Unlock()
+
+				snap := TrafficSnapshot{
+					TotalBps:      dw + dc + da,
+					WallBps:       dw,
+					ControlBps:    dc,
+					AudioBps:      da,
+					ActiveWall:    aw,
+					ActiveControl: ac,
+					TotalBytes:    curWall + curCtrl + curAudio,
+				}
+				h.statMu.Lock()
+				h.lastStat = snap
+				h.statMu.Unlock()
+				if onTick != nil {
+					onTick(snap)
+				}
+			}
+		}
+	}()
+}
+
+func (h *StreamHub) TrafficSnapshot() TrafficSnapshot {
+	h.statMu.RLock()
+	defer h.statMu.RUnlock()
+	return h.lastStat
 }
 
 func (h *StreamHub) ServeVideoWS(w http.ResponseWriter, r *http.Request, deviceID string, displayID int, profile string) {
@@ -234,9 +377,11 @@ func (h *StreamHub) runStream(ctx context.Context, ds *deviceStream) {
 		}
 
 		if dev.Platform == protocol.PlatformAndroid {
-			// 1. Screen Wall (outer grid): low-bandwidth image stream via SDK agov-agent to save bandwidth across 50-100 devices
+			qcfg := h.GetQualityConfig()
+			// 1. Screen Wall (outer grid): low-bandwidth image stream via SDK agov-agent to save bandwidth across 50-500 devices
 			if ds.profile == "wall" {
-				err := h.mgr.ADB().StreamAgentFrames(ctx, dev.Endpoint, ds.displayID, 360, 48, 8, func(jpg []byte) {
+				err := h.mgr.ADB().StreamAgentFrames(ctx, dev.Endpoint, ds.displayID, qcfg.WallWidth, qcfg.WallQuality, qcfg.WallFPS, func(jpg []byte) {
+					h.wallBytes.Add(int64(len(jpg)))
 					ds.broadcast(packVideoFrame(FrameFlagJPEG, ds.width, ds.height, time.Now().UnixMicro(), jpg), FrameFlagJPEG)
 				})
 				if ctx.Err() != nil {
@@ -256,15 +401,15 @@ func (h *StreamHub) runStream(ctx context.Context, ds *deviceStream) {
 
 			// 2. Big Screen Control (profile == "control"): true v4 SDK hardware H.264 video stream (/v1/h264)
 			// Works over BOTH USB and Wi-Fi LAN, and for BOTH physical screen (0) and virtual displays (1..N)!
-			w, ht, bitrate := computeStreamProfile(dev.Width, dev.Height, ds.profile)
+			w, ht, _ := computeStreamProfile(dev.Width, dev.Height, ds.profile)
 			ds.width, ds.height = w, ht
-			if err := h.streamAgentH264(ctx, dev.Endpoint, ds.displayID, w, ht, bitrate, 30, ds); err == nil || ctx.Err() != nil {
+			if err := h.streamAgentH264(ctx, dev.Endpoint, ds.displayID, qcfg.ControlMaxSide, w, ht, qcfg.ControlBitrate, qcfg.ControlFPS, ds); err == nil || ctx.Err() != nil {
 				continue
 			}
 
 			// Fallback for unprovisioned USB-only physical screen
 			if ds.displayID == 0 && dev.Transport == protocol.TransportUSB {
-				_ = h.streamAndroidH264(ctx, dev.Endpoint, w, ht, bitrate, ds)
+				_ = h.streamAndroidH264(ctx, dev.Endpoint, w, ht, qcfg.ControlBitrate, ds)
 				if ctx.Err() != nil {
 					return
 				}
@@ -295,6 +440,11 @@ func (h *StreamHub) pumpSingleJPEG(ctx context.Context, ds *deviceStream) {
 	data, _, err := h.mediaSvc.GetFrame(ctx, ds.deviceID, ds.displayID, 60*time.Millisecond)
 	if err != nil || len(data) == 0 {
 		return
+	}
+	if ds.profile == "control" {
+		h.controlBytes.Add(int64(len(data)))
+	} else {
+		h.wallBytes.Add(int64(len(data)))
 	}
 	frame := packVideoFrame(FrameFlagJPEG, ds.width, ds.height, time.Now().UnixMicro(), data)
 	ds.broadcast(frame, FrameFlagJPEG)
@@ -327,13 +477,8 @@ func computeStreamProfile(devW, devH int, profile string) (int, int, int) {
 	return w, h, bitrate
 }
 
-func (h *StreamHub) streamAgentH264(ctx context.Context, serial string, displayID, w, ht, bitrate, fps int, ds *deviceStream) error {
-	// scrcpy ScreenCapture maxSize applies to the longest side of the screen
-	maxSide := ht
-	if w > maxSide {
-		maxSide = w
-	}
-	if maxSide > 1280 {
+func (h *StreamHub) streamAgentH264(ctx context.Context, serial string, displayID, maxSide, w, ht, bitrate, fps int, ds *deviceStream) error {
+	if maxSide <= 0 {
 		maxSide = 1280
 	}
 	body, err := h.mgr.ADB().OpenAgentH264Stream(ctx, serial, displayID, maxSide, bitrate, fps)
@@ -406,6 +551,7 @@ func (h *StreamHub) streamAgentH264(ctx context.Context, serial string, displayI
 			}
 			return nil
 		}
+		h.controlBytes.Add(int64(n))
 		// Split all NAL units inside this packet immediately (including the final NAL)
 		rem := emitCompleteNALs(pkt, handleNAL)
 		if len(rem) > 4 {

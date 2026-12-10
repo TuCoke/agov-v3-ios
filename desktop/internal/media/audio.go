@@ -58,6 +58,7 @@ func (h *StreamHub) ServeAudioWS(w http.ResponseWriter, r *http.Request, deviceI
 		if _, err := io.ReadFull(body, pkt[9:]); err != nil {
 			return
 		}
+		h.audioBytes.Add(int64(n))
 		_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
 		if err := conn.WriteMessage(websocket.BinaryMessage, pkt); err != nil {
 			return

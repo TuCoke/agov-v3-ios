@@ -48,7 +48,7 @@ func NewServer(dataDir string, staticFS fs.FS) (*Server, error) {
 	fileSvc := files.NewService(mgr)
 	cloudCli := auth.NewClient(dataDir)
 
-	return &Server{
+	srv := &Server{
 		Store:     st,
 		Hub:       hub,
 		Transport: mgr,
@@ -58,10 +58,53 @@ func NewServer(dataDir string, staticFS fs.FS) (*Server, error) {
 		Files:     fileSvc,
 		Cloud:     cloudCli,
 		staticFS:  staticFS,
-	}, nil
+	}
+	if cfgs, err := st.GetAllConfigs(); err == nil {
+		if raw := cfgs["globalSettings"]; raw != "" {
+			srv.applyGlobalQuality(raw)
+		}
+	}
+	return srv, nil
+}
+
+func (s *Server) applyGlobalQuality(rawJSON string) {
+	var gs struct {
+		WallFps        int `json:"wallFps"`
+		WallRes        int `json:"wallRes"`
+		WallQuality    int `json:"wallQuality"`
+		ControlFps     int `json:"controlFps"`
+		ControlRes     int `json:"controlRes"`
+		ControlBitrate int `json:"controlBitrate"`
+	}
+	if err := json.Unmarshal([]byte(rawJSON), &gs); err != nil {
+		return
+	}
+	q := media.DefaultQualityConfig()
+	if gs.WallRes > 0 {
+		q.WallWidth = gs.WallRes
+	}
+	if gs.WallQuality > 0 {
+		q.WallQuality = gs.WallQuality
+	}
+	if gs.WallFps > 0 {
+		q.WallFPS = gs.WallFps
+	}
+	if gs.ControlRes > 0 {
+		q.ControlMaxSide = gs.ControlRes
+	}
+	if gs.ControlBitrate > 0 {
+		q.ControlBitrate = gs.ControlBitrate
+	}
+	if gs.ControlFps > 0 {
+		q.ControlFPS = gs.ControlFps
+	}
+	s.Streams.UpdateQualityConfig(q)
 }
 
 func (s *Server) StartCloudHeartbeat(ctx context.Context) {
+	s.Streams.StartTrafficLoop(ctx, func(snap media.TrafficSnapshot) {
+		s.Hub.Broadcast(protocol.EventEnvelope{Type: "traffic.tick", Payload: snap})
+	})
 	go func() {
 		ticker := time.NewTicker(25 * time.Second)
 		defer ticker.Stop()
@@ -351,6 +394,11 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, 200, map[string]any{"outputs": outputs})
 	})
 
+	// Real-time Traffic Metrics
+	mux.HandleFunc("GET /api/metrics/traffic", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, s.Streams.TrafficSnapshot())
+	})
+
 	// Global & UI Configs (KV)
 	mux.HandleFunc("GET /api/configs", func(w http.ResponseWriter, r *http.Request) {
 		kv, err := s.Store.GetAllConfigs()
@@ -369,6 +417,9 @@ func (s *Server) Handler() http.Handler {
 		if err := s.Store.SetConfigs(kv); err != nil {
 			writeErr(w, 400, err)
 			return
+		}
+		if raw := kv["globalSettings"]; raw != "" {
+			s.applyGlobalQuality(raw)
 		}
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	})

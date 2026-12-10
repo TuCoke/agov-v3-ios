@@ -1,5 +1,19 @@
 import React, { useState } from 'react'
-import { api, DEFAULT_GLOBAL_SETTINGS, GlobalSettings, ScanDeviceResult } from '../api'
+import { api, DEFAULT_GLOBAL_SETTINGS, GlobalSettings, ScanDeviceResult, TrafficSnapshot } from '../api'
+
+export function formatSpeed(bps: number): string {
+  if (bps <= 0) return '0 B/s'
+  if (bps < 1024) return `${bps} B/s`
+  if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(1)} KB/s`
+  return `${(bps / (1024 * 1024)).toFixed(2)} MB/s`
+}
+
+export function formatBytes(b: number): string {
+  if (b < 1024) return `${b} B`
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`
+  if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`
+  return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`
+}
 
 export function GlobalSettingsDialog({
   settings,
@@ -35,19 +49,34 @@ export function GlobalSettingsDialog({
         </div>
         <div className="modal-body settings-grid">
           <div className="settings-sec">
-            <div className="settings-sec-title">小屏画面设置（省带宽图片流）</div>
+            <div className="form-row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+              <div className="settings-sec-title" style={{ marginBottom: 0 }}>小屏画面设置（省带宽图片流 · 静止画面 0 流量跳帧）</div>
+              <div className="form-row" style={{ gap: 4 }}>
+                <button className="btn btn-sm" onClick={() => setForm((f) => ({ ...f, wallFps: 4, wallRes: 240, wallQuality: 38 }))}>百机极省流</button>
+                <button className="btn btn-sm" onClick={() => setForm((f) => ({ ...f, wallFps: 6, wallRes: 320, wallQuality: 45 }))}>均衡推荐</button>
+                <button className="btn btn-sm" onClick={() => setForm((f) => ({ ...f, wallFps: 12, wallRes: 480, wallQuality: 62 }))}>清晰流畅</button>
+              </div>
+            </div>
             <div className="form-row">
-              <label className="field-inline">帧率 <input type="number" className="input" value={form.wallFps} onChange={(e) => set('wallFps', Number(e.target.value) || 8)} /></label>
-              <label className="field-inline">分辨率 <input type="number" className="input" value={form.wallRes} onChange={(e) => set('wallRes', Number(e.target.value) || 360)} /></label>
-              <label className="field-inline">画质 <input type="number" className="input" value={form.wallQuality} onChange={(e) => set('wallQuality', Number(e.target.value) || 50)} /></label>
+              <label className="field-inline">帧率 <input type="number" className="input" value={form.wallFps} onChange={(e) => set('wallFps', Number(e.target.value) || 6)} /></label>
+              <label className="field-inline">宽度(px) <input type="number" className="input" value={form.wallRes} onChange={(e) => set('wallRes', Number(e.target.value) || 320)} /></label>
+              <label className="field-inline">画质(20-95) <input type="number" className="input" value={form.wallQuality} onChange={(e) => set('wallQuality', Number(e.target.value) || 45)} /></label>
             </div>
           </div>
 
           <div className="settings-sec">
-            <div className="settings-sec-title">大屏画面设置（v4 SDK 硬件 H.264 + AAC 音频）</div>
-            <div className="form-row">
+            <div className="form-row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+              <div className="settings-sec-title" style={{ marginBottom: 0 }}>大屏画面设置（v4 SDK 硬件 H.264 + AAC 音频）</div>
+              <div className="form-row" style={{ gap: 4 }}>
+                <button className="btn btn-sm" onClick={() => setForm((f) => ({ ...f, controlFps: 24, controlRes: 960, controlBitrate: 1500000 }))}>省流 720p</button>
+                <button className="btn btn-sm" onClick={() => setForm((f) => ({ ...f, controlFps: 30, controlRes: 1280, controlBitrate: 3500000 }))}>高清 1080p</button>
+                <button className="btn btn-sm" onClick={() => setForm((f) => ({ ...f, controlFps: 60, controlRes: 1600, controlBitrate: 6000000 }))}>超清 60帧</button>
+              </div>
+            </div>
+            <div className="form-row" style={{ flexWrap: 'wrap' }}>
               <label className="field-inline">帧率 <input type="number" className="input" value={form.controlFps} onChange={(e) => set('controlFps', Number(e.target.value) || 30)} /></label>
-              <label className="field-inline">长边分辨率 <input type="number" className="input" value={form.controlRes} onChange={(e) => set('controlRes', Number(e.target.value) || 1280)} /></label>
+              <label className="field-inline">长边(px) <input type="number" className="input" value={form.controlRes} onChange={(e) => set('controlRes', Number(e.target.value) || 1280)} /></label>
+              <label className="field-inline">码率(Mbps) <input type="number" step="0.5" className="input" value={Number((form.controlBitrate / 1000000).toFixed(1))} onChange={(e) => set('controlBitrate', Math.max(500000, Math.round((Number(e.target.value) || 2) * 1000000)))} /></label>
               <label className="field-inline">窗口高度 <input type="number" className="input" value={form.controlHeight} onChange={(e) => set('controlHeight', Number(e.target.value) || 740)} /></label>
             </div>
             <div className="form-row" style={{ flexWrap: 'wrap', marginTop: 8 }}>
@@ -266,6 +295,107 @@ export function ScanDevicesDialog({
               <button className="btn btn-primary" onClick={addIOSManual}>添加 iOS</button>
             </div>
           </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export function TrafficMonitorDialog({
+  traffic,
+  settings,
+  onOpenSettings,
+  onClose,
+}: {
+  traffic: TrafficSnapshot
+  settings: GlobalSettings
+  onOpenSettings: () => void
+  onClose: () => void
+}) {
+  // Estimate per-device small-screen bandwidth based on live measurement or current settings baseline
+  const baselineWallPerDevKB = Math.max(
+    8,
+    Math.round((settings.wallRes / 320) * (settings.wallRes / 320) * (settings.wallQuality / 45) * (settings.wallFps / 6) * 18),
+  )
+  const measuredWallPerDevKB =
+    traffic.activeWall > 0 && traffic.wallBps > 0 ? Math.round(traffic.wallBps / 1024 / traffic.activeWall) : baselineWallPerDevKB
+  const measuredCtrlPerDevKB =
+    traffic.activeControl > 0 && traffic.controlBps > 0
+      ? Math.round(traffic.controlBps / 1024 / traffic.activeControl)
+      : Math.round(settings.controlBitrate / 8 / 1024 * 0.45)
+
+  const tiers = [50, 100, 200, 500]
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-panel" style={{ width: 680 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <div className="modal-title">实时流量监控 & 百机带宽推算</div>
+          <button className="btn btn-sm" onClick={onClose}>关闭</button>
+        </div>
+        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
+            <div className="settings-sec">
+              <div className="muted" style={{ fontSize: 11 }}>当前总实时流量</div>
+              <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--green)', marginTop: 4 }}>{formatSpeed(traffic.totalBps)}</div>
+            </div>
+            <div className="settings-sec">
+              <div className="muted" style={{ fontSize: 11 }}>小屏墙 ({traffic.activeWall} 路)</div>
+              <div style={{ fontSize: 15, fontWeight: 600, marginTop: 4 }}>{formatSpeed(traffic.wallBps)}</div>
+            </div>
+            <div className="settings-sec">
+              <div className="muted" style={{ fontSize: 11 }}>大屏 H.264 ({traffic.activeControl} 路)</div>
+              <div style={{ fontSize: 15, fontWeight: 600, marginTop: 4 }}>{formatSpeed(traffic.controlBps)}</div>
+            </div>
+            <div className="settings-sec">
+              <div className="muted" style={{ fontSize: 11 }}>本次累计流量</div>
+              <div style={{ fontSize: 15, fontWeight: 600, marginTop: 4 }}>{formatBytes(traffic.totalBytes)}</div>
+            </div>
+          </div>
+
+          <div className="settings-sec">
+            <div className="settings-sec-title">
+              按当前画质（小屏 {settings.wallRes}px / 画质{settings.wallQuality} / {settings.wallFps}FPS，单台约 {measuredWallPerDevKB} KB/s；大屏单台约 {measuredCtrlPerDevKB} KB/s）推算：
+            </div>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>设备规模</th>
+                  <th>视口裁剪实际拉流（约30台同屏）</th>
+                  <th>全量同时动态刷新（无裁剪峰值）</th>
+                  <th>推荐网络环境</th>
+                </tr>
+              </thead>
+              <tbody>
+                {tiers.map((n) => {
+                  const visibleN = Math.min(n, 30)
+                  // With static-frame hash skip (~40% active duty cycle on average) + viewport culling
+                  const culledMBs = (visibleN * measuredWallPerDevKB + measuredCtrlPerDevKB) / 1024
+                  const fullPeakMBs = (n * measuredWallPerDevKB * 0.65 + measuredCtrlPerDevKB) / 1024
+                  return (
+                    <tr key={n}>
+                      <td><b>{n} 台</b></td>
+                      <td style={{ color: 'var(--green)', fontWeight: 600 }}>
+                        {culledMBs.toFixed(2)} MB/s ({(culledMBs * 8).toFixed(1)} Mbps)
+                      </td>
+                      <td className="muted">
+                        {fullPeakMBs.toFixed(2)} MB/s ({(fullPeakMBs * 8).toFixed(1)} Mbps)
+                      </td>
+                      <td style={{ fontSize: 11 }}>
+                        {culledMBs * 8 < 20 ? '家用 Wi-Fi 5 / 20M 公网' : culledMBs * 8 < 60 ? '千兆局域网 / 50M 公网' : '千兆有线 / 100M+ 专线'}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+            <div className="muted" style={{ fontSize: 11, marginTop: 8 }}>
+              说明：① 屏幕墙已开启「视口裁剪」，滚出可视区域的卡片自动断开图片流（0 流量）；② 手机端已开启「64 点静止帧哈希跳过」，画面不动时 0 流量；③ 若跑 200+ 台建议在「全局设置」切换为「百机极省流 (240px / 4FPS)」。
+            </div>
+          </div>
+        </div>
+        <div className="modal-footer">
+          <button className="btn btn-primary" onClick={() => { onClose(); onOpenSettings() }}>去调整画质预设</button>
+          <button className="btn" onClick={onClose}>关闭</button>
         </div>
       </div>
     </div>
