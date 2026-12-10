@@ -509,3 +509,108 @@ func sanitizeID(s string) string {
 	}
 	return b.String()
 }
+
+type ProvisionOptions struct {
+	StayAwake       bool `json:"stayAwake"`
+	DisableAnim     bool `json:"disableAnim"`
+	EnableWifiADB   bool `json:"enableWifiAdb"`
+	LowBrightness   bool `json:"lowBrightness"`
+	MuteMedia       bool `json:"muteMedia"`
+}
+
+type ProvisionStepResult struct {
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail"`
+}
+
+type ProvisionResult struct {
+	DeviceID string                `json:"deviceId"`
+	ABI      string                `json:"abi"`
+	WifiIP   string                `json:"wifiIp,omitempty"`
+	OK       bool                  `json:"ok"`
+	Steps    []ProvisionStepResult `json:"steps"`
+}
+
+// Provision prepares a freshly connected Android device for 24/7 AGOV Cloud automation in one click.
+func (s *Service) Provision(ctx context.Context, serial string, opts ProvisionOptions) ProvisionResult {
+	res := ProvisionResult{DeviceID: serial, OK: true}
+	addStep := func(name string, err error, okDetail string) {
+		if err != nil {
+			res.OK = false
+			res.Steps = append(res.Steps, ProvisionStepResult{Name: name, OK: false, Detail: err.Error()})
+		} else {
+			res.Steps = append(res.Steps, ProvisionStepResult{Name: name, OK: true, Detail: okDetail})
+		}
+	}
+
+	cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+
+	// 1. Detect ABI & initialize AGOV working directory on device
+	abi := s.queryProp(cctx, serial, "ro.product.cpu.abi")
+	if abi == "" {
+		abi = "arm64-v8a"
+	}
+	res.ABI = abi
+	_, err := s.run(cctx, "-s", serial, "shell", "mkdir", "-p", "/data/local/tmp/agov-cloud/bin", "/data/local/tmp/agov-cloud/resources")
+	addStep("初始化手机 AGOV 运行环境", err, "ABI="+abi+" · 目录 /data/local/tmp/agov-cloud 已就绪")
+
+	// 2. Stay awake while plugged in
+	if opts.StayAwake {
+		_, err := s.run(cctx, "-s", serial, "shell", "svc", "power", "stayon", "usb")
+		addStep("开启充电常亮（防锁屏断流）", err, "已开启 USB 供电常亮")
+	}
+
+	// 3. Disable system animations for faster UI response
+	if opts.DisableAnim {
+		_, e1 := s.run(cctx, "-s", serial, "shell", "settings", "put", "global", "window_animation_scale", "0")
+		_, e2 := s.run(cctx, "-s", serial, "shell", "settings", "put", "global", "transition_animation_scale", "0")
+		_, e3 := s.run(cctx, "-s", serial, "shell", "settings", "put", "global", "animator_duration_scale", "0")
+		var animErr error
+		for _, e := range []error{e1, e2, e3} {
+			if e != nil {
+				animErr = e
+				break
+			}
+		}
+		addStep("关闭系统过渡动画（提速省电）", animErr, "3 项动画缩放已设为 0")
+	}
+
+	// 4. Low brightness for 24/7 heat reduction
+	if opts.LowBrightness {
+		_, e1 := s.run(cctx, "-s", serial, "shell", "settings", "put", "system", "screen_brightness_mode", "0")
+		_, e2 := s.run(cctx, "-s", serial, "shell", "settings", "put", "system", "screen_brightness", "25")
+		if e1 != nil {
+			e2 = e1
+		}
+		addStep("调低屏幕亮度（防发热烧屏）", e2, "亮度已调至低功耗档")
+	}
+
+	// 5. Mute media volume
+	if opts.MuteMedia {
+		_, err := s.run(cctx, "-s", serial, "shell", "cmd", "media_session", "volume", "--stream", "3", "--set", "0")
+		if err != nil {
+			// Fallback on older Android versions
+			_, err = s.run(cctx, "-s", serial, "shell", "media", "volume", "--stream", "3", "--set", "0")
+		}
+		addStep("静音媒体音量", err, "媒体音量已静音")
+	}
+
+	// 6. Enable wireless ADB & query LAN IP
+	if opts.EnableWifiADB {
+		_, err := s.run(cctx, "-s", serial, "tcpip", "5555")
+		ipOut, _ := s.run(cctx, "-s", serial, "shell", "ip", "-f", "inet", "addr", "show", "wlan0")
+		ipRe := regexp.MustCompile(`inet\s+(\d+\.\d+\.\d+\.\d+)`)
+		if m := ipRe.FindStringSubmatch(string(ipOut)); len(m) >= 2 {
+			res.WifiIP = m[1] + ":5555"
+		}
+		detail := "已开启 TCP 5555"
+		if res.WifiIP != "" {
+			detail = "无线地址 " + res.WifiIP
+		}
+		addStep("开启无线网络 ADB", err, detail)
+	}
+
+	return res
+}

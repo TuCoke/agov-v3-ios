@@ -88,6 +88,22 @@ export interface FileEntry {
   size: number
 }
 
+export interface ProvisionOptions {
+  stayAwake: boolean
+  disableAnim: boolean
+  enableWifiAdb: boolean
+  lowBrightness: boolean
+  muteMedia: boolean
+}
+
+export interface ProvisionResult {
+  deviceId: string
+  abi: string
+  wifiIp?: string
+  ok: boolean
+  steps: { name: string; ok: boolean; detail: string }[]
+}
+
 export interface LogEntry {
   ts: string
   deviceId: string
@@ -143,6 +159,12 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ deviceIds, action, params }),
+    }),
+  provision: (deviceIds: string[], options: ProvisionOptions) =>
+    req<ProvisionResult[]>('/api/devices/provision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceIds, options }),
     }),
 
   scripts: () => req<ScriptRecord[]>('/api/scripts'),

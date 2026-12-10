@@ -14,6 +14,7 @@ import (
 	"autogov.dev/agov-cloud/desktop/internal/script"
 	"autogov.dev/agov-cloud/desktop/internal/storage"
 	"autogov.dev/agov-cloud/desktop/internal/transport"
+	"autogov.dev/agov-cloud/desktop/internal/transport/adb"
 	"autogov.dev/agov-cloud/desktop/internal/ws"
 	"autogov.dev/agov-cloud/shared/protocol"
 )
@@ -193,6 +194,41 @@ func (s *Server) Handler() http.Handler {
 			}
 		}
 		writeJSON(w, 200, map[string]any{"errors": errs})
+	})
+	mux.HandleFunc("POST /api/devices/provision", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			DeviceIDs []string             `json:"deviceIds"`
+			Options   adb.ProvisionOptions `json:"options"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		results := make([]adb.ProvisionResult, 0, len(req.DeviceIDs))
+		for _, id := range req.DeviceIDs {
+			dev, ok := s.Transport.Get(id)
+			if !ok {
+				results = append(results, adb.ProvisionResult{
+					DeviceID: id,
+					OK:       false,
+					Steps:    []adb.ProvisionStepResult{{Name: "查找设备", OK: false, Detail: "设备不存在或已离线"}},
+				})
+				continue
+			}
+			if dev.Platform == protocol.PlatformAndroid {
+				results = append(results, s.Transport.ADB().Provision(r.Context(), dev.Endpoint, req.Options))
+			} else {
+				st, err := s.Transport.IOS().Probe(r.Context(), dev.Endpoint, dev.Token)
+				step := adb.ProvisionStepResult{Name: "校验 iOS AGScript:8820 宿主", OK: err == nil, Detail: dev.Endpoint}
+				if err != nil {
+					step.Detail = err.Error()
+				} else if st != nil && st.Version != "" {
+					step.Detail = "已连接 · 版本 " + st.Version
+				}
+				results = append(results, adb.ProvisionResult{DeviceID: id, ABI: "arm64", OK: err == nil, Steps: []adb.ProvisionStepResult{step}})
+			}
+		}
+		writeJSON(w, 200, results)
 	})
 
 	// Window geometry
