@@ -379,3 +379,27 @@ func (s *Service) StreamAgentFrames(ctx context.Context, serial string, displayI
 		onFrame(frame)
 	}
 }
+
+// OpenAgentH264Stream opens the v4 SDK native hardware H.264 stream (/v1/h264) on agov-agent
+// for both physical screen (displayId=0) and virtual displays (displayId>0), over USB or Wi-Fi LAN.
+func (s *Service) OpenAgentH264Stream(ctx context.Context, serial string, displayID, size, bitrate, fps int) (io.ReadCloser, error) {
+	base := s.agentBase(serial)
+	if base == "" {
+		return nil, errors.New("agov-agent not connected")
+	}
+	u := fmt.Sprintf("%s/v1/h264?displayId=%d&size=%d&bitrate=%d&fps=%d", base, displayID, size, bitrate, fps)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	streamCli := &http.Client{}
+	resp, err := streamCli.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("agent h264 status %d", resp.StatusCode)
+	}
+	return resp.Body, nil
+}

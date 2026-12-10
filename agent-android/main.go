@@ -46,9 +46,12 @@ type InputReq struct {
 }
 
 var (
-	vdMu       sync.RWMutex
-	vdHandles  = map[int]*vdisplay.Vdisplay{}
-	vdMeta     = map[int]DisplayInfo{}
+	vdMu      sync.RWMutex
+	vdHandles = map[int]*vdisplay.Vdisplay{}
+	vdMeta    = map[int]DisplayInfo{}
+
+	h264Mu   sync.RWMutex
+	h264Subs = map[int]map[chan []byte]struct{}{}
 )
 
 func main() {
@@ -57,10 +60,35 @@ func main() {
 		addr = "0.0.0.0:18821"
 	}
 
+	// Register v4 SDK native hardware H.264 callback once; fan out by displayId to active /v1/h264 streams.
+	core.H264StreamSetCallback(func(displayId int, data []byte) {
+		if len(data) == 0 {
+			return
+		}
+		h264Mu.RLock()
+		subs := h264Subs[displayId]
+		if len(subs) == 0 {
+			h264Mu.RUnlock()
+			return
+		}
+		// Copy out of C-backed buffer before passing to goroutines
+		cp := make([]byte, len(data))
+		copy(cp, data)
+		for ch := range subs {
+			select {
+			case ch <- cp:
+			default:
+				// Drop frame for slow reader to prevent latency buildup
+			}
+		}
+		h264Mu.RUnlock()
+	})
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/status", handleStatus)
 	mux.HandleFunc("GET /v1/screenshot", handleScreenshot)
 	mux.HandleFunc("GET /v1/stream", handleStream)
+	mux.HandleFunc("GET /v1/h264", handleH264Stream)
 	mux.HandleFunc("POST /v1/input", handleInput)
 	mux.HandleFunc("POST /v1/vdisplay/create", handleCreateVDisplay)
 	mux.HandleFunc("DELETE /v1/vdisplay/{id}", handleDestroyVDisplay)
@@ -268,6 +296,71 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 				return
 			case <-time.After(minInterval - elapsed):
 			}
+		}
+	}
+}
+
+// handleH264Stream streams true hardware-encoded Annex-B H.264 video directly from v4 SDK
+// (core.SetEncoderParams + core.StartEncoding + core.H264StreamSetCallback) for both physical screen (0) and virtual displays (1..N).
+func handleH264Stream(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeJSON(w, 500, map[string]string{"error": "streaming unsupported"})
+		return
+	}
+	displayID, _ := strconv.Atoi(r.URL.Query().Get("displayId"))
+	size, _ := strconv.Atoi(r.URL.Query().Get("size"))
+	if size <= 0 {
+		size = 720
+	}
+	bitrate, _ := strconv.Atoi(r.URL.Query().Get("bitrate"))
+	if bitrate <= 0 {
+		bitrate = 2000000
+	}
+	fps, _ := strconv.Atoi(r.URL.Query().Get("fps"))
+	if fps <= 0 {
+		fps = 30
+	}
+
+	ch := make(chan []byte, 48)
+	h264Mu.Lock()
+	if h264Subs[displayID] == nil {
+		h264Subs[displayID] = make(map[chan []byte]struct{})
+	}
+	firstSub := len(h264Subs[displayID]) == 0
+	h264Subs[displayID][ch] = struct{}{}
+	h264Mu.Unlock()
+
+	if firstSub {
+		core.SetEncoderParams(size, bitrate, fps)
+		core.StartEncoding(displayID)
+	}
+
+	defer func() {
+		h264Mu.Lock()
+		delete(h264Subs[displayID], ch)
+		lastSub := len(h264Subs[displayID]) == 0
+		h264Mu.Unlock()
+		if lastSub {
+			core.StopEncoding(displayID)
+		}
+	}()
+
+	w.Header().Set("Content-Type", "video/h264")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	ctx := r.Context()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case pkt := <-ch:
+			if _, err := w.Write(pkt); err != nil {
+				return
+			}
+			flusher.Flush()
 		}
 	}
 }

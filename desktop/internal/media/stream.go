@@ -234,36 +234,45 @@ func (h *StreamHub) runStream(ctx context.Context, ds *deviceStream) {
 		}
 
 		if dev.Platform == protocol.PlatformAndroid {
-			// Virtual displays (displayId > 0) OR USB-unplugged LAN agov-agent devices use the persistent 20-30fps /v1/stream!
-			if ds.displayID > 0 || dev.Transport == protocol.TransportLAN {
-				maxW, qual, fps := 420, 52, 12
-				if ds.profile == "control" {
-					maxW, qual, fps = 540, 62, 24
-				}
-				_ = h.mgr.ADB().StreamAgentFrames(ctx, dev.Endpoint, ds.displayID, maxW, qual, fps, func(jpg []byte) {
+			// 1. Screen Wall (outer grid): low-bandwidth image stream via SDK agov-agent to save bandwidth across 50-100 devices
+			if ds.profile == "wall" {
+				err := h.mgr.ADB().StreamAgentFrames(ctx, dev.Endpoint, ds.displayID, 360, 48, 8, func(jpg []byte) {
 					ds.broadcast(packVideoFrame(FrameFlagJPEG, ds.width, ds.height, time.Now().UnixMicro(), jpg), FrameFlagJPEG)
 				})
-				select {
-				case <-ctx.Done():
+				if ctx.Err() != nil {
 					return
-				case <-time.After(400 * time.Millisecond):
+				}
+				if err != nil {
+					// Fallback if agov-agent not provisioned yet
+					h.pumpSingleJPEG(ctx, ds)
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(800 * time.Millisecond):
+					}
 				}
 				continue
 			}
 
+			// 2. Big Screen Control (profile == "control"): true v4 SDK hardware H.264 video stream (/v1/h264)
+			// Works over BOTH USB and Wi-Fi LAN, and for BOTH physical screen (0) and virtual displays (1..N)!
 			w, ht, bitrate := computeStreamProfile(dev.Width, dev.Height, ds.profile)
 			ds.width, ds.height = w, ht
-			err := h.streamAndroidH264(ctx, dev.Endpoint, w, ht, bitrate, ds)
-			if ctx.Err() != nil {
-				return
+			if err := h.streamAgentH264(ctx, dev.Endpoint, ds.displayID, w, ht, bitrate, 30, ds); err == nil || ctx.Err() != nil {
+				continue
 			}
-			if err != nil {
-				h.pumpSingleJPEG(ctx, ds)
-				select {
-				case <-ctx.Done():
+
+			// Fallback for unprovisioned USB-only physical screen
+			if ds.displayID == 0 && dev.Transport == protocol.TransportUSB {
+				_ = h.streamAndroidH264(ctx, dev.Endpoint, w, ht, bitrate, ds)
+				if ctx.Err() != nil {
 					return
-				case <-time.After(120 * time.Millisecond):
 				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(350 * time.Millisecond):
 			}
 			continue
 		}
@@ -316,6 +325,64 @@ func computeStreamProfile(devW, devH int, profile string) (int, int, int) {
 		h = 160
 	}
 	return w, h, bitrate
+}
+
+func (h *StreamHub) streamAgentH264(ctx context.Context, serial string, displayID, w, ht, bitrate, fps int, ds *deviceStream) error {
+	body, err := h.mgr.ADB().OpenAgentH264Stream(ctx, serial, displayID, w, bitrate, fps)
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+
+	var sps, pps []byte
+	produced := 0
+	parseErr := ParseAnnexB(body, func(nal []byte) {
+		if len(nal) < 5 {
+			return
+		}
+		startLen := 4
+		if nal[0] == 0 && nal[1] == 0 && nal[2] == 1 {
+			startLen = 3
+		}
+		nalType := nal[startLen] & 0x1F
+		tsUs := time.Now().UnixMicro()
+		switch nalType {
+		case 7: // SPS
+			sps = append([]byte(nil), nal...)
+			if len(pps) > 0 {
+				cfg := append(append([]byte(nil), sps...), pps...)
+				ds.broadcast(packVideoFrame(FrameFlagConfig, w, ht, tsUs, cfg), FrameFlagConfig)
+			}
+		case 8: // PPS
+			pps = append([]byte(nil), nal...)
+			if len(sps) > 0 {
+				cfg := append(append([]byte(nil), sps...), pps...)
+				ds.broadcast(packVideoFrame(FrameFlagConfig, w, ht, tsUs, cfg), FrameFlagConfig)
+			}
+		case 5: // IDR Keyframe
+			var payload []byte
+			if len(sps) > 0 && len(pps) > 0 {
+				payload = make([]byte, 0, len(sps)+len(pps)+len(nal))
+				payload = append(payload, sps...)
+				payload = append(payload, pps...)
+				payload = append(payload, nal...)
+			} else {
+				payload = nal
+			}
+			produced++
+			ds.broadcast(packVideoFrame(FrameFlagKeyframe, w, ht, tsUs, payload), FrameFlagKeyframe)
+		case 1: // P-frame
+			produced++
+			ds.broadcast(packVideoFrame(0, w, ht, tsUs, nal), 0)
+		}
+	})
+	if produced == 0 {
+		if parseErr != nil {
+			return parseErr
+		}
+		return io.EOF
+	}
+	return nil
 }
 
 func (h *StreamHub) streamAndroidH264(ctx context.Context, serial string, w, ht, bitrate int, ds *deviceStream) error {
