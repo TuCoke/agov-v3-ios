@@ -3,9 +3,10 @@ name: Build iOS Cloud Agent IPA
 on:
   workflow_dispatch:
   push:
-    branches: [v4]
+    branches: [v4, agov-cloud-ios]
     paths:
       - 'agent-ios/**'
+      - '.github/workflows/build-agent-ios.yml'
 
 jobs:
   build-ios-agent:
