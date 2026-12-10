@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -248,7 +249,7 @@ func (s *Service) DeployAndStartAgent(ctx context.Context, serial string) (*Agen
 				}
 			}
 		}
-		if err := s.PushFile(ctx, serial, localPath, remotePath); err != nil {
+		if err := s.adbPushFile(ctx, serial, localPath, remotePath); err != nil {
 			return nil, fmt.Errorf("push %s: %w", entry.Name(), err)
 		}
 	}
@@ -359,6 +360,118 @@ func (s *Service) AgentListApps(ctx context.Context, serial string, includeSyste
 		return nil, err
 	}
 	return list, nil
+}
+
+func (s *Service) AgentShell(ctx context.Context, serial, command string) (string, error) {
+	body, _ := json.Marshal(map[string]any{"command": command, "timeoutMs": 20000})
+	raw, err := s.agentRequest(ctx, serial, http.MethodPost, "/v1/shell", body, 25*time.Second)
+	if err != nil {
+		return "", err
+	}
+	var resp struct {
+		OK     bool   `json:"ok"`
+		Output string `json:"output"`
+		Error  string `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return "", err
+	}
+	if !resp.OK && resp.Error != "" {
+		if resp.Output != "" {
+			return resp.Output, errors.New(resp.Error)
+		}
+		return "", errors.New(resp.Error)
+	}
+	return resp.Output, nil
+}
+
+func (s *Service) AgentAppAction(ctx context.Context, serial, action, pkg string, displayID int) (string, error) {
+	body, _ := json.Marshal(map[string]any{"action": action, "packageName": pkg, "displayId": displayID})
+	raw, err := s.agentRequest(ctx, serial, http.MethodPost, "/v1/app/action", body, 15*time.Second)
+	if err != nil {
+		return "", err
+	}
+	var resp struct {
+		OK     bool   `json:"ok"`
+		Output string `json:"output"`
+		Error  string `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return "", err
+	}
+	if !resp.OK && resp.Error != "" {
+		return resp.Output, errors.New(resp.Error)
+	}
+	return resp.Output, nil
+}
+
+func (s *Service) AgentListFiles(ctx context.Context, serial, dir string) ([]protocol.FileEntry, error) {
+	raw, err := s.agentRequest(ctx, serial, http.MethodGet, "/v1/files/list?dir="+url.QueryEscape(dir), nil, 8*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	var list []protocol.FileEntry
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
+func (s *Service) AgentUploadFile(ctx context.Context, serial, localPath, remotePath string) error {
+	base := s.agentBase(serial)
+	if base == "" {
+		return errors.New("agov-agent not connected")
+	}
+	f, err := os.Open(localPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/files/upload?path="+url.QueryEscape(remotePath), f)
+	if err != nil {
+		return err
+	}
+	cli := &http.Client{Timeout: 2 * time.Minute}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("upload status %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	return nil
+}
+
+func (s *Service) AgentDownloadFile(ctx context.Context, serial, remotePath, localPath string) error {
+	base := s.agentBase(serial)
+	if base == "" {
+		return errors.New("agov-agent not connected")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/files/download?path="+url.QueryEscape(remotePath), nil)
+	if err != nil {
+		return err
+	}
+	cli := &http.Client{Timeout: 2 * time.Minute}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("download status %d", resp.StatusCode)
+	}
+	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
+		return err
+	}
+	out, err := os.Create(localPath)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	_, err = io.Copy(out, resp.Body)
+	return err
 }
 
 // StreamAgentFrames consumes the persistent length-prefixed JPEG stream from agov-agent (/v1/stream).

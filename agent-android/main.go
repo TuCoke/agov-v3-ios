@@ -2,15 +2,19 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"image"
 	"image/jpeg"
+	"io"
 	"log"
 	"math"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -167,6 +171,11 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/status", handleStatus)
 	mux.HandleFunc("GET /v1/apps", handleApps)
+	mux.HandleFunc("POST /v1/app/action", handleAppAction)
+	mux.HandleFunc("POST /v1/shell", handleShell)
+	mux.HandleFunc("GET /v1/files/list", handleFilesList)
+	mux.HandleFunc("POST /v1/files/upload", handleFilesUpload)
+	mux.HandleFunc("GET /v1/files/download", handleFilesDownload)
 	mux.HandleFunc("GET /v1/screenshot", handleScreenshot)
 	mux.HandleFunc("GET /v1/stream", handleStream)
 	mux.HandleFunc("GET /v1/h264", handleH264Stream)
@@ -211,6 +220,144 @@ func displayBounds(displayID int) (int, int) {
 		return 1080, 2400
 	}
 	return w, h
+}
+
+func handleShell(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Command   string `json:"command"`
+		TimeoutMs int    `json:"timeoutMs"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	cmdStr := strings.TrimSpace(req.Command)
+	if cmdStr == "" {
+		writeJSON(w, 400, map[string]string{"error": "empty command"})
+		return
+	}
+	dur := 20 * time.Second
+	if req.TimeoutMs > 0 {
+		dur = time.Duration(req.TimeoutMs) * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), dur)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c", cmdStr)
+	out, err := cmd.CombinedOutput()
+	resp := map[string]any{
+		"ok":     err == nil,
+		"output": strings.TrimSpace(string(out)),
+	}
+	if err != nil {
+		resp["error"] = err.Error()
+	}
+	writeJSON(w, 200, resp)
+}
+
+func handleAppAction(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Action      string `json:"action"` // launch | stop | clear | uninstall
+		PackageName string `json:"packageName"`
+		DisplayID   int    `json:"displayId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	pkg := strings.TrimSpace(req.PackageName)
+	if pkg == "" {
+		writeJSON(w, 400, map[string]string{"error": "packageName required"})
+		return
+	}
+	switch req.Action {
+	case "launch":
+		ok := core.AppLaunch(pkg, req.DisplayID)
+		writeJSON(w, 200, map[string]any{"ok": ok, "output": "launched"})
+	case "stop":
+		out, err := exec.Command("sh", "-c", "am force-stop "+pkg).CombinedOutput()
+		writeJSON(w, 200, map[string]any{"ok": err == nil, "output": strings.TrimSpace(string(out))})
+	case "clear":
+		out, err := exec.Command("sh", "-c", "pm clear "+pkg).CombinedOutput()
+		writeJSON(w, 200, map[string]any{"ok": err == nil, "output": strings.TrimSpace(string(out))})
+	case "uninstall":
+		out, err := exec.Command("sh", "-c", "pm uninstall "+pkg).CombinedOutput()
+		writeJSON(w, 200, map[string]any{"ok": err == nil, "output": strings.TrimSpace(string(out))})
+	default:
+		writeJSON(w, 400, map[string]string{"error": "unsupported action: " + req.Action})
+	}
+}
+
+func handleFilesList(w http.ResponseWriter, r *http.Request) {
+	dir := r.URL.Query().Get("dir")
+	if dir == "" {
+		dir = "/sdcard/Download"
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	type fileEntry struct {
+		Name  string `json:"name"`
+		Path  string `json:"path"`
+		IsDir bool   `json:"isDir"`
+		Size  int64  `json:"size"`
+	}
+	out := make([]fileEntry, 0, len(entries))
+	for _, e := range entries {
+		info, _ := e.Info()
+		var sz int64
+		if info != nil {
+			sz = info.Size()
+		}
+		out = append(out, fileEntry{
+			Name:  e.Name(),
+			Path:  filepath.ToSlash(filepath.Join(dir, e.Name())),
+			IsDir: e.IsDir(),
+			Size:  sz,
+		})
+	}
+	writeJSON(w, 200, out)
+}
+
+func handleFilesUpload(w http.ResponseWriter, r *http.Request) {
+	dst := r.URL.Query().Get("path")
+	if dst == "" {
+		writeJSON(w, 400, map[string]string{"error": "path required"})
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	f, err := os.Create(dst)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	defer f.Close()
+	n, err := io.Copy(f, r.Body)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "bytes": n, "path": dst})
+}
+
+func handleFilesDownload(w http.ResponseWriter, r *http.Request) {
+	src := r.URL.Query().Get("path")
+	if src == "" {
+		writeJSON(w, 400, map[string]string{"error": "path required"})
+		return
+	}
+	f, err := os.Open(src)
+	if err != nil {
+		writeJSON(w, 404, map[string]string{"error": err.Error()})
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	_, _ = io.Copy(w, f)
 }
 
 func handleApps(w http.ResponseWriter, r *http.Request) {

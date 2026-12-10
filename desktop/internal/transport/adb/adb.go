@@ -427,6 +427,9 @@ func (s *Service) ListFiles(ctx context.Context, serial, dir string) ([]protocol
 	if dir == "" {
 		dir = "/sdcard"
 	}
+	if list, err := s.AgentListFiles(ctx, serial, dir); err == nil {
+		return list, nil
+	}
 	cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	out, err := s.run(cctx, "-s", serial, "shell", "ls", "-la", dir)
@@ -462,14 +465,24 @@ func (s *Service) ListFiles(ctx context.Context, serial, dir string) ([]protocol
 	return entries, nil
 }
 
-func (s *Service) PushFile(ctx context.Context, serial, localPath, remotePath string) error {
+func (s *Service) adbPushFile(ctx context.Context, serial, localPath, remotePath string) error {
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	_, err := s.run(cctx, "-s", serial, "push", localPath, remotePath)
 	return err
 }
 
+func (s *Service) PushFile(ctx context.Context, serial, localPath, remotePath string) error {
+	if err := s.AgentUploadFile(ctx, serial, localPath, remotePath); err == nil {
+		return nil
+	}
+	return s.adbPushFile(ctx, serial, localPath, remotePath)
+}
+
 func (s *Service) PullFile(ctx context.Context, serial, remotePath, localPath string) error {
+	if err := s.AgentDownloadFile(ctx, serial, remotePath, localPath); err == nil {
+		return nil
+	}
 	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
 		return err
 	}
@@ -757,9 +770,13 @@ func (s *Service) ListPackages(ctx context.Context, serial string, includeSystem
 }
 
 // AppAction performs launch / stop / clear / uninstall on an Android package.
+// Prefers v4 SDK agov-agent (/v1/app/action) so it works over both USB and Wi-Fi LAN without ADB.
 func (s *Service) AppAction(ctx context.Context, serial, action, pkg string) (string, error) {
 	if pkg == "" {
 		return "", errors.New("package name is required")
+	}
+	if out, err := s.AgentAppAction(ctx, serial, action, pkg, 0); err == nil {
+		return out, nil
 	}
 	var out []byte
 	var err error
@@ -779,10 +796,14 @@ func (s *Service) AppAction(ctx context.Context, serial, action, pkg string) (st
 }
 
 // RunShell executes an arbitrary shell command on an Android device and returns combined output.
+// Prefers v4 SDK agov-agent (/v1/shell) so it works over both USB and Wi-Fi LAN without ADB.
 func (s *Service) RunShell(ctx context.Context, serial, command string) (string, error) {
 	command = strings.TrimSpace(command)
 	if command == "" {
 		return "", errors.New("empty command")
+	}
+	if out, err := s.AgentShell(ctx, serial, command); err == nil {
+		return out, nil
 	}
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
