@@ -150,9 +150,6 @@ int AGAudioStart(void) {
             }
         }
 
-        UInt32 bitrate = 128000;
-        AudioQueueSetProperty(queue, kAudioQueueProperty_EncodeBitRate, &bitrate, sizeof(bitrate));
-
         for (int i = 0; i < AG_AUDIO_BUFFERS; i++) {
             AudioQueueBufferRef buf = NULL;
             status = AudioQueueAllocateBuffer(queue, AG_AUDIO_BUFFER_BYTES, &buf);
