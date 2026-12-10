@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AGOV Server — 云控总控管理后台</title>
+  <style>
+    :root { --bg0:#0c0e13; --bg1:#13161e; --bg2:#1a1e29; --bd:rgba(255,255,255,.09); --t0:#f1f5fb; --t1:#9aa7bc; --acc:#3b82f6; --grn:#22c55e; --red:#ef4444; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg0); color:var(--t0); font:13px/1.5 "Segoe UI","Microsoft YaHei",sans-serif; }
+    .top { display:flex; align-items:center; justify-content:space-between; padding:0 20px; height:54px; background:var(--bg1); border-bottom:1px solid var(--bd); }
+    .tabs { display:flex; gap:6px; }
+    .tab { background:transparent; border:1px solid transparent; color:var(--t1); padding:6px 14px; border-radius:7px; cursor:pointer; }
+    .tab.active { background:var(--bg2); border-color:var(--bd); color:var(--t0); font-weight:600; }
+    .wrap { max-width:1280px; margin:20px auto; padding:0 20px; }
+    .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:14px; margin-bottom:20px; }
+    .card { background:var(--bg1); border:1px solid var(--bd); border-radius:12px; padding:16px; }
+    .card .k { color:var(--t1); font-size:12px; }
+    .card .v { font-size:26px; font-weight:700; margin-top:6px; }
+    .panel { background:var(--bg1); border:1px solid var(--bd); border-radius:12px; padding:16px; margin-bottom:16px; }
+    .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
+    input,select { background:var(--bg0); border:1px solid var(--bd); color:var(--t0); padding:7px 10px; border-radius:7px; }
+    button { background:var(--bg2); border:1px solid var(--bd); color:var(--t0); padding:7px 13px; border-radius:7px; cursor:pointer; }
+    button.primary { background:var(--acc); border-color:var(--acc); color:#fff; }
+    button.danger { background:rgba(239,68,68,.16); border-color:rgba(239,68,68,.4); color:#fca5a5; }
+    table { width:100%; border-collapse:collapse; }
+    th,td { text-align:left; padding:9px 10px; border-bottom:1px solid var(--bd); }
+    th { color:var(--t1); font-weight:500; font-size:12px; }
+    .login-box { width:360px; margin:14vh auto; background:var(--bg1); border:1px solid var(--bd); border-radius:14px; padding:24px; display:flex; flex-direction:column; gap:12px; }
+    .badge { padding:2px 8px; border-radius:99px; font-size:11px; background:var(--bg2); color:var(--t1); }
+    .badge.ok { background:rgba(34,197,94,.16); color:#86efac; }
+    .badge.bad { background:rgba(239,68,68,.16); color:#fca5a5; }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <script>
+    let token = localStorage.getItem('agov_admin_token') || '';
+    let tab = 'overview';
+    const api = async (url, opt = {}) => {
+      const headers = Object.assign({ 'Content-Type': 'application/json' }, opt.headers || {});
+      if (token) headers.Authorization = 'Bearer ' + token;
+      const res = await fetch(url, { ...opt, headers });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
+      return data;
+    };
+
+    async function render() {
+      const root = document.getElementById('app');
+      if (!token) {
+        root.innerHTML = `<div class="login-box">
+          <h2 style="margin:0">AGOV Server 管理后台</h2>
+          <div style="color:var(--t1);font-size:12px">默认管理员：admin / admin123</div>
+          <input id="u" value="admin" placeholder="管理员账号" />
+          <input id="p" type="password" value="admin123" placeholder="密码" />
+          <button class="primary" onclick="doLogin()">登录后台</button>
+          <div id="err" style="color:#fca5a5;font-size:12px"></div>
+        </div>`;
+        return;
+      }
+
+      let body = '';
+      try {
+        if (tab === 'overview') {
+          const ov = await api('/admin/api/overview');
+          body = `<div class="cards">
+            <div class="card"><div class="k">在线用户 / 总用户</div><div class="v">${ov.onlineUsers} / ${ov.totalUsers}</div></div>
+            <div class="card"><div class="k">在线安卓设备</div><div class="v" style="color:#86efac">${ov.onlineAndroid}</div></div>
+            <div class="card"><div class="k">在线 iPhone 设备</div><div class="v" style="color:#93c5fd">${ov.onlineIos}</div></div>
+            <div class="card"><div class="k">活跃虚拟屏总数</div><div class="v">${ov.activeVDisplays}</div></div>
+            <div class="card"><div class="k">今日脚本执行 / 成功率</div><div class="v">${ov.scriptRunsToday} (${ov.scriptPassRate.toFixed(0)}%)</div></div>
+            <div class="card"><div class="k">在租设备 / 未使用卡密</div><div class="v">${ov.activeRentals} / ${ov.unusedLicenses}</div></div>
+          </div>
+          <div class="panel"><strong>实时在线节点</strong><table><thead><tr><th>用户</th><th>电脑节点</th><th>安卓</th><th>iPhone</th><th>虚拟屏</th><th>最后心跳</th></tr></thead><tbody>
+            ${(ov.activeNodes||[]).map(n=>`<tr><td>${n.username}</td><td>${n.nodeName}</td><td>${n.androidCount}</td><td>${n.iosCount}</td><td>${n.vdisplayCount}</td><td>${new Date(n.updatedAt).toLocaleTimeString()}</td></tr>`).join('') || '<tr><td colspan="6" style="color:var(--t1)">暂无在线上报节点</td></tr>'}
+          </tbody></table></div>`;
+        } else if (tab === 'licenses') {
+          const list = await api('/admin/api/licenses');
+          body = `<div class="panel">
+            <strong>批量生成卡密</strong>
+            <div class="row" style="margin-top:10px">
+              <input id="lc" type="number" value="5" style="width:76px" title="数量" />
+              <select id="ld"><option value="7">7天</option><option value="30" selected>30天</option><option value="90">90天</option><option value="365">365天</option><option value="0">永久</option></select>
+              <input id="lm" type="number" value="50" style="width:90px" placeholder="最大设备数" />
+              <button class="primary" onclick="genLic()">生成卡密</button>
+            </div>
+            <table><thead><tr><th>卡密</th><th>周期</th><th>配额(设备/虚拟屏)</th><th>状态</th><th>使用者</th><th>操作</th></tr></thead><tbody>
+              ${list.map(l=>`<tr><td style="font-family:monospace">${l.code}</td><td>${l.days===0?'永久':l.days+'天'}</td><td>${l.maxDevices} / ${l.maxVDisplays}</td><td><span class="badge ${l.revoked?'bad':l.usedBy?'':'ok'}">${l.revoked?'已作废':l.usedBy?'已使用':'可用'}</span></td><td>${l.usedBy||'-'}</td><td>${!l.revoked&&!l.usedBy?`<button class="danger" onclick="revLic('${l.code}')">作废</button>`:''}</td></tr>`).join('')}
+            </tbody></table></div>`;
+        } else if (tab === 'rentals') {
+          const [users, rentals] = await Promise.all([api('/admin/api/users'), api('/admin/api/rentals')]);
+          body = `<div class="panel"><strong>用户列表 (${users.length})</strong>
+            <div class="row" style="margin-top:8px"><input id="nu" placeholder="新用户名" /><input id="np" placeholder="密码" /><input id="nd" type="number" value="30" style="width:80px" /><button class="primary" onclick="addUser()">创建用户</button></div>
+            <table><thead><tr><th>账号</th><th>角色</th><th>套餐</th><th>最大设备/虚拟屏</th><th>到期时间</th></tr></thead><tbody>
+              ${users.map(u=>`<tr><td>${u.username}</td><td>${u.role}</td><td>${u.plan}</td><td>${u.maxDevices} / ${u.maxVDisplays}</td><td>${new Date(u.expiresAt).toLocaleDateString()}</td></tr>`).join('')}
+            </tbody></table></div>
+            <div class="panel"><strong>设备出租管理</strong>
+            <div class="row" style="margin-top:8px"><input id="rd" placeholder="设备ID (如 6301f9c4)" /><input id="rr" placeholder="租赁者账号" /><input id="rday" type="number" value="30" style="width:80px" /><button class="primary" onclick="addRent()">出租设备</button></div>
+            <table><thead><tr><th>设备ID</th><th>租赁者</th><th>状态</th><th>到期时间</th><th>操作</th></tr></thead><tbody>
+              ${rentals.map(r=>`<tr><td>${r.deviceId}</td><td>${r.renter}</td><td><span class="badge ${r.status==='active'?'ok':'bad'}">${r.status}</span></td><td>${new Date(r.expiresAt).toLocaleDateString()}</td><td>${r.status==='active'?`<button class="danger" onclick="revRent('${r.id}')">收回</button>`:''}</td></tr>`).join('')}
+            </tbody></table></div>`;
+        } else if (tab === 'releases') {
+          const rels = await api('/admin/api/releases');
+          body = `<div class="panel"><strong>发布客户端热更新版本</strong>
+            <div class="row" style="margin-top:8px"><input id="rv" placeholder="版本号 (如 4.0.2)" /><input id="ru" placeholder="下载地址 URL" style="width:300px" /><input id="rc" placeholder="更新说明" style="width:240px" /><button class="primary" onclick="pubRel()">发布新版本</button></div>
+            <table><thead><tr><th>版本</th><th>通道</th><th>下载地址</th><th>更新说明</th><th>发布时间</th></tr></thead><tbody>
+              ${rels.map(r=>`<tr><td>${r.version}</td><td>${r.channel}</td><td>${r.url}</td><td>${r.changelog}</td><td>${new Date(r.createdAt).toLocaleString()}</td></tr>`).join('')}
+            </tbody></table></div>`;
+        }
+      } catch (e) {
+        if (String(e).includes('401')) { token = ''; localStorage.removeItem('agov_admin_token'); return render(); }
+        body = `<div class="panel" style="color:#fca5a5">${e}</div>`;
+      }
+
+      root.innerHTML = `<div class="top">
+        <strong>AGOV Server 云控总控后台</strong>
+        <div class="tabs">
+          <button class="tab ${tab==='overview'?'active':''}" onclick="setTab('overview')">数据大盘</button>
+          <button class="tab ${tab==='licenses'?'active':''}" onclick="setTab('licenses')">卡密授权</button>
+          <button class="tab ${tab==='rentals'?'active':''}" onclick="setTab('rentals')">用户与出租</button>
+          <button class="tab ${tab==='releases'?'active':''}" onclick="setTab('releases')">热更新发布</button>
+        </div>
+        <button onclick="logout()">退出登录</button>
+      </div><div class="wrap">${body}</div>`;
+    }
+
+    window.setTab = (t) => { tab = t; render(); };
+    window.logout = () => { token = ''; localStorage.removeItem('agov_admin_token'); render(); };
+    window.doLogin = async () => {
+      try {
+        const res = await api('/api/v1/auth/login', { method:'POST', body: JSON.stringify({ username: u.value, password: p.value }) });
+        token = res.token; localStorage.setItem('agov_admin_token', token); render();
+      } catch (e) { document.getElementById('err').textContent = e.message; }
+    };
+    window.genLic = async () => { await api('/admin/api/licenses/generate', { method:'POST', body: JSON.stringify({ count:+lc.value, plan:'pro', days:+ld.value, maxDevices:+lm.value, maxVDisplays:20, allowIos:true, allowRelay:true }) }); render(); };
+    window.revLic = async (c) => { await api('/admin/api/licenses/'+encodeURIComponent(c), { method:'DELETE' }); render(); };
+    window.addUser = async () => { await api('/admin/api/users', { method:'POST', body: JSON.stringify({ username:nu.value, password:np.value, role:'user', plan:'pro', maxDevices:30, maxVDisplays:20, allowIos:true, allowRelay:true, days:+nd.value }) }); render(); };
+    window.addRent = async () => { await api('/admin/api/rentals', { method:'POST', body: JSON.stringify({ deviceId:rd.value, renter:rr.value, days:+rday.value }) }); render(); };
+    window.revRent = async (id) => { await api('/admin/api/rentals/'+encodeURIComponent(id)+'/revoke', { method:'POST' }); render(); };
+    window.pubRel = async () => { await api('/admin/api/releases', { method:'POST', body: JSON.stringify({ version:rv.value, channel:'stable', url:ru.value, changelog:rc.value }) }); render(); };
+    render();
+  </script>
+</body>
+</html>

@@ -28,6 +28,7 @@ import {
 } from './components/Icons'
 import {
   api,
+  CloudConfig,
   Device,
   DeviceGroup,
   FileEntry,
@@ -40,7 +41,7 @@ import {
   TaskRun,
 } from './api'
 
-type Tab = 'wall' | 'scripts' | 'files' | 'logs'
+type Tab = 'wall' | 'scripts' | 'files' | 'logs' | 'cloud'
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('wall')
@@ -87,6 +88,10 @@ export default function App() {
 
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [logFilter, setLogFilter] = useState('')
+  const [cloud, setCloud] = useState<CloudConfig>({ serverUrl: 'http://127.0.0.1:18880', relayMode: 'local' })
+  const [loginUser, setLoginUser] = useState('admin')
+  const [loginPass, setLoginPass] = useState('admin123')
+  const [redeemCode, setRedeemCode] = useState('')
   const [toast, setToast] = useState('')
 
   const notify = (msg: string) => {
@@ -96,13 +101,14 @@ export default function App() {
 
   const loadAll = async () => {
     try {
-      const [g, d, s, t, r, l] = await Promise.all([
+      const [g, d, s, t, r, l, c] = await Promise.all([
         api.groups(),
         api.devices(),
         api.scripts(),
         api.tasks(),
         api.recorder(),
         api.logs(),
+        api.cloudConfig(),
       ])
       setGroups(g)
       setDevices(d)
@@ -111,6 +117,7 @@ export default function App() {
       setRecStatus(r.status)
       setRecorded(r.scripts || [])
       setLogs(l)
+      setCloud(c)
     } catch (err) {
       notify(String(err))
     }
@@ -302,6 +309,9 @@ export default function App() {
           </button>
           <button className={`nav-tab ${tab === 'logs' ? 'active' : ''}`} onClick={() => setTab('logs')}>
             <IconTerminal /> 实时日志 ({logs.length})
+          </button>
+          <button className={`nav-tab ${tab === 'cloud' ? 'active' : ''}`} onClick={() => setTab('cloud')}>
+            <IconWifi /> 云端与穿透
           </button>
         </nav>
 
@@ -608,6 +618,100 @@ export default function App() {
               </div>
             </div>
           </>
+        )}
+
+        {tab === 'cloud' && (
+          <div className="content">
+            <div className="panel-grid">
+              <div className="panel">
+                <strong>AGOV Server 云端联机与授权</strong>
+                <div style={{ color: 'var(--text-1)', fontSize: 12 }}>
+                  支持单机免登录本地运行；登录云端服务器后自动上报在线设备统计、同步套餐配额与卡密续期。
+                </div>
+                <input
+                  className="input"
+                  placeholder="云端服务地址，如 http://127.0.0.1:18880"
+                  value={cloud.serverUrl}
+                  onChange={(e) => setCloud({ ...cloud, serverUrl: e.target.value })}
+                />
+                {!cloud.token ? (
+                  <>
+                    <input className="input" placeholder="账号" value={loginUser} onChange={(e) => setLoginUser(e.target.value)} />
+                    <input className="input" type="password" placeholder="密码" value={loginPass} onChange={(e) => setLoginPass(e.target.value)} />
+                    <button className="btn primary" onClick={async () => {
+                      try {
+                        const c = await api.cloudLogin(cloud.serverUrl, loginUser, loginPass)
+                        setCloud(c)
+                        notify(`已登录云端账号：${c.username}`)
+                      } catch (err) {
+                        notify(String(err))
+                      }
+                    }}>登录云端总控</button>
+                  </>
+                ) : (
+                  <>
+                    <div className="step-item"><span>当前账号</span><strong>{cloud.username} ({cloud.plan})</strong></div>
+                    <div className="step-item"><span>最大在线设备配额</span><span>{cloud.maxDevices} 台</span></div>
+                    <div className="step-item"><span>套餐到期时间</span><span>{cloud.expiresAt ? new Date(cloud.expiresAt).toLocaleDateString() : '-'}</span></div>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <input className="input" style={{ flex: 1 }} placeholder="输入卡密 (AGOV-XXXX-...)" value={redeemCode} onChange={(e) => setRedeemCode(e.target.value)} />
+                      <button className="btn primary" onClick={async () => {
+                        try {
+                          const c = await api.cloudRedeem(redeemCode)
+                          setCloud(c)
+                          setRedeemCode('')
+                          notify('卡密兑换成功，套餐已更新')
+                        } catch (err) {
+                          notify(String(err))
+                        }
+                      }}>兑换卡密</button>
+                    </div>
+                    <button className="btn danger" onClick={async () => { setCloud(await api.cloudLogout()); notify('已退出云端登录') }}>退出登录</button>
+                  </>
+                )}
+              </div>
+
+              <div className="panel">
+                <strong>FRP 公网中继与远程穿透配置</strong>
+                <div style={{ color: 'var(--text-1)', fontSize: 12 }}>
+                  对接云端 frps 动态鉴权，支持本地直连、机房被控端（暴露本机 USB/Wi-Fi 手机到公网）与异地主控端模式。
+                </div>
+                <input
+                  className="input"
+                  placeholder="当前电脑节点名称"
+                  value={cloud.nodeName || ''}
+                  onChange={(e) => setCloud({ ...cloud, nodeName: e.target.value })}
+                />
+                <select className="input" value={cloud.relayMode || 'local'} onChange={(e) => setCloud({ ...cloud, relayMode: e.target.value })}>
+                  <option value="local">本地直连模式（USB / 局域网）</option>
+                  <option value="host">机房被控端（通过 frps 映射本机手机到公网）</option>
+                  <option value="viewer">异地主控端（通过 frps 远程控制机房手机）</option>
+                </select>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button className="btn" onClick={async () => {
+                    const c = await api.cloudSettings(cloud.serverUrl, cloud.nodeName || '', cloud.relayMode || 'local')
+                    setCloud(c)
+                    notify('节点配置已保存')
+                  }}>保存节点配置</button>
+                  <button className="btn primary" onClick={async () => {
+                    try {
+                      const c = await api.cloudRelayTicket()
+                      setCloud(c)
+                      notify(`已申请动态中转票据 (${c.frpsAddr})`)
+                    } catch (err) {
+                      notify(String(err))
+                    }
+                  }}>申请 FRP 中转票据</button>
+                </div>
+                {cloud.frpTicket && (
+                  <>
+                    <div className="step-item"><span>frps 中转节点</span><span>{cloud.frpsAddr}</span></div>
+                    <div className="step-item"><span>动态通行证</span><span style={{ fontFamily: 'monospace' }}>{cloud.frpTicket}</span></div>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
         )}
       </main>
 

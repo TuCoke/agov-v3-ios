@@ -49,6 +49,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	srv.Transport.StartLoop(ctx)
+	srv.StartCloudHeartbeat(ctx)
 
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {

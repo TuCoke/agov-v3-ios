@@ -1,0 +1,17 @@
+bindPort = 7000
+quicBindPort = 7000
+
+auth.method = "token"
+auth.token = "agov-cloud-change-me"
+
+webServer.addr = "0.0.0.0"
+webServer.port = 7500
+webServer.user = "admin"
+webServer.password = "admin123"
+
+# Dynamic user/license validation hook backed by agov-server
+[[httpPlugins]]
+name = "agov-auth"
+addr = "agov-server:18880"
+path = "/frp/handler"
+ops = ["Login", "NewProxy"]

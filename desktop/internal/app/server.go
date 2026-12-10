@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"autogov.dev/agov-cloud/desktop/internal/auth"
 	"autogov.dev/agov-cloud/desktop/internal/files"
 	"autogov.dev/agov-cloud/desktop/internal/media"
 	"autogov.dev/agov-cloud/desktop/internal/script"
@@ -28,6 +29,7 @@ type Server struct {
 	Streams   *media.StreamHub
 	Scripts   *script.Service
 	Files     *files.Service
+	Cloud     *auth.Client
 	staticFS  fs.FS
 }
 
@@ -44,6 +46,7 @@ func NewServer(dataDir string, staticFS fs.FS) (*Server, error) {
 	streamHub := media.NewStreamHub(mgr, mediaSvc)
 	scriptSvc := script.NewService(st, mgr, mediaSvc, dataDir, hub.Broadcast)
 	fileSvc := files.NewService(mgr)
+	cloudCli := auth.NewClient(dataDir)
 
 	return &Server{
 		Store:     st,
@@ -53,8 +56,40 @@ func NewServer(dataDir string, staticFS fs.FS) (*Server, error) {
 		Streams:   streamHub,
 		Scripts:   scriptSvc,
 		Files:     fileSvc,
+		Cloud:     cloudCli,
 		staticFS:  staticFS,
 	}, nil
+}
+
+func (s *Server) StartCloudHeartbeat(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(25 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				var andCnt, iosCnt, vdCnt int
+				for _, d := range s.Transport.List() {
+					if !d.Online {
+						continue
+					}
+					if d.Platform == protocol.PlatformAndroid {
+						andCnt++
+					} else {
+						iosCnt++
+					}
+					for _, dp := range d.Displays {
+						if dp.Virtual {
+							vdCnt++
+						}
+					}
+				}
+				_ = s.Cloud.SendHeartbeat(ctx, andCnt, iosCnt, vdCnt)
+			}
+		}
+	}()
 }
 
 func (s *Server) Close() error {
@@ -457,6 +492,60 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+
+	// Cloud Server & FRP Relay Settings
+	mux.HandleFunc("GET /api/cloud/config", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, s.Cloud.Config())
+	})
+	mux.HandleFunc("POST /api/cloud/login", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerURL string `json:"serverUrl"`
+			Username  string `json:"username"`
+			Password  string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		cfg, err := s.Cloud.Login(r.Context(), req.ServerURL, req.Username, req.Password)
+		if err != nil {
+			writeErr(w, 401, err)
+			return
+		}
+		writeJSON(w, 200, cfg)
+	})
+	mux.HandleFunc("POST /api/cloud/logout", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, s.Cloud.Logout())
+	})
+	mux.HandleFunc("POST /api/cloud/redeem", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Code string `json:"code"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		cfg, err := s.Cloud.Redeem(r.Context(), req.Code)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, cfg)
+	})
+	mux.HandleFunc("POST /api/cloud/relay-ticket", func(w http.ResponseWriter, r *http.Request) {
+		cfg, err := s.Cloud.RequestRelayTicket(r.Context())
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, cfg)
+	})
+	mux.HandleFunc("POST /api/cloud/settings", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerURL string `json:"serverUrl"`
+			NodeName  string `json:"nodeName"`
+			RelayMode string `json:"relayMode"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		writeJSON(w, 200, s.Cloud.UpdateRelaySettings(req.ServerURL, req.NodeName, req.RelayMode))
 	})
 
 	// Logs

@@ -104,6 +104,20 @@ export interface ProvisionResult {
   steps: { name: string; ok: boolean; detail: string }[]
 }
 
+export interface CloudConfig {
+  serverUrl: string
+  token?: string
+  username?: string
+  nodeName?: string
+  plan?: string
+  maxDevices?: number
+  allowRelay?: boolean
+  expiresAt?: string
+  frpsAddr?: string
+  frpTicket?: string
+  relayMode?: string
+}
+
 export interface LogEntry {
   ts: string
   deviceId: string
@@ -231,4 +245,26 @@ export const api = {
 
   logs: (deviceId = '') => req<LogEntry[]>(`/api/logs?deviceId=${encodeURIComponent(deviceId)}&limit=300`),
   clearLogs: () => req<{ ok: boolean }>('/api/logs', { method: 'DELETE' }),
+
+  cloudConfig: () => req<CloudConfig>('/api/cloud/config'),
+  cloudLogin: (serverUrl: string, username: string, password: string) =>
+    req<CloudConfig>('/api/cloud/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ serverUrl, username, password }),
+    }),
+  cloudLogout: () => req<CloudConfig>('/api/cloud/logout', { method: 'POST' }),
+  cloudRedeem: (code: string) =>
+    req<CloudConfig>('/api/cloud/redeem', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+    }),
+  cloudRelayTicket: () => req<CloudConfig>('/api/cloud/relay-ticket', { method: 'POST' }),
+  cloudSettings: (serverUrl: string, nodeName: string, relayMode: string) =>
+    req<CloudConfig>('/api/cloud/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ serverUrl, nodeName, relayMode }),
+    }),
 }

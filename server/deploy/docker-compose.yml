@@ -1,0 +1,24 @@
+services:
+  agov-server:
+    image: golang:1.25-alpine
+    working_dir: /app/server
+    volumes:
+      - ../../:/app
+      - ./data:/data
+    environment:
+      - CGO_ENABLED=0
+      - AGOV_FRPS_ADDR=${PUBLIC_IP:-127.0.0.1}:7000
+    command: ["sh", "-c", "go run ./cmd/agov-server -addr :18880 -data /data"]
+    ports:
+      - "18880:18880"
+    restart: unless-stopped
+
+  frps:
+    image: snowdreamtech/frps:0.61.1
+    volumes:
+      - ./frps.toml:/etc/frp/frps.toml:ro
+    ports:
+      - "7000:7000"
+      - "7000:7000/udp"
+      - "7500:7500"
+    restart: unless-stopped
