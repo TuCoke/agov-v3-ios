@@ -328,7 +328,15 @@ func computeStreamProfile(devW, devH int, profile string) (int, int, int) {
 }
 
 func (h *StreamHub) streamAgentH264(ctx context.Context, serial string, displayID, w, ht, bitrate, fps int, ds *deviceStream) error {
-	body, err := h.mgr.ADB().OpenAgentH264Stream(ctx, serial, displayID, w, bitrate, fps)
+	// scrcpy ScreenCapture maxSize applies to the longest side of the screen
+	maxSide := ht
+	if w > maxSide {
+		maxSide = w
+	}
+	if maxSide > 1280 {
+		maxSide = 1280
+	}
+	body, err := h.mgr.ADB().OpenAgentH264Stream(ctx, serial, displayID, maxSide, bitrate, fps)
 	if err != nil {
 		return err
 	}
@@ -336,7 +344,7 @@ func (h *StreamHub) streamAgentH264(ctx context.Context, serial string, displayI
 
 	var sps, pps []byte
 	produced := 0
-	parseErr := ParseAnnexB(body, func(nal []byte) {
+	handleNAL := func(nal []byte) {
 		if len(nal) < 5 {
 			return
 		}
@@ -359,7 +367,7 @@ func (h *StreamHub) streamAgentH264(ctx context.Context, serial string, displayI
 				cfg := append(append([]byte(nil), sps...), pps...)
 				ds.broadcast(packVideoFrame(FrameFlagConfig, w, ht, tsUs, cfg), FrameFlagConfig)
 			}
-		case 5: // IDR Keyframe
+		case 5: // IDR Keyframe (prepend SPS+PPS for WebCodecs Annex-B stability)
 			var payload []byte
 			if len(sps) > 0 && len(pps) > 0 {
 				payload = make([]byte, 0, len(sps)+len(pps)+len(nal))
@@ -375,14 +383,35 @@ func (h *StreamHub) streamAgentH264(ctx context.Context, serial string, displayI
 			produced++
 			ds.broadcast(packVideoFrame(0, w, ht, tsUs, nal), 0)
 		}
-	})
-	if produced == 0 {
-		if parseErr != nil {
-			return parseErr
-		}
-		return io.EOF
 	}
-	return nil
+
+	// Read length-prefixed MediaCodec packets ([4B BE len][Annex-B NAL(s)]) with zero frame delay
+	br := bufio.NewReaderSize(body, 128*1024)
+	var hdr [4]byte
+	for {
+		if _, err := io.ReadFull(br, hdr[:]); err != nil {
+			if produced == 0 {
+				return err
+			}
+			return nil
+		}
+		n := binary.BigEndian.Uint32(hdr[:])
+		if n == 0 || n > 16<<20 {
+			return fmt.Errorf("invalid h264 packet size: %d", n)
+		}
+		pkt := make([]byte, n)
+		if _, err := io.ReadFull(br, pkt); err != nil {
+			if produced == 0 {
+				return err
+			}
+			return nil
+		}
+		// Split all NAL units inside this packet immediately (including the final NAL)
+		rem := emitCompleteNALs(pkt, handleNAL)
+		if len(rem) > 4 {
+			handleNAL(rem)
+		}
+	}
 }
 
 func (h *StreamHub) streamAndroidH264(ctx context.Context, serial string, w, ht, bitrate int, ds *deviceStream) error {

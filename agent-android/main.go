@@ -50,13 +50,45 @@ var (
 	vdHandles = map[int]*vdisplay.Vdisplay{}
 	vdMeta    = map[int]DisplayInfo{}
 
-	h264Mu   sync.RWMutex
-	h264Subs = map[int]map[chan []byte]struct{}{}
+	h264Mu    sync.RWMutex
+	h264EncMu sync.Mutex
+	h264State = map[int]*h264Display{}
 
 	audioMu   sync.RWMutex
 	audioSubs = map[chan audioPacket]struct{}{}
 	audioCfg  []byte
 )
+
+type h264Display struct {
+	subs      map[chan []byte]struct{}
+	configPkt []byte // SPS / PPS packet
+	lastIDR   []byte // latest IDR keyframe packet
+	running   bool
+	gen       uint64
+}
+
+func inspectH264Packet(data []byte) (hasConfig bool, hasIDR bool) {
+	for i := 0; i+4 < len(data); i++ {
+		if data[i] == 0 && data[i+1] == 0 {
+			off := -1
+			if data[i+2] == 1 {
+				off = i + 3
+			} else if data[i+2] == 0 && data[i+3] == 1 {
+				off = i + 4
+			}
+			if off > 0 && off < len(data) {
+				nalType := data[off] & 0x1F
+				if nalType == 7 || nalType == 8 {
+					hasConfig = true
+				} else if nalType == 5 {
+					hasIDR = true
+				}
+				i = off
+			}
+		}
+	}
+	return hasConfig, hasIDR
+}
 
 type audioPacket struct {
 	pts      int64
@@ -70,26 +102,45 @@ func main() {
 		addr = "0.0.0.0:18821"
 	}
 
-	// Register v4 SDK native hardware H.264 callback once; fan out by displayId to active /v1/h264 streams.
+	// Register v4 SDK native hardware H.264 callback once; cache SPS/PPS & latest IDR and fan out by displayId.
 	core.H264StreamSetCallback(func(displayId int, data []byte) {
 		if len(data) == 0 {
 			return
 		}
-		h264Mu.RLock()
-		subs := h264Subs[displayId]
-		if len(subs) == 0 {
-			h264Mu.RUnlock()
-			return
-		}
 		cp := make([]byte, len(data))
 		copy(cp, data)
-		for ch := range subs {
+		hasCfg, hasIDR := inspectH264Packet(cp)
+
+		h264Mu.Lock()
+		st := h264State[displayId]
+		if st == nil {
+			st = &h264Display{subs: make(map[chan []byte]struct{})}
+			h264State[displayId] = st
+		}
+		if hasCfg {
+			st.configPkt = cp
+		}
+		if hasIDR {
+			st.lastIDR = cp
+		}
+		for ch := range st.subs {
 			select {
 			case ch <- cp:
 			default:
+				// Backpressure: preserve config / IDR packets over stale P-frames
+				if hasCfg || hasIDR {
+					select {
+					case <-ch:
+					default:
+					}
+					select {
+					case ch <- cp:
+					default:
+					}
+				}
 			}
 		}
-		h264Mu.RUnlock()
+		h264Mu.Unlock()
 	})
 
 	// Register v4 SDK native AAC audio callback (Android 11+ / SdkInt > 29).
@@ -332,6 +383,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 
 // handleH264Stream streams true hardware-encoded Annex-B H.264 video directly from v4 SDK
 // (core.SetEncoderParams + core.StartEncoding + core.H264StreamSetCallback) for both physical screen (0) and virtual displays (1..N).
+// When framed=1, each MediaCodec callback packet is prefixed with a 4-byte big-endian length for zero-latency framing.
 func handleH264Stream(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -341,46 +393,126 @@ func handleH264Stream(w http.ResponseWriter, r *http.Request) {
 	displayID, _ := strconv.Atoi(r.URL.Query().Get("displayId"))
 	size, _ := strconv.Atoi(r.URL.Query().Get("size"))
 	if size <= 0 {
-		size = 720
+		size = 1280
 	}
 	bitrate, _ := strconv.Atoi(r.URL.Query().Get("bitrate"))
 	if bitrate <= 0 {
-		bitrate = 2000000
+		bitrate = 2500000
 	}
 	fps, _ := strconv.Atoi(r.URL.Query().Get("fps"))
 	if fps <= 0 {
 		fps = 30
 	}
+	framed := r.URL.Query().Get("framed") == "1"
 
 	ch := make(chan []byte, 48)
 	h264Mu.Lock()
-	if h264Subs[displayID] == nil {
-		h264Subs[displayID] = make(map[chan []byte]struct{})
+	st := h264State[displayID]
+	if st == nil {
+		st = &h264Display{subs: make(map[chan []byte]struct{})}
+		h264State[displayID] = st
 	}
-	firstSub := len(h264Subs[displayID]) == 0
-	h264Subs[displayID][ch] = struct{}{}
+	needStart := !st.running
+	st.subs[ch] = struct{}{}
+	st.gen++
+	myGen := st.gen
+	cachedCfg := st.configPkt
+	cachedIDR := st.lastIDR
+	if needStart {
+		st.running = true
+		st.configPkt = nil
+		st.lastIDR = nil
+		cachedCfg = nil
+		cachedIDR = nil
+	}
 	h264Mu.Unlock()
 
-	if firstSub {
-		core.SetEncoderParams(size, bitrate, fps)
-		// IMPORTANT: core.StartEncoding calls Java runBlocking(), so it MUST run in its own goroutine!
-		go core.StartEncoding(displayID)
+	if needStart {
+		go func(gen uint64) {
+			h264EncMu.Lock()
+			core.StopEncoding(displayID)
+			core.SetEncoderParams(size, bitrate, fps)
+			h264EncMu.Unlock()
+			// core.StartEncoding calls Java runBlocking(); runs until StopEncoding is called.
+			core.StartEncoding(displayID)
+			h264Mu.Lock()
+			if cur := h264State[displayID]; cur != nil && cur.gen == gen {
+				cur.running = false
+			}
+			h264Mu.Unlock()
+		}(myGen)
 	}
 
 	defer func() {
 		h264Mu.Lock()
-		delete(h264Subs[displayID], ch)
-		lastSub := len(h264Subs[displayID]) == 0
+		st := h264State[displayID]
+		var stopGen uint64
+		var shouldScheduleStop bool
+		if st != nil {
+			delete(st.subs, ch)
+			if len(st.subs) == 0 {
+				stopGen = st.gen
+				shouldScheduleStop = true
+			}
+		}
 		h264Mu.Unlock()
-		if lastSub {
-			go core.StopEncoding(displayID)
+		if shouldScheduleStop {
+			// Grace period (1.5s) prevents rapid reconnect/resize from thrashing MediaCodec
+			go func(gen uint64) {
+				time.Sleep(1500 * time.Millisecond)
+				h264Mu.Lock()
+				cur := h264State[displayID]
+				doStop := cur != nil && len(cur.subs) == 0 && cur.gen == gen && cur.running
+				if doStop {
+					cur.running = false
+					cur.configPkt = nil
+					cur.lastIDR = nil
+				}
+				h264Mu.Unlock()
+				if doStop {
+					h264EncMu.Lock()
+					core.StopEncoding(displayID)
+					h264EncMu.Unlock()
+				}
+			}(stopGen)
 		}
 	}()
 
-	w.Header().Set("Content-Type", "video/h264")
+	if framed {
+		w.Header().Set("Content-Type", "application/octet-stream")
+	} else {
+		w.Header().Set("Content-Type", "video/h264")
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
+
+	var lenHdr [4]byte
+	writePkt := func(pkt []byte) error {
+		if framed {
+			binary.BigEndian.PutUint32(lenHdr[:], uint32(len(pkt)))
+			if _, err := w.Write(lenHdr[:]); err != nil {
+				return err
+			}
+		}
+		if _, err := w.Write(pkt); err != nil {
+			return err
+		}
+		flusher.Flush()
+		return nil
+	}
+
+	// Instant picture for late-joining subscribers while encoder is already running
+	if len(cachedCfg) > 0 {
+		if err := writePkt(cachedCfg); err != nil {
+			return
+		}
+	}
+	if len(cachedIDR) > 0 && !bytes.Equal(cachedIDR, cachedCfg) {
+		if err := writePkt(cachedIDR); err != nil {
+			return
+		}
+	}
 
 	ctx := r.Context()
 	for {
@@ -388,10 +520,9 @@ func handleH264Stream(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case pkt := <-ch:
-			if _, err := w.Write(pkt); err != nil {
+			if err := writePkt(pkt); err != nil {
 				return
 			}
-			flusher.Flush()
 		}
 	}
 }

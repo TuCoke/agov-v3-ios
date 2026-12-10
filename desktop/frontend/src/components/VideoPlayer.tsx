@@ -94,8 +94,13 @@ export default function VideoPlayer({
       frameCount++
     }
 
-    const ensureDecoder = (codec: string, width: number, height: number) => {
-      if (typeof VideoDecoder === 'undefined') return false
+    let hwAccel: HardwareAcceleration = 'prefer-hardware'
+
+    const ensureDecoder = (codec: string) => {
+      if (typeof VideoDecoder === 'undefined') {
+        setStats((s) => ({ ...s, mode: '浏览器不支持 WebCodecs' }))
+        return false
+      }
       if (decoder && decoder.state !== 'closed') {
         try {
           decoder.close()
@@ -111,21 +116,34 @@ export default function VideoPlayer({
             frame.close()
           }
         },
-        error: () => {
+        error: (err) => {
+          console.warn('[VideoPlayer] VideoDecoder error:', err)
           configured = false
           waitingKey = true
+          // Automatically fall back to software/default acceleration if hardware decode rejects the profile
+          if (hwAccel === 'prefer-hardware') {
+            hwAccel = 'no-preference'
+          }
         },
       })
-      decoder.configure({
-        codec,
-        codedWidth: width || undefined,
-        codedHeight: height || undefined,
-        hardwareAcceleration: 'prefer-hardware',
-        optimizeForLatency: true,
-      })
+      try {
+        decoder.configure({
+          codec,
+          hardwareAcceleration: hwAccel,
+          optimizeForLatency: true,
+        })
+      } catch (err) {
+        console.warn('[VideoPlayer] configure failed, fallback to no-preference:', err)
+        hwAccel = 'no-preference'
+        decoder.configure({
+          codec,
+          hardwareAcceleration: 'no-preference',
+          optimizeForLatency: true,
+        })
+      }
       configured = true
       waitingKey = true
-      setStats((s) => ({ ...s, mode: 'H.264 硬解' }))
+      setStats((s) => ({ ...s, mode: hwAccel === 'prefer-hardware' ? 'H.264 硬解' : 'H.264 软解' }))
       return true
     }
 
@@ -139,10 +157,7 @@ export default function VideoPlayer({
       ws.onmessage = async (ev) => {
         if (closed || !(ev.data instanceof ArrayBuffer) || ev.data.byteLength <= 12) return
         const buf = new Uint8Array(ev.data)
-        const view = new DataView(ev.data)
         const flags = buf[0]
-        const width = view.getUint16(1, false)
-        const height = view.getUint16(3, false)
         const payload = buf.subarray(12)
 
         if (flags & FLAG_JPEG) {
@@ -160,15 +175,18 @@ export default function VideoPlayer({
 
         if (flags & FLAG_CONFIG) {
           const codec = parseAVC1CodecFromSPS(payload)
-          ensureDecoder(codec, width, height)
+          ensureDecoder(codec)
           return
         }
 
         const isKey = (flags & FLAG_KEYFRAME) !== 0
         if (!configured) {
-          if (!isKey) return
+          if (!isKey) {
+            setStats((s) => ({ ...s, mode: '等待关键帧…' }))
+            return
+          }
           const codec = parseAVC1CodecFromSPS(payload)
-          if (!ensureDecoder(codec, width, height)) return
+          if (!ensureDecoder(codec)) return
         }
         if (waitingKey && !isKey) return
         if (isKey) waitingKey = false
@@ -177,11 +195,12 @@ export default function VideoPlayer({
           try {
             const chunk = new EncodedVideoChunk({
               type: isKey ? 'key' : 'delta',
-              timestamp: performance.now() * 1000,
+              timestamp: Math.round(performance.now() * 1000),
               data: payload,
             })
             decoder.decode(chunk)
-          } catch {
+          } catch (err) {
+            console.warn('[VideoPlayer] decode error:', err)
             waitingKey = true
           }
         }

@@ -387,7 +387,7 @@ func (s *Service) OpenAgentH264Stream(ctx context.Context, serial string, displa
 	if base == "" {
 		return nil, errors.New("agov-agent not connected")
 	}
-	u := fmt.Sprintf("%s/v1/h264?displayId=%d&size=%d&bitrate=%d&fps=%d", base, displayID, size, bitrate, fps)
+	u := fmt.Sprintf("%s/v1/h264?displayId=%d&size=%d&bitrate=%d&fps=%d&framed=1", base, displayID, size, bitrate, fps)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
