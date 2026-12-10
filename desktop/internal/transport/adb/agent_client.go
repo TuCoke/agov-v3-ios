@@ -150,9 +150,12 @@ func (s *Service) DeployAndStartAgent(ctx context.Context, serial string) (*Agen
 		return nil, err
 	}
 
-	// Restart agent cleanly in background
-	_, _ = s.run(ctx, "-s", serial, "shell", "pkill", "-f", remoteDir+"/agov-agent")
-	launchCmd := fmt.Sprintf("cd %s && LD_LIBRARY_PATH=%s/libs/arm64-v8a:%s nohup ./agov-agent >%s/agent.log 2>&1 </dev/null &", remoteDir, remoteDir, remoteDir, remoteDir)
+	// Restart agent cleanly in background using setsid so adb shell returns immediately with exit 0
+	_, _ = s.run(ctx, "-s", serial, "shell", "pkill -x agov-agent >/dev/null 2>&1 || true; sleep 0.3")
+	launchCmd := fmt.Sprintf(
+		"setsid sh -c 'cd %s && LD_LIBRARY_PATH=%s/libs/arm64-v8a:%s exec ./agov-agent >%s/agent.log 2>&1 </dev/null' </dev/null >/dev/null 2>&1 &",
+		remoteDir, remoteDir, remoteDir, remoteDir,
+	)
 	if _, err := s.run(ctx, "-s", serial, "shell", launchCmd); err != nil {
 		return nil, err
 	}
