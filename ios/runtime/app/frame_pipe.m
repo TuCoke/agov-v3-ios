@@ -3,7 +3,12 @@
 #import "socket_io.h"
 #include <sys/time.h>
 
-static BOOL receiveFrame(int fd,uint64_t epoch,int (^map)(int)) {
+typedef struct {
+    void *buf;
+    size_t cap;
+} AGReceiveWorkspace;
+
+static BOOL receiveFrame(int fd,uint64_t epoch,int (^map)(int),AGReceiveWorkspace *ws) {
     uint8_t prefix[4],header[40];
     if (!AGTransferBytes(fd,prefix,sizeof(prefix),NO)) return NO;
     uint32_t size=AGReadWord(prefix);
@@ -19,11 +24,25 @@ static BOOL receiveFrame(int fd,uint64_t epoch,int (^map)(int)) {
     AGFrameFields f;
     if (!AGReadHeader(header,size,&f)) return NO;
     size_t count=size-40;
-    void *pixels=count ? malloc(count) : NULL;
+    void *pixels=NULL;
+    if (count) {
+        if (count>ws->cap) {
+            void *grown=realloc(ws->buf,count);
+            if (!grown) return NO;
+            ws->buf=grown;
+            ws->cap=count;
+        }
+        pixels=ws->buf;
+    }
     BOOL ok=!count || (pixels && AGTransferBytes(fd,pixels,count,NO));
     int display=map ? map(f.display) : (int)f.display;
     if (ok && display>0) AGDeliverVirtualFrame(pixels,f.width,f.height,f.stride,display,epoch,f.sequence,f.kind);
-    free(pixels);
+    // Shrink back if a single oversized frame (>16MiB) expanded the reusable workspace.
+    if (ws->cap>16u*1024*1024 && count<=16u*1024*1024) {
+        free(ws->buf);
+        ws->buf=NULL;
+        ws->cap=0;
+    }
     return ok;
 }
 
@@ -48,7 +67,9 @@ static BOOL receiveFrame(int fd,uint64_t epoch,int (^map)(int)) {
 }
 + (void)consumeFD:(int)fd epoch:(uint64_t)epoch mapDisplay:(int (^)(int))map onDisconnect:(void (^)(void))onDisconnect {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
-        while (receiveFrame(fd,epoch,map)) {}
+        AGReceiveWorkspace ws={NULL,0};
+        while (receiveFrame(fd,epoch,map,&ws)) {}
+        free(ws.buf);
         close(fd);
         if (onDisconnect) onDisconnect();
         AGDeliverVirtualFrame(NULL,0,0,0,-1,epoch,0,1);

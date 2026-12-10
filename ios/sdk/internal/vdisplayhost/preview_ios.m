@@ -36,13 +36,39 @@
     CGSize _pixels;
     CGPoint _requestedOrigin, _last;
     CGFloat _percent, _normalPercent;
-    UIButton *_sizeButton, *_rotateButton, *_keyboardButton;
+    UIView *_titleBar;
+    UIView *_titleSeparator;
+    UIImageView *_appIconView;
+    UIButton *_minimizeButton, *_sizeButton, *_rotateButton, *_keyboardButton;
     BOOL _rotated;
+    BOOL _customTitle;
+    NSString *_appName;
     UILabel *_titleLabel;
     UIImageView *_picture;
     UITouch *_contact;
     UIView *_hostedView;
     AGPreviewTouchObserver *_hostedObserver;
+}
+
+- (void)refreshDefaultTitle {
+    if (_customTitle) return;
+    if (_appName.length) {
+        _titleLabel.text = [NSString stringWithFormat:@"#%d · %@", _displayId, _appName];
+    } else {
+        _titleLabel.text = [NSString stringWithFormat:@"Virtual display %d", _displayId];
+    }
+}
+
+- (void)setApplicationName:(NSString *)name icon:(UIImage *)icon {
+#if !__has_feature(objc_arc)
+    [_appName release];
+    _appName = [name copy];
+#else
+    _appName = [name copy];
+#endif
+    _appIconView.image = icon;
+    [self refreshDefaultTitle];
+    [self setNeedsLayout];
 }
 
 - (instancetype)initWithDisplayId:(int)displayId sourcePixels:(CGSize)pixels {
@@ -56,37 +82,80 @@
         _normalPercent = _percent = 50;
         self.clipsToBounds = YES;
         self.backgroundColor = UIColor.blackColor;
-        _titleLabel = [[UILabel alloc] init];
-        _titleLabel.backgroundColor = UIColor.systemBackgroundColor;
-        _titleLabel.textColor = UIColor.labelColor;
-        _titleLabel.text = [NSString stringWithFormat:@"Display %d", displayId];
-        _titleLabel.adjustsFontSizeToFitWidth = YES;
-        _titleLabel.userInteractionEnabled = YES;
+        self.layer.cornerRadius = 12.0;
+        self.layer.borderWidth = 0.75;
+        self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+
+        _titleBar = [[UIView alloc] init];
+        _titleBar.backgroundColor = [UIColor colorWithWhite:0.11 alpha:0.94];
+        _titleBar.userInteractionEnabled = YES;
         UIPanGestureRecognizer *drag = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragTitle:)];
         drag.maximumNumberOfTouches = 1;
-        [_titleLabel addGestureRecognizer:drag];
+        [_titleBar addGestureRecognizer:drag];
+        UITapGestureRecognizer *tapRestore = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapTitleBar:)];
+        [_titleBar addGestureRecognizer:tapRestore];
 #if !__has_feature(objc_arc)
         [drag release];
+        [tapRestore release];
 #endif
+
+        _titleSeparator = [[UIView alloc] init];
+        _titleSeparator.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+        [_titleBar addSubview:_titleSeparator];
+
+        _appIconView = [[UIImageView alloc] init];
+        _appIconView.contentMode = UIViewContentModeScaleAspectFill;
+        _appIconView.clipsToBounds = YES;
+        _appIconView.layer.cornerRadius = 5.0;
+        [_titleBar addSubview:_appIconView];
+
+        _titleLabel = [[UILabel alloc] init];
+        _titleLabel.backgroundColor = UIColor.clearColor;
+        _titleLabel.textColor = [UIColor colorWithWhite:0.96 alpha:1.0];
+        _titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
+        _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        _titleLabel.userInteractionEnabled = NO;
+        [self refreshDefaultTitle];
+        [_titleBar addSubview:_titleLabel];
+
         _picture = [[UIImageView alloc] init];
         _picture.contentMode = UIViewContentModeScaleAspectFit;
-        [self addSubview:_titleLabel];
         [self addSubview:_picture];
-        _sizeButton=[UIButton buttonWithType:UIButtonTypeSystem];
-        _rotateButton=[UIButton buttonWithType:UIButtonTypeSystem];
+        [self addSubview:_titleBar];
+
+        UIColor *btnTint = [UIColor colorWithWhite:0.92 alpha:1.0];
+        UIImageSymbolConfiguration *symCfg = [UIImageSymbolConfiguration configurationWithPointSize:12.0 weight:UIImageSymbolWeightMedium];
+
+        _minimizeButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        _minimizeButton.tintColor = btnTint;
+        [_minimizeButton setImage:[UIImage systemImageNamed:@"minus" withConfiguration:symCfg] forState:UIControlStateNormal];
+        _minimizeButton.accessibilityLabel = @"最小化预览";
+        [_minimizeButton addTarget:self action:@selector(minimizePreview) forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:_minimizeButton];
+
+        _sizeButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        _sizeButton.tintColor = btnTint;
         [_sizeButton addTarget:self action:@selector(toggleSize) forControlEvents:UIControlEventTouchUpInside];
-        [_rotateButton addTarget:self action:@selector(toggleRotation) forControlEvents:UIControlEventTouchUpInside];
-        [_rotateButton setImage:[UIImage systemImageNamed:@"rotate.right"] forState:UIControlStateNormal];
-        _rotateButton.accessibilityLabel=@"旋转预览";
         [self addSubview:_sizeButton];
+
+        _rotateButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        _rotateButton.tintColor = btnTint;
+        [_rotateButton addTarget:self action:@selector(toggleRotation) forControlEvents:UIControlEventTouchUpInside];
+        [_rotateButton setImage:[UIImage systemImageNamed:@"rotate.right" withConfiguration:symCfg] forState:UIControlStateNormal];
+        _rotateButton.accessibilityLabel = @"旋转预览";
         [self addSubview:_rotateButton];
-        _keyboardButton=[UIButton buttonWithType:UIButtonTypeSystem];
-        [_keyboardButton setImage:[UIImage systemImageNamed:@"keyboard"] forState:UIControlStateNormal];
-        _keyboardButton.accessibilityLabel=@"副屏文字输入";
-        _keyboardButton.accessibilityIdentifier=[NSString stringWithFormat:@"agov.preview.keyboard.%d",displayId];
+
+        _keyboardButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        _keyboardButton.tintColor = btnTint;
+        [_keyboardButton setImage:[UIImage systemImageNamed:@"keyboard" withConfiguration:symCfg] forState:UIControlStateNormal];
+        _keyboardButton.accessibilityLabel = @"副屏文字输入";
+        _keyboardButton.accessibilityIdentifier = [NSString stringWithFormat:@"agov.preview.keyboard.%d", displayId];
         [_keyboardButton addTarget:self action:@selector(openKeyboard) forControlEvents:UIControlEventTouchUpInside];
         [self addSubview:_keyboardButton];
 #if !__has_feature(objc_arc)
+        [_titleBar release];
+        [_titleSeparator release];
+        [_appIconView release];
         [_titleLabel release];
         [_picture release];
 #endif
@@ -96,44 +165,109 @@
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    BOOL full=_percent>=100, minimized=_percent<10;
-    CGFloat w=self.bounds.size.width, h=self.bounds.size.height;
-    CGFloat bar=full ? 0 : MIN(32,h);
-    _titleLabel.hidden=full;
-    _rotateButton.hidden=full || minimized || _pixels.width<=_pixels.height;
-    _keyboardButton.hidden=minimized || !_hostedView || !self.keyboardHandler;
-    BOOL restore=full || minimized;
-    _sizeButton.accessibilityLabel=restore ? @"还原预览" : @"放大预览";
-    [_sizeButton setImage:[UIImage systemImageNamed:restore ? @"arrow.down.right.and.arrow.up.left" : @"arrow.up.left.and.arrow.down.right"] forState:UIControlStateNormal];
-    CGFloat top=full ? self.safeAreaInsets.top : 0;
-    NSInteger buttons=1+(!_rotateButton.hidden)+(!_keyboardButton.hidden);
-    CGFloat buttonW=MIN(36,MAX(1,(w-self.safeAreaInsets.right)/buttons));
-    CGFloat right=MAX(0,w-self.safeAreaInsets.right);
-    _sizeButton.frame=CGRectMake(MAX(0,right-buttonW),top,buttonW,32);right-=buttonW;
-    if (!_rotateButton.hidden) { _rotateButton.frame=CGRectMake(MAX(0,right-buttonW),top,buttonW,32);right-=buttonW; }
-    if (!_keyboardButton.hidden) { _keyboardButton.frame=CGRectMake(MAX(0,right-buttonW),top,buttonW,32);right-=buttonW; }
-    _titleLabel.frame=CGRectMake(2,0,MAX(0,right-4),bar);
-    _picture.hidden=minimized;
-    CGRect area=CGRectMake(0,bar,w,MAX(0,h-bar));
-    _picture.bounds=(CGRect){CGPointZero,_rotated ? CGSizeMake(area.size.height,area.size.width) : area.size};
-    _picture.center=CGPointMake(CGRectGetMidX(area),CGRectGetMidY(area));
-    _picture.transform=_rotated ? CGAffineTransformMakeRotation(M_PI_2) : CGAffineTransformIdentity;
-    if (_hostedView) {
-        CGSize source=_hostedView.bounds.size;
-        // Do not install a zero transform while an asynchronous remote view
-        // is still waiting for its first layout. Keep source pixel geometry.
-        if (source.width<=0 || source.height<=0) {
-            CGFloat density=MAX(UIScreen.mainScreen.scale,1.0);
-            source=CGSizeMake(_pixels.width/density,_pixels.height/density);
-            _hostedView.bounds=(CGRect){CGPointZero,source};
-            [_hostedView setNeedsLayout];
+    BOOL full = _percent >= 100, minimized = _percent < 10;
+    CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    CGFloat bar = full ? 0 : MIN(32, h);
+
+    self.layer.cornerRadius = full ? 0.0 : (minimized ? 16.0 : 12.0);
+    self.layer.borderWidth = full ? 0.0 : 0.75;
+    _titleBar.hidden = full;
+    _titleBar.frame = CGRectMake(0, 0, w, bar);
+    _titleSeparator.hidden = full || minimized;
+    _titleSeparator.frame = CGRectMake(0, MAX(0, bar - 0.5), w, 0.5);
+
+    BOOL canRotate = !full && !minimized && _pixels.width > _pixels.height;
+    BOOL canKeyboard = !minimized && _hostedView != nil && self.keyboardHandler != nil;
+    _minimizeButton.hidden = full || minimized;
+    _rotateButton.hidden = !canRotate;
+    _keyboardButton.hidden = !canKeyboard;
+
+    // Adaptive overflow: keep title readable on narrow floating windows.
+    CGFloat minTitleSpace = 56.0;
+    CGFloat buttonW = 30.0;
+    if (!full && !minimized) {
+        NSInteger btnCount = 2 + (canRotate ? 1 : 0) + (canKeyboard ? 1 : 0);
+        if (w - btnCount * buttonW < minTitleSpace && canRotate) {
+            _rotateButton.hidden = YES;
+            btnCount--;
         }
-        CGFloat factor=(source.width>0 && source.height>0) ?
-            MIN(_picture.bounds.size.width/source.width,_picture.bounds.size.height/source.height) : 0;
-        _hostedView.transform=CGAffineTransformMakeScale(factor,factor);
-        _hostedView.center=CGPointMake(CGRectGetMidX(_picture.bounds),CGRectGetMidY(_picture.bounds));
+        if (w - btnCount * buttonW < minTitleSpace && canKeyboard) {
+            _keyboardButton.hidden = YES;
+        }
     }
 
+    BOOL restore = full || minimized;
+    UIImageSymbolConfiguration *symCfg = [UIImageSymbolConfiguration configurationWithPointSize:12.0 weight:UIImageSymbolWeightMedium];
+    _sizeButton.accessibilityLabel = restore ? @"还原预览" : @"放大预览";
+    [_sizeButton setImage:[UIImage systemImageNamed:(restore ? @"arrow.down.right.and.arrow.up.left" : @"arrow.up.left.and.arrow.down.right") withConfiguration:symCfg] forState:UIControlStateNormal];
+
+    if (full) {
+        _sizeButton.backgroundColor = [UIColor colorWithWhite:0.11 alpha:0.78];
+        _sizeButton.layer.cornerRadius = 16.0;
+        _sizeButton.layer.borderWidth = 0.5;
+        _sizeButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+        CGFloat top = self.safeAreaInsets.top + 6.0;
+        CGFloat right = MAX(0, w - self.safeAreaInsets.right - 8.0);
+        _sizeButton.frame = CGRectMake(MAX(0, right - 32.0), top, 32.0, 32.0);
+        if (!_keyboardButton.hidden) {
+            _keyboardButton.backgroundColor = [UIColor colorWithWhite:0.11 alpha:0.78];
+            _keyboardButton.layer.cornerRadius = 16.0;
+            _keyboardButton.frame = CGRectMake(MAX(0, right - 70.0), top, 32.0, 32.0);
+        }
+    } else {
+        _sizeButton.backgroundColor = UIColor.clearColor;
+        _sizeButton.layer.cornerRadius = 0.0;
+        _sizeButton.layer.borderWidth = 0.0;
+        _keyboardButton.backgroundColor = UIColor.clearColor;
+        _keyboardButton.layer.cornerRadius = 0.0;
+
+        CGFloat right = MAX(0, w - 4.0);
+        _sizeButton.frame = CGRectMake(MAX(0, right - buttonW), 0, buttonW, bar);
+        right -= buttonW;
+        if (!_minimizeButton.hidden) {
+            _minimizeButton.frame = CGRectMake(MAX(0, right - buttonW), 0, buttonW, bar);
+            right -= buttonW;
+        }
+        if (!_rotateButton.hidden) {
+            _rotateButton.frame = CGRectMake(MAX(0, right - buttonW), 0, buttonW, bar);
+            right -= buttonW;
+        }
+        if (!_keyboardButton.hidden) {
+            _keyboardButton.frame = CGRectMake(MAX(0, right - buttonW), 0, buttonW, bar);
+            right -= buttonW;
+        }
+        CGFloat left = 8.0;
+        if (_appIconView.image) {
+            _appIconView.hidden = NO;
+            CGFloat iconSize = 18.0;
+            _appIconView.frame = CGRectMake(left, (bar - iconSize) * 0.5, iconSize, iconSize);
+            left += iconSize + 6.0;
+        } else {
+            _appIconView.hidden = YES;
+        }
+        _titleLabel.frame = CGRectMake(left, 0, MAX(0, right - left - 2.0), bar);
+    }
+
+    _picture.hidden = minimized;
+    CGRect area = CGRectMake(0, bar, w, MAX(0, h - bar));
+    _picture.bounds = (CGRect){CGPointZero, _rotated ? CGSizeMake(area.size.height, area.size.width) : area.size};
+    _picture.center = CGPointMake(CGRectGetMidX(area), CGRectGetMidY(area));
+    _picture.transform = _rotated ? CGAffineTransformMakeRotation(M_PI_2) : CGAffineTransformIdentity;
+    if (_hostedView) {
+        CGSize source = _hostedView.bounds.size;
+        // Do not install a zero transform while an asynchronous remote view
+        // is still waiting for its first layout. Keep source pixel geometry.
+        if (source.width <= 0 || source.height <= 0) {
+            CGFloat density = MAX(UIScreen.mainScreen.scale, 1.0);
+            source = CGSizeMake(_pixels.width / density, _pixels.height / density);
+            _hostedView.bounds = (CGRect){CGPointZero, source};
+            [_hostedView setNeedsLayout];
+        }
+        CGFloat factor = (source.width > 0 && source.height > 0) ?
+            MIN(_picture.bounds.size.width / source.width, _picture.bounds.size.height / source.height) : 0;
+        _hostedView.transform = CGAffineTransformMakeScale(factor, factor);
+        _hostedView.center = CGPointMake(CGRectGetMidX(_picture.bounds), CGRectGetMidY(_picture.bounds));
+    }
 }
 
 - (BOOL)normalizedScreenPoint:(CGPoint)source result:(CGPoint *)result {
@@ -194,6 +328,14 @@
     [self fitWithin:container];
     [drag setTranslation:CGPointZero inView:container];
 }
+- (void)tapTitleBar:(UITapGestureRecognizer *)tap {
+    if (_percent < 10) {
+        [self toggleSize];
+    }
+}
+- (void)minimizePreview {
+    [self applyCommand:4 a:0 b:0 text:nil inContainer:self.superview];
+}
 - (void)toggleSize { [self applyCommand:4 a:(_percent>=100 || _percent<10 ? (int)_normalPercent : 100) b:0 text:nil inContainer:self.superview]; }
 - (void)openKeyboard { [self cancelContact]; if(self.keyboardHandler)self.keyboardHandler(_displayId); }
 - (void)toggleRotation {
@@ -209,7 +351,7 @@
     CGFloat scale=container.window.screen.scale ?: UIScreen.mainScreen.scale;
     CGFloat sourceW=_rotated ? _pixels.height : _pixels.width;
     CGFloat sourceH=_rotated ? _pixels.width : _pixels.height;
-    CGFloat w=MIN(usable.size.width,_percent<10 ? 120 : MAX(96,sourceW/scale*_percent/100));
+    CGFloat w=MIN(usable.size.width,_percent<10 ? 148 : MAX(96,sourceW/scale*_percent/100));
     CGFloat h=MIN(usable.size.height,_percent<10 ? 32 : 32+sourceH/scale*_percent/100);
     CGFloat x = MAX(CGRectGetMinX(usable), MIN(_requestedOrigin.x/scale, CGRectGetMaxX(usable)-w));
     CGFloat y = MAX(CGRectGetMinY(usable), MIN(_requestedOrigin.y/scale, CGRectGetMaxY(usable)-h));
@@ -227,6 +369,7 @@
 #if !__has_feature(objc_arc)
 - (void)dealloc {
     _hostedObserver.preview=nil;
+    [_appName release];
     [_scriptCancelHandler release];
     [_touchHandler release];
     [_keyboardHandler release];
@@ -264,7 +407,11 @@
             self.hidden = NO;
             break;
         case 2: [self hidePreview]; return YES;
-        case 3: _titleLabel.text = text; return YES;
+        case 3:
+            _customTitle = (text.length > 0);
+            if (_customTitle) _titleLabel.text = text;
+            else [self refreshDefaultTitle];
+            return YES;
         case 4:
 
             [self cancelContact];

@@ -283,6 +283,35 @@ static UIImage *AGRemotePresentationImage(UIView *view, CGSize pixels,CFTypeRef 
     [_frameCapacity unlock];
 }
 
+static void AGResolveAppMetadata(NSString *bundle, NSString **outName, UIImage **outIcon) {
+    NSString *name = nil;
+    UIImage *icon = nil;
+    if (bundle.length) {
+        @try {
+            Class proxyCls = NSClassFromString(@"LSApplicationProxy");
+            SEL forId = sel_registerName("applicationProxyForIdentifier:");
+            if (proxyCls && [proxyCls respondsToSelector:forId]) {
+                id proxy = ((id(*)(id, SEL, id))objc_msgSend)(proxyCls, forId, bundle);
+                SEL locSel = sel_registerName("localizedName");
+                if (proxy && [proxy respondsToSelector:locSel]) {
+                    id v = ((id(*)(id, SEL))objc_msgSend)(proxy, locSel);
+                    if ([v isKindOfClass:NSString.class] && [v length]) name = v;
+                }
+            }
+            SEL iconSel = sel_registerName("_applicationIconImageForBundleIdentifier:format:scale:");
+            if ([UIImage respondsToSelector:iconSel]) {
+                CGFloat sc = MAX(UIScreen.mainScreen.scale, 1.0);
+                id img = ((id(*)(id, SEL, id, int, CGFloat))objc_msgSend)(UIImage.class, iconSel, bundle, 0, sc);
+                if ([img isKindOfClass:UIImage.class]) icon = img;
+            }
+        } @catch (NSException *exception) {
+            NSLog(@"[AGVDisplay] application metadata unavailable: %@", exception.reason ?: exception.name);
+        }
+    }
+    if (outName) *outName = name;
+    if (outIcon) *outIcon = icon;
+}
+
 - (BOOL)copyPixels:(AGApplicationDisplay *)display into:(void *)destination {
     return [self copyPixels:display into:destination bgra:NO];
 }
@@ -310,7 +339,9 @@ static UIImage *AGRemotePresentationImage(UIView *view, CGSize pixels,CFTypeRef 
             if(!context)return NO;
             CGContextDrawImage(context,CGRectMake(0,0,w,h),image.CGImage);
             CGContextRelease(context);
-            uint8_t *p=destination;for(size_t i=3;i<w*h*4;i+=4)p[i]=255;
+            uint32_t *p32=(uint32_t *)destination;
+            size_t count=w*h;
+            for(size_t i=0;i<count;i++) p32[i]|=0xFF000000u;
             return YES;
         }
     }
@@ -714,6 +745,12 @@ static BOOL applyNodeAction(UIView *v,UIView *root,NSDictionary *p) {
             [(AGFrontBoardScene *)display.content disconnect];
         display.content = content;
         [display.preview setHostedView:external ? content.view : nil];
+        {
+            NSString *appName = nil;
+            UIImage *appIcon = nil;
+            AGResolveAppMetadata(bundle, &appName, &appIcon);
+            [display.preview setApplicationName:appName icon:appIcon];
+        }
         if (external) {
             NSError *digitizerError=nil;
             if (!AGPrepareVirtualDigitizer(&digitizerError))

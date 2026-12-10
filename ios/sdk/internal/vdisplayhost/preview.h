@@ -11,6 +11,7 @@
 // Supply frames from the source scene, in display orientation, on the main thread.
 - (BOOL)normalizedScreenPoint:(CGPoint)source result:(CGPoint *)result;
 - (void)setHostedView:(UIView *)view;
+- (void)setApplicationName:(NSString *)name icon:(UIImage *)icon;
 - (void)presentImage:(CGImageRef)frame;
 - (void)presentThumbnail:(UIImage *)image;
 - (void)hidePreview;
