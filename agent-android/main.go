@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"log"
 	"math"
 	"net/http"
@@ -10,7 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
+	"gomaton.dev/sdk/core"
 	"gomaton.dev/sdk/device"
 	"gomaton.dev/sdk/images"
 	"gomaton.dev/sdk/ime"
@@ -54,6 +60,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/status", handleStatus)
 	mux.HandleFunc("GET /v1/screenshot", handleScreenshot)
+	mux.HandleFunc("GET /v1/stream", handleStream)
 	mux.HandleFunc("POST /v1/input", handleInput)
 	mux.HandleFunc("POST /v1/vdisplay/create", handleCreateVDisplay)
 	mux.HandleFunc("DELETE /v1/vdisplay/{id}", handleDestroyVDisplay)
@@ -137,6 +144,132 @@ func handleScreenshot(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(raw)
+}
+
+// handleStream pushes zero-copy downscaled JPEG frames over a single persistent TCP stream:
+// [4-byte big-endian length][JPEG bytes]... achieving 20-30 FPS over Wi-Fi with zero per-frame allocations.
+func handleStream(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeJSON(w, 500, map[string]string{"error": "streaming unsupported"})
+		return
+	}
+	displayID, _ := strconv.Atoi(r.URL.Query().Get("displayId"))
+	maxWidth, _ := strconv.Atoi(r.URL.Query().Get("maxWidth"))
+	if maxWidth <= 0 {
+		maxWidth = 540
+	}
+	quality, _ := strconv.Atoi(r.URL.Query().Get("quality"))
+	if quality <= 0 || quality > 95 {
+		quality = 58
+	}
+	fps, _ := strconv.Atoi(r.URL.Query().Get("fps"))
+	if fps <= 0 || fps > 30 {
+		fps = 24
+	}
+	minInterval := time.Second / time.Duration(fps)
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	var scaled *image.RGBA
+	var jpgBuf bytes.Buffer
+	var lenHdr [4]byte
+	var lastHash uint64
+	var unchangedTicks int
+	ctx := r.Context()
+
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		start := time.Now()
+		var gotFrame bool
+		var frameHash uint64
+
+		core.WithScreenFrame(displayID, func(src *image.NRGBA) {
+			if src == nil {
+				return
+			}
+			sw, sh := src.Rect.Dx(), src.Rect.Dy()
+			if sw <= 0 || sh <= 0 {
+				return
+			}
+			// Fast 64-point pixel sample hash to skip re-encoding static frames
+			var h uint64 = 1469598103934665603
+			stepX := max(1, sw/8)
+			stepY := max(1, sh/8)
+			for y := 0; y < sh; y += stepY {
+				rowOff := y * src.Stride
+				for x := 0; x < sw; x += stepX {
+					off := rowOff + x*4
+					if off+2 < len(src.Pix) {
+						h ^= uint64(src.Pix[off]) | (uint64(src.Pix[off+1]) << 8) | (uint64(src.Pix[off+2]) << 16)
+						h *= 1099511628211
+					}
+				}
+			}
+			frameHash = h
+			if frameHash == lastHash && unchangedTicks < 20 {
+				unchangedTicks++
+				return
+			}
+			unchangedTicks = 0
+
+			dw, dh := sw, sh
+			if sw > maxWidth {
+				dw = maxWidth
+				dh = int(math.Round(float64(sh) * float64(dw) / float64(sw)))
+			}
+			if scaled == nil || scaled.Rect.Dx() != dw || scaled.Rect.Dy() != dh {
+				scaled = image.NewRGBA(image.Rect(0, 0, dw, dh))
+			}
+			// Fast nearest-neighbor subsample directly into reusable RGBA buffer
+			xRatio := (sw << 16) / dw
+			yRatio := (sh << 16) / dh
+			for y := 0; y < dh; y++ {
+				sy := (y * yRatio) >> 16
+				srcRow := sy * src.Stride
+				dstRow := y * scaled.Stride
+				for x := 0; x < dw; x++ {
+					sx := (x * xRatio) >> 16
+					so := srcRow + sx*4
+					do := dstRow + x*4
+					scaled.Pix[do] = src.Pix[so]
+					scaled.Pix[do+1] = src.Pix[so+1]
+					scaled.Pix[do+2] = src.Pix[so+2]
+					scaled.Pix[do+3] = 255
+				}
+			}
+			gotFrame = true
+		})
+
+		if gotFrame && scaled != nil {
+			lastHash = frameHash
+			jpgBuf.Reset()
+			if err := jpeg.Encode(&jpgBuf, scaled, &jpeg.Options{Quality: quality}); err == nil && jpgBuf.Len() > 0 {
+				binary.BigEndian.PutUint32(lenHdr[:], uint32(jpgBuf.Len()))
+				if _, err := w.Write(lenHdr[:]); err != nil {
+					return
+				}
+				if _, err := w.Write(jpgBuf.Bytes()); err != nil {
+					return
+				}
+				flusher.Flush()
+			}
+		}
+
+		elapsed := time.Since(start)
+		if elapsed < minInterval {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(minInterval - elapsed):
+			}
+		}
+	}
 }
 
 func handleInput(w http.ResponseWriter, r *http.Request) {

@@ -3,6 +3,7 @@ package adb
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -204,22 +205,30 @@ func (s *Service) TryAttachRunningAgent(ctx context.Context, serial string) erro
 // DeployAndStartAgent pushes the precompiled ARM64 agov-agent binary (no source code) to the phone,
 // starts it on 0.0.0.0:18821, and forwards it to a local port via adb forward.
 func (s *Service) DeployAndStartAgent(ctx context.Context, serial string) (*AgentStatus, error) {
-	// Fast path: already running & forwarded (or re-attach to running daemon)
-	if st, err := s.AgentStatus(ctx, serial); err == nil && st.OK {
-		return st, nil
-	}
-	if err := s.TryAttachRunningAgent(ctx, serial); err == nil {
-		if st, err := s.AgentStatus(ctx, serial); err == nil && st.OK {
-			return st, nil
-		}
-	}
-
+	// Fast path: already running & same binary size on device
 	bundleDir := ResolveAgentBundleDir()
 	if bundleDir == "" {
 		return nil, errors.New("precompiled agov-agent binary not found in tools/android/")
 	}
-
 	remoteDir := "/data/local/tmp/agov-cloud/agent"
+	needsPush := false
+	if localInfo, err := os.Stat(filepath.Join(bundleDir, "agov-agent")); err == nil {
+		if szOut, err := s.run(ctx, "-s", serial, "shell", "stat", "-c", "%s", remoteDir+"/agov-agent"); err != nil ||
+			strings.TrimSpace(string(szOut)) != strconv.FormatInt(localInfo.Size(), 10) {
+			needsPush = true
+		}
+	}
+	if !needsPush {
+		if st, err := s.AgentStatus(ctx, serial); err == nil && st.OK {
+			return st, nil
+		}
+		if err := s.TryAttachRunningAgent(ctx, serial); err == nil {
+			if st, err := s.AgentStatus(ctx, serial); err == nil && st.OK {
+				return st, nil
+			}
+		}
+	}
+
 	if _, err := s.run(ctx, "-s", serial, "shell", "mkdir", "-p", remoteDir); err != nil {
 		return nil, err
 	}
@@ -331,4 +340,42 @@ func (s *Service) AgentCreateVDisplay(ctx context.Context, serial string, width,
 func (s *Service) AgentDestroyVDisplay(ctx context.Context, serial string, displayID int) error {
 	_, err := s.agentRequest(ctx, serial, http.MethodDelete, "/v1/vdisplay/"+strconv.Itoa(displayID), nil, 5*time.Second)
 	return err
+}
+
+// StreamAgentFrames consumes the persistent length-prefixed JPEG stream from agov-agent (/v1/stream).
+func (s *Service) StreamAgentFrames(ctx context.Context, serial string, displayID, maxWidth, quality, fps int, onFrame func([]byte)) error {
+	base := s.agentBase(serial)
+	if base == "" {
+		return errors.New("agov-agent not connected")
+	}
+	u := fmt.Sprintf("%s/v1/stream?displayId=%d&maxWidth=%d&quality=%d&fps=%d", base, displayID, maxWidth, quality, fps)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return err
+	}
+	// Use a dedicated client without an overall request timeout for long-lived streaming
+	streamCli := &http.Client{}
+	resp, err := streamCli.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("agent stream status %d", resp.StatusCode)
+	}
+	var hdr [4]byte
+	for {
+		if _, err := io.ReadFull(resp.Body, hdr[:]); err != nil {
+			return err
+		}
+		n := binary.BigEndian.Uint32(hdr[:])
+		if n == 0 || n > 8<<20 {
+			return fmt.Errorf("invalid frame length: %d", n)
+		}
+		frame := make([]byte, n)
+		if _, err := io.ReadFull(resp.Body, frame); err != nil {
+			return err
+		}
+		onFrame(frame)
+	}
 }

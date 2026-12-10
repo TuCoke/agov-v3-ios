@@ -234,23 +234,19 @@ func (h *StreamHub) runStream(ctx context.Context, ds *deviceStream) {
 		}
 
 		if dev.Platform == protocol.PlatformAndroid {
-			// Virtual displays (displayId > 0) OR USB-unplugged LAN agov-agent devices stream directly via SDK agov-agent
+			// Virtual displays (displayId > 0) OR USB-unplugged LAN agov-agent devices use the persistent 20-30fps /v1/stream!
 			if ds.displayID > 0 || dev.Transport == protocol.TransportLAN {
-				maxW := 480
-				qual := 65
-				interval := 140 * time.Millisecond
+				maxW, qual, fps := 420, 52, 12
 				if ds.profile == "control" {
-					maxW = 720
-					qual = 78
-					interval = 50 * time.Millisecond
+					maxW, qual, fps = 540, 62, 24
 				}
-				if data, _, err := h.mgr.ADB().AgentScreenshot(ctx, dev.Endpoint, ds.displayID, maxW, qual); err == nil && len(data) > 0 {
-					ds.broadcast(packVideoFrame(FrameFlagJPEG, ds.width, ds.height, time.Now().UnixMicro(), data), FrameFlagJPEG)
-				}
+				_ = h.mgr.ADB().StreamAgentFrames(ctx, dev.Endpoint, ds.displayID, maxW, qual, fps, func(jpg []byte) {
+					ds.broadcast(packVideoFrame(FrameFlagJPEG, ds.width, ds.height, time.Now().UnixMicro(), jpg), FrameFlagJPEG)
+				})
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(interval):
+				case <-time.After(400 * time.Millisecond):
 				}
 				continue
 			}
