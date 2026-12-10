@@ -227,6 +227,12 @@ static BOOL startOverlayHost(NSDictionary<NSString *,NSString *> *overrides,NSEr
     char *arguments[]={(char *)path,"--ag-overlay-host","--documents",(char *)documents.fileSystemRepresentation,
         "--bundle",(char *)NSBundle.mainBundle.bundlePath.fileSystemRepresentation,NULL};
     NSMutableDictionary *variables=[NSProcessInfo.processInfo.environment mutableCopy];
+    if (!external) {
+        const char *devToken=getenv("AGOV_DEV_TOKEN");
+        if (devToken && strlen(devToken)) variables[@"AGOV_DEV_TOKEN"]=@(devToken);
+        const char *devLan=getenv("AGOV_DEV_LAN");
+        if (devLan && strlen(devLan)) variables[@"AGOV_DEV_LAN"]=@(devLan);
+    }
     [variables addEntriesFromDictionary:overrides ?: @{}];
     variables[@"AGOV_OVERLAY_STOP_NOTIFICATION"]=stopNotification;
     variables[@"AGOV_OVERLAY_HOST"]=@"1";
