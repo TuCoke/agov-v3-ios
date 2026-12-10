@@ -386,7 +386,7 @@ func (s *Server) Handler() http.Handler {
 			if err != nil {
 				outputs[id] = "错误: " + err.Error()
 			} else if out == "" {
-				outputs[id] = "(无输出)"
+				outputs[id] = "✓ 执行成功"
 			} else {
 				outputs[id] = out
 			}

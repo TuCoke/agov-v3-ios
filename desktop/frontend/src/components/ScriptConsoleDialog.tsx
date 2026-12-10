@@ -3,15 +3,21 @@ import { api, Device, SavedCommand, ScriptRecord } from '../api'
 
 const BUILTIN_COMMANDS: SavedCommand[] = [
   { id: 'builtin-reboot', name: '重启设备', command: 'reboot', builtin: true, sortOrder: 1 },
-  { id: 'builtin-clear-bg', name: '清理后台', command: 'am kill-all', builtin: true, sortOrder: 2 },
-  { id: 'builtin-stop-scripts', name: '停止脚本', command: 'pkill -f agov-script || true', builtin: true, sortOrder: 3 },
-  { id: 'builtin-res-720', name: '修改分辨率 (720x1280)', command: 'wm size 720x1280', builtin: true, sortOrder: 4 },
-  { id: 'builtin-res-reset', name: '恢复分辨率', command: 'wm size reset && wm density reset', builtin: true, sortOrder: 5 },
-  { id: 'builtin-net-adb', name: '开启网络ADB (5555)', command: 'setprop service.adb.tcp.port 5555 && stop adbd && start adbd', builtin: true, sortOrder: 6 },
-  { id: 'builtin-screen-off', name: '息屏挂机-开启', command: 'settings put system screen_brightness 0', builtin: true, sortOrder: 7 },
-  { id: 'builtin-screen-on', name: '息屏挂机-关闭', command: 'settings put system screen_brightness 120', builtin: true, sortOrder: 8 },
-  { id: 'builtin-sk5-stop', name: '停止SK5代理', command: 'settings put global http_proxy :0', builtin: true, sortOrder: 9 },
-  { id: 'builtin-open-url', name: '打开网址', command: 'am start -a android.intent.action.VIEW -d https://www.baidu.com', builtin: true, sortOrder: 10 },
+  {
+    id: 'builtin-clear-bg',
+    name: '清理后台（强停三方App）',
+    command: 'n=0; for p in $(pm list packages -3 | cut -d: -f2); do am force-stop "$p"; n=$((n+1)); done; am kill-all; echo "✓ 已清理 $n 个第三方应用后台"',
+    builtin: true,
+    sortOrder: 2,
+  },
+  { id: 'builtin-stop-scripts', name: '停止脚本', command: 'pkill -f agov-script || true; echo "✓ 已停止运行中的脚本"', builtin: true, sortOrder: 3 },
+  { id: 'builtin-res-720', name: '修改分辨率 (720x1280)', command: 'wm size 720x1280 && echo "✓ 分辨率已设为 720x1280"', builtin: true, sortOrder: 4 },
+  { id: 'builtin-res-reset', name: '恢复分辨率', command: 'wm size reset && wm density reset && echo "✓ 已恢复默认分辨率"', builtin: true, sortOrder: 5 },
+  { id: 'builtin-net-adb', name: '开启网络ADB (5555)', command: 'setprop service.adb.tcp.port 5555 && stop adbd && start adbd && echo "✓ 已开启 5555 网络ADB"', builtin: true, sortOrder: 6 },
+  { id: 'builtin-screen-off', name: '息屏挂机-开启（真关屏）', command: '@screen_off', builtin: true, sortOrder: 7 },
+  { id: 'builtin-screen-on', name: '息屏挂机-关闭（亮屏）', command: '@screen_on', builtin: true, sortOrder: 8 },
+  { id: 'builtin-sk5-stop', name: '停止SK5代理', command: 'settings put global http_proxy :0 && echo "✓ 已清除代理"', builtin: true, sortOrder: 9 },
+  { id: 'builtin-open-url', name: '打开网址', command: 'am start -a android.intent.action.VIEW -d https://www.baidu.com && echo "✓ 已打开网址"', builtin: true, sortOrder: 10 },
 ]
 
 export function ScriptConsoleDialog({

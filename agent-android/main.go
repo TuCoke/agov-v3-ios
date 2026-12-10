@@ -236,6 +236,17 @@ func handleShell(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "empty command"})
 		return
 	}
+	// Built-in v4 SDK native hardware controls (real physical screen-off without breaking streaming/touch)
+	switch cmdStr {
+	case "@screen_off":
+		core.DeviceSetDisplayPower(false)
+		writeJSON(w, 200, map[string]any{"ok": true, "output": "✓ 已开启物理息屏挂机（不断投屏、不断触控）"})
+		return
+	case "@screen_on":
+		core.DeviceSetDisplayPower(true)
+		writeJSON(w, 200, map[string]any{"ok": true, "output": "✓ 已恢复点亮屏幕"})
+		return
+	}
 	dur := 20 * time.Second
 	if req.TimeoutMs > 0 {
 		dur = time.Duration(req.TimeoutMs) * time.Millisecond
