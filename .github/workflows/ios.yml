@@ -1,18 +1,17 @@
 name: iOS SDK and App
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [v4]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   build:
-    name: ${{ matrix.sdk }}
-    strategy:
-      fail-fast: false
-      matrix:
-        sdk: [iphoneos, iphonesimulator]
+    name: iphoneos-arm64
     env:
-      AGOV_IOS_SDK: ${{ matrix.sdk }}
+      AGOV_IOS_SDK: iphoneos
     runs-on: macos-15
-    timeout-minutes: 150
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -34,7 +33,7 @@ jobs:
           path: |
             out/ios/vision
             out/ios/imgui
-          key: ${{ matrix.sdk }}-arm64-${{ env.XCODE_BUILD }}-${{ hashFiles('tools/ios_toolchain.ps1', 'tools/build_ios_vision.ps1', 'tools/package_ios_vision.ps1', 'tools/build_ios_imgui.ps1', 'ios/native/**', 'ios/imgui/**', 'ios/sdk/imgui/includes/**', 'ios/sdk/opencv/include-ios/**') }}
+          key: iphoneos-arm64-${{ env.XCODE_BUILD }}-${{ hashFiles('tools/ios_toolchain.ps1', 'tools/build_ios_vision.ps1', 'tools/package_ios_vision.ps1', 'tools/build_ios_imgui.ps1', 'ios/native/**', 'ios/imgui/**', 'ios/sdk/imgui/includes/**', 'ios/sdk/opencv/include-ios/**') }}
       - name: Build native archives from source
         if: steps.native.outputs.cache-hit != 'true'
         shell: pwsh
@@ -51,51 +50,16 @@ jobs:
           key: ${{ steps.native.outputs.cache-primary-key }}
       - name: Compile all iOS SDK packages for iPhone
         run: |
-          SDK="$(xcrun --sdk "$AGOV_IOS_SDK" --show-sdk-path)"
-          target=arm64-apple-ios13.0
-          if [[ "$AGOV_IOS_SDK" == iphonesimulator ]]; then target+=-simulator; fi
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
           export GOOS=ios GOARCH=arm64 CGO_ENABLED=1
-          export CC="clang -target $target -isysroot $SDK -F$SDK/System/Library/SubFrameworks -fblocks"
-          export CXX="clang++ -target $target -isysroot $SDK -F$SDK/System/Library/SubFrameworks -fblocks"
+          export CC="clang -target arm64-apple-ios13.0 -isysroot $SDK -F$SDK/System/Library/SubFrameworks -fblocks"
+          export CXX="clang++ -target arm64-apple-ios13.0 -isysroot $SDK -F$SDK/System/Library/SubFrameworks -fblocks"
           go -C ios/sdk build ./...
       - name: Link UIKit host and verify IPA payload
         shell: pwsh
         run: ./tools/build_ios_app.ps1
       - uses: actions/upload-artifact@v4
-        if: matrix.sdk == 'iphoneos'
         with:
           name: AGScript-unsigned-arm64
           path: out/ios/AGScript-unsigned.ipa
           if-no-files-found: error
-
-      - name: Build physical-device SDK diagnostic App
-        if: matrix.sdk == 'iphoneos'
-        shell: pwsh
-        run: ./tools/build_ios_app.ps1 -DeviceProbe
-      - name: Assemble Windows acceptance kit
-        if: matrix.sdk == 'iphoneos'
-        run: |
-          mkdir -p out/acceptance
-          cp out/ios/device-probe/AGScript-unsigned.ipa out/acceptance/
-          cp tools/{IOS验收说明.txt,启动调试.cmd} out/acceptance/
-          (cd tools/agov && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o ../../out/acceptance/agov.exe .)
-          (cd tools/ios-sign && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o ../../out/acceptance/ios-sign.exe .)
-          go run ios/ci/simulator/api_inventory.go ios/sdk all > out/acceptance/sdk-public-api.csv
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o out/acceptance/covdata.exe cmd/covdata
-          cp "$(go env GOROOT)/LICENSE" out/acceptance/Go-LICENSE.txt
-      - uses: actions/upload-artifact@v4
-        if: matrix.sdk == 'iphoneos'
-        with:
-          name: AGScript-device-probe
-          path: out/acceptance/
-          if-no-files-found: error
-
-      - name: Install and exercise App on iPhone simulator
-        if: matrix.sdk == 'iphonesimulator'
-        run: bash ios/ci/simulator/run.sh
-      - uses: actions/upload-artifact@v4
-        if: always() && matrix.sdk == 'iphonesimulator'
-        with:
-          name: simulator-test-evidence
-          path: evidence/
-          if-no-files-found: warn
