@@ -23,6 +23,7 @@ type Server struct {
 	Hub       *ws.Hub
 	Transport *transport.Manager
 	Media     *media.Service
+	Streams   *media.StreamHub
 	Scripts   *script.Service
 	Files     *files.Service
 	staticFS  fs.FS
@@ -38,6 +39,7 @@ func NewServer(dataDir string, staticFS fs.FS) (*Server, error) {
 		hub.Broadcast(protocol.EventEnvelope{Type: "devices.updated", Payload: devs})
 	})
 	mediaSvc := media.NewService(mgr)
+	streamHub := media.NewStreamHub(mgr, mediaSvc)
 	scriptSvc := script.NewService(st, mgr, mediaSvc, dataDir, hub.Broadcast)
 	fileSvc := files.NewService(mgr)
 
@@ -46,6 +48,7 @@ func NewServer(dataDir string, staticFS fs.FS) (*Server, error) {
 		Hub:       hub,
 		Transport: mgr,
 		Media:     mediaSvc,
+		Streams:   streamHub,
 		Scripts:   scriptSvc,
 		Files:     fileSvc,
 		staticFS:  staticFS,
@@ -59,8 +62,13 @@ func (s *Server) Close() error {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	// WebSocket event stream
+	// WebSocket event stream & binary H.264 video stream
 	mux.Handle("/ws", s.Hub)
+	mux.HandleFunc("GET /ws/video/{id}", func(w http.ResponseWriter, r *http.Request) {
+		displayID, _ := strconv.Atoi(r.URL.Query().Get("displayId"))
+		profile := r.URL.Query().Get("profile")
+		s.Streams.ServeVideoWS(w, r, r.PathValue("id"), displayID, profile)
+	})
 
 	// Health & Environment Check
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {

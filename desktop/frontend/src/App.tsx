@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
+import VideoPlayer from './components/VideoPlayer'
 import {
   api,
   Device,
@@ -22,11 +23,9 @@ export default function App() {
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [syncEnabled, setSyncEnabled] = useState(false)
   const [jitterMs, setJitterMs] = useState(60)
-  const [wallTick, setWallTick] = useState(0)
-  const [wallAutoRefresh, setWallAutoRefresh] = useState(true)
+  const [wallStreamActive, setWallStreamActive] = useState(true)
 
   const [controlDevice, setControlDevice] = useState<Device | null>(null)
-  const [controlTick, setControlTick] = useState(0)
   const [addIOSOpen, setAddIOSOpen] = useState(false)
   const [iosHost, setIosHost] = useState('192.168.10.165:8820')
   const [iosToken, setIosToken] = useState('')
@@ -47,8 +46,6 @@ export default function App() {
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [logFilter, setLogFilter] = useState('')
   const [toast, setToast] = useState('')
-
-  const dragStart = useRef<{ x: number; y: number } | null>(null)
 
   const notify = (msg: string) => {
     setToast(msg)
@@ -96,18 +93,6 @@ export default function App() {
     }
     return () => ws.close()
   }, [])
-
-  useEffect(() => {
-    if (!wallAutoRefresh || tab !== 'wall') return
-    const id = setInterval(() => setWallTick((t) => t + 1), 2200)
-    return () => clearInterval(id)
-  }, [wallAutoRefresh, tab])
-
-  useEffect(() => {
-    if (!controlDevice) return
-    const id = setInterval(() => setControlTick((t) => t + 1), 650)
-    return () => clearInterval(id)
-  }, [controlDevice])
 
   const filteredDevices = useMemo(() => {
     return devices.filter((d) => {
@@ -157,7 +142,6 @@ export default function App() {
   const dispatchInput = async (masterId: string, input: NormalizedInput) => {
     const targets = sendTargets(masterId)
     await api.syncInput(targets, { ...input, jitterMs: syncEnabled ? jitterMs : 0, offsetPct: syncEnabled ? 0.005 : 0 })
-    setControlTick((t) => t + 1)
   }
 
   const handleQuickAction = async (action: string, params?: Record<string, unknown>) => {
@@ -280,8 +264,8 @@ export default function App() {
                 防风控抖动(ms)
                 <input className="input" type="number" style={{ width: 68 }} value={jitterMs} onChange={(e) => setJitterMs(Number(e.target.value) || 0)} />
               </label>
-              <button className="btn" onClick={() => setWallAutoRefresh(!wallAutoRefresh)}>
-                {wallAutoRefresh ? '暂停墙刷新' : '恢复墙刷新'}
+              <button className="btn" onClick={() => setWallStreamActive(!wallStreamActive)}>
+                {wallStreamActive ? '暂停视频流' : '开启视频流'}
               </button>
               <button className="btn" onClick={() => handleQuickAction('screen_off')}>息屏挂机</button>
               <button className="btn" onClick={() => handleQuickAction('screen_on')}>亮屏</button>
@@ -312,9 +296,9 @@ export default function App() {
                           <span className={`badge ${d.online ? 'online' : 'offline'}`}>{d.online ? '在线' : '离线'}</span>
                         </div>
                       </div>
-                      <div className="screen-box" onClick={() => d.online && setControlDevice(d)} title="点击打开独立大屏操控">
+                      <div className="screen-box" onClick={() => d.online && setControlDevice(d)} title="点击打开独立大屏实时操控">
                         {d.online ? (
-                          <img src={`/api/devices/${encodeURIComponent(d.id)}/screen?maxAgeMs=1500&t=${wallTick}`} alt={d.id} />
+                          <VideoPlayer deviceId={d.id} profile="wall" active={wallStreamActive && tab === 'wall' && !controlDevice} />
                         ) : (
                           <span style={{ color: 'var(--text-2)', fontSize: 12 }}>设备已离线</span>
                         )}
@@ -524,28 +508,19 @@ export default function App() {
               </div>
             </div>
             <div className="control-body">
-              <div
-                className="control-screen"
-                onMouseDown={(e) => {
-                  const rect = e.currentTarget.getBoundingClientRect()
-                  dragStart.current = { x: (e.clientX - rect.left) / rect.width, y: (e.clientY - rect.top) / rect.height }
-                }}
-                onMouseUp={(e) => {
-                  if (!dragStart.current) return
-                  const rect = e.currentTarget.getBoundingClientRect()
-                  const x2 = (e.clientX - rect.left) / rect.width
-                  const y2 = (e.clientY - rect.top) / rect.height
-                  const { x, y } = dragStart.current
-                  dragStart.current = null
-                  const dist = Math.hypot(x2 - x, y2 - y)
-                  if (dist < 0.02) {
-                    dispatchInput(controlDevice.id, { action: 'tap', displayId: 0, x, y })
-                  } else {
-                    dispatchInput(controlDevice.id, { action: 'swipe', displayId: 0, x, y, x2, y2, durationMs: 280 })
+              <div className="control-screen">
+                <VideoPlayer
+                  deviceId={controlDevice.id}
+                  profile="control"
+                  active={true}
+                  interactive={true}
+                  onTap={(x, y) => dispatchInput(controlDevice.id, { action: 'tap', displayId: 0, x, y })}
+                  onSwipe={(x, y, x2, y2, durationMs) =>
+                    dispatchInput(controlDevice.id, { action: 'swipe', displayId: 0, x, y, x2, y2, durationMs })
                   }
-                }}
-              >
-                <img src={`/api/devices/${encodeURIComponent(controlDevice.id)}/screen?maxAgeMs=250&t=${controlTick}`} alt={controlDevice.id} />
+                  onText={(text) => dispatchInput(controlDevice.id, { action: 'text', displayId: 0, x: 0, y: 0, text })}
+                  onKey={(key) => dispatchInput(controlDevice.id, { action: 'key', displayId: 0, x: 0, y: 0, key })}
+                />
               </div>
               <div className="control-keys">
                 <button className="btn" onClick={() => dispatchInput(controlDevice.id, { action: 'key', displayId: 0, x: 0, y: 0, key: 'home' })}>Home</button>
@@ -558,7 +533,6 @@ export default function App() {
                   const txt = window.prompt('输入要发送的文本（英文/数字）：')
                   if (txt) dispatchInput(controlDevice.id, { action: 'text', displayId: 0, x: 0, y: 0, text: txt })
                 }}>发送文本</button>
-                <button className="btn" onClick={() => setControlTick((t) => t + 1)}>刷新画面</button>
               </div>
             </div>
           </div>
