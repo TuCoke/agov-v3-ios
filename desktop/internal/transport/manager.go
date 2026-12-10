@@ -111,6 +111,7 @@ func (m *Manager) Refresh(ctx context.Context) error {
 		if existing.Platform == protocol.PlatformAndroid {
 			if live, ok := onlineAndroid[id]; ok {
 				existing.Online = true
+				existing.Transport = live.Transport
 				existing.Battery = live.Battery
 				existing.Model = live.Model
 				existing.OSVersion = live.OSVersion
@@ -122,6 +123,23 @@ func (m *Manager) Refresh(ctx context.Context) error {
 				_ = m.store.UpsertDevice(*existing)
 				delete(onlineAndroid, id)
 			} else {
+				// USB unplugged? Seamlessly fail over to Wi-Fi LAN agov-agent (0.0.0.0:18821) if reachable!
+				m.adb.ClearUSBForward(id)
+				if lanURL := m.adb.GetAgentLAN(id); lanURL != "" {
+					if st, err := m.adb.ProbeLANAgent(ctx, lanURL); err == nil && st.OK {
+						existing.Online = true
+						existing.Transport = protocol.TransportLAN
+						if st.Battery >= 0 {
+							existing.Battery = st.Battery
+						}
+						if len(st.Displays) > 0 {
+							existing.Displays = st.Displays
+						}
+						existing.LastSeen = time.Now().UTC()
+						existing.LastError = ""
+						continue
+					}
+				}
 				existing.Online = false
 			}
 		}

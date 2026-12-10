@@ -48,7 +48,7 @@ var (
 func main() {
 	addr := os.Getenv("AGOV_AGENT_ADDR")
 	if addr == "" {
-		addr = "127.0.0.1:18821"
+		addr = "0.0.0.0:18821"
 	}
 
 	mux := http.NewServeMux()
@@ -101,6 +101,7 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"ok":       true,
 		"agent":    "agov-agent-v4",
+		"wifiIp":   device.GetIp(),
 		"width":    dw,
 		"height":   dh,
 		"battery":  device.GetBattery(),

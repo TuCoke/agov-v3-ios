@@ -34,6 +34,7 @@ type Service struct {
 	mu         sync.Mutex
 	running    map[string]context.CancelFunc // deviceID -> cancel running script
 	agentPorts map[string]int                // serial -> forwarded local port for agov-agent
+	agentLAN   map[string]string             // serial -> http://<wifi-ip>:18821 for USB-unplugged failover
 }
 
 func NewService() *Service {
@@ -42,6 +43,7 @@ func NewService() *Service {
 		httpClient: &http.Client{Timeout: 8 * time.Second},
 		running:    make(map[string]context.CancelFunc),
 		agentPorts: make(map[string]int),
+		agentLAN:   make(map[string]string),
 	}
 }
 

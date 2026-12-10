@@ -21,6 +21,7 @@ import (
 type AgentStatus struct {
 	OK       bool                   `json:"ok"`
 	Agent    string                 `json:"agent"`
+	WifiIP   string                 `json:"wifiIp,omitempty"`
 	Width    int                    `json:"width"`
 	Height   int                    `json:"height"`
 	Battery  int                    `json:"battery"`
@@ -60,7 +61,63 @@ func (s *Service) agentBase(serial string) string {
 	if port, ok := s.agentPorts[serial]; ok && port > 0 {
 		return fmt.Sprintf("http://127.0.0.1:%d", port)
 	}
+	if lan, ok := s.agentLAN[serial]; ok && lan != "" {
+		return lan
+	}
 	return ""
+}
+
+func (s *Service) SetAgentLAN(serial, ip string) {
+	ip = strings.TrimSpace(ip)
+	if ip == "" || ip == "127.0.0.1" {
+		return
+	}
+	if !strings.HasPrefix(ip, "http://") && !strings.HasPrefix(ip, "https://") {
+		if !strings.Contains(ip, ":") {
+			ip += ":18821"
+		}
+		ip = "http://" + ip
+	}
+	s.mu.Lock()
+	s.agentLAN[serial] = strings.TrimRight(ip, "/")
+	s.mu.Unlock()
+}
+
+func (s *Service) GetAgentLAN(serial string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.agentLAN[serial]
+}
+
+func (s *Service) ClearUSBForward(serial string) {
+	s.mu.Lock()
+	delete(s.agentPorts, serial)
+	s.mu.Unlock()
+}
+
+func (s *Service) ProbeLANAgent(ctx context.Context, baseURL string) (*AgentStatus, error) {
+	if baseURL == "" {
+		return nil, errors.New("empty lan url")
+	}
+	cctx, cancel := context.WithTimeout(ctx, 1800*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/v1/status", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("status %d", resp.StatusCode)
+	}
+	var st AgentStatus
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		return nil, err
+	}
+	return &st, nil
 }
 
 func (s *Service) allocFreePort() (int, error) {
@@ -176,6 +233,9 @@ func (s *Service) DeployAndStartAgent(ctx context.Context, serial string) (*Agen
 	var lastErr error
 	for time.Now().Before(deadline) {
 		if st, err := s.AgentStatus(ctx, serial); err == nil && st.OK {
+			if st.WifiIP != "" {
+				s.SetAgentLAN(serial, st.WifiIP)
+			}
 			return st, nil
 		} else {
 			lastErr = err

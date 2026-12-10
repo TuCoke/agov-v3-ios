@@ -234,8 +234,8 @@ func (h *StreamHub) runStream(ctx context.Context, ds *deviceStream) {
 		}
 
 		if dev.Platform == protocol.PlatformAndroid {
-			// Virtual displays (displayId > 0) and SDK-provisioned devices stream directly via SDK agov-agent
-			if ds.displayID > 0 {
+			// Virtual displays (displayId > 0) OR USB-unplugged LAN agov-agent devices stream directly via SDK agov-agent
+			if ds.displayID > 0 || dev.Transport == protocol.TransportLAN {
 				maxW := 480
 				qual := 65
 				interval := 140 * time.Millisecond
