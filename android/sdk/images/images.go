@@ -28,6 +28,7 @@ import (
 	"gomaton.dev/sdk/core"
 	"gomaton.dev/sdk/images/bmp"
 	"gomaton.dev/sdk/images/imaging"
+	"gomaton.dev/sdk/internal/workbudget"
 )
 
 type colorInfo struct {
@@ -926,6 +927,7 @@ func matchDecodedImage(img *image.NRGBA, ox, oy int, t *image.NRGBA, gray, key b
 	if nx <= 0 || ny <= 0 || int64(nx)*int64(ny) > math.MaxInt32/4 || int64(tw)*int64(th) > math.MaxInt32/4 {
 		return nil
 	}
+	defer workbudget.Enter()()
 	var g, k C.int
 	if gray {
 		g = 1

@@ -20,6 +20,7 @@ import (
 
 	"gomaton.dev/sdk/core"
 	"gomaton.dev/sdk/images"
+	"gomaton.dev/sdk/internal/workbudget"
 )
 
 type Yolo struct {
@@ -111,6 +112,7 @@ func (y *Yolo) detectPixelsLocked(pix []byte, width, height, x1, y1 int) []Resul
 	if y.pointer == nil || len(pix) == 0 || width <= 0 || height <= 0 {
 		return nil
 	}
+	defer workbudget.Enter()()
 
 	result := C.detectYolo(
 		y.pointer,

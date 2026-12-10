@@ -358,13 +358,23 @@ func CmpColor(x, y int, colorStr string, sim float32, displayIDs ...int) bool {
 
 func FindColor(x1, y1, x2, y2 int, colorStr string, sim float32, dir int, displayIDs ...int) (int, int) {
 	displayId := displayid.First(displayIDs)
-	img := CaptureScreen(x1, y1, x2, y2, displayId)
-	if img == nil {
+	src := screenImage(displayId)
+	if src == nil {
+		return -1, -1
+	}
+	w0, h0 := src.Rect.Dx(), src.Rect.Dy()
+	if x2 == 0 || x2 > w0 {
+		x2 = w0
+	}
+	if y2 == 0 || y2 > h0 {
+		y2 = h0
+	}
+	if x1 < 0 || y1 < 0 || x1 >= x2 || y1 >= y2 {
 		return -1, -1
 	}
 
-	width := img.Rect.Dx()
-	height := img.Rect.Dy()
+	width := x2 - x1
+	height := y2 - y1
 
 	var c2s, c3s []color.NRGBA
 	arr := strings.Split(colorStr, "|")
@@ -376,10 +386,14 @@ func FindColor(x1, y1, x2, y2 int, colorStr string, sim float32, dir int, displa
 
 	// 生成遍历的范围和方向
 	rng := genRange(dir, 0, 0, width, height)
+	pix := src.Pix
+	stride := src.Stride
 
 	for i := rng.y1; i != rng.y2; i += rng.stepY {
+		rowBase := (y1+i)*stride + x1*4
 		for j := rng.x1; j != rng.x2; j += rng.stepX {
-			c1 := getPixFromData(&img.Pix, width, j, i)
+			idx := rowBase + j*4
+			c1 := color.NRGBA{R: pix[idx], G: pix[idx+1], B: pix[idx+2], A: pix[idx+3]}
 			for t := 0; t < len(c2s); t++ {
 				if isColorMatch(c1, c2s[t], c3s[t]) {
 					return j + x1, i + y1
@@ -519,23 +533,47 @@ func findMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir, limit 
 	infos := parseRemainingColors(arr[1:], sim)
 	minOffsetX, maxOffsetX, minOffsetY, maxOffsetY := calcColorBounds(infos)
 
-	img := CaptureScreen(x1, y1, x2, y2, displayId)
-	if img == nil {
+	src := screenImage(displayId)
+	if src == nil {
 		return nil
 	}
+	w0, h0 := src.Rect.Dx(), src.Rect.Dy()
+	if x2 == 0 || x2 > w0 {
+		x2 = w0
+	}
+	if y2 == 0 || y2 > h0 {
+		y2 = h0
+	}
+	if x1 < 0 || y1 < 0 || x1 >= x2 || y1 >= y2 {
+		return nil
+	}
+	width := x2 - x1
+	height := y2 - y1
+	start := y1*src.Stride + x1*4
+	end := (y2-1)*src.Stride + x2*4
+	if start < 0 || end > len(src.Pix) {
+		return nil
+	}
+	img := &image.NRGBA{
+		Pix:    src.Pix[start:end],
+		Stride: src.Stride,
+		Rect:   image.Rect(0, 0, width, height),
+	}
 
-	width := img.Rect.Dx()
-	height := img.Rect.Dy()
 	rng := genRange(dir, 0, 0, width, height)
 	var points []Point
 	var matchedRects []matchRect
+	pix := img.Pix
+	stride := img.Stride
 
 	for i := rng.y1; i != rng.y2; i += rng.stepY {
+		rowBase := i * stride
 		for j := rng.x1; j != rng.x2; j += rng.stepX {
 			if isPointInMatchedRects(j, i, matchedRects) {
 				continue
 			}
-			c1 := getPixFromData(&img.Pix, width, j, i)
+			idx := rowBase + j*4
+			c1 := color.NRGBA{R: pix[idx], G: pix[idx+1], B: pix[idx+2], A: pix[idx+3]}
 			if isColorMatch(c1, baseColor, baseTolerance) {
 				if compareColorsInSequence(img, j, i, infos) {
 					points = append(points, Point{X: j + x1, Y: i + y1})
@@ -896,13 +934,16 @@ func ApplyBinarization(img *image.NRGBA, threshold int) *image.Gray {
 func compareColorsInSequence(img *image.NRGBA, x, y int, infos []colorInfo) bool {
 	width := img.Rect.Dx()
 	height := img.Rect.Dy()
+	pix := img.Pix
+	stride := img.Stride
 	for _, info := range infos {
 		offsetX := x + info.x
 		offsetY := y + info.y
-		if offsetX >= width || offsetY >= height {
+		if offsetX < 0 || offsetY < 0 || offsetX >= width || offsetY >= height {
 			return false
 		}
-		c1 := img.At(offsetX, offsetY).(color.NRGBA)
+		idx := offsetY*stride + offsetX*4
+		c1 := color.NRGBA{R: pix[idx], G: pix[idx+1], B: pix[idx+2], A: pix[idx+3]}
 		if !isColorMatch(c1, info.c2, info.c3) {
 			return false
 		}

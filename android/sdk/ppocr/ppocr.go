@@ -18,6 +18,7 @@ import (
 
 	"gomaton.dev/sdk/core"
 	"gomaton.dev/sdk/images"
+	"gomaton.dev/sdk/internal/workbudget"
 )
 
 type Ppocr struct {
@@ -98,6 +99,7 @@ func (p *Ppocr) ocrPixelsLocked(pix []byte, width, height, x1, y1 int, colorStr 
 	if p.handle == nil || len(pix) == 0 || width <= 0 || height <= 0 {
 		return nil
 	}
+	defer workbudget.Enter()()
 
 	colorStr = strings.ReplaceAll(colorStr, "-", ",")
 
