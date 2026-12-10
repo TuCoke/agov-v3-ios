@@ -18,12 +18,14 @@ import (
 	"sync"
 	"unsafe"
 
+	"gomaton.dev/sdk/core"
 	"gomaton.dev/sdk/images"
 )
 
 type Yolo struct {
 	pointer *C.Yolo
 	mutex   sync.Mutex
+	pixBuf  []byte
 }
 
 type Result struct {
@@ -71,7 +73,16 @@ func New(version string, cpuThreadNum int, paramPath, binPath, labels string) *Y
 }
 
 func (y *Yolo) Detect(x1, y1, x2, y2 int, displayId ...int) []Result {
-	return y.detect(images.CaptureScreen(x1, y1, x2, y2, displayId...), x1, y1)
+	y.mutex.Lock()
+	defer y.mutex.Unlock()
+	if y.pointer == nil {
+		return nil
+	}
+	w, h, ok := core.CopyScreenRegionInto(core.ResolveDisplayID(displayId...), x1, y1, x2, y2, &y.pixBuf)
+	if !ok || w <= 0 || h <= 0 || len(y.pixBuf) == 0 {
+		return nil
+	}
+	return y.detectPixelsLocked(y.pixBuf, w, h, x1, y1)
 }
 
 func (y *Yolo) DetectFromImage(img *image.NRGBA) []Result {
@@ -90,15 +101,22 @@ func (y *Yolo) detect(img *image.NRGBA, x1, y1 int) []Result {
 	y.mutex.Lock()
 	defer y.mutex.Unlock()
 
-	if img == nil {
+	if y.pointer == nil || img == nil || len(img.Pix) == 0 {
+		return nil
+	}
+	return y.detectPixelsLocked(img.Pix, img.Rect.Dx(), img.Rect.Dy(), x1, y1)
+}
+
+func (y *Yolo) detectPixelsLocked(pix []byte, width, height, x1, y1 int) []Result {
+	if y.pointer == nil || len(pix) == 0 || width <= 0 || height <= 0 {
 		return nil
 	}
 
 	result := C.detectYolo(
 		y.pointer,
-		(*C.uchar)(unsafe.Pointer(&img.Pix[0])),
-		C.int(img.Rect.Dx()),
-		C.int(img.Rect.Dy()),
+		(*C.uchar)(unsafe.Pointer(&pix[0])),
+		C.int(width),
+		C.int(height),
 		C.float(0.35),
 		C.float(0.25),
 		C.int(640),
@@ -128,7 +146,11 @@ func (y *Yolo) detect(img *image.NRGBA, x1, y1 int) []Result {
 func (y *Yolo) Close() {
 	y.mutex.Lock()
 	defer y.mutex.Unlock()
-	C.closeYolo(y.pointer)
+	if y.pointer != nil {
+		C.closeYolo(y.pointer)
+		y.pointer = nil
+	}
+	y.pixBuf = nil
 }
 
 func fileCheck(path string) bool {

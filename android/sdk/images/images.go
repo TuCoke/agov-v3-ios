@@ -8,6 +8,7 @@ import "C"
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 	"gomaton.dev/sdk/resource"
@@ -97,16 +98,36 @@ func CmpColor(x, y int, colorStr string, sim float32, displayId ...int) bool {
 	return false
 }
 
+func screenSubView(src *image.NRGBA, x1, y1, x2, y2 int) (*image.NRGBA, int, int) {
+	if src == nil {
+		return nil, 0, 0
+	}
+	width1 := src.Rect.Dx()
+	height1 := src.Rect.Dy()
+	if x2 == 0 || x2 > width1 {
+		x2 = width1
+	}
+	if y2 == 0 || y2 > height1 {
+		y2 = height1
+	}
+	if x1 < 0 || y1 < 0 || x2 > width1 || y2 > height1 || x1 >= x2 || y1 >= y2 {
+		return nil, 0, 0
+	}
+	w, h := x2-x1, y2-y1
+	start := y1*src.Stride + x1*4
+	end := (y2-1)*src.Stride + x2*4
+	if start < 0 || end > len(src.Pix) {
+		return nil, 0, 0
+	}
+	return &image.NRGBA{
+		Pix:    src.Pix[start:end],
+		Stride: src.Stride,
+		Rect:   image.Rect(0, 0, w, h),
+	}, x1, y1
+}
+
 func FindColor(x1, y1, x2, y2 int, colorStr string, sim float32, dir int, displayId ...int) (int, int) {
 	core.WaitIfPaused()
-	img := CaptureScreen(x1, y1, x2, y2, displayId...)
-	if img == nil {
-		return -1, -1
-	}
-
-	width := img.Rect.Dx()
-	height := img.Rect.Dy()
-
 	var c2s, c3s []color.NRGBA
 	arr := strings.Split(colorStr, "|")
 	for _, str := range arr {
@@ -115,21 +136,32 @@ func FindColor(x1, y1, x2, y2 int, colorStr string, sim float32, dir int, displa
 		c3s = append(c3s, c3)
 	}
 
-	// 生成遍历的范围和方向
-	rng := genRange(dir, 0, 0, width, height)
-
-	for i := rng.y1; i != rng.y2; i += rng.stepY {
-		for j := rng.x1; j != rng.x2; j += rng.stepX {
-			c1 := getPixFromData(&img.Pix, width, j, i)
-			for t := 0; t < len(c2s); t++ {
-				if isColorMatch(c1, c2s[t], c3s[t]) {
-					return j + x1, i + y1
+	rx, ry := -1, -1
+	core.WithScreenFrame(core.ResolveDisplayID(displayId...), func(src *image.NRGBA) {
+		view, ox, oy := screenSubView(src, x1, y1, x2, y2)
+		if view == nil {
+			return
+		}
+		width := view.Rect.Dx()
+		height := view.Rect.Dy()
+		rng := genRange(dir, 0, 0, width, height)
+		pix := view.Pix
+		stride := view.Stride
+		for i := rng.y1; i != rng.y2; i += rng.stepY {
+			rowBase := i * stride
+			for j := rng.x1; j != rng.x2; j += rng.stepX {
+				idx := rowBase + j*4
+				c1 := color.NRGBA{R: pix[idx], G: pix[idx+1], B: pix[idx+2], A: pix[idx+3]}
+				for t := 0; t < len(c2s); t++ {
+					if isColorMatch(c1, c2s[t], c3s[t]) {
+						rx, ry = j+ox, i+oy
+						return
+					}
 				}
 			}
 		}
-	}
-
-	return -1, -1
+	})
+	return rx, ry
 }
 
 func GetColorCountInRegion(x1, y1, x2, y2 int, colorStr string, sim float32, displayId ...int) int {
@@ -139,12 +171,6 @@ func GetColorCountInRegion(x1, y1, x2, y2 int, colorStr string, sim float32, dis
 	colorStr = strings.ReplaceAll(colorStr, "#", "")
 	colorStr = strings.ReplaceAll(colorStr, " ", "")
 	colorStr = strings.ReplaceAll(colorStr, `"`, "")
-	img := CaptureScreen(x1, y1, x2, y2, displayId...)
-	if img == nil {
-		return 0
-	}
-	width := img.Rect.Dx()
-	height := img.Rect.Dy()
 	var c2s, c3s []color.NRGBA
 	arr := strings.Split(colorStr, "|")
 	for _, str := range arr {
@@ -153,17 +179,29 @@ func GetColorCountInRegion(x1, y1, x2, y2 int, colorStr string, sim float32, dis
 		c3s = append(c3s, c3)
 	}
 	s := 0
-	for i := 0; i < height; i++ {
-		for j := 0; j < width; j++ {
-			c1 := getPixFromData(&img.Pix, width, j, i)
-			for t := 0; t < len(c2s); t++ {
-				if isColorMatch(c1, c2s[t], c3s[t]) {
-					s++
-					break
+	core.WithScreenFrame(core.ResolveDisplayID(displayId...), func(src *image.NRGBA) {
+		view, _, _ := screenSubView(src, x1, y1, x2, y2)
+		if view == nil {
+			return
+		}
+		width := view.Rect.Dx()
+		height := view.Rect.Dy()
+		pix := view.Pix
+		stride := view.Stride
+		for i := 0; i < height; i++ {
+			rowBase := i * stride
+			for j := 0; j < width; j++ {
+				idx := rowBase + j*4
+				c1 := color.NRGBA{R: pix[idx], G: pix[idx+1], B: pix[idx+2], A: pix[idx+3]}
+				for t := 0; t < len(c2s); t++ {
+					if isColorMatch(c1, c2s[t], c3s[t]) {
+						s++
+						break
+					}
 				}
 			}
 		}
-	}
+	})
 	return s
 }
 
@@ -267,39 +305,44 @@ func findMultiColors(x1, y1, x2, y2 int, colors string, sim float32, dir, displa
 	infos := parseRemainingColors(arr[1:], sim)
 	minOffsetX, maxOffsetX, minOffsetY, maxOffsetY := calcColorBounds(infos)
 
-	img := CaptureScreen(x1, y1, x2, y2, displayId)
-	if img == nil {
-		return nil
-	}
-
-	width := img.Rect.Dx()
-	height := img.Rect.Dy()
-	rng := genRange(dir, 0, 0, width, height)
 	var points []Point
-	var matchedRects []matchRect
+	core.WithScreenFrame(displayId, func(src *image.NRGBA) {
+		img, ox, oy := screenSubView(src, x1, y1, x2, y2)
+		if img == nil {
+			return
+		}
+		width := img.Rect.Dx()
+		height := img.Rect.Dy()
+		rng := genRange(dir, 0, 0, width, height)
+		var matchedRects []matchRect
+		pix := img.Pix
+		stride := img.Stride
 
-	for i := rng.y1; i != rng.y2; i += rng.stepY {
-		for j := rng.x1; j != rng.x2; j += rng.stepX {
-			if isPointInMatchedRects(j, i, matchedRects) {
-				continue
-			}
-			c1 := getPixFromData(&img.Pix, width, j, i)
-			if isColorMatch(c1, baseColor, baseTolerance) {
-				if compareColorsInSequence(img, j, i, infos) {
-					points = append(points, Point{X: j + x1, Y: i + y1})
-					matchedRects = append(matchedRects, matchRect{
-						left:   j + minOffsetX,
-						top:    i + minOffsetY,
-						right:  j + maxOffsetX,
-						bottom: i + maxOffsetY,
-					})
-					if limit > 0 && len(points) >= limit {
-						return points
+		for i := rng.y1; i != rng.y2; i += rng.stepY {
+			rowBase := i * stride
+			for j := rng.x1; j != rng.x2; j += rng.stepX {
+				if isPointInMatchedRects(j, i, matchedRects) {
+					continue
+				}
+				idx := rowBase + j*4
+				c1 := color.NRGBA{R: pix[idx], G: pix[idx+1], B: pix[idx+2], A: pix[idx+3]}
+				if isColorMatch(c1, baseColor, baseTolerance) {
+					if compareColorsInSequence(img, j, i, infos) {
+						points = append(points, Point{X: j + ox, Y: i + oy})
+						matchedRects = append(matchedRects, matchRect{
+							left:   j + minOffsetX,
+							top:    i + minOffsetY,
+							right:  j + maxOffsetX,
+							bottom: i + maxOffsetY,
+						})
+						if limit > 0 && len(points) >= limit {
+							return
+						}
 					}
 				}
 			}
 		}
-	}
+	})
 	return points
 }
 
@@ -459,20 +502,17 @@ func Clip(img *image.NRGBA, x1, y1, x2, y2 int) *image.NRGBA {
 	}
 	width := x2 - x1
 	height := y2 - y1
-	newImg := image.NewNRGBA(image.Rect(0, 0, width, height))
-	var wg sync.WaitGroup
-	for y := 0; y < height; y++ {
-		wg.Add(1)
-		go func(y int) {
-			defer wg.Done()
-			for x := 0; x < width; x++ {
-				srcIdx := (y1+y)*img.Stride + (x1+x)*4
-				dstIdx := y*newImg.Stride + x*4
-				copy(newImg.Pix[dstIdx:dstIdx+4], img.Pix[srcIdx:srcIdx+4])
-			}
-		}(y)
+	if width <= 0 || height <= 0 {
+		return image.NewNRGBA(image.Rect(0, 0, 0, 0))
 	}
-	wg.Wait()
+	newImg := image.NewNRGBA(image.Rect(0, 0, width, height))
+	rowBytes := width * 4
+	srcXOff := (x1 - bounds.Min.X) * 4
+	for y := 0; y < height; y++ {
+		srcIdx := (y1-bounds.Min.Y+y)*img.Stride + srcXOff
+		dstIdx := y * newImg.Stride
+		copy(newImg.Pix[dstIdx:dstIdx+rowBytes], img.Pix[srcIdx:srcIdx+rowBytes])
+	}
 	return newImg
 }
 
@@ -488,32 +528,38 @@ func Rotate(img *image.NRGBA, degree int) *image.NRGBA {
 	return rotatedImg
 }
 
+func nrgbaLuma(r, g, b uint8) uint8 {
+	// Matches Go's color.GrayModel BT.601 conversion without interface boxing.
+	return uint8((19595*uint32(r) + 38470*uint32(g) + 7471*uint32(b) + 1<<15) >> 16)
+}
+
 func Grayscale(img *image.NRGBA) *image.Gray {
 	bounds := img.Bounds()
 	grayImg := image.NewGray(bounds)
-	var wg sync.WaitGroup
-	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-		wg.Add(1)
-		go func(y int) {
-			defer wg.Done()
-			for x := bounds.Min.X; x < bounds.Max.X; x++ {
-				originalColor := img.At(x, y)
-				grayColor := color.GrayModel.Convert(originalColor)
-				grayImg.Set(x, y, grayColor)
-			}
-		}(y)
+	w := bounds.Dx()
+	h := bounds.Dy()
+	for y := 0; y < h; y++ {
+		srcRow := y * img.Stride
+		dstRow := y * grayImg.Stride
+		for x := 0; x < w; x++ {
+			off := srcRow + x*4
+			grayImg.Pix[dstRow+x] = nrgbaLuma(img.Pix[off], img.Pix[off+1], img.Pix[off+2])
+		}
 	}
-	wg.Wait()
 	return grayImg
 }
 
 func ApplyThreshold(img *image.NRGBA, threshold, maxVal int, typ string) *image.Gray {
 	bounds := img.Bounds()
 	grayImg := image.NewGray(bounds)
-	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-		for x := bounds.Min.X; x < bounds.Max.X; x++ {
-			originalColor := color.GrayModel.Convert(img.At(x, y)).(color.Gray)
-			pixel := originalColor.Y
+	w := bounds.Dx()
+	h := bounds.Dy()
+	for y := 0; y < h; y++ {
+		srcRow := y * img.Stride
+		dstRow := y * grayImg.Stride
+		for x := 0; x < w; x++ {
+			off := srcRow + x*4
+			pixel := nrgbaLuma(img.Pix[off], img.Pix[off+1], img.Pix[off+2])
 			var newPixel uint8
 			switch typ {
 			case "BINARY":
@@ -549,7 +595,7 @@ func ApplyThreshold(img *image.NRGBA, threshold, maxVal int, typ string) *image.
 			default:
 				newPixel = pixel
 			}
-			grayImg.Set(x, y, color.Gray{Y: newPixel})
+			grayImg.Pix[dstRow+x] = newPixel
 		}
 	}
 	return grayImg
@@ -620,38 +666,36 @@ func ApplyAdaptiveThreshold(img *image.NRGBA, maxValue float64, adaptiveMethod s
 func ApplyBinarization(img *image.NRGBA, threshold int) *image.Gray {
 	bounds := img.Bounds()
 	grayImg := image.NewGray(bounds)
-	var wg sync.WaitGroup
-	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-		wg.Add(1)
-		go func(y int) {
-			defer wg.Done()
-			for x := bounds.Min.X; x < bounds.Max.X; x++ {
-				originalColor := color.GrayModel.Convert(img.At(x, y)).(color.Gray)
-				pixel := originalColor.Y
-				var newPixel uint8
-				if int(pixel) > threshold {
-					newPixel = uint8(255)
-				} else {
-					newPixel = 0
-				}
-				grayImg.SetGray(x, y, color.Gray{Y: newPixel})
+	w := bounds.Dx()
+	h := bounds.Dy()
+	for y := 0; y < h; y++ {
+		srcRow := y * img.Stride
+		dstRow := y * grayImg.Stride
+		for x := 0; x < w; x++ {
+			off := srcRow + x*4
+			if int(nrgbaLuma(img.Pix[off], img.Pix[off+1], img.Pix[off+2])) > threshold {
+				grayImg.Pix[dstRow+x] = 255
+			} else {
+				grayImg.Pix[dstRow+x] = 0
 			}
-		}(y)
+		}
 	}
-	wg.Wait()
 	return grayImg
 }
 
 func compareColorsInSequence(img *image.NRGBA, x, y int, infos []colorInfo) bool {
 	width := img.Rect.Dx()
 	height := img.Rect.Dy()
+	pix := img.Pix
+	stride := img.Stride
 	for _, info := range infos {
 		offsetX := x + info.x
 		offsetY := y + info.y
 		if offsetX < 0 || offsetY < 0 || offsetX >= width || offsetY >= height {
 			return false
 		}
-		c1 := img.At(offsetX, offsetY).(color.NRGBA)
+		idx := offsetY*stride + offsetX*4
+		c1 := color.NRGBA{R: pix[idx], G: pix[idx+1], B: pix[idx+2], A: pix[idx+3]}
 		if !isColorMatch(c1, info.c2, info.c3) {
 			return false
 		}
@@ -735,10 +779,76 @@ func genRange(dir, x1, y1, x2, y2 int) opRange2D {
 	return rng
 }
 
+const (
+	maxTemplateCacheEntries = 128
+	maxTemplateCacheBytes   = 16 << 20
+	maxPooledScoreElems     = 4 << 20 // 16 MiB float32
+)
+
+var (
+	templateCacheMu    sync.RWMutex
+	templateCache      = make(map[[32]byte]*image.NRGBA)
+	templateCacheOrder [][32]byte
+	templateCacheBytes int
+	scoreBufPool       sync.Pool
+)
+
+func decodeTemplateCached(b []byte) *image.NRGBA {
+	if len(b) == 0 {
+		return nil
+	}
+	key := sha256.Sum256(b)
+	templateCacheMu.RLock()
+	cached := templateCache[key]
+	templateCacheMu.RUnlock()
+	if cached != nil {
+		return cached
+	}
+	decoded := ReadFromBytes(b)
+	if decoded == nil || len(decoded.Pix) > maxTemplateCacheBytes {
+		return decoded
+	}
+	templateCacheMu.Lock()
+	if existing := templateCache[key]; existing != nil {
+		templateCacheMu.Unlock()
+		return existing
+	}
+	for len(templateCacheOrder) >= maxTemplateCacheEntries || templateCacheBytes+len(decoded.Pix) > maxTemplateCacheBytes {
+		if len(templateCacheOrder) == 0 {
+			break
+		}
+		oldest := templateCacheOrder[0]
+		templateCacheOrder = templateCacheOrder[1:]
+		if victim := templateCache[oldest]; victim != nil {
+			templateCacheBytes -= len(victim.Pix)
+			delete(templateCache, oldest)
+		}
+	}
+	templateCache[key] = decoded
+	templateCacheOrder = append(templateCacheOrder, key)
+	templateCacheBytes += len(decoded.Pix)
+	templateCacheMu.Unlock()
+	return decoded
+}
+
 // FindImage returns the best non-scaled template match in a screen region.
 func FindImage(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayId ...int) (int, int) {
 	core.WaitIfPaused()
-	return firstMatch(matchImage(CaptureScreen(x1, y1, x2, y2, displayId...), x1, y1, template, isGray, isTransparent, sim, false))
+	if template == nil || len(*template) == 0 || math.IsNaN(float64(sim)) {
+		return -1, -1
+	}
+	decoded := decodeTemplateCached(*template)
+	if decoded == nil {
+		return -1, -1
+	}
+	var pts []Point
+	core.WithScreenFrame(core.ResolveDisplayID(displayId...), func(src *image.NRGBA) {
+		view, ox, oy := screenSubView(src, x1, y1, x2, y2)
+		if view != nil {
+			pts = matchDecodedImage(view, ox, oy, decoded, isGray, isTransparent, sim, false)
+		}
+	})
+	return firstMatch(pts)
 }
 
 // FindImageFromResource uses the same matcher with a preloaded image resource.
@@ -748,7 +858,14 @@ func FindImageFromResource(x1, y1, x2, y2 int, name string, isGray, isTransparen
 	if template == nil {
 		return -1, -1
 	}
-	return firstMatch(matchDecodedImage(CaptureScreen(x1, y1, x2, y2, displayId...), x1, y1, template, isGray, isTransparent, sim, false))
+	var pts []Point
+	core.WithScreenFrame(core.ResolveDisplayID(displayId...), func(src *image.NRGBA) {
+		view, ox, oy := screenSubView(src, x1, y1, x2, y2)
+		if view != nil {
+			pts = matchDecodedImage(view, ox, oy, template, isGray, isTransparent, sim, false)
+		}
+	})
+	return firstMatch(pts)
 }
 
 // FindImageFromImage searches in memory; coordinates are relative to the image origin.
@@ -760,7 +877,21 @@ func FindImageFromImage(img *image.NRGBA, template *[]byte, isGray, isTransparen
 // FindImageAll returns non-overlapping matches in descending similarity order.
 func FindImageAll(x1, y1, x2, y2 int, template *[]byte, isGray, isTransparent bool, sim float32, displayId ...int) []Point {
 	core.WaitIfPaused()
-	return matchImage(CaptureScreen(x1, y1, x2, y2, displayId...), x1, y1, template, isGray, isTransparent, sim, true)
+	if template == nil || len(*template) == 0 || math.IsNaN(float64(sim)) {
+		return nil
+	}
+	decoded := decodeTemplateCached(*template)
+	if decoded == nil {
+		return nil
+	}
+	var pts []Point
+	core.WithScreenFrame(core.ResolveDisplayID(displayId...), func(src *image.NRGBA) {
+		view, ox, oy := screenSubView(src, x1, y1, x2, y2)
+		if view != nil {
+			pts = matchDecodedImage(view, ox, oy, decoded, isGray, isTransparent, sim, true)
+		}
+	})
+	return pts
 }
 
 func firstMatch(p []Point) (int, int) {
@@ -782,10 +913,10 @@ func matchImage(img *image.NRGBA, ox, oy int, b *[]byte, gray, key bool, sim flo
 	if !matchLayout(img) || b == nil || len(*b) == 0 || math.IsNaN(float64(sim)) {
 		return nil
 	}
-	return matchDecodedImage(img, ox, oy, ReadFromBytes(*b), gray, key, sim, all)
+	return matchDecodedImage(img, ox, oy, decodeTemplateCached(*b), gray, key, sim, all)
 }
 
-// 资源找图直接复用只读模板，普通字节模板仍按原方式解码。
+// 资源找图直接复用只读模板，普通字节模板走 SHA256 缓存解码，score 缓冲区复用 sync.Pool。
 func matchDecodedImage(img *image.NRGBA, ox, oy int, t *image.NRGBA, gray, key bool, sim float32, all bool) []Point {
 	if !matchLayout(img) || !matchLayout(t) || math.IsNaN(float64(sim)) {
 		return nil
@@ -802,7 +933,18 @@ func matchDecodedImage(img *image.NRGBA, ox, oy int, t *image.NRGBA, gray, key b
 	if key {
 		k = 1
 	}
-	scores := make([]float32, nx*ny)
+	need := nx * ny
+	var scores []float32
+	if pooled, ok := scoreBufPool.Get().(*[]float32); ok && cap(*pooled) >= need {
+		scores = (*pooled)[:need]
+		defer scoreBufPool.Put(pooled)
+	} else {
+		scores = make([]float32, need)
+		if need <= maxPooledScoreElems {
+			buf := scores
+			defer scoreBufPool.Put(&buf)
+		}
+	}
 	threshold := float32(.5) + sim*.5
 	if C.ag_match((*C.uint8_t)(unsafe.Pointer(&img.Pix[0])), C.int(w), C.int(h), C.int(img.Stride), (*C.uint8_t)(unsafe.Pointer(&t.Pix[0])), C.int(tw), C.int(th), C.int(t.Stride), g, k, (*C.float)(unsafe.Pointer(&scores[0]))) == 0 {
 		return nil

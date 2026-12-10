@@ -16,6 +16,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"gomaton.dev/sdk/core"
 	"gomaton.dev/sdk/images"
 )
 
@@ -23,6 +24,7 @@ type Ppocr struct {
 	handle  unsafe.Pointer
 	mutex   sync.Mutex
 	version int
+	pixBuf  []byte
 }
 
 type Result struct {
@@ -58,7 +60,16 @@ func New(version string) *Ppocr {
 }
 
 func (p *Ppocr) Ocr(x1, y1, x2, y2 int, colorStr string, displayId ...int) []Result {
-	return p.ocr(images.CaptureScreen(x1, y1, x2, y2, displayId...), x1, y1, colorStr)
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+	if p.handle == nil {
+		return nil
+	}
+	w, h, ok := core.CopyScreenRegionInto(core.ResolveDisplayID(displayId...), x1, y1, x2, y2, &p.pixBuf)
+	if !ok || w <= 0 || h <= 0 || len(p.pixBuf) == 0 {
+		return nil
+	}
+	return p.ocrPixelsLocked(p.pixBuf, w, h, x1, y1, colorStr)
 }
 
 func (p *Ppocr) OcrFromImage(img *image.NRGBA, colorStr string) []Result {
@@ -77,7 +88,14 @@ func (p *Ppocr) ocr(img *image.NRGBA, x1, y1 int, colorStr string) []Result {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
 
-	if p.handle == nil || img == nil {
+	if p.handle == nil || img == nil || len(img.Pix) == 0 {
+		return nil
+	}
+	return p.ocrPixelsLocked(img.Pix, img.Rect.Dx(), img.Rect.Dy(), x1, y1, colorStr)
+}
+
+func (p *Ppocr) ocrPixelsLocked(pix []byte, width, height, x1, y1 int, colorStr string) []Result {
+	if p.handle == nil || len(pix) == 0 || width <= 0 || height <= 0 {
 		return nil
 	}
 
@@ -92,9 +110,9 @@ func (p *Ppocr) ocr(img *image.NRGBA, x1, y1 int, colorStr string) []Result {
 
 	result := C.ppocr_ocr(
 		p.handle,
-		(*C.uchar)(unsafe.Pointer(&img.Pix[0])),
-		C.int(img.Rect.Dx()),
-		C.int(img.Rect.Dy()),
+		(*C.uchar)(unsafe.Pointer(&pix[0])),
+		C.int(width),
+		C.int(height),
 		cColorStr,
 	)
 	goResult := C.GoString(result)
@@ -129,4 +147,5 @@ func (p *Ppocr) Close() {
 		C.ppocr_close(p.handle)
 		p.handle = nil
 	}
+	p.pixBuf = nil
 }

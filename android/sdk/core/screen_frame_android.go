@@ -113,6 +113,50 @@ func (b *frameBucket) refresh(id int) *frameCache {
 	return nil
 }
 
+// WithScreenFrame passes the current read-only cached frame to read while
+// holding the per-display bucket lock. Callers must not retain src or mutate
+// src.Pix after read returns; doing so keeps the double-buffered cache zero-alloc.
+func WithScreenFrame(id int, read func(src *image.NRGBA)) {
+	withFrame(id, false, read)
+}
+
+// CopyScreenRegionInto copies the requested ROI tightly packed (stride = w*4)
+// into *dst, reusing its backing array when large enough.
+func CopyScreenRegionInto(id, x1, y1, x2, y2 int, dst *[]byte) (w, h int, ok bool) {
+	withFrame(id, false, func(src *image.NRGBA) {
+		width1 := src.Rect.Dx()
+		height1 := src.Rect.Dy()
+		rx2, ry2 := x2, y2
+		if rx2 == 0 || rx2 > width1 {
+			rx2 = width1
+		}
+		if ry2 == 0 || ry2 > height1 {
+			ry2 = height1
+		}
+		if x1 < 0 || y1 < 0 || rx2 > width1 || ry2 > height1 || x1 >= rx2 || y1 >= ry2 {
+			return
+		}
+		w, h = rx2-x1, ry2-y1
+		need := w * h * 4
+		if cap(*dst) < need {
+			*dst = make([]byte, need)
+		} else {
+			*dst = (*dst)[:need]
+		}
+		rowBytes := w * 4
+		if x1 == 0 && w == width1 && src.Stride == rowBytes {
+			copy(*dst, src.Pix[y1*src.Stride:y1*src.Stride+need])
+		} else {
+			for row := 0; row < h; row++ {
+				srcOff := (y1+row)*src.Stride + x1*4
+				copy((*dst)[row*rowBytes:(row+1)*rowBytes], src.Pix[srcOff:srcOff+rowBytes])
+			}
+		}
+		ok = true
+	})
+	return w, h, ok
+}
+
 // ScreenSnapshot returns independently writable pixels, never a view of either cache buffer.
 func ScreenSnapshot(x1, y1, x2, y2, id int) (img *image.NRGBA) {
 	withFrame(id, false, func(src *image.NRGBA) { img = copyRegion(src, x1, y1, x2, y2) })
