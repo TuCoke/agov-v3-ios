@@ -722,7 +722,11 @@ func (s *Service) Provision(ctx context.Context, serial string, opts ProvisionOp
 }
 
 // ListPackages lists installed third-party (and optionally system) Android packages on the device.
+// Prefers v4 SDK agov-agent (/v1/apps) which works over both USB and Wi-Fi LAN and returns localized Chinese app names.
 func (s *Service) ListPackages(ctx context.Context, serial string, includeSystem bool) ([]protocol.AppPackage, error) {
+	if list, err := s.AgentListApps(ctx, serial, includeSystem); err == nil && len(list) > 0 {
+		return list, nil
+	}
 	args := []string{"-s", serial, "shell", "pm", "list", "packages"}
 	if !includeSystem {
 		args = append(args, "-3")

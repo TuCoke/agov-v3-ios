@@ -50,27 +50,25 @@ export function ControlModal({
     { id: 'k-stick', type: 'stick', key: 'WASD', x: 0.2, y: 0.78, radius: 0.1 },
   ])
 
-  // Virtual display creation with App picker
+  // Virtual display creation with searchable multi-select App picker
   const [showVDisplayPicker, setShowVDisplayPicker] = useState(false)
   const [vdApps, setVdApps] = useState<AppPackage[]>([])
   const [vdAppsLoading, setVdAppsLoading] = useState(false)
   const [vdAppSearch, setVdAppSearch] = useState('')
-  const [vdSelectedPkg, setVdSelectedPkg] = useState('')
+  const [vdIncludeSys, setVdIncludeSys] = useState(false)
+  const [vdSelectedPkgs, setVdSelectedPkgs] = useState<string[]>([])
   const [vdCreating, setVdCreating] = useState(false)
 
   const filteredVdApps = useMemo(() => {
     if (!vdAppSearch.trim()) return vdApps
     const kw = vdAppSearch.trim().toLowerCase()
-    return vdApps.filter((a) => a.packageName.toLowerCase().includes(kw) || a.label.toLowerCase().includes(kw))
+    return vdApps.filter((a) => a.label.toLowerCase().includes(kw) || a.packageName.toLowerCase().includes(kw))
   }, [vdApps, vdAppSearch])
 
-  const openVDisplayPicker = async () => {
-    setShowVDisplayPicker(true)
-    setVdAppSearch('')
-    setVdSelectedPkg('')
+  const loadVdApps = async (includeSys: boolean) => {
     setVdAppsLoading(true)
     try {
-      const list = await api.listDeviceApps(device.id, false)
+      const list = await api.listDeviceApps(device.id, includeSys)
       setVdApps(list)
     } catch (e) {
       onToast(`获取应用列表失败: ${(e as Error).message}`)
@@ -79,14 +77,39 @@ export function ControlModal({
     }
   }
 
+  const openVDisplayPicker = async () => {
+    setShowVDisplayPicker(true)
+    setVdAppSearch('')
+    setVdSelectedPkgs([])
+    await loadVdApps(vdIncludeSys)
+  }
+
+  const toggleVdPkg = (pkg: string) => {
+    setVdSelectedPkgs((prev) => (prev.includes(pkg) ? prev.filter((x) => x !== pkg) : [...prev, pkg]))
+  }
+
   const confirmCreateVDisplay = async () => {
     setVdCreating(true)
     try {
-      const info = await api.createVDisplay(device.id, vdSelectedPkg)
-      setShowVDisplayPicker(false)
-      onRefreshDevices()
-      onChangeWin({ displayId: info.displayId })
-      onToast(vdSelectedPkg ? `已创建虚拟屏 #${info.displayId} 并启动 ${vdSelectedPkg}` : `已创建空白虚拟屏 #${info.displayId}`)
+      if (vdSelectedPkgs.length === 0) {
+        const info = await api.createVDisplay(device.id, '')
+        setShowVDisplayPicker(false)
+        onRefreshDevices()
+        onChangeWin({ displayId: info.displayId })
+        onToast(`已创建空白虚拟屏 #${info.displayId}`)
+      } else {
+        let lastId = win.displayId
+        let okCnt = 0
+        for (const pkg of vdSelectedPkgs) {
+          const info = await api.createVDisplay(device.id, pkg)
+          lastId = info.displayId
+          okCnt++
+        }
+        setShowVDisplayPicker(false)
+        onRefreshDevices()
+        onChangeWin({ displayId: lastId })
+        onToast(`已批量创建 ${okCnt} 个虚拟屏并自动启动所选应用`)
+      }
     } catch (e) {
       onToast((e as Error).message)
     } finally {
@@ -342,44 +365,84 @@ export function ControlModal({
         )}
 
         {showVDisplayPicker && (
-          <div className="ctrl-drawer" style={{ maxHeight: 320 }}>
+          <div className="ctrl-drawer" style={{ maxHeight: 380 }}>
             <div className="form-row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-              <b style={{ fontSize: 12 }}>选择 App 创建虚拟屏幕</b>
+              <b style={{ fontSize: 12 }}>选择 App 创建虚拟屏幕（支持多选）</b>
               <button className="btn btn-sm" onClick={() => setShowVDisplayPicker(false)}>取消</button>
             </div>
-            <input
-              className="input"
-              style={{ marginBottom: 6, height: 26, fontSize: 12 }}
-              placeholder="搜索手机已装应用包名或名称..."
-              value={vdAppSearch}
-              onChange={(e) => setVdAppSearch(e.target.value)}
-            />
-            <div style={{ maxHeight: 165, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 3, marginBottom: 8 }}>
-              <div
-                className={`file-row ${vdSelectedPkg === '' ? 'selected' : ''}`}
-                style={{ padding: '4px 8px' }}
-                onClick={() => setVdSelectedPkg('')}
-              >
-                <span style={{ fontSize: 12 }}>空白虚拟屏（不自动启动应用）</span>
+            <div className="form-row" style={{ gap: 6, marginBottom: 6 }}>
+              <input
+                className="input"
+                style={{ height: 26, fontSize: 12 }}
+                placeholder="搜索应用中文名或包名，例如 抖音 / 微信..."
+                value={vdAppSearch}
+                onChange={(e) => setVdAppSearch(e.target.value)}
+              />
+              <label className="chk-label" style={{ fontSize: 11 }}>
+                <input
+                  type="checkbox"
+                  checked={vdIncludeSys}
+                  onChange={(e) => {
+                    setVdIncludeSys(e.target.checked)
+                    loadVdApps(e.target.checked)
+                  }}
+                />
+                系统
+              </label>
+            </div>
+            {vdSelectedPkgs.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 6 }}>
+                {vdSelectedPkgs.map((pkg) => {
+                  const item = vdApps.find((a) => a.packageName === pkg)
+                  return (
+                    <span key={pkg} className="ctrl-chip-wrap active" style={{ fontSize: 11 }}>
+                      <span style={{ padding: '1px 6px', color: '#fff' }}>{item?.label || pkg.split('.').pop()}</span>
+                      <button className="ctrl-chip-del" onClick={() => toggleVdPkg(pkg)}>×</button>
+                    </span>
+                  )
+                })}
+                <button className="btn btn-sm" style={{ padding: '1px 6px' }} onClick={() => setVdSelectedPkgs([])}>清空</button>
               </div>
+            )}
+            <div style={{ maxHeight: 190, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 3, marginBottom: 8, border: '1px solid var(--border)', borderRadius: 6, padding: 4 }}>
               {vdAppsLoading ? (
-                <div className="muted" style={{ padding: 12, textAlign: 'center', fontSize: 11 }}>正在获取手机应用列表…</div>
+                <div className="muted" style={{ padding: 14, textAlign: 'center', fontSize: 11 }}>正在从手机读取应用列表…</div>
+              ) : filteredVdApps.length === 0 ? (
+                <div className="muted" style={{ padding: 14, textAlign: 'center', fontSize: 11 }}>
+                  未找到匹配应用（若刚升级客户端，请先点一次顶部「一键烧录」更新手机底座）
+                </div>
               ) : (
-                filteredVdApps.map((a) => (
-                  <div
-                    key={a.packageName}
-                    className={`file-row ${vdSelectedPkg === a.packageName ? 'selected' : ''}`}
-                    style={{ padding: '4px 8px' }}
-                    onClick={() => setVdSelectedPkg(a.packageName)}
-                  >
-                    <span style={{ fontSize: 12 }}>{a.label}</span>
-                    <span className="muted mono" style={{ fontSize: 10 }}>{a.packageName}</span>
-                  </div>
-                ))
+                filteredVdApps.map((a) => {
+                  const checked = vdSelectedPkgs.includes(a.packageName)
+                  return (
+                    <label
+                      key={a.packageName}
+                      className={`file-row ${checked ? 'selected' : ''}`}
+                      style={{ padding: '4px 8px', gap: 8 }}
+                    >
+                      <span style={{ display: 'flex', alignItems: 'center', gap: 6, overflow: 'hidden' }}>
+                        <input type="checkbox" checked={checked} onChange={() => toggleVdPkg(a.packageName)} />
+                        <span style={{ fontSize: 12, fontWeight: 500, whiteSpace: 'nowrap' }}>{a.label}</span>
+                      </span>
+                      <span className="muted mono" style={{ fontSize: 10, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {a.packageName}
+                      </span>
+                    </label>
+                  )
+                })
               )}
             </div>
-            <button className="btn btn-sm btn-primary" style={{ width: '100%', justifyContent: 'center' }} disabled={vdCreating} onClick={confirmCreateVDisplay}>
-              {vdCreating ? '创建中…' : vdSelectedPkg ? `创建虚拟屏并启动 ${vdSelectedPkg.split('.').pop()}` : '创建空白虚拟屏'}
+            <button
+              className="btn btn-sm btn-primary"
+              style={{ width: '100%', justifyContent: 'center' }}
+              disabled={vdCreating}
+              onClick={confirmCreateVDisplay}
+            >
+              {vdCreating
+                ? '正在创建虚拟屏…'
+                : vdSelectedPkgs.length > 0
+                  ? `批量创建 ${vdSelectedPkgs.length} 个虚拟屏并启动所选应用`
+                  : '创建空白虚拟屏（未选应用）'}
             </button>
           </div>
         )}

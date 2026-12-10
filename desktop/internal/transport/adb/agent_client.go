@@ -345,6 +345,22 @@ func (s *Service) AgentDestroyVDisplay(ctx context.Context, serial string, displ
 	return err
 }
 
+func (s *Service) AgentListApps(ctx context.Context, serial string, includeSystem bool) ([]protocol.AppPackage, error) {
+	q := "0"
+	if includeSystem {
+		q = "1"
+	}
+	raw, err := s.agentRequest(ctx, serial, http.MethodGet, "/v1/apps?system="+q, nil, 8*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	var list []protocol.AppPackage
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
 // StreamAgentFrames consumes the persistent length-prefixed JPEG stream from agov-agent (/v1/stream).
 func (s *Service) StreamAgentFrames(ctx context.Context, serial string, displayID, maxWidth, quality, fps int, onFrame func([]byte)) error {
 	base := s.agentBase(serial)

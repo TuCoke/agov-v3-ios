@@ -166,6 +166,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/status", handleStatus)
+	mux.HandleFunc("GET /v1/apps", handleApps)
 	mux.HandleFunc("GET /v1/screenshot", handleScreenshot)
 	mux.HandleFunc("GET /v1/stream", handleStream)
 	mux.HandleFunc("GET /v1/h264", handleH264Stream)
@@ -210,6 +211,33 @@ func displayBounds(displayID int) (int, int) {
 		return 1080, 2400
 	}
 	return w, h
+}
+
+func handleApps(w http.ResponseWriter, r *http.Request) {
+	incSys := r.URL.Query().Get("system") == "1"
+	rawList := core.AppGetList(incSys)
+	type appItem struct {
+		PackageName string `json:"packageName"`
+		Label       string `json:"label"`
+		System      bool   `json:"system"`
+	}
+	out := make([]appItem, 0, len(rawList))
+	for _, a := range rawList {
+		if !a.Enabled {
+			continue
+		}
+		label := strings.TrimSpace(a.AppName)
+		if label == "" {
+			parts := strings.Split(a.PackageName, ".")
+			label = parts[len(parts)-1]
+		}
+		out = append(out, appItem{
+			PackageName: a.PackageName,
+			Label:       label,
+			System:      a.IsSystemApp,
+		})
+	}
+	writeJSON(w, 200, out)
 }
 
 func handleStatus(w http.ResponseWriter, r *http.Request) {
