@@ -15,6 +15,9 @@ export interface Device {
   model: string
   osVersion?: string
   alias?: string
+  deviceNo?: number
+  lanIp?: string
+  bootScript?: string
   groupId: string
   tags?: string[]
   online: boolean
@@ -126,6 +129,96 @@ export interface LogEntry {
   message: string
 }
 
+export interface SavedCommand {
+  id: string
+  name: string
+  command: string
+  builtin?: boolean
+  sortOrder: number
+}
+
+export interface AppPackage {
+  packageName: string
+  label: string
+  system: boolean
+}
+
+export interface ScanDeviceResult {
+  ip: string
+  port: number
+  platform: 'android' | 'ios' | 'adb'
+  model: string
+  online: boolean
+}
+
+export interface GlobalSettings {
+  theme: 'dark' | 'light'
+  wallFps: number
+  wallRes: number
+  wallQuality: number
+  controlFps: number
+  controlRes: number
+  controlHeight: number
+  controlAutoTop: boolean
+  controlRememberPos: boolean
+  controlMultiOpen: boolean
+  controlAudio: boolean
+  syncOffsetPx: number
+  syncDelayMinMs: number
+  syncDelayMaxMs: number
+  keepScreenOn: boolean
+  uploadThreads: number
+  screenshotDir: string
+  screenshotPerDevice: boolean
+  networkMode: 'usb' | 'lan' | 'ipv4' | 'ipv6' | 'frp' | 'cloud'
+  showLanAddress: boolean
+  shortcutPrev: string
+  shortcutNext: string
+  shortcutKeymap: string
+}
+
+export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
+  theme: 'dark',
+  wallFps: 8,
+  wallRes: 360,
+  wallQuality: 50,
+  controlFps: 30,
+  controlRes: 1280,
+  controlHeight: 740,
+  controlAutoTop: false,
+  controlRememberPos: true,
+  controlMultiOpen: true,
+  controlAudio: true,
+  syncOffsetPx: 4,
+  syncDelayMinMs: 20,
+  syncDelayMaxMs: 120,
+  keepScreenOn: true,
+  uploadThreads: 4,
+  screenshotDir: '',
+  screenshotPerDevice: true,
+  networkMode: 'lan',
+  showLanAddress: false,
+  shortcutPrev: '[',
+  shortcutNext: ']',
+  shortcutKeymap: 'F2',
+}
+
+export interface KeyMappingItem {
+  id: string
+  type: 'key' | 'stick'
+  key: string
+  x: number
+  y: number
+  radius?: number
+  keys?: { up: string; down: string; left: string; right: string }
+}
+
+export interface KeyMappingProfile {
+  id: string
+  name: string
+  items: KeyMappingItem[]
+}
+
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init)
   const data = await res.json().catch(() => ({}))
@@ -138,13 +231,20 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: () => req<{ status: string; version: string; adbPath: string }>('/api/health'),
   groups: () => req<DeviceGroup[]>('/api/groups'),
-  createGroup: (name: string) =>
+  createGroup: (name: string, id?: string, sortOrder?: number) =>
     req<DeviceGroup>('/api/groups', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ id, name, sortOrder }),
     }),
   deleteGroup: (id: string) => req<{ ok: boolean }>(`/api/groups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  clearGroup: (id: string) => req<{ ok: boolean }>(`/api/groups/${encodeURIComponent(id)}/clear`, { method: 'POST' }),
+  reorderGroups: (ids: string[]) =>
+    req<{ ok: boolean }>('/api/groups/reorder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    }),
 
   devices: () => req<Device[]>('/api/devices'),
   refreshDevices: () => req<Device[]>('/api/devices/refresh', { method: 'POST' }),
@@ -154,13 +254,68 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ host, token, alias }),
     }),
-  updateDevice: (id: string, body: { alias?: string; groupId?: string }) =>
+  updateDevice: (
+    id: string,
+    body: { alias?: string; groupId?: string; deviceNo?: number; lanIp?: string; bootScript?: string },
+  ) =>
     req<{ ok: boolean }>(`/api/devices/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     }),
+  batchUpdateDevices: (
+    items: {
+      id: string
+      update: { alias?: string; groupId?: string; deviceNo?: number; lanIp?: string; bootScript?: string }
+    }[],
+  ) =>
+    req<{ errors: Record<string, string> }>('/api/devices/batch-update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items }),
+    }),
   deleteDevice: (id: string) => req<{ ok: boolean }>(`/api/devices/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  distributeText: (items: { deviceId: string; text: string }[], mode: 'input' | 'file', savePath = '') =>
+    req<{ errors: Record<string, string> }>('/api/devices/text-distribute', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items, mode, savePath }),
+    }),
+  scanLAN: (startIp: string, endIp: string, port: number) =>
+    req<ScanDeviceResult[]>('/api/devices/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ startIp, endIp, port }),
+    }),
+  listDeviceApps: (deviceId: string, system = false) =>
+    req<AppPackage[]>(`/api/devices/${encodeURIComponent(deviceId)}/apps?system=${system ? '1' : '0'}`),
+  runAppAction: (deviceIds: string[], action: 'launch' | 'stop' | 'clear' | 'uninstall', packageName: string) =>
+    req<{ results: Record<string, string> }>('/api/apps/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceIds, action, packageName }),
+    }),
+  listCommands: () => req<SavedCommand[]>('/api/commands'),
+  saveCommand: (cmd: Partial<SavedCommand>) =>
+    req<SavedCommand>('/api/commands', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cmd),
+    }),
+  deleteCommand: (id: string) => req<{ ok: boolean }>(`/api/commands/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  runShellCommand: (deviceIds: string[], command: string) =>
+    req<{ outputs: Record<string, string> }>('/api/commands/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceIds, command }),
+    }),
+  getConfigs: () => req<Record<string, string>>('/api/configs'),
+  saveConfigs: (kv: Record<string, string>) =>
+    req<{ ok: boolean }>('/api/configs', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(kv),
+    }),
 
   syncInput: (deviceIds: string[], input: NormalizedInput) =>
     req<{ errors: Record<string, string> }>('/api/input/sync', {

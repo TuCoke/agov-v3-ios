@@ -1,127 +1,117 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import VideoPlayer from './components/VideoPlayer'
-import AudioPlayer from './components/AudioPlayer'
-import {
-  IconBack,
-  IconCheck,
-  IconClose,
-  IconCode,
-  IconEdit,
-  IconFile,
-  IconFolder,
-  IconHome,
-  IconLayers,
-  IconMoon,
-  IconPhone,
-  IconPlay,
-  IconPower,
-  IconRecord,
-  IconRefresh,
-  IconStop,
-  IconSun,
-  IconSync,
-  IconTerminal,
-  IconTrash,
-  IconWifi,
-  IconZap,
-} from './components/Icons'
 import {
   api,
   CloudConfig,
+  DEFAULT_GLOBAL_SETTINGS,
   Device,
   DeviceGroup,
-  FileEntry,
-  LogEntry,
-  NormalizedInput,
+  GlobalSettings,
   ProvisionOptions,
   ProvisionResult,
-  RecordedScript,
+  SavedCommand,
   ScriptRecord,
-  TaskRun,
 } from './api'
+import VideoPlayer from './components/VideoPlayer'
+import { DeviceContextMenu, GroupContextMenu, UserMenuDropdown } from './components/ContextMenus'
+import { BootScriptDialog, BulkDeviceNoDialog, BulkRemarkDialog, OfflineDevicesDialog } from './components/BulkDialogs'
+import { ScriptConsoleDialog } from './components/ScriptConsoleDialog'
+import { AppOpsDialog } from './components/AppOpsDialog'
+import { FileManagerAndDistributeDialog, TextDistributeDialog } from './components/FileAndTextDialogs'
+import { GlobalSettingsDialog, NetworkSettingsDialog, ScanDevicesDialog } from './components/SettingsDialogs'
+import { ControlModal, ControlWindowState } from './components/ControlModal'
 
-type ModalKind = null | 'provision' | 'scripts' | 'files' | 'ops' | 'logs' | 'cloud'
+type DialogKind =
+  | null
+  | 'scripts'
+  | 'apps'
+  | 'files'
+  | 'text'
+  | 'scan'
+  | 'provision'
+  | 'settings'
+  | 'network'
+  | 'cloud'
+  | 'offline'
+  | 'bulkNo'
+  | 'bulkRemark'
+  | 'bootScript'
 
 export default function App() {
-  const [sideMode, setSideMode] = useState<'all' | 'group'>('group')
-  const [sideCollapsed, setSideCollapsed] = useState(false)
-  const [groups, setGroups] = useState<DeviceGroup[]>([])
-  const [activeGroup, setActiveGroup] = useState<string>('default')
-  const [searchText, setSearchText] = useState('')
   const [devices, setDevices] = useState<Device[]>([])
-  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [groups, setGroups] = useState<DeviceGroup[]>([])
+  const [scripts, setScripts] = useState<ScriptRecord[]>([])
+  const [commands, setCommands] = useState<SavedCommand[]>([])
+  const [cloud, setCloud] = useState<CloudConfig>({ serverUrl: 'http://127.0.0.1:18900' })
+  const [settings, setSettings] = useState<GlobalSettings>(DEFAULT_GLOBAL_SETTINGS)
 
+  // Main layout state
+  const [sideCollapsed, setSideCollapsed] = useState(false)
+  const [sideTab, setSideTab] = useState<'all' | 'group'>('group')
+  const [activeGroup, setActiveGroup] = useState<string>('all')
+  const [search, setSearch] = useState('')
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [syncEnabled, setSyncEnabled] = useState(false)
   const [smallTouch, setSmallTouch] = useState(false)
-  const [zoomPct, setZoomPct] = useState(80)
-  const [jitterMs] = useState(50)
+  const [wallLandscape, setWallLandscape] = useState(false)
+  const [zoom, setZoom] = useState(80)
+  const [highlightId, setHighlightId] = useState('')
 
-  const [activeModal, setActiveModal] = useState<ModalKind>(null)
-  const [controlDevice, setControlDevice] = useState<Device | null>(null)
-  const [controlDisplayId, setControlDisplayId] = useState(0)
-  const [audioEnabled, setAudioEnabled] = useState(false)
+  // Floating control windows (multi-open!)
+  const [controlWins, setControlWins] = useState<ControlWindowState[]>([])
 
-  // Provision / Onboarding
-  const [provisionTab, setProvisionTab] = useState<'android' | 'ios'>('android')
-  const [provisionOpts, setProvisionOpts] = useState<ProvisionOptions>({
+  // Active modals & context menus
+  const [dialog, setDialog] = useState<DialogKind>(null)
+  const [fileInitialDevId, setFileInitialDevId] = useState<string | undefined>(undefined)
+  const [userMenuOpen, setUserMenuOpen] = useState(false)
+  const [devCtx, setDevCtx] = useState<{ x: number; y: number; device: Device } | null>(null)
+  const [grpCtx, setGrpCtx] = useState<{ x: number; y: number; group: DeviceGroup } | null>(null)
+  const [toast, setToast] = useState('')
+
+  // Provisioning & Cloud modal form states
+  const [provOpts, setProvOpts] = useState<ProvisionOptions>({
     stayAwake: true,
     disableAnim: true,
     enableWifiAdb: false,
     lowBrightness: true,
-    muteMedia: true,
+    muteMedia: false,
   })
-  const [provisioning, setProvisioning] = useState(false)
-  const [provisionResults, setProvisionResults] = useState<ProvisionResult[]>([])
-  const [iosHost, setIosHost] = useState('192.168.10.165:8820')
-  const [iosToken, setIosToken] = useState('')
-  const [iosAlias, setIosAlias] = useState('iPhone 16.5')
-
-  // Scripts / Recorder / Files / Logs / Cloud
-  const [scripts, setScripts] = useState<ScriptRecord[]>([])
-  const [tasks, setTasks] = useState<TaskRun[]>([])
-  const [paramText, setParamText] = useState('{}')
-  const [recStatus, setRecStatus] = useState({ recording: false, deviceId: '', stepCount: 0 })
-  const [recorded, setRecorded] = useState<RecordedScript[]>([])
-
-  const [localDir, setLocalDir] = useState('')
-  const [localFiles, setLocalFiles] = useState<FileEntry[]>([])
-  const [deviceDir, setDeviceDir] = useState('/sdcard')
-  const [deviceFiles, setDeviceFiles] = useState<FileEntry[]>([])
-  const [fileDeviceId, setFileDeviceId] = useState('')
-
-  const [logs, setLogs] = useState<LogEntry[]>([])
-  const [cloud, setCloud] = useState<CloudConfig>({ serverUrl: 'http://127.0.0.1:18880', relayMode: 'local' })
-  const [loginUser, setLoginUser] = useState('admin')
-  const [loginPass, setLoginPass] = useState('admin123')
+  const [provBusy, setProvBusy] = useState(false)
+  const [provResults, setProvResults] = useState<ProvisionResult[]>([])
+  const [cloudUrl, setCloudUrl] = useState('http://127.0.0.1:18900')
+  const [cloudUser, setCloudUser] = useState('admin')
+  const [cloudPass, setCloudPass] = useState('admin123')
   const [redeemCode, setRedeemCode] = useState('')
-  const [toast, setToast] = useState('')
 
-  const notify = (msg: string) => {
+  const showToast = (msg: string) => {
     setToast(msg)
-    setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 3200)
+    window.setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 3200)
   }
 
   const loadAll = async () => {
     try {
-      const [g, d, s, t, r, l, c] = await Promise.all([
-        api.groups(),
+      const [devs, grps, scs, cmds, cld, cfgs] = await Promise.all([
         api.devices(),
+        api.groups(),
         api.scripts(),
-        api.tasks(),
-        api.recorder(),
-        api.logs(),
-        api.cloudConfig(),
+        api.listCommands().catch(() => []),
+        api.cloudConfig().catch(() => ({ serverUrl: 'http://127.0.0.1:18900' })),
+        api.getConfigs().catch(() => ({} as Record<string, string>)),
       ])
-      setGroups(g)
-      setDevices(d)
-      setScripts(s)
-      setTasks(t)
-      setRecStatus(r.status)
-      setRecorded(r.scripts || [])
-      setLogs(l)
-      setCloud(c)
-    } catch (err) {
-      notify(String(err))
+      setDevices(devs)
+      setGroups(grps)
+      setScripts(scs)
+      setCommands(cmds)
+      setCloud(cld)
+      if (cld.serverUrl) setCloudUrl(cld.serverUrl)
+      if (cfgs.globalSettings) {
+        try {
+          setSettings({ ...DEFAULT_GLOBAL_SETTINGS, ...JSON.parse(cfgs.globalSettings) })
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore initial load error
     }
   }
 
@@ -132,12 +122,9 @@ export default function App() {
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data)
-        if (msg.type === 'devices.updated') setDevices(msg.payload)
-        if (msg.type === 'log.append') setLogs((prev) => [...prev.slice(-499), msg.payload])
-        if (msg.type === 'task.updated') {
-          setTasks((prev) => [msg.payload, ...prev.filter((x) => x.id !== msg.payload.id)].slice(0, 100))
+        if (msg.type === 'devices.updated' && Array.isArray(msg.payload)) {
+          setDevices(msg.payload)
         }
-        if (msg.type === 'recorder.updated') setRecStatus(msg.payload)
       } catch {
         // ignore
       }
@@ -145,610 +132,691 @@ export default function App() {
     return () => ws.close()
   }, [])
 
-  const filteredDevices = useMemo(() => {
-    const q = searchText.trim().toLowerCase()
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', settings.theme)
+  }, [settings.theme])
+
+  const saveSettings = async (next: GlobalSettings) => {
+    setSettings(next)
+    await api.saveConfigs({ globalSettings: JSON.stringify(next) })
+    showToast('设置已保存')
+  }
+
+  const visibleDevices = useMemo(() => {
     return devices.filter((d) => {
-      if (sideMode === 'group' && activeGroup !== 'all' && d.groupId !== activeGroup) return false
-      if (q && !`${d.id} ${d.model} ${d.alias || ''}`.toLowerCase().includes(q)) return false
+      if (sideTab === 'group' && activeGroup !== 'all' && d.groupId !== activeGroup) return false
+      if (search.trim()) {
+        const kw = search.trim().toLowerCase()
+        const hit =
+          d.id.toLowerCase().includes(kw) ||
+          (d.alias || '').toLowerCase().includes(kw) ||
+          (d.model || '').toLowerCase().includes(kw) ||
+          String(d.deviceNo || '').includes(kw) ||
+          (d.lanIp || '').includes(kw)
+        if (!hit) return false
+      }
       return true
     })
-  }, [devices, sideMode, activeGroup, searchText])
+  }, [devices, sideTab, activeGroup, search])
+
+  const targetDevices = useMemo(() => {
+    if (selectedIds.length > 0) {
+      return devices.filter((d) => selectedIds.includes(d.id))
+    }
+    return visibleDevices.filter((d) => d.online)
+  }, [devices, selectedIds, visibleDevices])
 
   const onlineCount = devices.filter((d) => d.online).length
   const offlineCount = devices.length - onlineCount
-  const onlineSelected = useMemo(
-    () => selectedIds.filter((id) => devices.find((d) => d.id === id && d.online)),
-    [selectedIds, devices],
-  )
-  const onlineAndroidIds = useMemo(
-    () => devices.filter((d) => d.online && d.platform === 'android').map((d) => d.id),
-    [devices],
-  )
-  const allChecked = filteredDevices.length > 0 && filteredDevices.every((d) => selectedIds.includes(d.id))
-
-  const cardWidth = Math.round(200 * (zoomPct / 100))
-  const cardHeight = Math.round(cardWidth * 2.08)
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
   }
 
   const toggleSelectAll = () => {
-    if (allChecked) setSelectedIds([])
-    else setSelectedIds(filteredDevices.map((d) => d.id))
+    const ids = visibleDevices.map((d) => d.id)
+    const allSelected = ids.length > 0 && ids.every((id) => selectedIds.includes(id))
+    setSelectedIds(allSelected ? [] : ids)
   }
 
-  const sendTargets = (masterId: string) => {
-    if (!syncEnabled) return [masterId]
-    return Array.from(new Set([masterId, ...onlineSelected]))
-  }
-
-  const dispatchInput = async (masterId: string, input: NormalizedInput) => {
-    const targets = sendTargets(masterId)
-    await api.syncInput(targets, { ...input, jitterMs: syncEnabled ? jitterMs : 0, offsetPct: syncEnabled ? 0.005 : 0 })
-  }
-
-  const handleProvision = async (targetIds?: string[]) => {
-    const ids = targetIds && targetIds.length > 0 ? targetIds : (onlineSelected.length > 0 ? onlineSelected : onlineAndroidIds)
-    if (ids.length === 0) {
-      notify('未检测到在线安卓 USB 设备，请先插稳数据线并点「扫描设备」')
-      return
-    }
-    setProvisioning(true)
-    setProvisionResults([])
-    try {
-      const res = await api.provision(ids, provisionOpts)
-      setProvisionResults(res)
-      const okCount = res.filter((r) => r.ok).length
-      notify(`一键烧录完成：${okCount}/${res.length} 台设备已就绪`)
-    } catch (err) {
-      notify(String(err))
-    } finally {
-      setProvisioning(false)
-    }
-  }
-
-  const handleQuickAction = async (action: string, params?: Record<string, unknown>) => {
-    if (onlineSelected.length === 0) return notify('请先勾选至少一台在线设备')
-    const res = await api.quickAction(onlineSelected, action, params)
-    const errCount = Object.keys(res.errors || {}).length
-    notify(errCount === 0 ? `已向 ${onlineSelected.length} 台设备执行成功` : `完成，${errCount} 台报错`)
-  }
-
-  const openFilesModal = async () => {
-    setActiveModal('files')
-    try {
-      setLocalFiles(await api.listLocalFiles(localDir))
-      const targetDev = fileDeviceId || devices.find((d) => d.online && d.platform === 'android')?.id || ''
-      if (targetDev) {
-        setFileDeviceId(targetDev)
-        setDeviceFiles(await api.listDeviceFiles(targetDev, deviceDir))
+  const openControlWindow = (dev: Device) => {
+    setControlWins((prev) => {
+      if (prev.some((w) => w.deviceId === dev.id)) return prev
+      const idx = prev.length
+      const nextWin: ControlWindowState = {
+        deviceId: dev.id,
+        displayId: 0,
+        x: Math.min(window.innerWidth - 420, 260 + idx * 36),
+        y: Math.min(window.innerHeight - 600, 62 + idx * 24),
+        pinned: settings.controlAutoTop,
+        landscape: wallLandscape,
       }
-    } catch (err) {
-      notify(String(err))
+      return settings.controlMultiOpen ? [...prev, nextWin] : [nextWin]
+    })
+  }
+
+  const batchOpenControl = () => {
+    const list = targetDevices.filter((d) => d.online).slice(0, 6)
+    list.forEach((d, idx) => {
+      setControlWins((prev) => {
+        if (prev.some((w) => w.deviceId === d.id)) return prev
+        return [
+          ...prev,
+          {
+            deviceId: d.id,
+            displayId: 0,
+            x: 120 + (idx % 3) * 390,
+            y: 60 + Math.floor(idx / 3) * 40,
+            pinned: settings.controlAutoTop,
+            landscape: wallLandscape,
+          },
+        ]
+      })
+    })
+  }
+
+  const createGroup = async () => {
+    const name = window.prompt('请输入新分组名称：')
+    if (!name || !name.trim()) return
+    await api.createGroup(name.trim())
+    const grps = await api.groups()
+    setGroups(grps)
+    showToast(`已创建分组：${name.trim()}`)
+  }
+
+  const reorderGroup = async (groupId: string, dir: -1 | 1) => {
+    const idx = groups.findIndex((g) => g.id === groupId)
+    const targetIdx = idx + dir
+    if (idx < 0 || targetIdx < 0 || targetIdx >= groups.length) return
+    const next = [...groups]
+    const [item] = next.splice(idx, 1)
+    next.splice(targetIdx, 0, item)
+    setGroups(next)
+    await api.reorderGroups(next.map((g) => g.id))
+  }
+
+  const runProvision = async () => {
+    const ids = targetDevices.map((d) => d.id)
+    if (ids.length === 0) return showToast('请先连接或勾选至少一台设备')
+    setProvBusy(true)
+    setProvResults([])
+    try {
+      const res = await api.provision(ids, provOpts)
+      setProvResults(res)
+      const okCnt = res.filter((r) => r.ok).length
+      showToast(`一键烧录完成：成功 ${okCnt}/${res.length} 台`)
+      loadAll()
+    } catch (e) {
+      showToast((e as Error).message)
+    } finally {
+      setProvBusy(false)
     }
   }
+
+  const cardWidth = Math.round((wallLandscape ? 320 : 196) * (zoom / 100))
 
   return (
     <div className="ailin-shell">
+      {toast && <div className="toast-banner">{toast}</div>}
+
       <div className="ailin-body">
-        {/* Left Collapsible Sidebar (1:1 Ailin layout) */}
+        {/* 1. Left Collapsible Group Sidebar */}
         <aside className={`ailin-side ${sideCollapsed ? 'collapsed' : ''}`}>
+          <button
+            className="side-collapse-btn"
+            title={sideCollapsed ? '展开分组栏' : '折叠分组栏'}
+            onClick={() => setSideCollapsed((v) => !v)}
+          >
+            {sideCollapsed ? '▸' : '◂'}
+          </button>
+
           {!sideCollapsed && (
             <>
               <div className="side-seg">
-                <button className={sideMode === 'all' ? 'active' : ''} onClick={() => setSideMode('all')}>全部</button>
-                <button className={sideMode === 'group' ? 'active' : ''} onClick={() => setSideMode('group')}>分组</button>
+                <button
+                  className={sideTab === 'all' ? 'active' : ''}
+                  onClick={() => {
+                    setSideTab('all')
+                    setActiveGroup('all')
+                  }}
+                >
+                  全部 ({devices.length})
+                </button>
+                <button className={sideTab === 'group' ? 'active' : ''} onClick={() => setSideTab('group')}>
+                  分组
+                </button>
               </div>
+
               <div className="side-list">
-                {sideMode === 'all' ? (
-                  filteredDevices.length === 0 ? (
-                    <div style={{ textAlign: 'center', color: 'var(--text-2)', padding: 24 }}>暂无设备</div>
-                  ) : filteredDevices.map((d) => (
-                    <div key={d.id} className={`side-group ${selectedIds.includes(d.id) ? 'active' : ''}`} onClick={() => toggleSelect(d.id)}>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, overflow: 'hidden' }}>
-                        <span className={`status-dot ${d.online ? 'online' : 'offline'}`} />
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.alias || d.model || d.id}</span>
-                      </span>
-                      <span style={{ color: 'var(--text-2)' }}>{d.platform === 'ios' ? 'iOS' : 'AND'}</span>
-                    </div>
-                  ))
-                ) : (
-                  groups.map((g) => {
-                    const cnt = devices.filter((d) => d.groupId === g.id).length
-                    return (
-                      <div key={g.id} className={`side-group ${activeGroup === g.id ? 'active' : ''}`} onClick={() => setActiveGroup(g.id)}>
-                        <span>▾ {g.name}</span>
-                        <span style={{ color: 'var(--text-2)' }}>({cnt})</span>
+                {sideTab === 'all' ? (
+                  devices.length === 0 ? (
+                    <div className="muted" style={{ textAlign: 'center', padding: 24 }}>暂无设备</div>
+                  ) : (
+                    devices.map((d) => (
+                      <div
+                        key={d.id}
+                        className={`side-group ${selectedIds.includes(d.id) ? 'active' : ''}`}
+                        onClick={() => toggleSelect(d.id)}
+                        onDoubleClick={() => openControlWindow(d)}
+                        onContextMenu={(e) => {
+                          e.preventDefault()
+                          setDevCtx({ x: e.clientX, y: e.clientY, device: d })
+                        }}
+                      >
+                        <span style={{ display: 'flex', alignItems: 'center', gap: 6, overflow: 'hidden' }}>
+                          <span className={`status-dot ${d.online ? 'online' : 'offline'}`} />
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {d.deviceNo ? `#${d.deviceNo} ` : ''}
+                            {d.alias || d.model || d.id}
+                          </span>
+                        </span>
+                        <span className="muted" style={{ fontSize: 10 }}>{d.platform === 'ios' ? 'iOS' : d.transport.toUpperCase()}</span>
                       </div>
-                    )
-                  })
+                    ))
+                  )
+                ) : (
+                  <>
+                    <div
+                      className={`side-group ${activeGroup === 'all' ? 'active' : ''}`}
+                      onClick={() => setActiveGroup('all')}
+                    >
+                      <span>全部设备</span>
+                      <span className="muted">({devices.length})</span>
+                    </div>
+                    {groups.map((g) => {
+                      const cnt = devices.filter((d) => d.groupId === g.id).length
+                      return (
+                        <div
+                          key={g.id}
+                          className={`side-group ${activeGroup === g.id ? 'active' : ''}`}
+                          onClick={() => setActiveGroup(g.id)}
+                          onContextMenu={(e) => {
+                            e.preventDefault()
+                            setGrpCtx({ x: e.clientX, y: e.clientY, group: g })
+                          }}
+                        >
+                          <span>{g.name}</span>
+                          <span className="muted">({cnt})</span>
+                        </div>
+                      )
+                    })}
+                  </>
                 )}
               </div>
+
               <div className="side-foot">
-                <button className="btn" onClick={async () => {
-                  const name = window.prompt('输入新分组名称：')
-                  if (!name?.trim()) return
-                  await api.createGroup(name.trim())
-                  setGroups(await api.groups())
-                }}>+ 新建分组</button>
+                <button className="btn" onClick={createGroup}>+ 新建分组</button>
               </div>
             </>
           )}
-          <button className="side-collapse-btn" onClick={() => setSideCollapsed(!sideCollapsed)} title={sideCollapsed ? '展开侧栏' : '收起侧栏'}>
-            {sideCollapsed ? '›' : '‹'}
-          </button>
         </aside>
 
-        {/* Right Main Area */}
-        <div className="ailin-main">
-          {/* Top Single Compact Toolbar (1:1 Ailin layout) */}
+        {/* 2. Right Main Area: Top Single Toolbar + Screen Wall */}
+        <main className="ailin-main">
           <header className="ailin-toolbar">
             <div className="tb-left">
-              <input className="search-box" placeholder="搜索设备..." value={searchText} onChange={(e) => setSearchText(e.target.value)} />
+              <input
+                className="search-box"
+                placeholder="搜索设备/序号/备注..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
               <div className="tb-sep" />
-              <button className={`btn ${allChecked ? 'active-toggle' : ''}`} onClick={toggleSelectAll}>
-                <input type="checkbox" checked={allChecked} readOnly style={{ pointerEvents: 'none' }} /> 全选
+              <button
+                className={`btn sm ${visibleDevices.length > 0 && visibleDevices.every((d) => selectedIds.includes(d.id)) ? 'active-toggle' : ''}`}
+                onClick={toggleSelectAll}
+              >
+                全选
               </button>
-              <button className={`btn ${syncEnabled ? 'active-toggle' : ''}`} onClick={() => setSyncEnabled(!syncEnabled)}>
-                <IconSync size={13} /> 键鼠同步
+              <button
+                className={`btn sm ${syncEnabled ? 'active-toggle' : ''}`}
+                onClick={() => setSyncEnabled((v) => !v)}
+              >
+                键鼠同步
               </button>
-              <button className={`btn ${smallTouch ? 'active-toggle' : ''}`} onClick={() => setSmallTouch(!smallTouch)}>
-                <IconPhone size={13} /> 小屏触控
+              <button
+                className={`btn sm ${smallTouch ? 'active-toggle' : ''}`}
+                onClick={() => setSmallTouch((v) => !v)}
+              >
+                小屏触控
               </button>
               <div className="tb-sep" />
-              <button className="btn" onClick={openFilesModal}><IconFolder size={13} /> 上传文件</button>
-              <button className="btn" onClick={() => setActiveModal('ops')}><IconLayers size={13} /> 应用操作</button>
-              <button className="btn" onClick={() => setActiveModal('scripts')}><IconCode size={13} /> 脚本指令</button>
-              <button className="btn" onClick={() => setActiveModal('logs')}><IconTerminal size={13} /> 日志 ({logs.length})</button>
-              <button className="btn" onClick={async () => { setDevices(await api.refreshDevices()); notify('已扫描设备') }}>
-                <IconRefresh size={13} /> 扫描设备
+              <button className="btn sm" onClick={() => { setFileInitialDevId(targetDevices[0]?.id); setDialog('files') }}>
+                上传文件
               </button>
-              <button className="btn primary" onClick={() => { setProvisionResults([]); setActiveModal('provision') }}>
-                <IconZap size={13} /> 一键烧录
+              <button className="btn sm" onClick={() => setDialog('apps')}>应用操作</button>
+              <button className="btn sm" onClick={() => setDialog('scripts')}>脚本指令</button>
+              <button className="btn sm" onClick={() => setDialog('text')}>文本分发</button>
+              <button className="btn sm" onClick={() => setDialog('scan')}>扫描设备</button>
+              <button className="btn sm primary" onClick={() => { setProvResults([]); setDialog('provision') }}>
+                一键烧录
               </button>
               <div className="tb-sep" />
               <div className="zoom-stepper">
-                <button onClick={() => setZoomPct((z) => Math.max(50, z - 10))}>-</button>
-                <span>{zoomPct}%</span>
-                <button onClick={() => setZoomPct((z) => Math.min(140, z + 10))}>+</button>
+                <button onClick={() => setZoom((z) => Math.max(50, z - 10))}>-</button>
+                <span>{zoom}%</span>
+                <button onClick={() => setZoom((z) => Math.min(140, z + 10))}>+</button>
               </div>
+              <button
+                className={`btn sm ${wallLandscape ? 'active-toggle' : ''}`}
+                title="切换小屏墙横竖屏"
+                onClick={() => setWallLandscape((v) => !v)}
+              >
+                {wallLandscape ? '横屏' : '竖屏'}
+              </button>
             </div>
 
-            <div className="user-pill" onClick={() => setActiveModal('cloud')} title="云端总控与 FRP 中继配置">
-              <div className="user-avatar">{(cloud.username || 'A')[0].toUpperCase()}</div>
-              <span>{cloud.username || '单机模式'}</span>
-              <span style={{ color: 'var(--text-2)' }}>▾</span>
+            <div style={{ position: 'relative' }}>
+              <button
+                className="user-pill"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setUserMenuOpen((v) => !v)
+                }}
+              >
+                <span className="user-avatar">{(cloud.username || 'A')[0].toUpperCase()}</span>
+                <span>{cloud.username || 'AGOV v4'}</span>
+                <span className="muted">▾</span>
+              </button>
+              {userMenuOpen && (
+                <UserMenuDropdown
+                  cloud={cloud}
+                  settings={settings}
+                  onClose={() => setUserMenuOpen(false)}
+                  onToggleTheme={() => saveSettings({ ...settings, theme: settings.theme === 'dark' ? 'light' : 'dark' })}
+                  onOpenSettings={() => setDialog('settings')}
+                  onOpenNetwork={() => setDialog('network')}
+                  onOpenCloud={() => setDialog('cloud')}
+                  onLogout={async () => {
+                    const c = await api.cloudLogout()
+                    setCloud(c)
+                    showToast('已退出云端账号')
+                  }}
+                />
+              )}
             </div>
           </header>
 
-          {/* Main Dark Canvas (Device Cards + Ailin "+ 扫描添加" card) */}
-          <div className="ailin-canvas">
+          {/* 3. Main Screen Wall Grid */}
+          <section className="ailin-canvas">
             <div className="wall-grid">
-              {filteredDevices.map((d) => (
-                <div key={d.id} className={`device-card ${selectedIds.includes(d.id) ? 'selected' : ''}`} style={{ width: cardWidth }}>
-                  <div className="card-head">
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer', overflow: 'hidden' }}>
-                      <input type="checkbox" checked={selectedIds.includes(d.id)} onChange={() => toggleSelect(d.id)} />
-                      <span className={`status-dot ${d.online ? 'online' : 'offline'}`} />
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.alias || d.model || d.id}</span>
-                    </label>
-                    <span style={{ color: 'var(--text-2)', fontSize: 10 }}>{d.platform === 'ios' ? 'iOS' : d.transport.toUpperCase()}</span>
-                  </div>
-
+              {visibleDevices.map((d) => {
+                const selected = selectedIds.includes(d.id)
+                const syncTargets = syncEnabled && selectedIds.length > 0 ? selectedIds : [d.id]
+                return (
                   <div
-                    className="screen-box"
-                    onClick={() => {
-                      if (!smallTouch && d.online) {
-                        setControlDisplayId(0)
-                        setAudioEnabled(false)
-                        setControlDevice(d)
-                      }
+                    key={d.id}
+                    className={`device-card ${selected ? 'selected' : ''} ${highlightId === d.id ? 'highlight' : ''} ${wallLandscape ? 'landscape' : ''}`}
+                    style={{ width: cardWidth }}
+                    onContextMenu={(e) => {
+                      e.preventDefault()
+                      if (!selected) setSelectedIds([d.id])
+                      setDevCtx({ x: e.clientX, y: e.clientY, device: d })
                     }}
-                    onDoubleClick={() => {
-                      if (d.online) {
-                        setControlDisplayId(0)
-                        setAudioEnabled(false)
-                        setControlDevice(d)
-                      }
-                    }}
-                    title={smallTouch ? '小屏触控已开：单击控屏，双击放大' : '点击打开大屏 H.264 视频流'}
                   >
-                    {d.online ? (
-                      <VideoPlayer
-                        deviceId={d.id}
-                        profile="wall"
-                        active={!controlDevice}
-                        interactive={smallTouch}
-                        onTap={(x, y) => dispatchInput(d.id, { action: 'tap', displayId: 0, x, y })}
-                        onSwipe={(x, y, x2, y2, durationMs) => dispatchInput(d.id, { action: 'swipe', displayId: 0, x, y, x2, y2, durationMs })}
-                      />
-                    ) : (
-                      <span style={{ color: 'var(--text-2)' }}>离线</span>
-                    )}
-                  </div>
+                    <div className="card-head">
+                      <label className="chk-label" style={{ overflow: 'hidden', flex: 1 }}>
+                        <input type="checkbox" checked={selected} onChange={() => toggleSelect(d.id)} />
+                        <span className={`status-dot ${d.online ? 'online' : 'offline'}`} />
+                        {d.deviceNo ? <span className="device-no-tag">#{d.deviceNo}</span> : null}
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {d.alias || d.model || d.id}
+                        </span>
+                      </label>
+                      <button className="btn btn-sm" style={{ padding: '1px 5px' }} onClick={() => openControlWindow(d)}>
+                        大屏
+                      </button>
+                    </div>
 
-                  <div className="card-foot">
-                    <span>{d.runningScript ? `运行: ${d.runningScript}` : `${d.width}×${d.height}`}</span>
-                    <div style={{ display: 'flex', gap: 4 }}>
-                      <button className="btn icon-only" title="一键烧录" onClick={() => { setProvisionResults([]); setActiveModal('provision'); handleProvision([d.id]) }}><IconZap size={12} /></button>
-                      <button className="btn icon-only" title="改备注" onClick={async () => {
-                        const a = window.prompt('备注名：', d.alias || d.model || d.id)
-                        if (a !== null) { await api.updateDevice(d.id, { alias: a.trim() }); setDevices(await api.devices()) }
-                      }}><IconEdit size={12} /></button>
+                    <div className="screen-box" onDoubleClick={() => openControlWindow(d)}>
+                      {d.online ? (
+                        <VideoPlayer
+                          deviceId={d.id}
+                          displayId={0}
+                          profile="wall"
+                          active={d.online}
+                          interactive={smallTouch}
+                          onTap={(x, y) => api.syncInput(syncTargets, { action: 'tap', displayId: 0, x, y })}
+                          onSwipe={(x1, y1, x2, y2, dur) =>
+                            api.syncInput(syncTargets, { action: 'swipe', displayId: 0, x: x1, y: y1, x2, y2, durationMs: dur })
+                          }
+                        />
+                      ) : (
+                        <div className="muted" style={{ textAlign: 'center', padding: 12 }}>
+                          <div>设备已离线</div>
+                          <div style={{ fontSize: 10, marginTop: 4 }}>{d.lanIp || d.endpoint}</div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="card-foot">
+                      <span>
+                        {d.platform === 'ios' ? 'iOS' : d.transport === 'lan' ? 'Wi-Fi' : 'USB'}
+                        {settings.showLanAddress && d.lanIp ? ` · ${d.lanIp}` : ''}
+                      </span>
+                      <span>
+                        {d.displays?.length > 1 ? `虚屏×${d.displays.length - 1} · ` : ''}
+                        {d.battery >= 0 ? `${d.battery}%` : '--'}
+                      </span>
                     </div>
                   </div>
-                </div>
-              ))}
+                )
+              })}
 
-              {/* Exact Ailin "+ 扫描添加" card */}
-              <div className="add-device-card" style={{ width: Math.max(120, Math.round(cardWidth * 0.65)), height: Math.max(210, Math.round(cardHeight * 0.62)) }} onClick={() => { setProvisionResults([]); setActiveModal('provision') }}>
+              {/* Ailin "+ 扫描添加" card */}
+              <div
+                className="add-device-card"
+                style={{ width: cardWidth, height: Math.round(cardWidth * (wallLandscape ? 0.62 : 2.15)) }}
+                onClick={() => setDialog('scan')}
+              >
                 <div className="plus-body">+</div>
                 <div className="plus-foot">扫描添加</div>
               </div>
             </div>
-          </div>
-        </div>
+          </section>
+        </main>
       </div>
 
-      {/* Bottom Thin Status Bar (1:1 Ailin layout) */}
+      {/* 4. Bottom Thin Status Bar */}
       <footer className="ailin-statusbar">
         <span>在线设备:<span className="sb-pill green">{onlineCount}</span></span>
-        <span>离线设备:<span className="sb-pill red">{offlineCount}</span></span>
+        <span style={{ cursor: 'pointer' }} title="点击查看并定位离线设备" onClick={() => setDialog('offline')}>
+          离线设备:<span className="sb-pill red">{offlineCount}</span>
+        </span>
         <span>选中设备:<span className="sb-pill blue">{selectedIds.length}</span></span>
-        <span>版本: <strong>4.0.0</strong></span>
-        <span>服务端地址:<span className="sb-pill blue">{cloud.serverUrl} ({cloud.token ? '已联机' : '单机模式'})</span></span>
-        <span>视频引擎: <strong style={{ color: '#4ade80' }}>SDK H.264 + AAC</strong></span>
+        <span className="muted">|</span>
+        <span>版本:<span className="sb-pill blue">v4.0</span></span>
+        <span style={{ cursor: 'pointer' }} onClick={() => setDialog('network')}>
+          网络模式:<span className="sb-pill blue">{settings.networkMode.toUpperCase()}</span>
+        </span>
+        <span style={{ cursor: 'pointer' }} onClick={() => setDialog('cloud')}>
+          服务端:<span className="sb-pill blue">{cloud.serverUrl || '未配置'}</span>
+        </span>
         <span style={{ marginLeft: 'auto' }}>
-          套餐: {cloud.plan || '本地版'}
-          <span className="sb-pill amber" onClick={() => setActiveModal('cloud')}>{cloud.token ? '账号管理' : '去登录'}</span>
+          会员状态:
+          <span className="sb-pill amber" onClick={() => setDialog('cloud')}>
+            {cloud.plan ? `${cloud.plan}` : '去开通 / 登录'}
+          </span>
         </span>
       </footer>
 
-      {/* Big Screen Control Modal (v4 SDK H.264 Video + AAC Audio + Virtual Display Switcher + Chinese IME) */}
-      {controlDevice && (() => {
-        const liveDev = devices.find((x) => x.id === controlDevice.id) || controlDevice
-        const displays = liveDev.displays && liveDev.displays.length > 0
-          ? liveDev.displays
-          : [{ displayId: 0, name: '物理主屏', width: liveDev.width, height: liveDev.height, virtual: false }]
+      {/* Floating Multi-Open Big Control Windows */}
+      {controlWins.map((win) => {
+        const dev = devices.find((d) => d.id === win.deviceId)
+        if (!dev) return null
         return (
-          <div className="modal-backdrop" onClick={() => { setAudioEnabled(false); setControlDevice(null) }}>
-            <div className="modal control-modal" onClick={(e) => e.stopPropagation()}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span className="status-dot online" />
-                  <strong>{liveDev.alias || liveDev.model || liveDev.id}</strong>
-                  <span className="sb-pill blue">{liveDev.platform.toUpperCase()}</span>
-                  {syncEnabled && <span className="sb-pill green">同步控 {sendTargets(liveDev.id).length} 台</span>}
-                </div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  {liveDev.platform === 'android' && (
-                    <button className={`btn sm ${audioEnabled ? 'active-toggle' : ''}`} onClick={() => setAudioEnabled(!audioEnabled)}>
-                      {audioEnabled ? '声音: 开' : '开启声音'}
-                    </button>
-                  )}
-                  {!recStatus.recording ? (
-                    <button className="btn sm" onClick={() => api.startRecorder(liveDev.id).then(setRecStatus)}><IconRecord size={11} /> 录制</button>
-                  ) : (
-                    <button className="btn sm danger" onClick={async () => {
-                      const name = window.prompt('保存录制名称：', `录制 ${new Date().toLocaleTimeString()}`)
-                      await api.stopRecorder(name || '')
-                      setRecorded((await api.recorder()).scripts || [])
-                      notify('录制已保存')
-                    }}><IconStop size={11} /> 停止 ({recStatus.stepCount})</button>
-                  )}
-                  <button className="btn icon-only" onClick={() => { setAudioEnabled(false); setControlDevice(null) }}><IconClose size={13} /></button>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                {displays.map((dp) => (
-                  <button key={dp.displayId} className={`btn sm ${controlDisplayId === dp.displayId ? 'primary' : ''}`} onClick={() => setControlDisplayId(dp.displayId)}>
-                    {dp.name || (dp.displayId === 0 ? '物理主屏' : `虚拟屏 #${dp.displayId}`)}
-                  </button>
-                ))}
-                {liveDev.platform === 'android' && (
-                  <button className="btn sm" onClick={async () => {
-                    const pkg = window.prompt('可选填 App 包名（留空开空虚拟屏）：', '')
-                    if (pkg === null) return
-                    try {
-                      const info = await api.createVDisplay(liveDev.id, pkg.trim())
-                      setDevices(await api.devices())
-                      setControlDisplayId(info.displayId)
-                    } catch (err) { notify(String(err)) }
-                  }}>+ 新建虚拟屏</button>
-                )}
-                {controlDisplayId > 0 && liveDev.platform === 'android' && (
-                  <button className="btn sm danger" onClick={async () => {
-                    await api.destroyVDisplay(liveDev.id, controlDisplayId)
-                    setControlDisplayId(0)
-                    setDevices(await api.devices())
-                  }}>关闭虚拟屏</button>
-                )}
-              </div>
-
-              <div className="control-body">
-                <div className="control-screen">
-                  <VideoPlayer
-                    deviceId={liveDev.id}
-                    displayId={controlDisplayId}
-                    profile="control"
-                    active={true}
-                    interactive={true}
-                    onTap={(x, y) => dispatchInput(liveDev.id, { action: 'tap', displayId: controlDisplayId, x, y })}
-                    onSwipe={(x, y, x2, y2, durationMs) => dispatchInput(liveDev.id, { action: 'swipe', displayId: controlDisplayId, x, y, x2, y2, durationMs })}
-                    onText={(text) => dispatchInput(liveDev.id, { action: 'text', displayId: controlDisplayId, x: 0, y: 0, text })}
-                    onKey={(key) => dispatchInput(liveDev.id, { action: 'key', displayId: controlDisplayId, x: 0, y: 0, key })}
-                  />
-                  <AudioPlayer deviceId={liveDev.id} enabled={audioEnabled} />
-                </div>
-                <div className="control-keys">
-                  <button className="btn sm" onClick={() => dispatchInput(liveDev.id, { action: 'key', displayId: controlDisplayId, x: 0, y: 0, key: 'home' })}><IconHome size={13} /> Home</button>
-                  <button className="btn sm" onClick={() => dispatchInput(liveDev.id, { action: 'key', displayId: controlDisplayId, x: 0, y: 0, key: 'back' })}><IconBack size={13} /> 返回</button>
-                  <button className="btn sm" onClick={() => dispatchInput(liveDev.id, { action: 'key', displayId: controlDisplayId, x: 0, y: 0, key: 'recent' })}><IconLayers size={13} /> 多任务</button>
-                  <button className="btn sm" onClick={() => dispatchInput(liveDev.id, { action: 'key', displayId: controlDisplayId, x: 0, y: 0, key: 'power' })}><IconPower size={13} /> 电源</button>
-                  <button className="btn sm" onClick={() => dispatchInput(liveDev.id, { action: 'key', displayId: controlDisplayId, x: 0, y: 0, key: 'vol_up' })}>音量 +</button>
-                  <button className="btn sm" onClick={() => dispatchInput(liveDev.id, { action: 'key', displayId: controlDisplayId, x: 0, y: 0, key: 'vol_down' })}>音量 -</button>
-                  <button className="btn sm primary" onClick={() => {
-                    const txt = window.prompt('输入中文/英文文本（SDK 原生 IME）：')
-                    if (txt) dispatchInput(liveDev.id, { action: 'text', displayId: controlDisplayId, x: 0, y: 0, text: txt })
-                  }}>输入中文</button>
-                </div>
-              </div>
-            </div>
-          </div>
+          <ControlModal
+            key={win.deviceId}
+            win={win}
+            device={dev}
+            allDevices={devices}
+            syncEnabled={syncEnabled}
+            syncTargetIds={selectedIds}
+            settings={settings}
+            onChangeWin={(patch) =>
+              setControlWins((prev) => prev.map((w) => (w.deviceId === win.deviceId ? { ...w, ...patch } : w)))
+            }
+            onClose={() => setControlWins((prev) => prev.filter((w) => w.deviceId !== win.deviceId))}
+            onRefreshDevices={loadAll}
+            onToast={showToast}
+          />
         )
-      })()}
+      })}
 
-      {/* Provision / Add iPhone Modal */}
-      {activeModal === 'provision' && (
-        <div className="modal-backdrop" onClick={() => !provisioning && setActiveModal(null)}>
-          <div className="modal" style={{ width: 500 }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong>一键烧录 / 扫描添加设备</strong>
-              <button className="btn icon-only" onClick={() => !provisioning && setActiveModal(null)}><IconClose size={13} /></button>
+      {/* Context Menus */}
+      {devCtx && (
+        <DeviceContextMenu
+          x={devCtx.x}
+          y={devCtx.y}
+          device={devCtx.device}
+          selectedCount={selectedIds.length || 1}
+          groups={groups}
+          showAddress={settings.showLanAddress}
+          onClose={() => setDevCtx(null)}
+          onOpenControl={() => openControlWindow(devCtx.device)}
+          onBatchOpen={batchOpenControl}
+          onRefresh={async () => { await api.refreshDevices(); loadAll(); showToast('已刷新设备列表') }}
+          onBulkNo={() => setDialog('bulkNo')}
+          onBulkRemark={() => setDialog('bulkRemark')}
+          onMoveGroup={async (gid) => {
+            const ids = selectedIds.length > 0 ? selectedIds : [devCtx.device.id]
+            await api.batchUpdateDevices(ids.map((id) => ({ id, update: { groupId: gid } })))
+            loadAll()
+            showToast(`已移动 ${ids.length} 台设备到新分组`)
+          }}
+          onBootScript={() => setDialog('bootScript')}
+          onFileManager={() => { setFileInitialDevId(devCtx.device.id); setDialog('files') }}
+          onTextDistribute={() => setDialog('text')}
+          onToggleAddress={() => saveSettings({ ...settings, showLanAddress: !settings.showLanAddress })}
+          onProvision={() => { setProvResults([]); setDialog('provision') }}
+          onDelete={async () => {
+            const ids = selectedIds.length > 0 ? selectedIds : [devCtx.device.id]
+            if (!window.confirm(`确定删除选中的 ${ids.length} 台设备吗？`)) return
+            for (const id of ids) await api.deleteDevice(id)
+            setSelectedIds([])
+            loadAll()
+          }}
+        />
+      )}
+
+      {grpCtx && (
+        <GroupContextMenu
+          x={grpCtx.x}
+          y={grpCtx.y}
+          group={grpCtx.group}
+          canMoveUp={groups.findIndex((g) => g.id === grpCtx.group.id) > 0}
+          canMoveDown={groups.findIndex((g) => g.id === grpCtx.group.id) < groups.length - 1}
+          onClose={() => setGrpCtx(null)}
+          onRename={async () => {
+            const name = window.prompt('重命名分组：', grpCtx.group.name)
+            if (!name || !name.trim()) return
+            await api.createGroup(name.trim(), grpCtx.group.id, grpCtx.group.sortOrder)
+            setGroups(await api.groups())
+          }}
+          onMoveUp={() => reorderGroup(grpCtx.group.id, -1)}
+          onMoveDown={() => reorderGroup(grpCtx.group.id, 1)}
+          onClear={async () => {
+            await api.clearGroup(grpCtx.group.id)
+            loadAll()
+            showToast('已清空分组，设备已移回默认分组')
+          }}
+          onDelete={async () => {
+            if (!window.confirm(`确定删除分组「${grpCtx.group.name}」吗？设备将移回默认分组。`)) return
+            await api.deleteGroup(grpCtx.group.id)
+            setActiveGroup('all')
+            loadAll()
+          }}
+        />
+      )}
+
+      {/* Dialogs */}
+      {dialog === 'scripts' && (
+        <ScriptConsoleDialog
+          targetDevices={targetDevices}
+          scripts={scripts}
+          onReloadScripts={async () => setScripts(await api.scripts())}
+          onClose={() => setDialog(null)}
+          onToast={showToast}
+        />
+      )}
+      {dialog === 'apps' && (
+        <AppOpsDialog targetDevices={targetDevices} onClose={() => setDialog(null)} onToast={showToast} />
+      )}
+      {dialog === 'files' && (
+        <FileManagerAndDistributeDialog
+          devices={targetDevices.length > 0 ? targetDevices : devices}
+          initialDeviceId={fileInitialDevId}
+          onClose={() => setDialog(null)}
+          onToast={showToast}
+        />
+      )}
+      {dialog === 'text' && (
+        <TextDistributeDialog
+          devices={targetDevices.length > 0 ? targetDevices : devices}
+          onClose={() => setDialog(null)}
+          onToast={showToast}
+        />
+      )}
+      {dialog === 'scan' && (
+        <ScanDevicesDialog onClose={() => setDialog(null)} onRefresh={loadAll} onToast={showToast} />
+      )}
+      {dialog === 'settings' && (
+        <GlobalSettingsDialog settings={settings} onSave={saveSettings} onClose={() => setDialog(null)} />
+      )}
+      {dialog === 'network' && (
+        <NetworkSettingsDialog
+          settings={settings}
+          onSave={saveSettings}
+          onOpenCloud={() => setDialog('cloud')}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === 'bulkNo' && (
+        <BulkDeviceNoDialog
+          devices={targetDevices.length > 0 ? targetDevices : devices}
+          onClose={() => setDialog(null)}
+          onDone={(m) => { loadAll(); showToast(m) }}
+        />
+      )}
+      {dialog === 'bulkRemark' && (
+        <BulkRemarkDialog
+          devices={targetDevices.length > 0 ? targetDevices : devices}
+          onClose={() => setDialog(null)}
+          onDone={(m) => { loadAll(); showToast(m) }}
+        />
+      )}
+      {dialog === 'bootScript' && (
+        <BootScriptDialog
+          devices={targetDevices.length > 0 ? targetDevices : devices}
+          scripts={scripts}
+          commands={commands}
+          onClose={() => setDialog(null)}
+          onDone={(m) => { loadAll(); showToast(m) }}
+        />
+      )}
+      {dialog === 'offline' && (
+        <OfflineDevicesDialog
+          devices={devices}
+          groups={groups}
+          onClose={() => setDialog(null)}
+          onLocate={(dev) => {
+            setSideTab('all')
+            setActiveGroup('all')
+            setHighlightId(dev.id)
+            window.setTimeout(() => setHighlightId(''), 4000)
+          }}
+        />
+      )}
+
+      {/* One-Click Provisioning Modal */}
+      {dialog === 'provision' && (
+        <div className="modal-backdrop" onClick={() => setDialog(null)}>
+          <div className="modal-panel" style={{ width: 560 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="modal-title">一键烧录 AGOV v4 SDK 底座（目标 {targetDevices.length} 台）</div>
+              <button className="btn btn-sm" onClick={() => setDialog(null)}>关闭</button>
             </div>
-            <div className="side-seg" style={{ margin: 0 }}>
-              <button className={provisionTab === 'android' ? 'active' : ''} onClick={() => setProvisionTab('android')}>Android 一键烧录 ({onlineAndroidIds.length})</button>
-              <button className={provisionTab === 'ios' ? 'active' : ''} onClick={() => setProvisionTab('ios')}>iPhone 接入 (8820)</button>
-            </div>
-            {provisionTab === 'android' ? (
-              <>
-                <label className="check-row"><span>开启充电常亮（防锁屏）</span><input type="checkbox" checked={provisionOpts.stayAwake} onChange={(e) => setProvisionOpts({ ...provisionOpts, stayAwake: e.target.checked })} /></label>
-                <label className="check-row"><span>关闭过渡动画（提速省电）</span><input type="checkbox" checked={provisionOpts.disableAnim} onChange={(e) => setProvisionOpts({ ...provisionOpts, disableAnim: e.target.checked })} /></label>
-                <label className="check-row"><span>低亮度省电（防发热）</span><input type="checkbox" checked={provisionOpts.lowBrightness} onChange={(e) => setProvisionOpts({ ...provisionOpts, lowBrightness: e.target.checked })} /></label>
-                <label className="check-row"><span>静音媒体</span><input type="checkbox" checked={provisionOpts.muteMedia} onChange={(e) => setProvisionOpts({ ...provisionOpts, muteMedia: e.target.checked })} /></label>
-                {provisionResults.length > 0 && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5, maxHeight: 160, overflowY: 'auto' }}>
-                    {provisionResults.map((r) => (
-                      <div key={r.deviceId}>
-                        <div style={{ fontWeight: 600, color: r.ok ? '#4ade80' : '#fca5a5', marginBottom: 4 }}>{r.deviceId} ({r.abi}) {r.wifiIp || ''}</div>
-                        {r.steps.map((st, i) => (
-                          <div key={i} className="step-item">
-                            <span>{st.ok ? <IconCheck size={12} /> : <IconClose size={12} />} {st.name}</span>
-                            <span style={{ color: st.ok ? 'var(--text-1)' : '#fca5a5' }}>{st.detail}</span>
-                          </div>
-                        ))}
-                      </div>
-                    ))}
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="muted" style={{ fontSize: 12 }}>
+                推送预编译 agov-agent 到手机并后台常驻监听 0.0.0.0:18821（拔掉 USB 线自动无缝切 Wi-Fi 投屏 + 音频 + 虚拟屏）。
+              </div>
+              <div className="form-row" style={{ flexWrap: 'wrap' }}>
+                <label className="chk-label"><input type="checkbox" checked={provOpts.stayAwake} onChange={(e) => setProvOpts((o) => ({ ...o, stayAwake: e.target.checked }))} /> 充电常亮</label>
+                <label className="chk-label"><input type="checkbox" checked={provOpts.disableAnim} onChange={(e) => setProvOpts((o) => ({ ...o, disableAnim: e.target.checked }))} /> 关闭过渡动画</label>
+                <label className="chk-label"><input type="checkbox" checked={provOpts.lowBrightness} onChange={(e) => setProvOpts((o) => ({ ...o, lowBrightness: e.target.checked }))} /> 调低亮度省电</label>
+                <label className="chk-label"><input type="checkbox" checked={provOpts.muteMedia} onChange={(e) => setProvOpts((o) => ({ ...o, muteMedia: e.target.checked }))} /> 静音媒体音量</label>
+              </div>
+              {provResults.map((r) => (
+                <div key={r.deviceId} className="settings-sec">
+                  <div style={{ fontWeight: 600, color: r.ok ? 'var(--green)' : 'var(--red)', marginBottom: 6 }}>
+                    设备 {r.deviceId} ({r.abi}) {r.wifiIp ? `· LAN ${r.wifiIp}` : ''}
                   </div>
-                )}
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                  <button className="btn" onClick={() => setActiveModal(null)}>关闭</button>
-                  <button className="btn primary" disabled={provisioning} onClick={() => handleProvision()}>{provisioning ? '烧录中…' : '开始一键烧录'}</button>
+                  {r.steps.map((st, idx) => (
+                    <div key={idx} style={{ fontSize: 11, padding: '2px 0', color: st.ok ? 'var(--text-0)' : '#f87171' }}>
+                      {st.ok ? '✓' : '✕'} {st.name}：{st.detail}
+                    </div>
+                  ))}
                 </div>
-              </>
-            ) : (
-              <>
-                <input className="input" placeholder="192.168.10.165:8820" value={iosHost} onChange={(e) => setIosHost(e.target.value)} />
-                <input className="input" placeholder="备注名称" value={iosAlias} onChange={(e) => setIosAlias(e.target.value)} />
-                <input className="input" placeholder="Token（可选）" value={iosToken} onChange={(e) => setIosToken(e.target.value)} />
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                  <button className="btn" onClick={() => setActiveModal(null)}>取消</button>
-                  <button className="btn primary" onClick={async () => {
-                    const res = await api.addIOS(iosHost, iosToken, iosAlias)
-                    setDevices(await api.devices())
-                    notify(res.warning ? `已保存（暂未连上：${res.warning}）` : '已接入 iPhone')
-                    if (!res.warning) setActiveModal(null)
-                  }}>连接 iPhone</button>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Quick Ops Modal */}
-      {activeModal === 'ops' && (
-        <div className="modal-backdrop" onClick={() => setActiveModal(null)}>
-          <div className="modal" style={{ width: 420 }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong>批量应用与运维操作（已选 {onlineSelected.length} 台）</strong>
-              <button className="btn icon-only" onClick={() => setActiveModal(null)}><IconClose size={13} /></button>
+              ))}
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-              <button className="btn" onClick={() => handleQuickAction('screen_off')}><IconMoon size={13} /> 息屏挂机</button>
-              <button className="btn" onClick={() => handleQuickAction('screen_on')}><IconSun size={13} /> 唤醒亮屏</button>
-              <button className="btn" onClick={() => handleQuickAction('clear_bg')}><IconLayers size={13} /> 清理后台</button>
-              <button className="btn" onClick={() => handleQuickAction('reboot')}><IconPower size={13} /> 重启设备</button>
-              <button className="btn" onClick={() => handleQuickAction('wifi_adb')}><IconWifi size={13} /> 开启网络ADB</button>
-              <button className="btn" onClick={() => { const u = window.prompt('输入网址：', 'https://'); if (u) handleQuickAction('open_url', { url: u }) }}>打开网址</button>
-              <button className="btn" onClick={() => handleQuickAction('open_dev')}>开发者选项</button>
-              <button className="btn" onClick={() => handleQuickAction('open_acc')}>无障碍服务</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Scripts & Recorder Modal */}
-      {activeModal === 'scripts' && (
-        <div className="modal-backdrop" onClick={() => setActiveModal(null)}>
-          <div className="modal" style={{ width: 760 }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong>脚本指令中心（.agpkg + 操作录制）</strong>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <label className="btn primary sm" style={{ cursor: 'pointer' }}>
-                  导入 .agpkg
-                  <input type="file" accept=".agpkg,.zip" style={{ display: 'none' }} onChange={async (e) => {
-                    const f = e.target.files?.[0]; if (!f) return
-                    await api.uploadScript(f); setScripts(await api.scripts()); notify(`已导入 ${f.name}`); e.target.value = ''
-                  }} />
-                </label>
-                <button className="btn danger sm" onClick={() => api.stopDevices(onlineSelected).then(() => notify('已停止脚本'))}>停止脚本</button>
-                <button className="btn icon-only" onClick={() => setActiveModal(null)}><IconClose size={13} /></button>
-              </div>
-            </div>
-            <textarea className="input" rows={2} value={paramText} onChange={(e) => setParamText(e.target.value)} placeholder="全局参数 JSON" />
-            <table className="table">
-              <thead><tr><th>脚本</th><th>版本</th><th>平台</th><th>操作</th></tr></thead>
-              <tbody>
-                {scripts.map((s) => (
-                  <tr key={s.id}>
-                    <td>{s.name}</td><td>{s.version}</td><td>{(s.platforms || []).join(', ')}</td>
-                    <td style={{ display: 'flex', gap: 6 }}>
-                      <button className="btn sm primary" onClick={async () => {
-                        if (onlineSelected.length === 0) return notify('请先勾选设备')
-                        await api.runBatch(s.id, onlineSelected, JSON.parse(paramText || '{}'))
-                        notify('已下发运行'); setActiveModal('logs')
-                      }}><IconPlay size={11} /> 运行</button>
-                      <button className="btn sm danger" onClick={async () => { await api.deleteScript(s.id); setScripts(await api.scripts()) }}><IconTrash size={11} /></button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <strong>录制回放 ({recorded.length})</strong>
-            <table className="table">
-              <tbody>
-                {recorded.map((r) => (
-                  <tr key={r.id}>
-                    <td>{r.name}</td><td>{r.steps?.length || 0} 步</td>
-                    <td style={{ textAlign: 'right' }}>
-                      <button className="btn sm primary" onClick={async () => {
-                        if (onlineSelected.length === 0) return notify('请先勾选设备')
-                        await api.replayRecorder(r.id, onlineSelected, jitterMs); notify(`正在回放 ${r.name}`)
-                      }}>群控回放</button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* Files Modal */}
-      {activeModal === 'files' && (
-        <div className="modal-backdrop" onClick={() => setActiveModal(null)}>
-          <div className="modal" style={{ width: 820 }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong>批量文件上传与管理</strong>
-              <button className="btn icon-only" onClick={() => setActiveModal(null)}><IconClose size={13} /></button>
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-              <div>
-                <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
-                  <input className="input" style={{ flex: 1 }} placeholder="本机路径" value={localDir} onChange={(e) => setLocalDir(e.target.value)} />
-                  <button className="btn sm" onClick={async () => setLocalFiles(await api.listLocalFiles(localDir))}>打开</button>
-                </div>
-                <div style={{ maxHeight: 380, overflowY: 'auto' }}>
-                  <table className="table"><tbody>
-                    {localFiles.map((f) => (
-                      <tr key={f.path}>
-                        <td style={{ cursor: f.isDir ? 'pointer' : 'default' }} onClick={async () => { if (f.isDir) { setLocalDir(f.path); setLocalFiles(await api.listLocalFiles(f.path)) } }}>
-                          {f.isDir ? <IconFolder size={13} /> : <IconFile size={13} />} {f.name}
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          {!f.isDir && <button className="btn sm" onClick={async () => {
-                            const targets = onlineSelected.length > 0 ? onlineSelected : (fileDeviceId ? [fileDeviceId] : [])
-                            if (targets.length === 0) return notify('请先选设备')
-                            await api.pushFiles(targets.map((id) => ({ deviceId: id, localPath: f.path, remotePath: `${deviceDir.replace(/\/$/, '')}/${f.name}` })))
-                            notify(`已推送到 ${targets.length} 台设备`)
-                          }}>推送</button>}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody></table>
-                </div>
-              </div>
-              <div>
-                <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
-                  <input className="input" style={{ flex: 1 }} value={deviceDir} onChange={(e) => setDeviceDir(e.target.value)} />
-                  <button className="btn sm" onClick={async () => fileDeviceId && setDeviceFiles(await api.listDeviceFiles(fileDeviceId, deviceDir))}>刷新</button>
-                </div>
-                <div style={{ maxHeight: 380, overflowY: 'auto' }}>
-                  <table className="table"><tbody>
-                    {deviceFiles.map((f) => (
-                      <tr key={f.path}>
-                        <td style={{ cursor: f.isDir ? 'pointer' : 'default' }} onClick={async () => { if (f.isDir && fileDeviceId) { setDeviceDir(f.path); setDeviceFiles(await api.listDeviceFiles(fileDeviceId, f.path)) } }}>
-                          {f.isDir ? <IconFolder size={13} /> : <IconFile size={13} />} {f.name}
-                        </td>
-                        <td style={{ textAlign: 'right', color: 'var(--text-2)' }}>{f.isDir ? '' : `${f.size} B`}</td>
-                      </tr>
-                    ))}
-                  </tbody></table>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Logs Modal */}
-      {activeModal === 'logs' && (
-        <div className="modal-backdrop" onClick={() => setActiveModal(null)}>
-          <div className="modal" style={{ width: 760 }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong>实时运行日志 ({logs.length})</strong>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button className="btn sm danger" onClick={async () => { await api.clearLogs(); setLogs([]) }}>清空</button>
-                <button className="btn icon-only" onClick={() => setActiveModal(null)}><IconClose size={13} /></button>
-              </div>
-            </div>
-            <div className="log-box">
-              {logs.map((l, i) => <div key={i} className={`log-line ${l.level}`}>[{new Date(l.ts).toLocaleTimeString()}] [{l.deviceId}] {l.message}</div>)}
+            <div className="modal-footer">
+              <button className="btn" onClick={() => setDialog(null)}>关闭</button>
+              <button className="btn btn-primary" disabled={provBusy} onClick={runProvision}>
+                {provBusy ? '烧录中…' : '开始一键烧录'}
+              </button>
             </div>
           </div>
         </div>
       )}
 
       {/* Cloud Server & FRP Modal */}
-      {activeModal === 'cloud' && (
-        <div className="modal-backdrop" onClick={() => setActiveModal(null)}>
-          <div className="modal" style={{ width: 480 }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong>AGOV Server 云端总控与 FRP 中继</strong>
-              <button className="btn icon-only" onClick={() => setActiveModal(null)}><IconClose size={13} /></button>
+      {dialog === 'cloud' && (
+        <div className="modal-backdrop" onClick={() => setDialog(null)}>
+          <div className="modal-panel" style={{ width: 520 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="modal-title">云转配置 / AGOV Server 账号与卡密</div>
+              <button className="btn btn-sm" onClick={() => setDialog(null)}>关闭</button>
             </div>
-            <input className="input" value={cloud.serverUrl} onChange={(e) => setCloud({ ...cloud, serverUrl: e.target.value })} placeholder="http://127.0.0.1:18880" />
-            {!cloud.token ? (
-              <>
-                <input className="input" value={loginUser} onChange={(e) => setLoginUser(e.target.value)} placeholder="账号" />
-                <input className="input" type="password" value={loginPass} onChange={(e) => setLoginPass(e.target.value)} placeholder="密码" />
-                <button className="btn primary" onClick={async () => {
-                  try { setCloud(await api.cloudLogin(cloud.serverUrl, loginUser, loginPass)); notify('云端登录成功') } catch (e) { notify(String(e)) }
-                }}>登录云端总控</button>
-              </>
-            ) : (
-              <>
-                <div className="step-item"><span>当前账号</span><strong>{cloud.username} ({cloud.plan})</strong></div>
-                <div className="step-item"><span>设备配额</span><span>{cloud.maxDevices} 台</span></div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <input className="input" style={{ flex: 1 }} value={redeemCode} onChange={(e) => setRedeemCode(e.target.value)} placeholder="输入卡密兑换" />
-                  <button className="btn primary" onClick={async () => { try { setCloud(await api.cloudRedeem(redeemCode)); setRedeemCode(''); notify('兑换成功') } catch (e) { notify(String(e)) } }}>兑换</button>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <input className="input" placeholder="AGOV Server 地址" value={cloudUrl} onChange={(e) => setCloudUrl(e.target.value)} />
+              <div className="form-row">
+                <input className="input" placeholder="账号" value={cloudUser} onChange={(e) => setCloudUser(e.target.value)} />
+                <input className="input" type="password" placeholder="密码" value={cloudPass} onChange={(e) => setCloudPass(e.target.value)} />
+                <button
+                  className="btn btn-primary"
+                  onClick={async () => {
+                    try {
+                      const c = await api.cloudLogin(cloudUrl, cloudUser, cloudPass)
+                      setCloud(c)
+                      showToast(`已登录云端：${c.username}`)
+                    } catch (e) {
+                      showToast((e as Error).message)
+                    }
+                  }}
+                >
+                  登录
+                </button>
+              </div>
+              <div className="form-row">
+                <input className="input" placeholder="输入卡密激活会员/配额" value={redeemCode} onChange={(e) => setRedeemCode(e.target.value)} />
+                <button
+                  className="btn"
+                  onClick={async () => {
+                    try {
+                      const c = await api.cloudRedeem(redeemCode)
+                      setCloud(c)
+                      showToast('卡密激活成功')
+                    } catch (e) {
+                      showToast((e as Error).message)
+                    }
+                  }}
+                >
+                  激活卡密
+                </button>
+                <button
+                  className="btn"
+                  onClick={async () => {
+                    try {
+                      const c = await api.cloudRelayTicket()
+                      setCloud(c)
+                      showToast('已签发 FRP 中转凭证')
+                    } catch (e) {
+                      showToast((e as Error).message)
+                    }
+                  }}
+                >
+                  获取 FRP 凭证
+                </button>
+              </div>
+              {cloud.frpsAddr && (
+                <div className="muted" style={{ fontSize: 11 }}>
+                  FRP 中继：{cloud.frpsAddr} · 节点：{cloud.nodeName}
                 </div>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button className="btn" style={{ flex: 1 }} onClick={async () => { try { setCloud(await api.cloudRelayTicket()); notify('已申请 FRP 票据') } catch (e) { notify(String(e)) } }}>申请 FRP 中转票据</button>
-                  <button className="btn danger" onClick={async () => { setCloud(await api.cloudLogout()); notify('已退出') }}>退出登录</button>
-                </div>
-                {cloud.frpTicket && <div className="step-item"><span>FRP 票据</span><span style={{ fontFamily: 'monospace' }}>{cloud.frpTicket}</span></div>}
-              </>
-            )}
+              )}
+            </div>
           </div>
         </div>
       )}
-
-      {toast && <div className="toast">{toast}</div>}
     </div>
   )
 }

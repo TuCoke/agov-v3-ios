@@ -150,6 +150,28 @@ func (s *Server) Handler() http.Handler {
 		}
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	})
+	mux.HandleFunc("POST /api/groups/{id}/clear", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Store.ClearGroup(r.PathValue("id")); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		_ = s.Transport.Refresh(r.Context())
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/groups/reorder", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			IDs []string `json:"ids"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if err := s.Store.ReorderGroups(req.IDs); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
 
 	// Devices
 	mux.HandleFunc("GET /api/devices", func(w http.ResponseWriter, r *http.Request) {
@@ -186,6 +208,165 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("DELETE /api/devices/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.Transport.DeleteDevice(r.PathValue("id")); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/devices/batch-update", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Items []struct {
+				ID     string                       `json:"id"`
+				Update protocol.UpdateDeviceRequest `json:"update"`
+			} `json:"items"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		errs := map[string]string{}
+		for _, it := range req.Items {
+			if err := s.Transport.UpdateDevice(it.ID, it.Update); err != nil {
+				errs[it.ID] = err.Error()
+			}
+		}
+		writeJSON(w, 200, map[string]any{"errors": errs})
+	})
+	mux.HandleFunc("POST /api/devices/text-distribute", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Items    []protocol.TextDistributeItem `json:"items"`
+			Mode     string                        `json:"mode"` // input | file
+			SavePath string                        `json:"savePath"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		errs := s.Transport.DistributeText(r.Context(), req.Items, req.Mode, req.SavePath)
+		writeJSON(w, 200, map[string]any{"errors": errs})
+	})
+	mux.HandleFunc("POST /api/devices/scan", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			StartIP string `json:"startIp"`
+			EndIP   string `json:"endIp"`
+			Port    int    `json:"port"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		list, err := s.Transport.ScanLAN(r.Context(), req.StartIP, req.EndIP, req.Port)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, list)
+	})
+
+	// Apps (list / launch / stop / clear / uninstall)
+	mux.HandleFunc("GET /api/devices/{id}/apps", func(w http.ResponseWriter, r *http.Request) {
+		incSys := r.URL.Query().Get("system") == "1"
+		list, err := s.Transport.ListPackages(r.Context(), r.PathValue("id"), incSys)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, list)
+	})
+	mux.HandleFunc("POST /api/apps/action", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			DeviceIDs   []string `json:"deviceIds"`
+			Action      string   `json:"action"` // launch | stop | clear | uninstall
+			PackageName string   `json:"packageName"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		results := map[string]string{}
+		for _, id := range req.DeviceIDs {
+			out, err := s.Transport.AppAction(r.Context(), id, req.Action, req.PackageName)
+			if err != nil {
+				results[id] = "失败: " + err.Error()
+			} else if out == "" {
+				results[id] = "成功"
+			} else {
+				results[id] = out
+			}
+		}
+		writeJSON(w, 200, map[string]any{"results": results})
+	})
+
+	// Saved ADB/Shell Commands & Console Execution
+	mux.HandleFunc("GET /api/commands", func(w http.ResponseWriter, r *http.Request) {
+		list, err := s.Store.ListCommands()
+		if err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		writeJSON(w, 200, list)
+	})
+	mux.HandleFunc("POST /api/commands", func(w http.ResponseWriter, r *http.Request) {
+		var c protocol.SavedCommand
+		if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if c.ID == "" {
+			c.ID = "cmd-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+		}
+		if err := s.Store.UpsertCommand(c); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, c)
+	})
+	mux.HandleFunc("DELETE /api/commands/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Store.DeleteCommand(r.PathValue("id")); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/commands/run", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			DeviceIDs []string `json:"deviceIds"`
+			Command   string   `json:"command"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		outputs := map[string]string{}
+		for _, id := range req.DeviceIDs {
+			out, err := s.Transport.RunShell(r.Context(), id, req.Command)
+			if err != nil {
+				outputs[id] = "错误: " + err.Error()
+			} else if out == "" {
+				outputs[id] = "(无输出)"
+			} else {
+				outputs[id] = out
+			}
+		}
+		writeJSON(w, 200, map[string]any{"outputs": outputs})
+	})
+
+	// Global & UI Configs (KV)
+	mux.HandleFunc("GET /api/configs", func(w http.ResponseWriter, r *http.Request) {
+		kv, err := s.Store.GetAllConfigs()
+		if err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		writeJSON(w, 200, kv)
+	})
+	mux.HandleFunc("PUT /api/configs", func(w http.ResponseWriter, r *http.Request) {
+		var kv map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&kv); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if err := s.Store.SetConfigs(kv); err != nil {
 			writeErr(w, 400, err)
 			return
 		}

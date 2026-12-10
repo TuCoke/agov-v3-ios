@@ -2,8 +2,11 @@ package transport
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -47,6 +50,10 @@ func NewManager(st *storage.Store, onChange func([]protocol.Device)) *Manager {
 				cp.Displays = []protocol.DisplayInfo{{DisplayID: 0, Name: "物理主屏", Width: w, Height: h}}
 			}
 			m.devices[cp.ID] = &cp
+			// Restore persisted LAN IP so unplugged Android devices reconnect automatically on restart
+			if cp.Platform == protocol.PlatformAndroid && cp.LanIP != "" {
+				m.adb.SetAgentLAN(cp.ID, cp.LanIP)
+			}
 		}
 	}
 	return m
@@ -125,6 +132,12 @@ func (m *Manager) Refresh(ctx context.Context) error {
 				existing.Displays = live.Displays
 				existing.LastSeen = live.LastSeen
 				existing.LastError = ""
+				if lanURL := m.adb.GetAgentLAN(id); lanURL != "" {
+					ip := strings.TrimPrefix(strings.TrimPrefix(lanURL, "http://"), "https://")
+					if host, _, err := net.SplitHostPort(ip); err == nil {
+						existing.LanIP = host
+					}
+				}
 				_ = m.store.UpsertDevice(*existing)
 				delete(onlineAndroid, id)
 			} else {
@@ -255,6 +268,18 @@ func (m *Manager) UpdateDevice(id string, req protocol.UpdateDeviceRequest) erro
 		if req.GroupID != nil && *req.GroupID != "" {
 			d.GroupID = *req.GroupID
 		}
+		if req.DeviceNo != nil {
+			d.DeviceNo = *req.DeviceNo
+		}
+		if req.LanIP != nil {
+			d.LanIP = *req.LanIP
+			if d.Platform == protocol.PlatformAndroid && *req.LanIP != "" {
+				m.adb.SetAgentLAN(d.ID, *req.LanIP)
+			}
+		}
+		if req.BootScript != nil {
+			d.BootScript = *req.BootScript
+		}
 		if req.Tags != nil {
 			d.Tags = req.Tags
 		}
@@ -320,6 +345,15 @@ func (m *Manager) listLocked() []protocol.Device {
 		if out[i].Online != out[j].Online {
 			return out[i].Online
 		}
+		if out[i].DeviceNo != out[j].DeviceNo {
+			if out[i].DeviceNo == 0 {
+				return false
+			}
+			if out[j].DeviceNo == 0 {
+				return true
+			}
+			return out[i].DeviceNo < out[j].DeviceNo
+		}
 		return out[i].ID < out[j].ID
 	})
 	return out
@@ -356,4 +390,146 @@ func (m *Manager) QuickAction(ctx context.Context, deviceID, action string, para
 		return m.adb.QuickAction(ctx, d.Endpoint, action, params)
 	}
 	return fmt.Errorf("quick action %q is currently supported on Android devices", action)
+}
+
+func (m *Manager) ListPackages(ctx context.Context, deviceID string, includeSystem bool) ([]protocol.AppPackage, error) {
+	d, ok := m.Get(deviceID)
+	if !ok {
+		return nil, fmt.Errorf("device not found: %s", deviceID)
+	}
+	if d.Platform != protocol.PlatformAndroid {
+		return []protocol.AppPackage{}, nil
+	}
+	return m.adb.ListPackages(ctx, d.Endpoint, includeSystem)
+}
+
+func (m *Manager) AppAction(ctx context.Context, deviceID, action, pkg string) (string, error) {
+	d, ok := m.Get(deviceID)
+	if !ok {
+		return "", fmt.Errorf("device not found: %s", deviceID)
+	}
+	if d.Platform != protocol.PlatformAndroid {
+		return "", errors.New("app operations currently support Android devices")
+	}
+	return m.adb.AppAction(ctx, d.Endpoint, action, pkg)
+}
+
+func (m *Manager) RunShell(ctx context.Context, deviceID, command string) (string, error) {
+	d, ok := m.Get(deviceID)
+	if !ok {
+		return "", fmt.Errorf("device not found: %s", deviceID)
+	}
+	if d.Platform != protocol.PlatformAndroid {
+		return "", errors.New("shell command currently supports Android devices")
+	}
+	return m.adb.RunShell(ctx, d.Endpoint, command)
+}
+
+func (m *Manager) DistributeText(ctx context.Context, items []protocol.TextDistributeItem, mode, savePath string) map[string]string {
+	errs := map[string]string{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, it := range items {
+		wg.Add(1)
+		go func(item protocol.TextDistributeItem) {
+			defer wg.Done()
+			var err error
+			if mode == "file" {
+				d, ok := m.Get(item.DeviceID)
+				if !ok {
+					err = errors.New("device not found")
+				} else if d.Platform == protocol.PlatformAndroid {
+					err = m.adb.WriteRemoteTextFile(ctx, d.Endpoint, savePath, item.Text)
+				} else {
+					err = errors.New("iOS file text distribute not supported yet")
+				}
+			} else {
+				err = m.SendInput(ctx, item.DeviceID, protocol.NormalizedInput{Action: "text", Text: item.Text})
+			}
+			if err != nil {
+				mu.Lock()
+				errs[item.DeviceID] = err.Error()
+				mu.Unlock()
+			}
+		}(it)
+	}
+	wg.Wait()
+	return errs
+}
+
+// ScanLAN scans an IPv4 range concurrently for Android agov-agent (18821), iOS AGScript (8820), or Network ADB (5555).
+func (m *Manager) ScanLAN(ctx context.Context, startIP, endIP string, port int) ([]protocol.ScanDeviceResult, error) {
+	sIP := net.ParseIP(strings.TrimSpace(startIP)).To4()
+	eIP := net.ParseIP(strings.TrimSpace(endIP)).To4()
+	if sIP == nil || eIP == nil {
+		return nil, errors.New("invalid IPv4 address")
+	}
+	start := binary.BigEndian.Uint32(sIP)
+	end := binary.BigEndian.Uint32(eIP)
+	if end < start {
+		start, end = end, start
+	}
+	if end-start > 255 {
+		end = start + 255
+	}
+	if port <= 0 {
+		port = 18821
+	}
+
+	var results []protocol.ScanDeviceResult
+	var mu sync.Mutex
+	sem := make(chan struct{}, 32)
+	var wg sync.WaitGroup
+	cli := &http.Client{Timeout: 650 * time.Millisecond}
+
+	for cur := start; cur <= end; cur++ {
+		if ctx.Err() != nil {
+			break
+		}
+		var ipBytes [4]byte
+		binary.BigEndian.PutUint32(ipBytes[:], cur)
+		ipStr := net.IP(ipBytes[:]).String()
+
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(ip string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			addr := fmt.Sprintf("%s:%d", ip, port)
+			conn, err := net.DialTimeout("tcp", addr, 450*time.Millisecond)
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+
+			plat := "android"
+			model := fmt.Sprintf("LAN %s:%d", ip, port)
+			if port == 8820 {
+				plat = "ios"
+				model = "iPhone (AGScript)"
+			} else if port == 5555 {
+				plat = "adb"
+				model = "Android 网络 ADB"
+			} else {
+				if resp, err := cli.Get("http://" + addr + "/v1/status"); err == nil {
+					resp.Body.Close()
+					if resp.StatusCode == 200 {
+						model = "Android (AGOV Agent v4)"
+					}
+				}
+			}
+			mu.Lock()
+			results = append(results, protocol.ScanDeviceResult{
+				IP:       ip,
+				Port:     port,
+				Platform: plat,
+				Model:    model,
+				Online:   true,
+			})
+			mu.Unlock()
+		}(ipStr)
+	}
+	wg.Wait()
+	sort.Slice(results, func(i, j int) bool { return results[i].IP < results[j].IP })
+	return results, nil
 }

@@ -35,6 +35,9 @@ type Device struct {
 	Model         string        `json:"model"`
 	OSVersion     string        `json:"osVersion,omitempty"`
 	Alias         string        `json:"alias,omitempty"`
+	DeviceNo      int           `json:"deviceNo,omitempty"`
+	LanIP         string        `json:"lanIp,omitempty"`
+	BootScript    string        `json:"bootScript,omitempty"`
 	GroupID       string        `json:"groupId"`
 	Tags          []string      `json:"tags,omitempty"`
 	Online        bool          `json:"online"`
@@ -175,9 +178,39 @@ type AddIOSDeviceRequest struct {
 }
 
 type UpdateDeviceRequest struct {
-	Alias   *string  `json:"alias,omitempty"`
-	GroupID *string  `json:"groupId,omitempty"`
-	Tags    []string `json:"tags,omitempty"`
+	Alias      *string  `json:"alias,omitempty"`
+	GroupID    *string  `json:"groupId,omitempty"`
+	DeviceNo   *int     `json:"deviceNo,omitempty"`
+	LanIP      *string  `json:"lanIp,omitempty"`
+	BootScript *string  `json:"bootScript,omitempty"`
+	Tags       []string `json:"tags,omitempty"`
+}
+
+type SavedCommand struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Command   string `json:"command"`
+	Builtin   bool   `json:"builtin,omitempty"`
+	SortOrder int    `json:"sortOrder"`
+}
+
+type AppPackage struct {
+	PackageName string `json:"packageName"`
+	Label       string `json:"label"`
+	System      bool   `json:"system"`
+}
+
+type TextDistributeItem struct {
+	DeviceID string `json:"deviceId"`
+	Text     string `json:"text"`
+}
+
+type ScanDeviceResult struct {
+	IP       string `json:"ip"`
+	Port     int    `json:"port"`
+	Platform string `json:"platform"` // android | ios | adb
+	Model    string `json:"model"`
+	Online   bool   `json:"online"`
 }
 
 type EventEnvelope struct {

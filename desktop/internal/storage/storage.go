@@ -108,13 +108,27 @@ func (s *Store) migrate() error {
 			started_at TEXT NOT NULL,
 			ended_at TEXT NOT NULL DEFAULT ''
 		);`,
+		`CREATE TABLE IF NOT EXISTS adb_commands (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			command TEXT NOT NULL DEFAULT '',
+			sort_order INTEGER NOT NULL DEFAULT 0
+		);`,
+		`CREATE TABLE IF NOT EXISTS app_configs (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return fmt.Errorf("migrate sqlite: %w", err)
 		}
 	}
-	_, _ = s.db.Exec(`INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (1, ?)`, time.Now().UTC().Format(time.RFC3339))
+	// Idempotent column upgrades for existing databases
+	_, _ = s.db.Exec(`ALTER TABLE devices ADD COLUMN device_no INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE devices ADD COLUMN lan_ip TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE devices ADD COLUMN boot_script TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (2, ?)`, time.Now().UTC().Format(time.RFC3339))
 	return nil
 }
 
@@ -160,10 +174,27 @@ func (s *Store) DeleteGroup(id string) error {
 	return err
 }
 
+func (s *Store) ClearGroup(id string) error {
+	if id == "default" {
+		return errors.New("cannot clear default group")
+	}
+	_, err := s.db.Exec(`UPDATE devices SET group_id='default' WHERE group_id=?`, id)
+	return err
+}
+
+func (s *Store) ReorderGroups(ids []string) error {
+	for i, id := range ids {
+		if _, err := s.db.Exec(`UPDATE device_groups SET sort_order=? WHERE id=?`, i, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // --- Devices ---
 
 func (s *Store) ListDevices() ([]protocol.Device, error) {
-	rows, err := s.db.Query(`SELECT id, platform, transport, endpoint, token, model, os_version, alias, group_id, tags_json, width, height, last_seen FROM devices ORDER BY id ASC`)
+	rows, err := s.db.Query(`SELECT id, platform, transport, endpoint, token, model, os_version, alias, device_no, lan_ip, boot_script, group_id, tags_json, width, height, last_seen FROM devices ORDER BY CASE WHEN device_no > 0 THEN 0 ELSE 1 END, device_no ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +203,7 @@ func (s *Store) ListDevices() ([]protocol.Device, error) {
 	for rows.Next() {
 		var d protocol.Device
 		var tagsJSON, lastSeen string
-		if err := rows.Scan(&d.ID, &d.Platform, &d.Transport, &d.Endpoint, &d.Token, &d.Model, &d.OSVersion, &d.Alias, &d.GroupID, &tagsJSON, &d.Width, &d.Height, &lastSeen); err != nil {
+		if err := rows.Scan(&d.ID, &d.Platform, &d.Transport, &d.Endpoint, &d.Token, &d.Model, &d.OSVersion, &d.Alias, &d.DeviceNo, &d.LanIP, &d.BootScript, &d.GroupID, &tagsJSON, &d.Width, &d.Height, &lastSeen); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(tagsJSON), &d.Tags)
@@ -196,8 +227,8 @@ func (s *Store) UpsertDevice(d protocol.Device) error {
 		lastSeen = time.Now().UTC()
 	}
 	_, err := s.db.Exec(`
-		INSERT INTO devices (id, platform, transport, endpoint, token, model, os_version, alias, group_id, tags_json, width, height, last_seen)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO devices (id, platform, transport, endpoint, token, model, os_version, alias, device_no, lan_ip, boot_script, group_id, tags_json, width, height, last_seen)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			platform=excluded.platform,
 			transport=excluded.transport,
@@ -206,12 +237,15 @@ func (s *Store) UpsertDevice(d protocol.Device) error {
 			model=CASE WHEN excluded.model != '' THEN excluded.model ELSE devices.model END,
 			os_version=CASE WHEN excluded.os_version != '' THEN excluded.os_version ELSE devices.os_version END,
 			alias=CASE WHEN excluded.alias != '' THEN excluded.alias ELSE devices.alias END,
+			device_no=CASE WHEN excluded.device_no > 0 THEN excluded.device_no ELSE devices.device_no END,
+			lan_ip=CASE WHEN excluded.lan_ip != '' THEN excluded.lan_ip ELSE devices.lan_ip END,
+			boot_script=CASE WHEN excluded.boot_script != '' THEN excluded.boot_script ELSE devices.boot_script END,
 			group_id=CASE WHEN excluded.group_id != '' THEN excluded.group_id ELSE devices.group_id END,
 			tags_json=CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE devices.tags_json END,
 			width=CASE WHEN excluded.width > 0 THEN excluded.width ELSE devices.width END,
 			height=CASE WHEN excluded.height > 0 THEN excluded.height ELSE devices.height END,
 			last_seen=excluded.last_seen`,
-		d.ID, d.Platform, d.Transport, d.Endpoint, d.Token, d.Model, d.OSVersion, d.Alias, d.GroupID, string(tagsJSON), d.Width, d.Height, lastSeen.UTC().Format(time.RFC3339),
+		d.ID, d.Platform, d.Transport, d.Endpoint, d.Token, d.Model, d.OSVersion, d.Alias, d.DeviceNo, d.LanIP, d.BootScript, d.GroupID, string(tagsJSON), d.Width, d.Height, lastSeen.UTC().Format(time.RFC3339),
 	)
 	return err
 }
@@ -227,9 +261,89 @@ func (s *Store) UpdateDeviceMeta(id string, req protocol.UpdateDeviceRequest) er
 			return err
 		}
 	}
+	if req.DeviceNo != nil {
+		if _, err := s.db.Exec(`UPDATE devices SET device_no=? WHERE id=?`, *req.DeviceNo, id); err != nil {
+			return err
+		}
+	}
+	if req.LanIP != nil {
+		if _, err := s.db.Exec(`UPDATE devices SET lan_ip=? WHERE id=?`, *req.LanIP, id); err != nil {
+			return err
+		}
+	}
+	if req.BootScript != nil {
+		if _, err := s.db.Exec(`UPDATE devices SET boot_script=? WHERE id=?`, *req.BootScript, id); err != nil {
+			return err
+		}
+	}
 	if req.Tags != nil {
 		b, _ := json.Marshal(req.Tags)
 		if _, err := s.db.Exec(`UPDATE devices SET tags_json=? WHERE id=?`, string(b), id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// --- Saved ADB Commands ---
+
+func (s *Store) ListCommands() ([]protocol.SavedCommand, error) {
+	rows, err := s.db.Query(`SELECT id, name, command, sort_order FROM adb_commands ORDER BY sort_order ASC, name ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []protocol.SavedCommand{}
+	for rows.Next() {
+		var c protocol.SavedCommand
+		if err := rows.Scan(&c.ID, &c.Name, &c.Command, &c.SortOrder); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpsertCommand(c protocol.SavedCommand) error {
+	if c.ID == "" || c.Name == "" {
+		return errors.New("command id and name are required")
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO adb_commands (id, name, command, sort_order)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET name=excluded.name, command=excluded.command, sort_order=excluded.sort_order`,
+		c.ID, c.Name, c.Command, c.SortOrder,
+	)
+	return err
+}
+
+func (s *Store) DeleteCommand(id string) error {
+	_, err := s.db.Exec(`DELETE FROM adb_commands WHERE id=?`, id)
+	return err
+}
+
+// --- App Configs (KV) ---
+
+func (s *Store) GetAllConfigs() (map[string]string, error) {
+	rows, err := s.db.Query(`SELECT key, value FROM app_configs`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		out[k] = v
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SetConfigs(kv map[string]string) error {
+	for k, v := range kv {
+		if _, err := s.db.Exec(`INSERT INTO app_configs (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, v); err != nil {
 			return err
 		}
 	}

@@ -720,3 +720,87 @@ func (s *Service) Provision(ctx context.Context, serial string, opts ProvisionOp
 
 	return res
 }
+
+// ListPackages lists installed third-party (and optionally system) Android packages on the device.
+func (s *Service) ListPackages(ctx context.Context, serial string, includeSystem bool) ([]protocol.AppPackage, error) {
+	args := []string{"-s", serial, "shell", "pm", "list", "packages"}
+	if !includeSystem {
+		args = append(args, "-3")
+	}
+	out, err := s.run(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	var list []protocol.AppPackage
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "package:") {
+			continue
+		}
+		pkg := strings.TrimPrefix(line, "package:")
+		if pkg == "" {
+			continue
+		}
+		parts := strings.Split(pkg, ".")
+		label := parts[len(parts)-1]
+		list = append(list, protocol.AppPackage{
+			PackageName: pkg,
+			Label:       label,
+			System:      includeSystem && (strings.HasPrefix(pkg, "com.android.") || strings.HasPrefix(pkg, "android")),
+		})
+	}
+	return list, nil
+}
+
+// AppAction performs launch / stop / clear / uninstall on an Android package.
+func (s *Service) AppAction(ctx context.Context, serial, action, pkg string) (string, error) {
+	if pkg == "" {
+		return "", errors.New("package name is required")
+	}
+	var out []byte
+	var err error
+	switch action {
+	case "launch":
+		out, err = s.run(ctx, "-s", serial, "shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1")
+	case "stop":
+		out, err = s.run(ctx, "-s", serial, "shell", "am", "force-stop", pkg)
+	case "clear":
+		out, err = s.run(ctx, "-s", serial, "shell", "pm", "clear", pkg)
+	case "uninstall":
+		out, err = s.run(ctx, "-s", serial, "uninstall", pkg)
+	default:
+		return "", fmt.Errorf("unsupported app action: %s", action)
+	}
+	return strings.TrimSpace(string(out)), err
+}
+
+// RunShell executes an arbitrary shell command on an Android device and returns combined output.
+func (s *Service) RunShell(ctx context.Context, serial, command string) (string, error) {
+	command = strings.TrimSpace(command)
+	if command == "" {
+		return "", errors.New("empty command")
+	}
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	out, err := s.run(cctx, "-s", serial, "shell", command)
+	return strings.TrimSpace(string(out)), err
+}
+
+// WriteRemoteTextFile writes text content to a file path on the Android device.
+func (s *Service) WriteRemoteTextFile(ctx context.Context, serial, remotePath, content string) error {
+	if remotePath == "" {
+		remotePath = "/sdcard/Download/agov_text.txt"
+	}
+	tmp, err := os.CreateTemp("", "agov-txt-*.txt")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmp.WriteString(content); err != nil {
+		tmp.Close()
+		return err
+	}
+	tmp.Close()
+	return s.PushFile(ctx, serial, tmpPath, remotePath)
+}
