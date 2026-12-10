@@ -502,7 +502,7 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, 200, results)
 	})
 
-	// Virtual Displays (via SDK agov-agent)
+	// Virtual Displays (via Android agov-agent or iOS agov-agent-ios)
 	mux.HandleFunc("POST /api/devices/{id}/vdisplay", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Width     int    `json:"width"`
@@ -516,11 +516,13 @@ func (s *Server) Handler() http.Handler {
 			writeErr(w, 404, errors.New("device not found"))
 			return
 		}
-		if dev.Platform != protocol.PlatformAndroid {
-			writeErr(w, 400, errors.New("virtual display creation via API currently supports Android devices"))
-			return
+		var info *protocol.DisplayInfo
+		var err error
+		if dev.Platform == protocol.PlatformIOS {
+			info, err = s.Transport.IOS().CreateVDisplay(r.Context(), dev.Endpoint, dev.Token, req.Width, req.Height, req.DPI, req.AppBundle)
+		} else {
+			info, err = s.Transport.ADB().AgentCreateVDisplay(r.Context(), dev.Endpoint, req.Width, req.Height, req.DPI, req.AppBundle)
 		}
-		info, err := s.Transport.ADB().AgentCreateVDisplay(r.Context(), dev.Endpoint, req.Width, req.Height, req.DPI, req.AppBundle)
 		if err != nil {
 			writeErr(w, 500, err)
 			return
@@ -535,7 +537,13 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		did, _ := strconv.Atoi(r.PathValue("displayId"))
-		if err := s.Transport.ADB().AgentDestroyVDisplay(r.Context(), dev.Endpoint, did); err != nil {
+		var err error
+		if dev.Platform == protocol.PlatformIOS {
+			err = s.Transport.IOS().DestroyVDisplay(r.Context(), dev.Endpoint, dev.Token, did)
+		} else {
+			err = s.Transport.ADB().AgentDestroyVDisplay(r.Context(), dev.Endpoint, did)
+		}
+		if err != nil {
 			writeErr(w, 500, err)
 			return
 		}

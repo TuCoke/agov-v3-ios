@@ -35,7 +35,7 @@ export function ControlModal({
   onRefreshDevices: () => void
   onToast: (msg: string) => void
 }) {
-  const [audioOn, setAudioOn] = useState(settings.controlAudio && device.platform === 'android')
+  const [audioOn, setAudioOn] = useState(settings.controlAudio)
   const [textInput, setTextInput] = useState('')
   const [recording, setRecording] = useState(false)
   const [recordedScripts, setRecordedScripts] = useState<RecordedScript[]>([])
@@ -288,16 +288,12 @@ export function ControlModal({
               )}
             </span>
           ))}
-          {device.platform === 'android' && (
-            <button className="ctrl-chip" title="选择 App 创建虚拟屏" onClick={openVDisplayPicker}>+虚屏</button>
-          )}
+          <button className="ctrl-chip" title="选择 App 创建虚拟屏" onClick={openVDisplayPicker}>+虚屏</button>
         </div>
         <div className="ctrl-disp-tabs">
-          {device.platform === 'android' && (
-            <button className={`ctrl-chip ${audioOn ? 'active' : ''}`} onClick={() => setAudioOn((v) => !v)}>
-              {audioOn ? '声音开' : '声音关'}
-            </button>
-          )}
+          <button className={`ctrl-chip ${audioOn ? 'active' : ''}`} onClick={() => setAudioOn((v) => !v)}>
+            {audioOn ? '声音开' : '声音关'}
+          </button>
           <button className={`ctrl-chip ${recording ? 'danger' : ''}`} onClick={toggleRecord}>
             {recording ? '停止录制' : '录制'}
           </button>
@@ -328,7 +324,7 @@ export function ControlModal({
           onText={(t) => sendInput({ action: 'text', x: 0, y: 0, text: t })}
           onKey={(k) => sendInput({ action: 'key', x: 0, y: 0, key: k })}
         />
-        <AudioPlayer deviceId={device.id} enabled={audioOn && device.online && device.platform === 'android'} />
+        <AudioPlayer deviceId={device.id} enabled={audioOn && device.online} />
 
         {keymapEnabled && (
           <div

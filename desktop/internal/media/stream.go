@@ -422,7 +422,37 @@ func (h *StreamHub) runStream(ctx context.Context, ds *deviceStream) {
 			continue
 		}
 
-		// iOS / non-Android: continuous fast binary frame stream over WebSocket
+		// iOS: aligned with Android — low-bandwidth /v1/stream for wall & virtual displays, hardware /v1/h264 for big control!
+		qcfg := h.GetQualityConfig()
+		if ds.profile == "wall" {
+			err := h.mgr.IOS().StreamFrames(ctx, dev.Endpoint, dev.Token, ds.displayID, qcfg.WallWidth, qcfg.WallQuality, qcfg.WallFPS, func(jpg []byte) {
+				h.wallBytes.Add(int64(len(jpg)))
+				ds.broadcast(packVideoFrame(FrameFlagJPEG, ds.width, ds.height, time.Now().UnixMicro(), jpg), FrameFlagJPEG)
+			})
+			if ctx.Err() != nil {
+				return
+			}
+			if err == nil {
+				continue
+			}
+		} else {
+			w, ht, _ := computeStreamProfile(dev.Width, dev.Height, ds.profile)
+			ds.width, ds.height = w, ht
+			if ds.displayID == 0 {
+				if err := h.streamIOSH264(ctx, dev.Endpoint, dev.Token, ds.displayID, qcfg.ControlMaxSide, w, ht, qcfg.ControlBitrate, qcfg.ControlFPS, ds); err == nil || ctx.Err() != nil {
+					continue
+				}
+			}
+			// Virtual display or fallback: persistent high-fps JPEG stream (/v1/stream)
+			if err := h.mgr.IOS().StreamFrames(ctx, dev.Endpoint, dev.Token, ds.displayID, 720, 68, 24, func(jpg []byte) {
+				h.controlBytes.Add(int64(len(jpg)))
+				ds.broadcast(packVideoFrame(FrameFlagJPEG, ds.width, ds.height, time.Now().UnixMicro(), jpg), FrameFlagJPEG)
+			}); err == nil || ctx.Err() != nil {
+				continue
+			}
+		}
+
+		// Final fallback for legacy AGScript builds that only expose /v1/screenshot
 		h.pumpSingleJPEG(ctx, ds)
 		interval := 250 * time.Millisecond
 		if ds.profile == "control" {
@@ -477,6 +507,18 @@ func computeStreamProfile(devW, devH int, profile string) (int, int, int) {
 	return w, h, bitrate
 }
 
+func (h *StreamHub) streamIOSH264(ctx context.Context, host, token string, displayID, maxSide, w, ht, bitrate, fps int, ds *deviceStream) error {
+	if maxSide <= 0 {
+		maxSide = 1280
+	}
+	body, err := h.mgr.IOS().OpenH264Stream(ctx, host, token, displayID, maxSide, bitrate, fps)
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	return h.consumeFramedH264(body, w, ht, ds)
+}
+
 func (h *StreamHub) streamAgentH264(ctx context.Context, serial string, displayID, maxSide, w, ht, bitrate, fps int, ds *deviceStream) error {
 	if maxSide <= 0 {
 		maxSide = 1280
@@ -486,6 +528,10 @@ func (h *StreamHub) streamAgentH264(ctx context.Context, serial string, displayI
 		return err
 	}
 	defer body.Close()
+	return h.consumeFramedH264(body, w, ht, ds)
+}
+
+func (h *StreamHub) consumeFramedH264(body io.Reader, w, ht int, ds *deviceStream) error {
 
 	var sps, pps []byte
 	produced := 0

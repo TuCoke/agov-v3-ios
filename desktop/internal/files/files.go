@@ -50,8 +50,8 @@ func (s *Service) ListDevice(ctx context.Context, deviceID, dir string) ([]proto
 	if !ok {
 		return nil, fmt.Errorf("device not found: %s", deviceID)
 	}
-	if dev.Platform != protocol.PlatformAndroid {
-		return nil, fmt.Errorf("file browser currently supports Android devices")
+	if dev.Platform == protocol.PlatformIOS {
+		return s.mgr.IOS().ListFiles(ctx, dev.Endpoint, dev.Token, dir)
 	}
 	return s.mgr.ADB().ListFiles(ctx, dev.Endpoint, dir)
 }
@@ -71,13 +71,13 @@ func (s *Service) BatchPush(ctx context.Context, items []protocol.BatchFileAssig
 				mu.Unlock()
 				return
 			}
-			if dev.Platform != protocol.PlatformAndroid {
-				mu.Lock()
-				errs[it.DeviceID] = "file push currently supports Android devices"
-				mu.Unlock()
-				return
+			var err error
+			if dev.Platform == protocol.PlatformIOS {
+				err = s.mgr.IOS().UploadFile(ctx, dev.Endpoint, dev.Token, it.LocalPath, it.RemotePath)
+			} else {
+				err = s.mgr.ADB().PushFile(ctx, dev.Endpoint, it.LocalPath, it.RemotePath)
 			}
-			if err := s.mgr.ADB().PushFile(ctx, dev.Endpoint, it.LocalPath, it.RemotePath); err != nil {
+			if err != nil {
 				mu.Lock()
 				errs[it.DeviceID] = err.Error()
 				mu.Unlock()
@@ -93,8 +93,8 @@ func (s *Service) Pull(ctx context.Context, deviceID, remotePath, localPath stri
 	if !ok {
 		return fmt.Errorf("device not found: %s", deviceID)
 	}
-	if dev.Platform != protocol.PlatformAndroid {
-		return fmt.Errorf("file pull currently supports Android devices")
+	if dev.Platform == protocol.PlatformIOS {
+		return s.mgr.IOS().DownloadFile(ctx, dev.Endpoint, dev.Token, remotePath, localPath)
 	}
 	return s.mgr.ADB().PullFile(ctx, dev.Endpoint, remotePath, localPath)
 }

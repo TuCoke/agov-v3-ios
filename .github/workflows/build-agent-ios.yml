@@ -1,0 +1,67 @@
+name: Build iOS Cloud Agent IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [v4]
+    paths:
+      - 'agent-ios/**'
+
+jobs:
+  build-ios-agent:
+    runs-on: macos-15
+    steps:
+      - name: Checkout agov-cloud
+        uses: actions/checkout@v4
+
+      - name: Checkout v4 iOS SDK (TuCoke/agov-v3-ios)
+        uses: actions/checkout@v4
+        with:
+          repository: TuCoke/agov-v3-ios
+          ref: v4
+          path: _sdk
+
+      - name: Setup Go 1.25
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+
+      - name: Build arm64 iOS agent binary
+        working-directory: agent-ios
+        run: |
+          go mod edit -replace gomaton.dev/sdk=../_sdk/ios/sdk
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          CC="$(xcrun --sdk iphoneos -f clang)"
+          export CGO_ENABLED=1 GOOS=ios GOARCH=arm64
+          export CC="$CC"
+          export CGO_CFLAGS="-isysroot $SDK -arch arm64 -miphoneos-version-min=15.0"
+          export CGO_LDFLAGS="-isysroot $SDK -arch arm64 -miphoneos-version-min=15.0"
+          go build -trimpath -o ../out/ios/AGOVAgent .
+
+      - name: Package TrollStore unsigned IPA
+        run: |
+          mkdir -p out/ios/Payload/AGOVAgent.app
+          cp out/ios/AGOVAgent out/ios/Payload/AGOVAgent.app/AGOVAgent
+          chmod +x out/ios/Payload/AGOVAgent.app/AGOVAgent
+          cat > out/ios/Payload/AGOVAgent.app/Info.plist << 'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key><string>AGOVAgent</string>
+            <key>CFBundleIdentifier</key><string>dev.agov.cloud.agent</string>
+            <key>CFBundleName</key><string>AGOVAgent</string>
+            <key>CFBundleShortVersionString</key><string>4.0.0</string>
+            <key>CFBundleVersion</key><string>400</string>
+            <key>MinimumOSVersion</key><string>15.0</string>
+            <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+          </dict>
+          </plist>
+          EOF
+          cd out/ios && zip -r AGOVAgent-iOS-unsigned.ipa Payload
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AGOVAgent-iOS-unsigned
+          path: out/ios/AGOVAgent-iOS-unsigned.ipa

@@ -193,6 +193,15 @@ func (m *Manager) Refresh(ctx context.Context) error {
 						existing.Height = r.st.Height
 						existing.Displays = []protocol.DisplayInfo{{DisplayID: 0, Name: "物理主屏", Width: r.st.Width, Height: r.st.Height}}
 					}
+					if r.st.Battery >= 0 {
+						existing.Battery = r.st.Battery
+					}
+					if len(r.st.Displays) > 0 {
+						existing.Displays = r.st.Displays
+					}
+					if r.st.WifiIP != "" {
+						existing.LanIP = r.st.WifiIP
+					}
 				}
 				_ = m.store.UpsertDevice(*existing)
 			} else {
@@ -397,8 +406,8 @@ func (m *Manager) ListPackages(ctx context.Context, deviceID string, includeSyst
 	if !ok {
 		return nil, fmt.Errorf("device not found: %s", deviceID)
 	}
-	if d.Platform != protocol.PlatformAndroid {
-		return []protocol.AppPackage{}, nil
+	if d.Platform == protocol.PlatformIOS {
+		return m.ios.ListPackages(ctx, d.Endpoint, d.Token, includeSystem)
 	}
 	return m.adb.ListPackages(ctx, d.Endpoint, includeSystem)
 }
@@ -408,8 +417,8 @@ func (m *Manager) AppAction(ctx context.Context, deviceID, action, pkg string) (
 	if !ok {
 		return "", fmt.Errorf("device not found: %s", deviceID)
 	}
-	if d.Platform != protocol.PlatformAndroid {
-		return "", errors.New("app operations currently support Android devices")
+	if d.Platform == protocol.PlatformIOS {
+		return m.ios.AppAction(ctx, d.Endpoint, d.Token, action, pkg, 0)
 	}
 	return m.adb.AppAction(ctx, d.Endpoint, action, pkg)
 }
@@ -419,8 +428,8 @@ func (m *Manager) RunShell(ctx context.Context, deviceID, command string) (strin
 	if !ok {
 		return "", fmt.Errorf("device not found: %s", deviceID)
 	}
-	if d.Platform != protocol.PlatformAndroid {
-		return "", errors.New("shell command currently supports Android devices")
+	if d.Platform == protocol.PlatformIOS {
+		return m.ios.RunShell(ctx, d.Endpoint, d.Token, command)
 	}
 	return m.adb.RunShell(ctx, d.Endpoint, command)
 }
@@ -438,10 +447,10 @@ func (m *Manager) DistributeText(ctx context.Context, items []protocol.TextDistr
 				d, ok := m.Get(item.DeviceID)
 				if !ok {
 					err = errors.New("device not found")
-				} else if d.Platform == protocol.PlatformAndroid {
-					err = m.adb.WriteRemoteTextFile(ctx, d.Endpoint, savePath, item.Text)
+				} else if d.Platform == protocol.PlatformIOS {
+					err = m.ios.WriteRemoteTextFile(ctx, d.Endpoint, d.Token, savePath, item.Text)
 				} else {
-					err = errors.New("iOS file text distribute not supported yet")
+					err = m.adb.WriteRemoteTextFile(ctx, d.Endpoint, savePath, item.Text)
 				}
 			} else {
 				err = m.SendInput(ctx, item.DeviceID, protocol.NormalizedInput{Action: "text", Text: item.Text})
