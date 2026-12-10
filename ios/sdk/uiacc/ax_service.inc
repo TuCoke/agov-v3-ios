@@ -17,8 +17,11 @@ int AXInitializeMobileServices(void) {
         void *lib=dlopen("/usr/lib/libAccessibility.dylib",RTLD_NOW);
         void (*automation)(Boolean)=lib ? dlsym(lib,"_AXSSetAutomationEnabled") : NULL;
         void (*accessibility)(void)=lib ? dlsym(lib,"_AXSSetAccessibilityEnabled") : NULL;
+        void (*appAccessibility)(Boolean)=lib ? dlsym(lib,"_AXSSetApplicationAccessibilityEnabled") : NULL;
         if (!automation || !accessibility) return 73;
-        automation(true); accessibility();
+        automation(true);
+        if (appAccessibility) appAccessibility(true);
+        accessibility();
     }
     return 0;
 }

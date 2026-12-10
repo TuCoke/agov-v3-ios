@@ -253,7 +253,7 @@ func sweepOnce(displayId int) ([]UiObject, error) {
 			}
 			sweepMu.Lock()
 			var buf [256]C.char
-			p := C.AGUIAccSweep(C.int(displayId), C.int(source.PID), C.int(source.Width), C.int(source.Height), C.double(source.Scale), &buf[0], C.size_t(len(buf)))
+			p := C.AGUIAccSweepForContext(C.int(displayId), C.int(source.PID), C.uint32_t(source.ContextID), C.int(source.Width), C.int(source.Height), C.double(source.Scale), &buf[0], C.size_t(len(buf)))
 			if p == nil {
 				err = fmt.Errorf("secondary AX: %s", C.GoString(&buf[0]))
 			} else {

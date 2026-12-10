@@ -285,7 +285,7 @@ func compileIOSNative(root, chain, project string, options *iosBuildOptions, hos
 		}
 	}
 	flags = append(flags, "-lc++", "-lSystem", "-lobjc")
-	for _, framework := range []string{"JavaScriptCore", "ImageIO", "Foundation", "UIKit", "CoreFoundation", "CoreGraphics", "QuartzCore", "IOKit", "Security", "VideoToolbox", "CoreVideo", "CoreMedia", "Accelerate", "IOSurface", "NetworkExtension", "UserNotifications", "Photos", "MobileCoreServices", "AVFoundation"} {
+	for _, framework := range []string{"JavaScriptCore", "ImageIO", "Foundation", "UIKit", "CoreFoundation", "CoreGraphics", "QuartzCore", "IOKit", "Security", "VideoToolbox", "CoreVideo", "CoreMedia", "Accelerate", "IOSurface", "NetworkExtension", "UserNotifications", "Photos", "MobileCoreServices", "AVFoundation", "AudioToolbox"} {
 		flags = append(flags, "-framework", framework)
 	}
 	flags = append(flags, "-lresolv")

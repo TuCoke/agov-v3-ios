@@ -19,6 +19,7 @@
 #define AXK_ROLE      5003  // NSString  UIKit 类名
 #define AXK_CLASS2    5004  // NSString  次要类名
 #define AXK_IDENT     5019  // NSString  accessibilityIdentifier
+#define AXK_CONTEXT_ID 2021 // NSNumber  window/scene CALayerHost contextId
 #define AXK_ENABLED   5034  // NSNumber  isAccessibilityElement / enabled
 #define AXK_SNAPSHOT  5039  // NSDictionary  UIAccessibilitySnapshotKey* 子树
 

@@ -5,6 +5,23 @@
 // thread so simultaneous primary/secondary queries cannot overwrite it.
 static _Thread_local int ag_ax_copy_status = 0;
 
+static void ag_ax_set_timeout(CFTypeRef element, float seconds) {
+    if (!element) return;
+    static int (*setTimeout)(CFTypeRef, float) = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        setTimeout = dlsym(RTLD_DEFAULT, "AXUIElementSetMessagingTimeout");
+    });
+    if (setTimeout) setTimeout(element, seconds);
+}
+
+static BOOL ag_ax_is_transient_error(int status) {
+    // -25202 invalid element, -25204 cannotComplete, -25208 apiDisabled,
+    // -25211 serverNotFound, -25215 stale observer/IPC after lock or lifecycle change.
+    return status == -25202 || status == -25204 || status == -25208 ||
+           status == -25211 || status == -25215;
+}
+
 static NSMethodSignature *ag_ax_method(id object, SEL selector, NSUInteger argc) {
     if (![object respondsToSelector:selector]) return nil;
     NSMethodSignature *signature = [object methodSignatureForSelector:selector];
@@ -84,6 +101,7 @@ static NSDictionary *ag_ax_primary_snapshot_once(void) {
     if (pid <= 0) return nil;
     CFTypeRef springboard = createApp(pid);
     if (!springboard) return nil;
+    ag_ax_set_timeout(springboard, 1.5f);
     CFTypeRef applications = NULL;
     @try {
         // 1102 is the same foreground application list used by currentApplications.
@@ -111,6 +129,7 @@ static NSDictionary *ag_ax_target_snapshot_once(pid_t pid) {
     if (!createApp || ![uiClass respondsToSelector:wrap]) return nil;
     CFTypeRef application = createApp(pid);
     if (!application) return nil;
+    ag_ax_set_timeout(application, 1.5f);
     BOOL trace=getenv("AGOV_AX_TRACE") && strcmp(getenv("AGOV_AX_TRACE"),"1")==0;
     NSTimeInterval began=trace ? NSProcessInfo.processInfo.systemUptime : 0;
     if(trace)NSLog(@"[AX trace] snapshot begin pid=%d",pid);
@@ -139,6 +158,11 @@ static NSDictionary *ag_ax_target_snapshot(pid_t pid) {
     ax_load_frameworks();
     NSDictionary *snapshot = ag_ax_target_snapshot_once(pid);
     if (snapshot) return snapshot;
+    if (ag_ax_is_transient_error(ag_ax_copy_status)) {
+        usleep(60000);
+        snapshot = ag_ax_target_snapshot_once(pid);
+        if (snapshot) return snapshot;
+    }
 
     // Coalesce recovery across callers, then recheck in case another caller
     // already restored the service. A valid snapshot, not a setting or count,
@@ -150,17 +174,17 @@ static NSDictionary *ag_ax_target_snapshot(pid_t pid) {
         snapshot = ag_ax_target_snapshot_once(pid);
         if (snapshot) return snapshot;
         // One failed display must not make every queued display repeat a
-        // one-second recovery. Fast snapshot reads remain allowed throughout.
+        // recovery cycle. Fast snapshot reads remain allowed throughout.
         if (NSProcessInfo.processInfo.systemUptime < nextRecovery) return nil;
         nextRecovery = NSProcessInfo.processInfo.systemUptime + 5.0;
         ax_invalidate_node_services();
         ax_initialize_node_services();
-        NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 1.0;
+        NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 1.8;
         do {
             snapshot = ag_ax_target_snapshot_once(pid);
             if (snapshot) return snapshot;
             if (NSProcessInfo.processInfo.systemUptime >= deadline) break;
-            usleep(50000);
+            usleep(60000);
         } while (YES);
         return nil;
     } @finally {

@@ -51,12 +51,72 @@ static void aguiRows(NSDictionary *snapshot, CGRect parentFrame, int parent, int
     }
     row[@"childCount"]=@(kept);
 }
+static uint32_t aguiSnapshotContextId(NSDictionary *node) {
+    if (![node isKindOfClass:NSDictionary.class]) return 0;
+    NSDictionary *attrs = node[@"UIAccessibilitySnapshotKeyAttributes"];
+    if ([attrs isKindOfClass:NSDictionary.class]) {
+        id val = attrs[@(AXK_CONTEXT_ID)];
+        if ([val respondsToSelector:@selector(unsignedIntValue)]) {
+            uint32_t cid = [val unsignedIntValue];
+            if (cid != 0) return cid;
+        }
+    }
+    id ref = node[@"UIAccessibilitySnapshotKeyElement"];
+    if (ref) {
+        SEL ctxSel = sel_registerName("windowContextId");
+        if ([ref respondsToSelector:ctxSel]) {
+            uint32_t cid = ((uint32_t(*)(id, SEL))objc_msgSend)(ref, ctxSel);
+            if (cid != 0) return cid;
+        }
+    }
+    return 0;
+}
+
+static void aguiCollectContextMatches(NSDictionary *node, uint32_t targetContextId, NSUInteger depth,
+                                      NSMutableArray *matched, BOOL *sawAnyContext) {
+    if (depth > 3 || ![node isKindOfClass:NSDictionary.class]) return;
+    uint32_t cid = aguiSnapshotContextId(node);
+    if (cid != 0) {
+        *sawAnyContext = YES;
+        if (cid == targetContextId) {
+            [matched addObject:node];
+            return;
+        }
+    }
+    NSArray *children = node[@"UIAccessibilitySnapshotKeyChildren"];
+    if (![children isKindOfClass:NSArray.class]) return;
+    for (NSDictionary *child in children) {
+        aguiCollectContextMatches(child, targetContextId, depth + 1, matched, sawAnyContext);
+    }
+}
+
+static NSDictionary *aguiFilterSnapshotForContext(NSDictionary *snapshot, uint32_t targetContextId) {
+    if (!targetContextId || ![snapshot isKindOfClass:NSDictionary.class]) return snapshot;
+    if (aguiSnapshotContextId(snapshot) == targetContextId) return snapshot;
+    NSMutableArray *matched = [NSMutableArray array];
+    BOOL sawAnyContext = NO;
+    aguiCollectContextMatches(snapshot, targetContextId, 0, matched, &sawAnyContext);
+    if (matched.count == 0) {
+        // If no window in this snapshot exposes a contextId (single-scene app or OS),
+        // keep the original snapshot; if other windows explicitly expose different
+        // contextIds, return nil so secondary display never leaks primary-screen nodes.
+        return sawAnyContext ? nil : snapshot;
+    }
+    if (matched.count == 1) return matched[0];
+    NSMutableDictionary *filtered = [snapshot mutableCopy];
+    filtered[@"UIAccessibilitySnapshotKeyChildren"] = matched;
+    return filtered;
+}
+
 void AGUIAccForget(int display) {
     pthread_mutex_lock(&aguiLock);
     @try { [aguiDisplays removeObjectForKey:@(display)]; }
     @finally { pthread_mutex_unlock(&aguiLock); }
 }
 char *AGUIAccSweep(int display,int pid,int width,int height,double scale,char *err,size_t cap) {
+    return AGUIAccSweepForContext(display,pid,0,width,height,scale,err,cap);
+}
+char *AGUIAccSweepForContext(int display,int pid,uint32_t contextId,int width,int height,double scale,char *err,size_t cap) {
     @autoreleasepool {
         pthread_mutex_lock(&aguiLock);
         @try {
@@ -67,6 +127,11 @@ char *AGUIAccSweep(int display,int pid,int width,int height,double scale,char *e
             ax_load_frameworks(); ax_probe_screen();
             NSDictionary *snapshot=ag_ax_target_snapshot(pid);
             if (!snapshot) @throw [NSException exceptionWithName:@"AX" reason:[NSString stringWithFormat:@"snapshot unavailable (pid=%d copyStatus=%d); %@",pid,ag_ax_copy_status,ax_service_diagnostic()] userInfo:nil];
+            if (display>0 && contextId!=0) {
+                NSDictionary *scoped=aguiFilterSnapshotForContext(snapshot,contextId);
+                if (!scoped) @throw [NSException exceptionWithName:@"AX" reason:[NSString stringWithFormat:@"no AX window matched secondary contextId=%u (pid=%d)",contextId,pid] userInfo:nil];
+                snapshot=scoped;
+            }
             NSDictionary *old=aguiDisplays[@(display)];
             NSMutableArray *rows=[NSMutableArray array];
             NSMapTable *ids=[NSMapTable strongToStrongObjectsMapTable];

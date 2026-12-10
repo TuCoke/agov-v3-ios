@@ -50,7 +50,11 @@ static id AGDisplayConfiguration(CGSize size) {
     return configuration;
 }
 
+static uint32_t AGRemoteContext(CALayer *layer);
+
 @interface AGFrontBoardScene ()
++ (id)findExistingSceneForBundle:(NSString *)bundle pid:(int)pid;
++ (instancetype)adoptExistingSceneForBundle:(NSString *)bundle handle:(id)handle pid:(int)pid size:(CGSize)size;
 + (instancetype)connectRunningBundle:(NSString *)bundle size:(CGSize)size sceneID:(NSString *)sceneID
                       configuration:(id)configuration error:(NSError **)error;
 - (void)connectPendingBundle:(NSString *)bundle size:(CGSize)size attempt:(NSUInteger)attempt;
@@ -74,6 +78,8 @@ static id AGDisplayConfiguration(CGSize size) {
     int _pid;
     int _previousPID;
     BOOL _targetRestarted;
+    BOOL _adoptedExistingScene;
+    id _savedOriginalSettings;
     NSString *_launchPhase;
     CFTimeInterval _exitDeadline;
     NSUInteger _providerCalls;
@@ -265,6 +271,15 @@ static id AGDisplayConfiguration(CGSize size) {
             ((int(*)(id,SEL))objc_msgSend)(handle,pidSelector) : 0;
         if (pending->_previousPID==1 || pending->_previousPID==getpid())
             @throw [NSException exceptionWithName:@"InvalidTarget" reason:@"Refusing to restart PID 1 or this host" userInfo:nil];
+        const char *adoptEnv=getenv("AGOV_IOS_ADOPT_SCENE");
+        BOOL allowAdopt=(!adoptEnv || strcmp(adoptEnv,"0")!=0);
+        if (allowAdopt && pending->_previousPID>1) {
+            AGFrontBoardScene *adopted=[self adoptExistingSceneForBundle:bundle handle:handle pid:pending->_previousPID size:size];
+            if (adopted) {
+                NSLog(@"[FrontBoard] adopted existing live scene without restart bundle=%@ pid=%d scene=%@",bundle,pending->_previousPID,adopted->_sceneID);
+                return adopted;
+            }
+        }
         pending->_launchPhase=@"waiting-process-exit";
         if (pending->_previousPID>1) {
             NSLog(@"[FrontBoard] cold launch: ending previous target bundle=%@ pid=%d",bundle,pending->_previousPID);
@@ -286,6 +301,77 @@ static id AGDisplayConfiguration(CGSize size) {
         [pending disconnect];
         if (error) *error=[NSError errorWithDomain:@"dev.gomaton.frontboard" code:2 userInfo:@{
             NSLocalizedDescriptionKey:reason}];
+        return nil;
+    }
+}
++ (id)findExistingSceneForBundle:(NSString *)bundle pid:(int)pid {
+    id manager=AGCall(NSClassFromString(@"FBSceneManager"),@"sharedInstance");
+    if (!manager) return nil;
+    id scenes=AGCall(manager,@"scenes");
+    if (![scenes isKindOfClass:NSSet.class] && ![scenes isKindOfClass:NSArray.class]) {
+        scenes=AGCall(manager,@"allScenes");
+    }
+    if (![scenes isKindOfClass:NSSet.class] && ![scenes isKindOfClass:NSArray.class]) return nil;
+    SEL pidSel=NSSelectorFromString(@"pid");
+    SEL validSel=NSSelectorFromString(@"isValid");
+    for (id scene in scenes) {
+        if ([scene respondsToSelector:validSel] && !((BOOL(*)(id,SEL))objc_msgSend)(scene,validSel)) continue;
+        NSString *sid=AGCall(scene,@"identifier");
+        if (![sid isKindOfClass:NSString.class] || !sid.length) continue;
+        // Skip scenes already created by our own virtual display host.
+        if ([sid hasPrefix:@"dev.gomaton.display."]) continue;
+        id clientProcess=AGCall(scene,@"clientProcess");
+        int scenePID=(clientProcess && [clientProcess respondsToSelector:pidSel]) ?
+            ((int(*)(id,SEL))objc_msgSend)(clientProcess,pidSel) : 0;
+        BOOL matched=(scenePID==pid && pid>1);
+        if (!matched && bundle.length) {
+            NSString *procBundle=AGCall(clientProcess,@"bundleIdentifier");
+            if ([procBundle isKindOfClass:NSString.class] && [procBundle isEqualToString:bundle]) matched=YES;
+        }
+        if (matched) return scene;
+    }
+    return nil;
+}
++ (instancetype)adoptExistingSceneForBundle:(NSString *)bundle handle:(id)handle pid:(int)pid size:(CGSize)size {
+    id existing=[self findExistingSceneForBundle:bundle pid:pid];
+    if (!existing) return nil;
+    AGFrontBoardScene *controller=[self new];
+    @try {
+        id manager=AGCall(NSClassFromString(@"FBProcessManager"),@"sharedInstance");
+        if ([handle respondsToSelector:@selector(auditToken)] &&
+            [manager respondsToSelector:@selector(registerProcessForAuditToken:)]) {
+            [(id<AGProcessAudit>)manager registerProcessForAuditToken:[(id<AGProcessAudit>)handle auditToken]];
+        }
+        controller->_bundle=[bundle copy];
+        controller->_pid=pid;
+        controller->_previousPID=pid;
+        controller->_targetRestarted=NO;
+        controller->_adoptedExistingScene=YES;
+        controller->_scene=existing;
+        controller->_sceneID=[AGCall(existing,@"identifier") copy] ?: [NSString stringWithFormat:@"adopted.%@.%d",bundle,pid];
+        id currentSettings=AGCall(existing,@"settings");
+        if ([currentSettings respondsToSelector:@selector(copy)]) controller->_savedOriginalSettings=[currentSettings copy];
+        id presentation=AGCall(existing,@"uiPresentationManager");
+        if (!presentation) @throw [NSException exceptionWithName:@"AdoptUnavailable" reason:@"No presentation manager on existing scene" userInfo:nil];
+        controller->_presenter=AGCall1(presentation,@"createPresenterWithIdentifier:",[NSString stringWithFormat:@"dev.gomaton.adopt.%@",NSUUID.UUID.UUIDString]);
+        if (!controller->_presenter) @throw [NSException exceptionWithName:@"AdoptUnavailable" reason:@"Failed to create presenter on existing scene" userInfo:nil];
+        AGVoid(controller->_presenter,@"activate");
+        UIView *view=AGCall(controller->_presenter,@"presentationView");
+        if (![view isKindOfClass:UIView.class])
+            @throw [NSException exceptionWithName:@"AdoptUnavailable" reason:@"Adopted scene has no presentation view" userInfo:nil];
+        CGFloat scale=MAX(UIScreen.mainScreen.scale,1.0);
+        CGSize points=CGSizeMake(size.width/scale,size.height/scale);
+        if (CGRectIsEmpty(view.bounds)) view.frame=(CGRect){CGPointZero,points};
+        uint32_t context=AGRemoteContext(view.layer);
+        if (!context) {
+            @throw [NSException exceptionWithName:@"AdoptNoContext" reason:@"Existing scene has no live CALayerHost contextId" userInfo:nil];
+        }
+        controller.view=view;
+        controller->_launchPhase=@"ready";
+        return controller;
+    } @catch (NSException *exception) {
+        NSLog(@"[FrontBoard] scene adoption fallback to cold-start bundle=%@ pid=%d reason=%@",bundle,pid,exception.reason ?: exception.name);
+        [controller disconnect];
         return nil;
     }
 }
@@ -435,6 +521,19 @@ static uint32_t AGRemoteContext(CALayer *layer) {
         if (_initializationServer) source[@"initialization"]=[_initializationServer diagnostics];
         return source;
     }
+    if (_adoptedExistingScene) {
+        uint32_t context=_presenter ? AGRemoteContext(self.view.layer) : 0;
+        return @{@"sceneId":_sceneID ?: @"", @"bundleId":_bundle ?: @"",
+                 @"pid":@(_pid), @"previousPID":@(_previousPID),
+                 @"targetRestarted":@NO, @"launchMode":@"adopted-scene",
+                 @"launchPhase":context ? @"ready" : @"waiting-render-context",
+                 @"pending":@NO,
+                 @"contextId":@(context), @"contextAvailable":context ? @YES : @NO,
+                 @"presentationWidth":@(self.view.bounds.size.width),
+                 @"presentationHeight":@(self.view.bounds.size.height),
+                 @"presentationAttached":self.view.window ? @YES : @NO,
+                 @"contextSource":@"frontboard"};
+    }
     if (_transaction || _launchPhase.length) return @{@"bundleId":_bundle ?: @"", @"contextId":@0,
         @"contextAvailable":@NO, @"pending":_failure.length ? @NO : @YES,
         @"error":_failure ?: @"", @"contextSource":@"frontboard",@"launchMode":@"cold-start",
@@ -474,18 +573,30 @@ static uint32_t AGRemoteContext(CALayer *layer) {
         NSLog(@"FrontBoard presenter cleanup: %@",exception.reason);
     }
     _presenter=nil;
-    // Release only this host's scene. Closing or failing a display never kills
-    // the new process; the previous process was stopped only at explicit launch.
+    // Release only scenes created by this host. For adopted scenes, only
+    // invalidate our presenter and restore original settings so ownership
+    // returns cleanly to SpringBoard without disturbing the running App.
     if (_scene) {
-        id manager=AGCall(NSClassFromString(@"FBSceneManager"),@"sharedInstance");
-        SEL destroy=NSSelectorFromString(@"destroyScene:withTransitionContext:");
-        @try {
-            if ([manager respondsToSelector:destroy])
-                ((void(*)(id,SEL,id,id))objc_msgSend)(manager,destroy,_sceneID,nil);
-        } @catch (NSException *exception) {
-            NSLog(@"FrontBoard owned-scene cleanup: %@",exception.reason);
+        if (_adoptedExistingScene) {
+            SEL updateSel=NSSelectorFromString(@"updateSettings:withTransitionContext:");
+            @try {
+                if (_savedOriginalSettings && [_scene respondsToSelector:updateSel])
+                    ((void(*)(id,SEL,id,id))objc_msgSend)(_scene,updateSel,_savedOriginalSettings,nil);
+            } @catch (NSException *exception) {
+                NSLog(@"FrontBoard adopted-scene handback: %@",exception.reason);
+            }
+        } else {
+            id manager=AGCall(NSClassFromString(@"FBSceneManager"),@"sharedInstance");
+            SEL destroy=NSSelectorFromString(@"destroyScene:withTransitionContext:");
+            @try {
+                if ([manager respondsToSelector:destroy])
+                    ((void(*)(id,SEL,id,id))objc_msgSend)(manager,destroy,_sceneID,nil);
+            } @catch (NSException *exception) {
+                NSLog(@"FrontBoard owned-scene cleanup: %@",exception.reason);
+            }
         }
     }
+    _savedOriginalSettings=nil;
     _scene=nil;
     _process=nil;
 }

@@ -15,6 +15,7 @@ int AXBootstrap(void);
 // The caller frees the UTF-8 result. Failure returns NULL with a diagnostic in err.
 char *AXSweepNodesJSON(char *err, size_t errcap);
 char *AGUIAccSweep(int display, int pid, int width, int height, double scale, char *err, size_t cap);
+char *AGUIAccSweepForContext(int display, int pid, uint32_t contextId, int width, int height, double scale, char *err, size_t cap);
 void AGUIAccForget(int display);
 int AGUIAccAction(int display, uint64_t handle, int op, const char *text, int start, int end);
 
