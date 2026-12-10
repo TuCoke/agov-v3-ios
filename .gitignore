@@ -1,0 +1,28 @@
+# Binaries & build artifacts
+*.exe
+*.dll
+*.so
+*.dylib
+*.msi
+*.zip
+*.agpkg
+/desktop/build/bin/
+/desktop/build/tools/
+/desktop/frontend/dist/
+/desktop/frontend/node_modules/
+/server/admin-web/dist/
+/server/admin-web/node_modules/
+/out/
+
+# Local databases & runtime state
+*.db
+*.db-shm
+*.db-wal
+*.bak
+.env
+.env.local
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
