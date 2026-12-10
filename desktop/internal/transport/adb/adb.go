@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,15 +29,19 @@ var (
 )
 
 type Service struct {
-	adbPath string
-	mu      sync.Mutex
-	running map[string]context.CancelFunc // deviceID -> cancel running script
+	adbPath    string
+	httpClient *http.Client
+	mu         sync.Mutex
+	running    map[string]context.CancelFunc // deviceID -> cancel running script
+	agentPorts map[string]int                // serial -> forwarded local port for agov-agent
 }
 
 func NewService() *Service {
 	return &Service{
-		adbPath: ResolveADBPath(),
-		running: make(map[string]context.CancelFunc),
+		adbPath:    ResolveADBPath(),
+		httpClient: &http.Client{Timeout: 8 * time.Second},
+		running:    make(map[string]context.CancelFunc),
+		agentPorts: make(map[string]int),
 	}
 }
 
@@ -123,6 +128,20 @@ func (s *Service) Discover(ctx context.Context) ([]protocol.Device, error) {
 		w, h := s.querySize(ctx, serial)
 		bat := s.queryBattery(ctx, serial)
 		osVer := s.queryProp(ctx, serial, "ro.build.version.release")
+		displays := []protocol.DisplayInfo{
+			{DisplayID: 0, Name: "物理主屏", Width: w, Height: h, Virtual: false},
+		}
+		if st, err := s.AgentStatus(ctx, serial); err == nil && st.OK {
+			if st.Width > 0 && st.Height > 0 {
+				w, h = st.Width, st.Height
+			}
+			if st.Battery >= 0 {
+				bat = st.Battery
+			}
+			if len(st.Displays) > 0 {
+				displays = st.Displays
+			}
+		}
 		devices = append(devices, protocol.Device{
 			ID:        serial,
 			Platform:  protocol.PlatformAndroid,
@@ -134,10 +153,8 @@ func (s *Service) Discover(ctx context.Context) ([]protocol.Device, error) {
 			Battery:   bat,
 			Width:     w,
 			Height:    h,
-			Displays: []protocol.DisplayInfo{
-				{DisplayID: 0, Name: "物理主屏", Width: w, Height: h, Virtual: false},
-			},
-			LastSeen: time.Now().UTC(),
+			Displays:  displays,
+			LastSeen:  time.Now().UTC(),
 		})
 	}
 	return devices, nil
@@ -191,7 +208,14 @@ func (s *Service) queryProp(ctx context.Context, serial, prop string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func (s *Service) Screenshot(ctx context.Context, serial string) ([]byte, string, error) {
+func (s *Service) Screenshot(ctx context.Context, serial string, displayID int) ([]byte, string, error) {
+	// Prefer SDK agov-agent when active (supports both physical screen 0 and virtual displays 1..N)
+	if data, ct, err := s.AgentScreenshot(ctx, serial, displayID, 720, 75); err == nil && len(data) > 0 {
+		return data, ct, nil
+	}
+	if displayID > 0 {
+		return nil, "", errors.New("虚拟屏画面需要先执行「一键烧录」启动 SDK 底座 (agov-agent)")
+	}
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	cmd := silentCmd(cctx, s.adbPath, "-s", serial, "exec-out", "screencap", "-p")
@@ -208,6 +232,13 @@ func (s *Service) Screenshot(ctx context.Context, serial string) ([]byte, string
 }
 
 func (s *Service) SendInput(ctx context.Context, serial string, w, h int, in protocol.NormalizedInput) error {
+	// Prefer SDK agov-agent (<10ms latency, native Chinese input, full manufacturer & virtual display compatibility)
+	if err := s.AgentInput(ctx, serial, in); err == nil {
+		return nil
+	}
+	if in.DisplayID > 0 {
+		return errors.New("操控虚拟屏需要先执行「一键烧录」启动 SDK 底座 (agov-agent)")
+	}
 	if w <= 0 || h <= 0 {
 		w, h = s.querySize(ctx, serial)
 	}
@@ -554,7 +585,14 @@ func (s *Service) Provision(ctx context.Context, serial string, opts ProvisionOp
 	}
 	res.ABI = abi
 	_, err := s.run(cctx, "-s", serial, "shell", "mkdir", "-p", "/data/local/tmp/agov-cloud/bin", "/data/local/tmp/agov-cloud/resources")
-	addStep("初始化手机 AGOV 运行环境", err, "ABI="+abi+" · 目录 /data/local/tmp/agov-cloud 已就绪")
+	addStep("初始化手机 AGOV 运行目录", err, "ABI="+abi+" · /data/local/tmp/agov-cloud")
+
+	// 1b. Deploy and start precompiled SDK agov-agent binary (zero source code)
+	if st, agentErr := s.DeployAndStartAgent(cctx, serial); agentErr != nil {
+		addStep("烧录并启动 SDK 底座 (agov-agent)", agentErr, "")
+	} else {
+		addStep("烧录并启动 SDK 底座 (agov-agent)", nil, fmt.Sprintf("%s 已就绪 (%dx%d)", st.Agent, st.Width, st.Height))
+	}
 
 	// 2. Stay awake while plugged in
 	if opts.StayAwake {

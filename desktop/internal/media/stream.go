@@ -234,19 +234,39 @@ func (h *StreamHub) runStream(ctx context.Context, ds *deviceStream) {
 		}
 
 		if dev.Platform == protocol.PlatformAndroid {
+			// Virtual displays (displayId > 0) and SDK-provisioned devices stream directly via SDK agov-agent
+			if ds.displayID > 0 {
+				maxW := 480
+				qual := 65
+				interval := 140 * time.Millisecond
+				if ds.profile == "control" {
+					maxW = 720
+					qual = 78
+					interval = 50 * time.Millisecond
+				}
+				if data, _, err := h.mgr.ADB().AgentScreenshot(ctx, dev.Endpoint, ds.displayID, maxW, qual); err == nil && len(data) > 0 {
+					ds.broadcast(packVideoFrame(FrameFlagJPEG, ds.width, ds.height, time.Now().UnixMicro(), data), FrameFlagJPEG)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(interval):
+				}
+				continue
+			}
+
 			w, ht, bitrate := computeStreamProfile(dev.Width, dev.Height, ds.profile)
 			ds.width, ds.height = w, ht
 			err := h.streamAndroidH264(ctx, dev.Endpoint, w, ht, bitrate, ds)
 			if ctx.Err() != nil {
 				return
 			}
-			// If H.264 stream exited without producing frames, briefly fall back to fast JPEG frame pump before retrying H.264
 			if err != nil {
 				h.pumpSingleJPEG(ctx, ds)
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(600 * time.Millisecond):
+				case <-time.After(120 * time.Millisecond):
 				}
 			}
 			continue

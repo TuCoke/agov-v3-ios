@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net/http"
 	"strconv"
@@ -229,6 +230,47 @@ func (s *Server) Handler() http.Handler {
 			}
 		}
 		writeJSON(w, 200, results)
+	})
+
+	// Virtual Displays (via SDK agov-agent)
+	mux.HandleFunc("POST /api/devices/{id}/vdisplay", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Width     int    `json:"width"`
+			Height    int    `json:"height"`
+			DPI       int    `json:"dpi"`
+			AppBundle string `json:"appBundle"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		dev, ok := s.Transport.Get(r.PathValue("id"))
+		if !ok {
+			writeErr(w, 404, errors.New("device not found"))
+			return
+		}
+		if dev.Platform != protocol.PlatformAndroid {
+			writeErr(w, 400, errors.New("virtual display creation via API currently supports Android devices"))
+			return
+		}
+		info, err := s.Transport.ADB().AgentCreateVDisplay(r.Context(), dev.Endpoint, req.Width, req.Height, req.DPI, req.AppBundle)
+		if err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		_ = s.Transport.Refresh(r.Context())
+		writeJSON(w, 200, info)
+	})
+	mux.HandleFunc("DELETE /api/devices/{id}/vdisplay/{displayId}", func(w http.ResponseWriter, r *http.Request) {
+		dev, ok := s.Transport.Get(r.PathValue("id"))
+		if !ok {
+			writeErr(w, 404, errors.New("device not found"))
+			return
+		}
+		did, _ := strconv.Atoi(r.PathValue("displayId"))
+		if err := s.Transport.ADB().AgentDestroyVDisplay(r.Context(), dev.Endpoint, did); err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		_ = s.Transport.Refresh(r.Context())
+		writeJSON(w, 200, map[string]bool{"ok": true})
 	})
 
 	// Window geometry

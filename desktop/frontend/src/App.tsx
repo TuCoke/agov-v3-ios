@@ -55,6 +55,7 @@ export default function App() {
   const [wallStreamActive, setWallStreamActive] = useState(true)
 
   const [controlDevice, setControlDevice] = useState<Device | null>(null)
+  const [controlDisplayId, setControlDisplayId] = useState(0)
 
   // One-click Provision / Onboarding Wizard
   const [provisionOpen, setProvisionOpen] = useState(false)
@@ -399,7 +400,7 @@ export default function App() {
                         <span className={`badge ${d.platform === 'ios' ? 'ios' : ''}`}>{d.platform === 'ios' ? 'iOS' : 'AND'}</span>
                       </div>
 
-                      <div className="screen-box" onClick={() => d.online && setControlDevice(d)}>
+                      <div className="screen-box" onClick={() => { if (d.online) { setControlDisplayId(0); setControlDevice(d) } }}>
                         {d.online ? (
                           <>
                             <VideoPlayer deviceId={d.id} profile="wall" active={wallStreamActive && tab === 'wall' && !controlDevice} />
@@ -610,64 +611,116 @@ export default function App() {
         )}
       </main>
 
-      {/* 大屏实时单控窗口 */}
-      {controlDevice && (
-        <div className="modal-backdrop" onClick={() => setControlDevice(null)}>
-          <div className="modal control-modal" onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span className="status-dot online" />
-                <strong>{controlDevice.alias || controlDevice.model || controlDevice.id}</strong>
-                <span className={`badge ${controlDevice.platform === 'ios' ? 'ios' : ''}`}>{controlDevice.platform.toUpperCase()}</span>
-                {syncEnabled && <span className="badge online">同步控 {sendTargets(controlDevice.id).length} 台</span>}
+      {/* 大屏实时单控窗口（支持物理屏 + 虚拟屏切换 & SDK 原生中文输入） */}
+      {controlDevice && (() => {
+        const liveDev = devices.find((x) => x.id === controlDevice.id) || controlDevice
+        const displays = liveDev.displays && liveDev.displays.length > 0
+          ? liveDev.displays
+          : [{ displayId: 0, name: '物理主屏', width: liveDev.width, height: liveDev.height, virtual: false }]
+        return (
+          <div className="modal-backdrop" onClick={() => setControlDevice(null)}>
+            <div className="modal control-modal" onClick={(e) => e.stopPropagation()}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span className="status-dot online" />
+                  <strong>{liveDev.alias || liveDev.model || liveDev.id}</strong>
+                  <span className={`badge ${liveDev.platform === 'ios' ? 'ios' : ''}`}>{liveDev.platform.toUpperCase()}</span>
+                  {syncEnabled && <span className="badge online">同步控 {sendTargets(liveDev.id).length} 台</span>}
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  {!recStatus.recording ? (
+                    <button className="btn sm" onClick={() => api.startRecorder(liveDev.id).then(setRecStatus)}><IconRecord size={12} /> 录制</button>
+                  ) : (
+                    <button className="btn sm danger" onClick={async () => {
+                      const name = window.prompt('保存录制脚本名称：', `录制 ${new Date().toLocaleTimeString()}`)
+                      await api.stopRecorder(name || '')
+                      setRecorded((await api.recorder()).scripts || [])
+                      notify('录制脚本已保存')
+                    }}><IconStop size={12} /> 停止 ({recStatus.stepCount}步)</button>
+                  )}
+                  <button className="btn icon-only" onClick={() => setControlDevice(null)}><IconClose /></button>
+                </div>
               </div>
-              <div style={{ display: 'flex', gap: 6 }}>
-                {!recStatus.recording ? (
-                  <button className="btn sm" onClick={() => api.startRecorder(controlDevice.id).then(setRecStatus)}><IconRecord size={12} /> 录制</button>
-                ) : (
-                  <button className="btn sm danger" onClick={async () => {
-                    const name = window.prompt('保存录制脚本名称：', `录制 ${new Date().toLocaleTimeString()}`)
-                    await api.stopRecorder(name || '')
-                    setRecorded((await api.recorder()).scripts || [])
-                    notify('录制脚本已保存')
-                  }}><IconStop size={12} /> 停止 ({recStatus.stepCount}步)</button>
+
+              {/* 物理屏 / 虚拟屏切换栏 */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                {displays.map((dp) => (
+                  <button
+                    key={dp.displayId}
+                    className={`btn sm ${controlDisplayId === dp.displayId ? 'primary' : ''}`}
+                    onClick={() => setControlDisplayId(dp.displayId)}
+                  >
+                    {dp.name || (dp.displayId === 0 ? '物理主屏' : `虚拟屏 #${dp.displayId}`)}
+                  </button>
+                ))}
+                {liveDev.platform === 'android' && (
+                  <button
+                    className="btn sm"
+                    onClick={async () => {
+                      const pkg = window.prompt('新建虚拟屏 — 可选填要打开的 App 包名（留空仅创建空虚拟屏）：', '')
+                      if (pkg === null) return
+                      try {
+                        const info = await api.createVDisplay(liveDev.id, pkg.trim())
+                        setDevices(await api.devices())
+                        setControlDisplayId(info.displayId)
+                        notify(`已创建虚拟屏 #${info.displayId}`)
+                      } catch (err) {
+                        notify(String(err))
+                      }
+                    }}
+                  >
+                    + 新建虚拟屏
+                  </button>
                 )}
-                <button className="btn icon-only" onClick={() => setControlDevice(null)}><IconClose /></button>
-              </div>
-            </div>
-
-            <div className="control-body">
-              <div className="control-screen">
-                <VideoPlayer
-                  deviceId={controlDevice.id}
-                  profile="control"
-                  active={true}
-                  interactive={true}
-                  onTap={(x, y) => dispatchInput(controlDevice.id, { action: 'tap', displayId: 0, x, y })}
-                  onSwipe={(x, y, x2, y2, durationMs) =>
-                    dispatchInput(controlDevice.id, { action: 'swipe', displayId: 0, x, y, x2, y2, durationMs })
-                  }
-                  onText={(text) => dispatchInput(controlDevice.id, { action: 'text', displayId: 0, x: 0, y: 0, text })}
-                  onKey={(key) => dispatchInput(controlDevice.id, { action: 'key', displayId: 0, x: 0, y: 0, key })}
-                />
+                {controlDisplayId > 0 && liveDev.platform === 'android' && (
+                  <button
+                    className="btn sm danger"
+                    onClick={async () => {
+                      await api.destroyVDisplay(liveDev.id, controlDisplayId)
+                      setControlDisplayId(0)
+                      setDevices(await api.devices())
+                      notify('已关闭虚拟屏')
+                    }}
+                  >
+                    关闭当前虚拟屏
+                  </button>
+                )}
               </div>
 
-              <div className="control-keys">
-                <button className="btn sm" onClick={() => dispatchInput(controlDevice.id, { action: 'key', displayId: 0, x: 0, y: 0, key: 'home' })}><IconHome size={14} /> Home</button>
-                <button className="btn sm" onClick={() => dispatchInput(controlDevice.id, { action: 'key', displayId: 0, x: 0, y: 0, key: 'back' })}><IconBack size={14} /> 返回</button>
-                <button className="btn sm" onClick={() => dispatchInput(controlDevice.id, { action: 'key', displayId: 0, x: 0, y: 0, key: 'recent' })}><IconLayers size={14} /> 多任务</button>
-                <button className="btn sm" onClick={() => dispatchInput(controlDevice.id, { action: 'key', displayId: 0, x: 0, y: 0, key: 'power' })}><IconPower size={14} /> 电源</button>
-                <button className="btn sm" onClick={() => dispatchInput(controlDevice.id, { action: 'key', displayId: 0, x: 0, y: 0, key: 'vol_up' })}>音量 +</button>
-                <button className="btn sm" onClick={() => dispatchInput(controlDevice.id, { action: 'key', displayId: 0, x: 0, y: 0, key: 'vol_down' })}>音量 -</button>
-                <button className="btn sm" onClick={() => {
-                  const txt = window.prompt('输入文本（支持直接键盘打字）：')
-                  if (txt) dispatchInput(controlDevice.id, { action: 'text', displayId: 0, x: 0, y: 0, text: txt })
-                }}>发文本</button>
+              <div className="control-body">
+                <div className="control-screen">
+                  <VideoPlayer
+                    deviceId={liveDev.id}
+                    displayId={controlDisplayId}
+                    profile="control"
+                    active={true}
+                    interactive={true}
+                    onTap={(x, y) => dispatchInput(liveDev.id, { action: 'tap', displayId: controlDisplayId, x, y })}
+                    onSwipe={(x, y, x2, y2, durationMs) =>
+                      dispatchInput(liveDev.id, { action: 'swipe', displayId: controlDisplayId, x, y, x2, y2, durationMs })
+                    }
+                    onText={(text) => dispatchInput(liveDev.id, { action: 'text', displayId: controlDisplayId, x: 0, y: 0, text })}
+                    onKey={(key) => dispatchInput(liveDev.id, { action: 'key', displayId: controlDisplayId, x: 0, y: 0, key })}
+                  />
+                </div>
+
+                <div className="control-keys">
+                  <button className="btn sm" onClick={() => dispatchInput(liveDev.id, { action: 'key', displayId: controlDisplayId, x: 0, y: 0, key: 'home' })}><IconHome size={14} /> Home</button>
+                  <button className="btn sm" onClick={() => dispatchInput(liveDev.id, { action: 'key', displayId: controlDisplayId, x: 0, y: 0, key: 'back' })}><IconBack size={14} /> 返回</button>
+                  <button className="btn sm" onClick={() => dispatchInput(liveDev.id, { action: 'key', displayId: controlDisplayId, x: 0, y: 0, key: 'recent' })}><IconLayers size={14} /> 多任务</button>
+                  <button className="btn sm" onClick={() => dispatchInput(liveDev.id, { action: 'key', displayId: controlDisplayId, x: 0, y: 0, key: 'power' })}><IconPower size={14} /> 电源</button>
+                  <button className="btn sm" onClick={() => dispatchInput(liveDev.id, { action: 'key', displayId: controlDisplayId, x: 0, y: 0, key: 'vol_up' })}>音量 +</button>
+                  <button className="btn sm" onClick={() => dispatchInput(liveDev.id, { action: 'key', displayId: controlDisplayId, x: 0, y: 0, key: 'vol_down' })}>音量 -</button>
+                  <button className="btn sm primary" onClick={() => {
+                    const txt = window.prompt('输入中文/英文文本（走 SDK 原生 IME）：')
+                    if (txt) dispatchInput(liveDev.id, { action: 'text', displayId: controlDisplayId, x: 0, y: 0, text: txt })
+                  }}>输入中文</button>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        )
+      })()}
 
       {/* 一键烧录 / 新机接入向导 */}
       {provisionOpen && (

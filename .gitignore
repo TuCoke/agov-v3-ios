@@ -12,6 +12,7 @@
 /desktop/frontend/node_modules/
 /server/admin-web/dist/
 /server/admin-web/node_modules/
+/agent-android/build/
 /out/
 
 # Local databases & runtime state

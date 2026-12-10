@@ -43,8 +43,8 @@ flowchart TB
 | **桌面端前端** | React / Vue 3 + TypeScript + Vite + WebCodecs | `//go:embed` 嵌入二进制；WebCodecs 硬解 H.264 支撑百机投屏墙 |
 | **本地持久化** | `modernc.org/sqlite`（纯 Go SQLite） | 零 CGO 依赖，内置版本化 Schema 迁移（升级前自动备份） |
 | **公网中继** | 内嵌 `github.com/fatedier/frp`（`frpc`）+ 云端 `frps` | 无需外部 `frpc.exe`；优先 XTCP P2P 打洞省流量，不通自动回落 STCP |
-| **Android 接入** | 内置 `adb.exe`（USB / Wi-Fi） | 免装 App，走 `adb push` 增量下发脚本与资源到 `/data/local/tmp/` |
-| **iOS 接入** | 局域网 `AGScript:8820` + 内置 `go-ios` USB | 手机只需巨魔安装一次 `AGScript.ipa`，后续直接通过 HTTP/WS 热推脚本 |
+| **Android 接入** | 内置 `adb.exe` + **预编译 `agov-agent`（ARM64 成品，不含源码）** | 「一键烧录」推送成品并端口转发，画面/触控/中文输入/虚拟屏 100% 走 SDK 兼容层；未烧录时 ADB 兜底 |
+| **iOS 接入** | 局域网 `AGScript:8820` + 内置 `go-ios` USB | 手机只需巨魔安装一次 `AGScript.ipa`（成品，不含源码），与安卓共用同一套 `/v1/...` 接口 |
 | **成品安装包** | NSIS（含 Fixed WebView2 + `adb` + `ios`） | 兼容无 WebView2 的旧 Windows，一键安装卸载 |
 
 ---

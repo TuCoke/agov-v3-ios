@@ -303,7 +303,7 @@ func (m *Manager) Screenshot(ctx context.Context, deviceID string, displayID int
 		return nil, "", fmt.Errorf("device not found: %s", deviceID)
 	}
 	if d.Platform == protocol.PlatformAndroid {
-		return m.adb.Screenshot(ctx, d.Endpoint)
+		return m.adb.Screenshot(ctx, d.Endpoint, displayID)
 	}
 	return m.ios.Screenshot(ctx, d.Endpoint, d.Token, displayID)
 }

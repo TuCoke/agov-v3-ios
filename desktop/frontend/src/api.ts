@@ -166,6 +166,16 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ deviceIds, options }),
     }),
+  createVDisplay: (deviceId: string, appBundle = '') =>
+    req<DisplayInfo>(`/api/devices/${encodeURIComponent(deviceId)}/vdisplay`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ width: 720, height: 1280, dpi: 320, appBundle }),
+    }),
+  destroyVDisplay: (deviceId: string, displayId: number) =>
+    req<{ ok: boolean }>(`/api/devices/${encodeURIComponent(deviceId)}/vdisplay/${displayId}`, {
+      method: 'DELETE',
+    }),
 
   scripts: () => req<ScriptRecord[]>('/api/scripts'),
   uploadScript: async (file: File) => {

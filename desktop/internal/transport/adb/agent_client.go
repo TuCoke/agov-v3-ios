@@ -1,0 +1,231 @@
+package adb
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"autogov.dev/agov-cloud/shared/protocol"
+)
+
+type AgentStatus struct {
+	OK       bool                   `json:"ok"`
+	Agent    string                 `json:"agent"`
+	Width    int                    `json:"width"`
+	Height   int                    `json:"height"`
+	Battery  int                    `json:"battery"`
+	Displays []protocol.DisplayInfo `json:"displays"`
+}
+
+func ResolveAgentBundleDir() string {
+	if env := strings.TrimSpace(os.Getenv("AGOV_ANDROID_AGENT_DIR")); env != "" {
+		if _, err := os.Stat(filepath.Join(env, "agov-agent")); err == nil {
+			return env
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		for _, candidate := range []string{
+			filepath.Join(dir, "tools", "android"),
+			filepath.Join(dir, "android"),
+		} {
+			if _, err := os.Stat(filepath.Join(candidate, "agov-agent")); err == nil {
+				return candidate
+			}
+		}
+	}
+	for _, candidate := range []string{
+		`E:\Code\agov-cloud\out\tools\android`,
+	} {
+		if _, err := os.Stat(filepath.Join(candidate, "agov-agent")); err == nil {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func (s *Service) agentBase(serial string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if port, ok := s.agentPorts[serial]; ok && port > 0 {
+		return fmt.Sprintf("http://127.0.0.1:%d", port)
+	}
+	return ""
+}
+
+func (s *Service) allocFreePort() (int, error) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port, nil
+}
+
+func (s *Service) agentRequest(ctx context.Context, serial, method, path string, body []byte, timeout time.Duration) ([]byte, error) {
+	base := s.agentBase(serial)
+	if base == "" {
+		return nil, errors.New("agov-agent not connected")
+	}
+	if timeout <= 0 {
+		timeout = 4 * time.Second
+	}
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, method, base+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("agov-agent %s %s -> %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(data)))
+	}
+	return data, nil
+}
+
+func (s *Service) AgentStatus(ctx context.Context, serial string) (*AgentStatus, error) {
+	raw, err := s.agentRequest(ctx, serial, http.MethodGet, "/v1/status", nil, 1500*time.Millisecond)
+	if err != nil {
+		return nil, err
+	}
+	var st AgentStatus
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return nil, err
+	}
+	return &st, nil
+}
+
+// DeployAndStartAgent pushes the precompiled ARM64 agov-agent binary (no source code) to the phone,
+// starts it on 127.0.0.1:18821, and forwards it to a local port via adb forward.
+func (s *Service) DeployAndStartAgent(ctx context.Context, serial string) (*AgentStatus, error) {
+	// Fast path: already running & forwarded
+	if st, err := s.AgentStatus(ctx, serial); err == nil && st.OK {
+		return st, nil
+	}
+
+	bundleDir := ResolveAgentBundleDir()
+	if bundleDir == "" {
+		return nil, errors.New("precompiled agov-agent binary not found in tools/android/")
+	}
+
+	remoteDir := "/data/local/tmp/agov-cloud/agent"
+	if _, err := s.run(ctx, "-s", serial, "shell", "mkdir", "-p", remoteDir); err != nil {
+		return nil, err
+	}
+
+	// Push precompiled agov-agent binary and any companion runtime files (.dex/.so) in tools/android
+	entries, err := os.ReadDir(bundleDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		localPath := filepath.Join(bundleDir, entry.Name())
+		if err := s.PushFile(ctx, serial, localPath, remoteDir+"/"+entry.Name()); err != nil {
+			return nil, fmt.Errorf("push %s: %w", entry.Name(), err)
+		}
+	}
+	if _, err := s.run(ctx, "-s", serial, "shell", "chmod", "+x", remoteDir+"/agov-agent"); err != nil {
+		return nil, err
+	}
+
+	// Restart agent cleanly in background
+	_, _ = s.run(ctx, "-s", serial, "shell", "pkill", "-f", remoteDir+"/agov-agent")
+	launchCmd := fmt.Sprintf("cd %s && LD_LIBRARY_PATH=%s/libs/arm64-v8a:%s nohup ./agov-agent >%s/agent.log 2>&1 </dev/null &", remoteDir, remoteDir, remoteDir, remoteDir)
+	if _, err := s.run(ctx, "-s", serial, "shell", launchCmd); err != nil {
+		return nil, err
+	}
+
+	port, err := s.allocFreePort()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.run(ctx, "-s", serial, "forward", fmt.Sprintf("tcp:%d", port), "tcp:18821"); err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	s.agentPorts[serial] = port
+	s.mu.Unlock()
+
+	deadline := time.Now().Add(8 * time.Second)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		if st, err := s.AgentStatus(ctx, serial); err == nil && st.OK {
+			return st, nil
+		} else {
+			lastErr = err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	return nil, fmt.Errorf("agov-agent did not become ready: %w", lastErr)
+}
+
+func (s *Service) AgentScreenshot(ctx context.Context, serial string, displayID, maxWidth, quality int) ([]byte, string, error) {
+	if quality <= 0 {
+		quality = 72
+	}
+	path := fmt.Sprintf("/v1/screenshot?displayId=%d&quality=%d&maxWidth=%d", displayID, quality, maxWidth)
+	raw, err := s.agentRequest(ctx, serial, http.MethodGet, path, nil, 3*time.Second)
+	if err != nil {
+		return nil, "", err
+	}
+	return raw, "image/jpeg", nil
+}
+
+func (s *Service) AgentInput(ctx context.Context, serial string, in protocol.NormalizedInput) error {
+	raw, _ := json.Marshal(in)
+	_, err := s.agentRequest(ctx, serial, http.MethodPost, "/v1/input", raw, 3*time.Second)
+	return err
+}
+
+func (s *Service) AgentCreateVDisplay(ctx context.Context, serial string, width, height, dpi int, appBundle string) (*protocol.DisplayInfo, error) {
+	if _, err := s.DeployAndStartAgent(ctx, serial); err != nil {
+		return nil, err
+	}
+	body, _ := json.Marshal(map[string]any{
+		"width":     width,
+		"height":    height,
+		"dpi":       dpi,
+		"appBundle": appBundle,
+	})
+	raw, err := s.agentRequest(ctx, serial, http.MethodPost, "/v1/vdisplay/create", body, 10*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	var info protocol.DisplayInfo
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return nil, err
+	}
+	return &info, nil
+}
+
+func (s *Service) AgentDestroyVDisplay(ctx context.Context, serial string, displayID int) error {
+	_, err := s.agentRequest(ctx, serial, http.MethodDelete, "/v1/vdisplay/"+strconv.Itoa(displayID), nil, 5*time.Second)
+	return err
+}

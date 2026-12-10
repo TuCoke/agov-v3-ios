@@ -29,21 +29,21 @@
 
 ---
 
-## 二、客户端与设备传输机制
+## 二、客户端与设备传输机制（统一 `/v1/...` 成品协议，零源码）
 
-### 1. Android（USB / Wi-Fi ADB）
-- 通过内置 `adb.exe` 发现设备并建立端口转发；
-- 脚本与资源通过 `adb push` 增量推送到 `/data/local/tmp/agov-<pkg>/`（按 SHA256 跳过已存在的 `.so`、字库、OCR/YOLO 模型）；
-- 通过 `adb shell` 启动可执行程序并实时读取标准输出/错误日志流。
+Android（`agov-agent` 成品，经 `adb forward` 映射 `18821`）与 iOS（`AGScript.ipa` 成品，局域网/USB `8820`）对外暴露**完全统一的 `/v1/...` 控制接口**：
 
-### 2. iOS（`AGScript:8820`）
-- 手机端通过 TrollStore 安装一次 `AGScript.ipa`；
-- 局域网直连 `http://<ip>:8820` 或通过内置 `go-ios` 将 USB 设备的 `8820` 转发到本地端口；
-- 复用现有接口：
-  - `GET /v1/status`：查询运行状态与退出码；
-  - `PUT /v1/program`：上传打包后的脚本与资源 ZIP（`Program.app/...`）；
-  - `POST /v1/start` / `POST /v1/stop`：启动与停止脚本；
-  - `GET /v1/log`：增量拉取脚本运行日志。
+| 接口 | 方法 | 内部调用的 SDK 能力 |
+| :--- | :--- | :--- |
+| `/v1/status` | `GET` | `device` 设备信息、电量、系统版本、活跃 `displays[]`（物理屏 + 虚拟屏） |
+| `/v1/screenshot?displayId=N` | `GET` | `core.ScreenImage(displayId)` 零拷贝抓帧（支持物理屏与虚拟屏） |
+| `/v1/stream?displayId=N&fps=20` | `GET` | `core.WithScreenFrame(displayId)` 持续低延迟帧流（兼容所有安卓品牌与虚拟屏） |
+| `/v1/input` | `POST` | `motion` 低延迟触控/滑动/按键 + `ime.InputText` 原生中文输入 |
+| `/v1/vdisplay/create` | `POST` | `vdisplay.Create(...)` 在手机端创建新虚拟屏并返回 `displayId` |
+| `/v1/vdisplay/{id}` | `DELETE` | 销毁指定虚拟屏 |
+| `/v1/program` / `/v1/start` / `/v1/stop` / `/v1/log` | `PUT/POST/GET` | 部署并运行第三方在 OpenIDEA 编译的 `.agpkg` 成品脚本并回传日志 |
+
+> **安全边界**：`agov-cloud` 桌面安装包仅携带编译好的 `agov-agent`（ARM64 ELF）与 `AGScript.ipa` 成品文件，不包含任何 SDK 源码；未烧录 `agov-agent` 的安卓新机自动回落到原生 ADB 基础通道作为兜底。
 
 ---
 
