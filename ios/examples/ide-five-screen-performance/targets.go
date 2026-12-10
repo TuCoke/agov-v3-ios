@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"gomaton.dev/sdk/app"
 	"gomaton.dev/sdk/files"
+	"gomaton.dev/sdk/system"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -15,17 +16,20 @@ func resolveTargets() []target {
 	specs := []struct {
 		name, bundle, process string
 		aliases               []string
-		restart               bool
+		enabled               bool
 	}{
-		 {"计算器", "com.apple.calculator", "Calculator", nil, true},
-		  {"时钟", "com.apple.mobiletimer", "MobileTimer", nil, false},
-		{"抖音", "com.ss.iphone.ugc.Aweme", "Aweme", []string{"抖音"}, false},
-		 {"小红书", "com.xingin.discover", "", []string{"小红书"}, false},
-		{"红果短视频", "", "", []string{"红果短剧", "红果免费短剧", "红果短视频", "红果"}, false},
+		{"计算器", "com.apple.calculator", "Calculator", nil, true},
+		{"时钟", "com.apple.mobiletimer", "MobileTimer", nil, true},
+		{"抖音", "com.ss.iphone.ugc.Aweme", "Aweme", []string{"抖音"}, true},
+		{"小红书", "com.xingin.discover", "", []string{"小红书"}, true},
+		{"红果短视频", "", "", []string{"红果短剧", "红果免费短剧", "红果短视频", "红果"}, true},
 	}
 	var out []target
 	for _, s := range specs {
-		t := target{name: s.name, bundle: s.bundle, process: s.process, restart: s.restart}
+		if !s.enabled {
+			continue
+		}
+		t := target{name: s.name, bundle: s.bundle, process: s.process}
 		if t.bundle == "" || !app.IsInstalled(t.bundle) {
 			var matches []app.AppInfo
 			for _, a := range list {
@@ -58,4 +62,12 @@ func resolveTargets() []target {
 		out = append(out, t)
 	}
 	return out
+}
+
+// Unknown executable names must never fall back to the script's own PID.
+func targetPID(t target) int {
+	if t.process == "" {
+		return -1
+	}
+	return system.GetPid(t.process)
 }

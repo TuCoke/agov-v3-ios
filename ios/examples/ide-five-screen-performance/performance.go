@@ -12,18 +12,18 @@ import (
 
 	"gomaton.dev/sdk/device"
 	"gomaton.dev/sdk/images"
-	"gomaton.dev/sdk/system"
 )
 
 type perfSample struct {
-	Time                        time.Time
-	Phase, Name                 string
-	PID, DisplayID, Status      int
-	CPUOneCorePercent           *float64
-	RSSMiB, GoHeapMiB, AllocMiB float64
-	GCs                         uint32
-	Thermal                     int
-	ScreenOn, Unlocked          bool
+	Time                             time.Time
+	Phase, Name                      string
+	PID, DisplayID, Status           int
+	CPUOneCorePercent                *float64
+	CPUSecondsDelta, IntervalSeconds float64
+	RSSMiB, GoHeapMiB, AllocMiB      float64
+	GCs                              uint32
+	Thermal                          int
+	ScreenOn, Unlocked               bool
 }
 type roiMeasurement struct {
 	Name         string
@@ -64,6 +64,22 @@ func (p *performanceMonitor) write(v any) {
 		fmt.Println("[报告写入失败]", err)
 	}
 }
+func (p *performanceMonitor) recordSetup(expected int, screens []screen) {
+	type entry struct {
+		Name, Bundle string
+		DisplayID    int
+	}
+	entries := make([]entry, 0, len(screens))
+	for _, s := range screens {
+		entries = append(entries, entry{s.target.name, s.target.bundle, s.v.GetDisplayId()})
+	}
+	state := "READY"
+	if len(screens) != expected {
+		state = "PARTIAL"
+	}
+	p.write(map[string]any{"type": "setup", "source": "v4 bcad904", "state": state, "requested": expected, "opened": len(screens), "screens": entries, "interaction": "manual verification required"})
+	_ = p.file.Sync()
+}
 func (p *performanceMonitor) beginSteady() {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
@@ -102,10 +118,7 @@ func (p *performanceMonitor) sample(phase string, screens []screen, probe bool) 
 	}
 	items := []item{{name: "脚本宿主", pid: os.Getpid()}}
 	for _, s := range screens {
-		pid := -1
-		if s.target.process != "" {
-			pid = system.GetPid(s.target.process)
-		}
+		pid := targetPID(s.target)
 		items = append(items, item{s.target.name, s.target.installPath, pid, s.v.GetDisplayId()})
 	}
 	for _, it := range items {
@@ -120,6 +133,8 @@ func (p *performanceMonitor) sample(phase string, screens []screen, probe bool) 
 		if prev, ok := p.previous[key]; ok && prev.Status == 0 && c.Status == 0 && prev.PID == c.PID && c.CPUSeconds >= prev.CPUSeconds {
 			elapsed := c.At.Sub(prev.At).Seconds()
 			if elapsed > 0 {
+				r.CPUSecondsDelta = c.CPUSeconds - prev.CPUSeconds
+				r.IntervalSeconds = elapsed
 				v := (c.CPUSeconds - prev.CPUSeconds) / elapsed * 100
 				r.CPUOneCorePercent = &v
 			}
@@ -170,6 +185,8 @@ func (p *performanceMonitor) summary() {
 		Name                                                       string
 		Samples, Unavailable, CPUValidSamples                      int
 		CPUAvg, CPUP50, CPUP95, RSSStartMiB, RSSEndMiB, RSSPeakMiB float64
+		State                                                      string
+		ProcessChanges                                             int
 	}
 	var results []result
 	names := map[string]bool{}
@@ -179,6 +196,8 @@ func (p *performanceMonitor) summary() {
 	for name := range names {
 		v := result{Name: name}
 		var cpus []float64
+		var cpuSeconds, intervalSeconds float64
+		previousPID := 0
 		first := true
 		for _, r := range p.records {
 			if r.Name != name {
@@ -193,23 +212,29 @@ func (p *performanceMonitor) summary() {
 				v.RSSStartMiB = r.RSSMiB
 				first = false
 			}
+			if previousPID != 0 && previousPID != r.PID {
+				v.ProcessChanges++
+			}
+			previousPID = r.PID
 			v.RSSEndMiB = r.RSSMiB
 			v.RSSPeakMiB = max(v.RSSPeakMiB, r.RSSMiB)
 			if r.CPUOneCorePercent != nil && r.ScreenOn && r.Unlocked {
 				cpus = append(cpus, *r.CPUOneCorePercent)
+				cpuSeconds += r.CPUSecondsDelta
+				intervalSeconds += r.IntervalSeconds
 			}
 		}
 		v.CPUValidSamples = len(cpus)
-		for _, c := range cpus {
-			v.CPUAvg += c
-		}
-		if len(cpus) > 0 {
-			v.CPUAvg /= float64(len(cpus))
+		v.State = "INSUFFICIENT_DATA"
+		if intervalSeconds > 0 {
+			v.CPUAvg = cpuSeconds / intervalSeconds * 100
+			v.State = "MEASURED"
 		}
 		v.CPUP50 = percentile(cpus, .5)
 		v.CPUP95 = percentile(cpus, .95)
 		fmt.Printf("[汇总] %s 样本=%d 无权限/无进程=%d CPU有效=%d 平均/P50/P95=%.2f/%.2f/%.2f%% RSS首/末/峰=%.2f/%.2f/%.2fMiB\n", name, v.Samples, v.Unavailable, len(cpus), v.CPUAvg, v.CPUP50, v.CPUP95, v.RSSStartMiB, v.RSSEndMiB, v.RSSPeakMiB)
 		results = append(results, v)
+		fmt.Printf("[统计状态] %s %s，PID变化=%d；零有效样本不代表CPU为零\n", name, v.State, v.ProcessChanges)
 	}
 	var latency []float64
 	failed := 0

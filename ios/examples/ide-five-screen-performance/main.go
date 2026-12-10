@@ -12,7 +12,6 @@ import (
 	"gomaton.dev/sdk/device"
 	"gomaton.dev/sdk/images"
 	"gomaton.dev/sdk/motion"
-	"gomaton.dev/sdk/system"
 	"gomaton.dev/sdk/uiacc"
 	"gomaton.dev/sdk/vdisplay"
 )
@@ -24,7 +23,6 @@ const (
 type target struct {
 	name, bundle string
 	process      string
-	restart      bool
 	installPath  string
 }
 
@@ -35,43 +33,49 @@ type screen struct {
 }
 
 func main() {
+	if err := runVirtualDisplayPerformance(); err != nil {
+		fmt.Println("[FAIL]", err)
+		os.Exit(1)
+	}
+}
+
+func runVirtualDisplayPerformance() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	width, height, scale, _ := device.GetDisplayInfo()
 	if width <= 0 || height <= 0 || scale <= 0 {
-		fmt.Println("[停止] 无效的主屏尺寸")
-		return
+		return fmt.Errorf("无效的主屏尺寸：%d×%d scale=%d", width, height, scale)
 	}
 	if !device.IsScreenUnlock() {
-		fmt.Println("[停止] 请正常解锁后再运行；脚本不会自动解锁")
-		return
+		return fmt.Errorf("请正常解锁后再运行；脚本不会自动解锁")
 	}
 	device.KeepScreenOn()
 	fmt.Printf("[设备] %s / iOS %s，主屏 %d×%d，scale=%d\n", device.Model, device.Release, width, height, scale)
-	fmt.Println("[源码] v3 工作区（冷启动初始化修正版）；实现来自 agent-cgo-v3/ios/sdk，项目 sdk 仅供补全")
+	fmt.Println("[源码] v4 bcad904；实现来自 agent-cgo-v4/ios/sdk，项目 sdk 仅供补全")
 	// 本轮只测副屏和性能。整体 SDK 检查保留在 sdk_checks.go，暂不调用。
 	//runSDKChecks(ctx, &acceptance{})
 	perf, err := newPerformanceMonitor()
 	if err != nil {
-		fmt.Println("[停止] 性能报告初始化失败：", err)
-		return
+		return fmt.Errorf("性能报告初始化失败：%w", err)
 	}
 	defer perf.close()
-	fmt.Println("[基线] 先记录15秒无本次副屏的脚本开销，随后依次打开五屏")
+	fmt.Println("[基线] 先记录15秒尚未创建本次副屏时的脚本开销，随后按 targets.go 启动")
 	if !perf.measureFor(ctx, "baseline", nil, 15*time.Second) {
-		return
+		return nil
 	}
 
 	// 对齐AutoGo：由SDK统一执行首次冷启动，不再在脚本层提前ForceStop。
 	fmt.Println("[启动模式] 首次启动由SDK结束目标旧进程后创建副屏；已成功的同屏会话复用，不自动反复重启")
 	targets := resolveTargets()
 	fmt.Printf("[目标数量] 本次启用 %d 个，以 targets.go 中未注释项为准\n", len(targets))
+	if len(targets) == 0 {
+		return fmt.Errorf("targets.go 没有启用任何目标")
+	}
 	// 源分辨率不变，五个预览分两列三行，避免一列放不下而相互覆盖。
 	screenWidth, screenHeight := width, height
 	slots, err := layout(width, height, scale, screenWidth, screenHeight, len(targets))
 	if err != nil {
-		fmt.Println("[停止]", err)
-		return
+		return err
 	}
 	var screens []screen
 	defer func() {
@@ -84,9 +88,9 @@ func main() {
 
 	for i, t := range targets {
 		if ctx.Err() != nil {
-			return
+			return nil
 		}
-		if !app.IsInstalled(t.bundle) {
+		if t.bundle == "" || !app.IsInstalled(t.bundle) {
 			fmt.Printf("[跳过] %s 未安装或安装信息不可读：%s\n", t.name, t.bundle)
 			continue
 		}
@@ -110,7 +114,7 @@ func main() {
 			fmt.Printf("[失败] %s 已收到启动回执，但没有有效像素；已释放 displayId=%d\n", t.name, id)
 			continue
 		}
-		fmt.Printf("[画面] %s displayId=%d，实际像素=%v，PID=%d\n", t.name, id, frame.Bounds().Size(), system.GetPid(t.process))
+		fmt.Printf("[取帧信息] %s displayId=%d，实际像素=%v，PID=%d；内容和触摸仍需人工确认\n", t.name, id, frame.Bounds().Size(), targetPID(t))
 		// 成功后按实际已打开数量安排布局；第一个 App 失败时，第二个不留空位。
 		p := slots[len(screens)]
 		v.SetTitle(fmt.Sprintf("%s#%d %d×%d", t.name, id, screenWidth, screenHeight))
@@ -130,19 +134,19 @@ func main() {
 		perf.sample(fmt.Sprintf("opening-%d", len(screens)), screens, false)
 		fmt.Printf("[窗口 %d] %s displayId=%d，源 %d×%d，缩放 %d%%，位置 (%d,%d)\n", i+1, t.name, id, screenWidth, screenHeight, p.percent, p.x, p.y)
 		if !pause(ctx, time.Second) {
-			return
+			return nil
 		}
 	}
 	if len(screens) == 0 {
-		fmt.Println("[停止] 没有成功打开副屏")
-		return
+		return fmt.Errorf("没有成功打开副屏，不能开始性能验收")
 	}
 	fmt.Println("[测试范围] 仅虚拟屏幕与性能统计；不自动查节点、识别、点击或滑动")
 	fmt.Printf("[就绪] 成功打开 %d/%d 个副屏；可手动点击、滑动、放大/还原\n", len(screens), len(targets))
+	perf.recordSetup(len(targets), screens)
 	fmt.Println("[性能] 前30秒为预热，之后每5秒采样；每30秒额外检查各屏64×64区域，每60秒输出阶段汇总。建议保持相同页面15分钟")
 	fmt.Println("[保持运行] 不自动退出；需要结束时点击 IDE 停止按钮")
 	if !perf.measureFor(ctx, "warmup", screens, 30*time.Second) {
-		return
+		return nil
 	}
 	perf.beginSteady()
 	ticker := time.NewTicker(5 * time.Second)
@@ -150,7 +154,7 @@ func main() {
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case <-ticker.C:
 			perf.sample("steady", screens, perf.steadySamples%6 == 0)
 		}
