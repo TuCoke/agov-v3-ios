@@ -403,3 +403,25 @@ func (s *Service) OpenAgentH264Stream(ctx context.Context, serial string, displa
 	}
 	return resp.Body, nil
 }
+
+// OpenAgentAudioStream opens the v4 SDK native AAC audio stream (/v1/audio) on agov-agent (Android 11+).
+func (s *Service) OpenAgentAudioStream(ctx context.Context, serial string) (io.ReadCloser, error) {
+	base := s.agentBase(serial)
+	if base == "" {
+		return nil, errors.New("agov-agent not connected")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/audio", nil)
+	if err != nil {
+		return nil, err
+	}
+	streamCli := &http.Client{}
+	resp, err := streamCli.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("agent audio status %d", resp.StatusCode)
+	}
+	return resp.Body, nil
+}

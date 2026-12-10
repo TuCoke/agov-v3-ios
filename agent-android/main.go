@@ -52,7 +52,17 @@ var (
 
 	h264Mu   sync.RWMutex
 	h264Subs = map[int]map[chan []byte]struct{}{}
+
+	audioMu   sync.RWMutex
+	audioSubs = map[chan audioPacket]struct{}{}
+	audioCfg  []byte
 )
+
+type audioPacket struct {
+	pts      int64
+	isConfig bool
+	data     []byte
+}
 
 func main() {
 	addr := os.Getenv("AGOV_AGENT_ADDR")
@@ -71,17 +81,36 @@ func main() {
 			h264Mu.RUnlock()
 			return
 		}
-		// Copy out of C-backed buffer before passing to goroutines
 		cp := make([]byte, len(data))
 		copy(cp, data)
 		for ch := range subs {
 			select {
 			case ch <- cp:
 			default:
-				// Drop frame for slow reader to prevent latency buildup
 			}
 		}
 		h264Mu.RUnlock()
+	})
+
+	// Register v4 SDK native AAC audio callback (Android 11+ / SdkInt > 29).
+	core.AudioStreamSetCallback(func(data []byte, pts int64, isConfig bool) {
+		if len(data) == 0 {
+			return
+		}
+		cp := make([]byte, len(data))
+		copy(cp, data)
+		pkt := audioPacket{pts: pts, isConfig: isConfig, data: cp}
+		audioMu.Lock()
+		if isConfig {
+			audioCfg = cp
+		}
+		for ch := range audioSubs {
+			select {
+			case ch <- pkt:
+			default:
+			}
+		}
+		audioMu.Unlock()
 	})
 
 	mux := http.NewServeMux()
@@ -89,6 +118,7 @@ func main() {
 	mux.HandleFunc("GET /v1/screenshot", handleScreenshot)
 	mux.HandleFunc("GET /v1/stream", handleStream)
 	mux.HandleFunc("GET /v1/h264", handleH264Stream)
+	mux.HandleFunc("GET /v1/audio", handleAudioStream)
 	mux.HandleFunc("POST /v1/input", handleInput)
 	mux.HandleFunc("POST /v1/vdisplay/create", handleCreateVDisplay)
 	mux.HandleFunc("DELETE /v1/vdisplay/{id}", handleDestroyVDisplay)
@@ -333,7 +363,8 @@ func handleH264Stream(w http.ResponseWriter, r *http.Request) {
 
 	if firstSub {
 		core.SetEncoderParams(size, bitrate, fps)
-		core.StartEncoding(displayID)
+		// IMPORTANT: core.StartEncoding calls Java runBlocking(), so it MUST run in its own goroutine!
+		go core.StartEncoding(displayID)
 	}
 
 	defer func() {
@@ -342,7 +373,7 @@ func handleH264Stream(w http.ResponseWriter, r *http.Request) {
 		lastSub := len(h264Subs[displayID]) == 0
 		h264Mu.Unlock()
 		if lastSub {
-			core.StopEncoding(displayID)
+			go core.StopEncoding(displayID)
 		}
 	}()
 
@@ -361,6 +392,74 @@ func handleH264Stream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			flusher.Flush()
+		}
+	}
+}
+
+// handleAudioStream streams framed AAC audio from v4 SDK (Android 11+):
+// [1B flags (bit0=isConfig)][8B pts int64 BE][4B len uint32 BE][AAC bytes]
+func handleAudioStream(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeJSON(w, 500, map[string]string{"error": "streaming unsupported"})
+		return
+	}
+	ch := make(chan audioPacket, 64)
+	audioMu.Lock()
+	firstSub := len(audioSubs) == 0
+	audioSubs[ch] = struct{}{}
+	cfg := audioCfg
+	audioMu.Unlock()
+
+	if firstSub {
+		go core.StartAudioEncoding()
+	}
+	defer func() {
+		audioMu.Lock()
+		delete(audioSubs, ch)
+		lastSub := len(audioSubs) == 0
+		audioMu.Unlock()
+		if lastSub {
+			go core.StopAudioEncoding()
+		}
+	}()
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	writePkt := func(p audioPacket) error {
+		var hdr [13]byte
+		if p.isConfig {
+			hdr[0] = 1
+		}
+		binary.BigEndian.PutUint64(hdr[1:9], uint64(p.pts))
+		binary.BigEndian.PutUint32(hdr[9:13], uint32(len(p.data)))
+		if _, err := w.Write(hdr[:]); err != nil {
+			return err
+		}
+		if _, err := w.Write(p.data); err != nil {
+			return err
+		}
+		flusher.Flush()
+		return nil
+	}
+	if len(cfg) > 0 {
+		if err := writePkt(audioPacket{isConfig: true, data: cfg}); err != nil {
+			return
+		}
+	}
+
+	ctx := r.Context()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case pkt := <-ch:
+			if err := writePkt(pkt); err != nil {
+				return
+			}
 		}
 	}
 }

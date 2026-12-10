@@ -99,12 +99,15 @@ func (s *Server) Close() error {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	// WebSocket event stream & binary H.264 video stream
+	// WebSocket event stream, binary H.264 video stream & AAC audio stream
 	mux.Handle("/ws", s.Hub)
 	mux.HandleFunc("GET /ws/video/{id}", func(w http.ResponseWriter, r *http.Request) {
 		displayID, _ := strconv.Atoi(r.URL.Query().Get("displayId"))
 		profile := r.URL.Query().Get("profile")
 		s.Streams.ServeVideoWS(w, r, r.PathValue("id"), displayID, profile)
+	})
+	mux.HandleFunc("GET /ws/audio/{id}", func(w http.ResponseWriter, r *http.Request) {
+		s.Streams.ServeAudioWS(w, r, r.PathValue("id"))
 	})
 
 	// Health & Environment Check
