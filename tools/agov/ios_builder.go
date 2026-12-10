@@ -98,6 +98,10 @@ func writeIOSPlist(path string, value map[string]any) error {
 }
 
 func nextIOSBuild(root string) (int, error) {
+	policy, err := loadIOSVersionPolicy(root)
+	if err != nil {
+		return 0, err
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return 0, err
@@ -108,7 +112,7 @@ func nextIOSBuild(root string) (int, error) {
 		return 0, err
 	}
 	defer unlock()
-	number := 1
+	number := policy.BaselineBuild - 1
 	if data, e := os.ReadFile(state); e == nil {
 		if n, e := strconv.Atoi(strings.TrimSpace(string(data))); e == nil && n > number {
 			number = n
@@ -124,7 +128,7 @@ func nextIOSBuild(root string) (int, error) {
 	number++
 	if override := os.Getenv("AGOV_IOS_BUILD_NUMBER"); override != "" {
 		number, err = strconv.Atoi(override)
-		if err != nil || number < 2 {
+		if err != nil || number < policy.BaselineBuild {
 			return 0, fmt.Errorf("invalid iOS build number")
 		}
 	}

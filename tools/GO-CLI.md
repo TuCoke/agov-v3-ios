@@ -49,7 +49,7 @@ agov ios host {"Probe":true,"FrontBoard":true,"Role":"host"}
 
 已合并远端的宿主源码解释执行层，客户端改为 `agov ios push <转发后的 host:port> <main.go>`，不再保留 Python 客户端。宿主解释服务仅监听本机 18920 端口，可由原生 Go USB 工具转发；不对局域网开放匿名代码执行。该解释层当前只注册 vdisplay、app、utils 和内部兼容桥，不能代替覆盖整个 SDK 的编译运行链路。普通项目继续使用 `agov ios run`，不需要这个服务。项目 IPA 不链接解释服务，避免引用只存在于验收宿主的 Go 导出符号。
 
-版本号由本机 `~/.agov/ios-build-number` 在文件锁内递增，每次增加 0.1；已有输出的版本也参与计算。固定 CI 版本可显式设置 `AGOV_IOS_BUILD_NUMBER`。
+版本下限和 CI 基线来自 `ios/build-version.json`。本地在 `~/.agov/ios-build-number` 文件锁内结合已有输出递增；CI 通过 `agov ios version` 按运行编号计算。固定构建版本可显式设置 `AGOV_IOS_BUILD_NUMBER`，不得低于已发布基线。完整规则与 FrontBoard 构建参数见 [v4 iOS 编译说明](../ios/BUILD-V4.md)。
 
 ## 便携版和缓存
 

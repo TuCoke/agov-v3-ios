@@ -10,6 +10,7 @@ jobs:
     name: iphoneos-arm64
     env:
       AGOV_IOS_SDK: iphoneos
+      AGOV_V3_ROOT: ${{ github.workspace }}
     runs-on: macos-15
     timeout-minutes: 90
     steps:
@@ -27,13 +28,17 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           echo "XCODE_BUILD=$(xcodebuild -version | tail -1 | awk '{print $NF}')" >> "$GITHUB_ENV"
-          BUILD_NUM=$((GITHUB_RUN_NUMBER + 1))
-          APP_VERSION="$((BUILD_NUM / 10)).$((BUILD_NUM % 10))"
           SHORT_SHA="${GITHUB_SHA:0:7}"
-          echo "AGOV_IOS_BUILD_NUMBER=$BUILD_NUM" >> "$GITHUB_ENV"
-          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
           echo "SHORT_SHA=$SHORT_SHA" >> "$GITHUB_ENV"
-          echo "iOS build version: v${APP_VERSION} (build ${BUILD_NUM}, commit ${SHORT_SHA})"
+      - name: Resolve version from shared policy
+        shell: pwsh
+        run: |
+          $raw = & go -C tools/agov run . ios version
+          if ($LASTEXITCODE) { throw 'Cannot resolve iOS build version' }
+          $version = $raw | ConvertFrom-Json
+          "AGOV_IOS_BUILD_NUMBER=$($version.build)" >> $env:GITHUB_ENV
+          "APP_VERSION=$($version.version)" >> $env:GITHUB_ENV
+          Write-Host "iOS version $($version.version), build $($version.build), commit $env:SHORT_SHA"
       - uses: actions/cache/restore@v4
         id: native
         with:
@@ -64,9 +69,25 @@ jobs:
           go -C ios/sdk build ./...
       - name: Link UIKit host and verify IPA payload
         shell: pwsh
-        run: ./tools/build_ios_app.ps1
+        run: |
+          ./tools/build_ios_app.ps1 -FrontBoard
+          if ($LASTEXITCODE) { throw 'FrontBoard host build failed' }
+          [xml]$info = Get-Content out/ios/Payload/AGScript.app/Info.plist -Raw
+          $nodes = $info.plist.dict.ChildNodes
+          $values = @{}
+          for ($i=0; $i -lt $nodes.Count-1; $i++) {
+            if ($nodes[$i].Name -eq 'key') { $values[$nodes[$i].InnerText] = $nodes[$i+1] }
+          }
+          if ($values['AGFrontBoardHost'].Name -ne 'true') { throw 'IPA missing FrontBoard host mode' }
+          if ($values['CFBundleIdentifier'].InnerText -ne 'dev.gomaton.script') { throw 'Wrong development host bundle' }
+          if ($values['CFBundleVersion'].InnerText -ne $env:AGOV_IOS_BUILD_NUMBER) { throw 'IPA build number mismatch' }
+          if ($values['CFBundleShortVersionString'].InnerText -ne $env:APP_VERSION) { throw 'IPA version mismatch' }
+          if (!(Test-Path out/ios/AGScript-trollstore.ipa)) { throw 'TrollStore host IPA missing' }
       - uses: actions/upload-artifact@v4
         with:
           name: AGScript-unsigned-arm64-v${{ env.APP_VERSION }}-${{ env.SHORT_SHA }}
-          path: out/ios/AGScript-unsigned.ipa
+          path: |
+            out/ios/AGScript-unsigned.ipa
+            out/ios/AGScript-trollstore.ipa
+            ios/build-version.json
           if-no-files-found: error

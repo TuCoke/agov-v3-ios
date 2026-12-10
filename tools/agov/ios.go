@@ -213,6 +213,9 @@ func validateIOSRuntimeSDK(root string) error {
 }
 
 func cmdIOS(args []string) error {
+	if len(args) == 1 && args[0] == "version" {
+		return printIOSCIVersion()
+	}
 	if len(args) > 0 && args[0] == "push" {
 		return cmdIOSPush(args[1:])
 	}

@@ -310,6 +310,9 @@ func packageNativeKit(ide string, cfg kitConfig, check, release bool) error {
 			return err
 		}
 	}
+	if err = copyBuildFile(filepath.Join(cfg.SDKRoot, "ios/build-version.json"), filepath.Join(stage, "platform/ios/build-version.json")); err != nil {
+		return err
+	}
 	for _, component := range []string{"trollspeed"} {
 		if err = copyKitTree(filepath.Join(cfg.SDKRoot, "third_party", component), filepath.Join(stage, "platform/third_party", component)); err != nil {
 			return err

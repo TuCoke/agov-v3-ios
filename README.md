@@ -1,5 +1,7 @@
 # v4 SDK
 
+iOS 编译命令、版本号与 CI 打包模式见 [v4 iOS 编译说明](ios/BUILD-V4.md)。
+
 当前分支为 v4。2026-12-10 的 iOS 宿主编译、IDEA 接入、USB 检查和验证边界见 [本次记录](ios/V4-IOS-IDE-20261210.md)，五屏测试源码见 [测试示例](ios/examples/ide-five-screen-performance)。下文保留早期 v3 建设记录，历史命令不代表当前 v4 开发入口。
 
 ## 源码入口
