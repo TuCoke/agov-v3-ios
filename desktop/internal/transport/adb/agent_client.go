@@ -174,12 +174,44 @@ func (s *Service) AgentStatus(ctx context.Context, serial string) (*AgentStatus,
 	return &st, nil
 }
 
+// TryAttachRunningAgent silently re-establishes adb forward if agov-agent is already running on the phone.
+func (s *Service) TryAttachRunningAgent(ctx context.Context, serial string) error {
+	s.mu.Lock()
+	_, hasPort := s.agentPorts[serial]
+	s.mu.Unlock()
+	if hasPort {
+		return nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := s.run(cctx, "-s", serial, "shell", "pidof", "agov-agent")
+	if err != nil || strings.TrimSpace(string(out)) == "" {
+		return errors.New("agov-agent not running")
+	}
+	port, err := s.allocFreePort()
+	if err != nil {
+		return err
+	}
+	if _, err := s.run(cctx, "-s", serial, "forward", fmt.Sprintf("tcp:%d", port), "tcp:18821"); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.agentPorts[serial] = port
+	s.mu.Unlock()
+	return nil
+}
+
 // DeployAndStartAgent pushes the precompiled ARM64 agov-agent binary (no source code) to the phone,
-// starts it on 127.0.0.1:18821, and forwards it to a local port via adb forward.
+// starts it on 0.0.0.0:18821, and forwards it to a local port via adb forward.
 func (s *Service) DeployAndStartAgent(ctx context.Context, serial string) (*AgentStatus, error) {
-	// Fast path: already running & forwarded
+	// Fast path: already running & forwarded (or re-attach to running daemon)
 	if st, err := s.AgentStatus(ctx, serial); err == nil && st.OK {
 		return st, nil
+	}
+	if err := s.TryAttachRunningAgent(ctx, serial); err == nil {
+		if st, err := s.AgentStatus(ctx, serial); err == nil && st.OK {
+			return st, nil
+		}
 	}
 
 	bundleDir := ResolveAgentBundleDir()
@@ -192,14 +224,22 @@ func (s *Service) DeployAndStartAgent(ctx context.Context, serial string) (*Agen
 		return nil, err
 	}
 
-	// Push precompiled agov-agent binary and any companion runtime files (.dex/.so) in tools/android
+	// Incremental push: skip re-pushing 20MB agov-agent if exact same byte size already exists on device
 	entries, err := os.ReadDir(bundleDir)
 	if err != nil {
 		return nil, err
 	}
 	for _, entry := range entries {
 		localPath := filepath.Join(bundleDir, entry.Name())
-		if err := s.PushFile(ctx, serial, localPath, remoteDir+"/"+entry.Name()); err != nil {
+		remotePath := remoteDir + "/" + entry.Name()
+		if info, err := entry.Info(); err == nil && !info.IsDir() {
+			if szOut, err := s.run(ctx, "-s", serial, "shell", "stat", "-c", "%s", remotePath); err == nil {
+				if strings.TrimSpace(string(szOut)) == strconv.FormatInt(info.Size(), 10) {
+					continue
+				}
+			}
+		}
+		if err := s.PushFile(ctx, serial, localPath, remotePath); err != nil {
 			return nil, fmt.Errorf("push %s: %w", entry.Name(), err)
 		}
 	}

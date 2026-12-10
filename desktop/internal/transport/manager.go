@@ -16,21 +16,23 @@ import (
 )
 
 type Manager struct {
-	store    *storage.Store
-	adb      *adb.Service
-	ios      *ios.Service
-	mu       sync.RWMutex
-	devices  map[string]*protocol.Device
-	onChange func([]protocol.Device)
+	store      *storage.Store
+	adb        *adb.Service
+	ios        *ios.Service
+	mu         sync.RWMutex
+	devices    map[string]*protocol.Device
+	missCounts map[string]int // consecutive misses before marking offline (debounce)
+	onChange   func([]protocol.Device)
 }
 
 func NewManager(st *storage.Store, onChange func([]protocol.Device)) *Manager {
 	m := &Manager{
-		store:    st,
-		adb:      adb.NewService(),
-		ios:      ios.NewService(),
-		devices:  make(map[string]*protocol.Device),
-		onChange: onChange,
+		store:      st,
+		adb:        adb.NewService(),
+		ios:        ios.NewService(),
+		devices:    make(map[string]*protocol.Device),
+		missCounts: make(map[string]int),
+		onChange:   onChange,
 	}
 	// Seed from persisted SQLite devices (initially marked offline until probed)
 	if saved, err := st.ListDevices(); err == nil {
@@ -110,9 +112,12 @@ func (m *Manager) Refresh(ctx context.Context) error {
 	for id, existing := range m.devices {
 		if existing.Platform == protocol.PlatformAndroid {
 			if live, ok := onlineAndroid[id]; ok {
+				m.missCounts[id] = 0
 				existing.Online = true
 				existing.Transport = live.Transport
-				existing.Battery = live.Battery
+				if live.Battery >= 0 {
+					existing.Battery = live.Battery
+				}
 				existing.Model = live.Model
 				existing.OSVersion = live.OSVersion
 				existing.Width = live.Width
@@ -123,10 +128,11 @@ func (m *Manager) Refresh(ctx context.Context) error {
 				_ = m.store.UpsertDevice(*existing)
 				delete(onlineAndroid, id)
 			} else {
-				// USB unplugged? Seamlessly fail over to Wi-Fi LAN agov-agent (0.0.0.0:18821) if reachable!
-				m.adb.ClearUSBForward(id)
+				// USB temporarily missing? First check LAN agov-agent; otherwise debounce 3 ticks before offline!
 				if lanURL := m.adb.GetAgentLAN(id); lanURL != "" {
 					if st, err := m.adb.ProbeLANAgent(ctx, lanURL); err == nil && st.OK {
+						m.missCounts[id] = 0
+						m.adb.ClearUSBForward(id)
 						existing.Online = true
 						existing.Transport = protocol.TransportLAN
 						if st.Battery >= 0 {
@@ -140,7 +146,11 @@ func (m *Manager) Refresh(ctx context.Context) error {
 						continue
 					}
 				}
-				existing.Online = false
+				m.missCounts[id]++
+				if m.missCounts[id] >= 3 {
+					m.adb.ClearUSBForward(id)
+					existing.Online = false
+				}
 			}
 		}
 	}

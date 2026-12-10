@@ -64,7 +64,7 @@ export default function App() {
   const [provisionOpts, setProvisionOpts] = useState<ProvisionOptions>({
     stayAwake: true,
     disableAnim: true,
-    enableWifiAdb: true,
+    enableWifiAdb: false,
     lowBrightness: true,
     muteMedia: true,
   })

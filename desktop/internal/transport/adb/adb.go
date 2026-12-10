@@ -28,6 +28,13 @@ var (
 	batteryRe = regexp.MustCompile(`level:\s*(\d+)`)
 )
 
+type cachedDeviceInfo struct {
+	width  int
+	height int
+	osVer  string
+	wifiIP string
+}
+
 type Service struct {
 	adbPath    string
 	httpClient *http.Client
@@ -35,6 +42,7 @@ type Service struct {
 	running    map[string]context.CancelFunc // deviceID -> cancel running script
 	agentPorts map[string]int                // serial -> forwarded local port for agov-agent
 	agentLAN   map[string]string             // serial -> http://<wifi-ip>:18821 for USB-unplugged failover
+	infoCache  map[string]cachedDeviceInfo   // static props queried once per device to avoid adb spam
 }
 
 func NewService() *Service {
@@ -44,6 +52,7 @@ func NewService() *Service {
 		running:    make(map[string]context.CancelFunc),
 		agentPorts: make(map[string]int),
 		agentLAN:   make(map[string]string),
+		infoCache:  make(map[string]cachedDeviceInfo),
 	}
 }
 
@@ -127,12 +136,28 @@ func (s *Service) Discover(ctx context.Context) ([]protocol.Device, error) {
 		if strings.Contains(serial, ":") {
 			transport = protocol.TransportLAN
 		}
-		w, h := s.querySize(ctx, serial)
-		bat := s.queryBattery(ctx, serial)
-		osVer := s.queryProp(ctx, serial, "ro.build.version.release")
+		// Query static device info once and cache it (avoid spamming 4 adb shells every few seconds!)
+		s.mu.Lock()
+		ci, hasCache := s.infoCache[serial]
+		s.mu.Unlock()
+		if !hasCache {
+			w, h := s.querySize(ctx, serial)
+			osVer := s.queryProp(ctx, serial, "ro.build.version.release")
+			wifiIP := s.queryWifiIP(ctx, serial)
+			ci = cachedDeviceInfo{width: w, height: h, osVer: osVer, wifiIP: wifiIP}
+			s.mu.Lock()
+			s.infoCache[serial] = ci
+			s.mu.Unlock()
+			if wifiIP != "" {
+				s.SetAgentLAN(serial, wifiIP)
+			}
+		}
+		w, h, osVer := ci.width, ci.height, ci.osVer
+		bat := -1
 		displays := []protocol.DisplayInfo{
 			{DisplayID: 0, Name: "物理主屏", Width: w, Height: h, Virtual: false},
 		}
+		// Self-heal: if agov-agent is running on phone without an active local forward, re-attach silently
 		if st, err := s.AgentStatus(ctx, serial); err == nil && st.OK {
 			if st.Width > 0 && st.Height > 0 {
 				w, h = st.Width, st.Height
@@ -143,6 +168,11 @@ func (s *Service) Discover(ctx context.Context) ([]protocol.Device, error) {
 			if len(st.Displays) > 0 {
 				displays = st.Displays
 			}
+			if st.WifiIP != "" {
+				s.SetAgentLAN(serial, st.WifiIP)
+			}
+		} else {
+			_ = s.TryAttachRunningAgent(ctx, serial)
 		}
 		devices = append(devices, protocol.Device{
 			ID:        serial,
@@ -208,6 +238,20 @@ func (s *Service) queryProp(ctx context.Context, serial, prop string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+func (s *Service) queryWifiIP(ctx context.Context, serial string) string {
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := s.run(cctx, "-s", serial, "shell", "ip", "-f", "inet", "addr", "show", "wlan0")
+	if err != nil {
+		return ""
+	}
+	ipRe := regexp.MustCompile(`inet\s+(\d+\.\d+\.\d+\.\d+)`)
+	if m := ipRe.FindStringSubmatch(string(out)); len(m) >= 2 {
+		return m[1]
+	}
+	return ""
 }
 
 func (s *Service) Screenshot(ctx context.Context, serial string, displayID int) ([]byte, string, error) {
@@ -580,12 +624,38 @@ func (s *Service) Provision(ctx context.Context, serial string, opts ProvisionOp
 	cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 
+	// 0. If user explicitly requested wireless ADB, run tcpip 5555 FIRST and wait for adbd to come back
+	// BEFORE starting agov-agent & creating adb forward (otherwise tcpip restarts adbd and kills the tunnel!).
+	if opts.EnableWifiADB {
+		_, err := s.run(cctx, "-s", serial, "tcpip", "5555")
+		if err == nil {
+			_, _ = s.run(cctx, "-s", serial, "wait-for-device")
+			time.Sleep(1200 * time.Millisecond)
+		}
+		wifiIP := s.queryWifiIP(cctx, serial)
+		if wifiIP != "" {
+			res.WifiIP = wifiIP + ":5555"
+			s.SetAgentLAN(serial, wifiIP)
+		}
+		detail := "已开启 TCP 5555"
+		if res.WifiIP != "" {
+			detail = "无线地址 " + res.WifiIP
+		}
+		addStep("开启无线网络 ADB", err, detail)
+	}
+
 	// 1. Detect ABI & initialize AGOV working directory on device
 	abi := s.queryProp(cctx, serial, "ro.product.cpu.abi")
 	if abi == "" {
 		abi = "arm64-v8a"
 	}
 	res.ABI = abi
+	if wifiIP := s.queryWifiIP(cctx, serial); wifiIP != "" {
+		s.SetAgentLAN(serial, wifiIP)
+		if res.WifiIP == "" {
+			res.WifiIP = wifiIP + ":18821"
+		}
+	}
 	_, err := s.run(cctx, "-s", serial, "shell", "mkdir", "-p", "/data/local/tmp/agov-cloud/bin", "/data/local/tmp/agov-cloud/resources")
 	addStep("初始化手机 AGOV 运行目录", err, "ABI="+abi+" · /data/local/tmp/agov-cloud")
 
@@ -593,7 +663,11 @@ func (s *Service) Provision(ctx context.Context, serial string, opts ProvisionOp
 	if st, agentErr := s.DeployAndStartAgent(cctx, serial); agentErr != nil {
 		addStep("烧录并启动 SDK 底座 (agov-agent)", agentErr, "")
 	} else {
-		addStep("烧录并启动 SDK 底座 (agov-agent)", nil, fmt.Sprintf("%s 已就绪 (%dx%d)", st.Agent, st.Width, st.Height))
+		lanNote := ""
+		if lan := s.GetAgentLAN(serial); lan != "" {
+			lanNote = " · 局域网 " + lan
+		}
+		addStep("烧录并启动 SDK 底座 (agov-agent)", nil, fmt.Sprintf("%s 已就绪 (%dx%d)%s", st.Agent, st.Width, st.Height, lanNote))
 	}
 
 	// 2. Stay awake while plugged in
@@ -635,21 +709,6 @@ func (s *Service) Provision(ctx context.Context, serial string, opts ProvisionOp
 			_, err = s.run(cctx, "-s", serial, "shell", "media", "volume", "--stream", "3", "--set", "0")
 		}
 		addStep("静音媒体音量", err, "媒体音量已静音")
-	}
-
-	// 6. Enable wireless ADB & query LAN IP
-	if opts.EnableWifiADB {
-		_, err := s.run(cctx, "-s", serial, "tcpip", "5555")
-		ipOut, _ := s.run(cctx, "-s", serial, "shell", "ip", "-f", "inet", "addr", "show", "wlan0")
-		ipRe := regexp.MustCompile(`inet\s+(\d+\.\d+\.\d+\.\d+)`)
-		if m := ipRe.FindStringSubmatch(string(ipOut)); len(m) >= 2 {
-			res.WifiIP = m[1] + ":5555"
-		}
-		detail := "已开启 TCP 5555"
-		if res.WifiIP != "" {
-			detail = "无线地址 " + res.WifiIP
-		}
-		addStep("开启无线网络 ADB", err, detail)
 	}
 
 	return res
