@@ -225,6 +225,7 @@ func (s *Server) applyGlobalQuality(rawJSON string) {
 }
 
 func (s *Server) StartCloudHeartbeat(ctx context.Context) {
+	s.StartFRPAutoDiscovery(ctx)
 	s.Streams.StartTrafficLoop(ctx, func(snap media.TrafficSnapshot) {
 		s.Hub.Broadcast(protocol.EventEnvelope{Type: "traffic.tick", Payload: snap})
 	})
@@ -1198,6 +1199,7 @@ func (s *Server) Handler() http.Handler {
 		})
 	})
 	s.registerAPKRoutes(mux)
+	s.registerDirectFRPAddRoute(mux)
 	mux.HandleFunc("POST /api/cloud/frp/stop", func(w http.ResponseWriter, r *http.Request) {
 		s.FRP.Stop()
 		writeJSON(w, 200, s.FRP.Status())

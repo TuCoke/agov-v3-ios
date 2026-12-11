@@ -265,10 +265,37 @@ export function ScanDevicesDialog({
   const [presetServerUrl, setPresetServerUrl] = useState('')
   const [presetDeviceToken, setPresetDeviceToken] = useState('')
   const [savingPreset, setSavingPreset] = useState(false)
+  const [directDeviceId, setDirectDeviceId] = useState('')
+  const [addingDirect, setAddingDirect] = useState(false)
   const [pairAddr, setPairAddr] = useState('')
   const [pairCode, setPairCode] = useState('')
   const [connectAddr, setConnectAddr] = useState('')
   const [activating, setActivating] = useState(false)
+
+  const addDirectFrpDevice = async () => {
+    const id = directDeviceId.trim()
+    if (!id) {
+      onToast('请输入手机 App 页面显示的「设备 ID」')
+      return
+    }
+    setAddingDirect(true)
+    try {
+      const res = await fetch('/api/frp/direct/add', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: id, name: id, platform: 'android' }),
+      })
+      const d = await res.json()
+      if (!res.ok) throw new Error(d.error || '接入失败')
+      setDirectDeviceId('')
+      onToast(`已接入异地设备 ${id}（纯 XTCP 自动持久化）`)
+      onRefresh()
+    } catch (e) {
+      onToast(`接入失败: ${(e as Error).message}`)
+    } finally {
+      setAddingDirect(false)
+    }
+  }
 
   const saveApkPreset = async () => {
     setSavingPreset(true)
@@ -491,6 +518,18 @@ export function ScanDevicesDialog({
                   />
                   允许 STCP 中转（默认纯 XTCP 0流量）
                 </label>
+              </div>
+              <div className="form-row" style={{ flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                <input
+                  className="input"
+                  style={{ width: 220 }}
+                  value={directDeviceId}
+                  onChange={(e) => setDirectDeviceId(e.target.value)}
+                  placeholder="异地新手机设备 ID（App 首页可复制）"
+                />
+                <button className="btn btn-sm" disabled={addingDirect} onClick={addDirectFrpDevice}>
+                  {addingDirect ? '接入中…' : '立即接入异地 FRP 设备'}
+                </button>
               </div>
             </div>
           </div>
