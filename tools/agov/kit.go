@@ -77,8 +77,18 @@ func buildKitPayload(root, stage, goBin, ndk, jdk, androidJar, d8 string) error 
 	if _, err := buildOutput(filepath.Join(root, "tools", "agov"), hostEnv, goBin, "build", "-trimpath", "-o", filepath.Join(stage, "agov"+exeSuffix()), "."); err != nil {
 		return err
 	}
-	_, err := buildOutput(filepath.Join(root, "tools", "ios-sign"), hostEnv, goBin, "build", "-trimpath", "-o", filepath.Join(stage, "ios-sign"+exeSuffix()), ".")
-	return err
+	if _, err := buildOutput(filepath.Join(root, "tools", "ios-sign"), hostEnv, goBin, "build", "-trimpath", "-o", filepath.Join(stage, "ios-sign"+exeSuffix()), "."); err != nil {
+		return err
+	}
+	return writeToolchainsManifest(stage, map[string]string{
+		"go":          goBin,
+		"ndk":         ndk,
+		"jdk":         "v3/jdk",
+		"android.jar": "v3/jars/android.jar",
+		"d8.jar":      "v3/jars/d8.jar",
+		"agov":        "agov" + exeSuffix(),
+		"ios-sign":    "ios-sign" + exeSuffix(),
+	})
 }
 
 type kitConfig struct {

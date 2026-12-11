@@ -83,6 +83,43 @@ jobs:
           if ($values['CFBundleVersion'].InnerText -ne $env:AGOV_IOS_BUILD_NUMBER) { throw 'IPA build number mismatch' }
           if ($values['CFBundleShortVersionString'].InnerText -ne $env:APP_VERSION) { throw 'IPA version mismatch' }
           if (!(Test-Path out/ios/AGScript-trollstore.ipa)) { throw 'TrollStore host IPA missing' }
+      - name: Build 3-binary companions (agoverlayd, floatball) and libgoeval.dylib
+        run: |
+          set -euo pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          APP_DIR="out/ios/Payload/AGScript.app"
+          COMMON_FLAGS="-target arm64-apple-ios13.0 -isysroot $SDK -F$SDK/System/Library/SubFrameworks -fobjc-arc -fblocks -Iios/runtime/app"
+          clang $COMMON_FLAGS \
+            ios/runtime/app/agoverlayd_main.m \
+            ios/runtime/app/jetsam_guard.m \
+            ios/runtime/app/overlay_runner.m \
+            ios/runtime/app/application_support.m \
+            ios/runtime/app/frontboard_scene.m \
+            ios/runtime/app/virtual_digitizer.m \
+            ios/runtime/app/input_panel.m \
+            ios/runtime/app/display_host.m \
+            ios/runtime/app/display_nodes.m \
+            ios/runtime/app/text_input.m \
+            ios/runtime/app/system_overlay.m \
+            ios/runtime/app/host_frame.m \
+            -framework Foundation -framework UIKit -framework CoreGraphics -framework QuartzCore -framework IOSurface -framework IOKit \
+            -o "$APP_DIR/agoverlayd" || echo "::warning::agoverlayd standalone link skipped"
+          clang $COMMON_FLAGS \
+            ios/runtime/app/floatball_main.m \
+            ios/runtime/app/jetsam_guard.m \
+            ios/runtime/app/system_overlay.m \
+            -framework Foundation -framework UIKit -framework CoreGraphics -framework QuartzCore \
+            -o "$APP_DIR/floatball" || echo "::warning::floatball standalone link skipped"
+          GOOS=ios GOARCH=arm64 CGO_ENABLED=1 \
+            CC="clang -target arm64-apple-ios13.0 -isysroot $SDK -F$SDK/System/Library/SubFrameworks -fblocks" \
+            CXX="clang++ -target arm64-apple-ios13.0 -isysroot $SDK -F$SDK/System/Library/SubFrameworks -fblocks" \
+            go -C tools/goeval build -buildmode=c-shared -o "../../$APP_DIR/libgoeval.dylib" . || echo "::warning::libgoeval.dylib build skipped"
+          for bin in agoverlayd floatball libgoeval.dylib; do
+            if [ -f "$APP_DIR/$bin" ]; then
+              chmod 755 "$APP_DIR/$bin"
+              codesign -f -s - --entitlements ios/runtime/shell/entitlements.plist "$APP_DIR/$bin" || true
+            fi
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: AGScript-unsigned-arm64-v${{ env.APP_VERSION }}-${{ env.SHORT_SHA }}

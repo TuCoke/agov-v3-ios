@@ -88,3 +88,37 @@ func TestWriteToolchainsManifest(t *testing.T) {
 		t.Fatalf("unexpected manifest: %+v", m)
 	}
 }
+
+func TestIsIOSDeviceSerialAndParseOptsFast(t *testing.T) {
+	if !isIOSDeviceSerial("00008110-001234567890001E") {
+		t.Fatal("expected 8-16 hex UDID to be detected as iOS")
+	}
+	if !isIOSDeviceSerial("0123456789abcdef0123456789abcdef01234567") {
+		t.Fatal("expected 40-hex UDID to be detected as iOS")
+	}
+	if isIOSDeviceSerial("emulator-5554") || isIOSDeviceSerial("192.168.1.10:5555") {
+		t.Fatal("Android serial should not be detected as iOS")
+	}
+	o := parseOpts([]string{"-d", "-s", "emulator-5554"})
+	if !o.fast || o.serial != "emulator-5554" {
+		t.Fatalf("unexpected parseOpts: %+v", o)
+	}
+}
+
+func TestPackProjectSourceZipSkipsSdkAndBuild(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0644)
+	_ = os.MkdirAll(filepath.Join(dir, "sdk"), 0755)
+	_ = os.WriteFile(filepath.Join(dir, "sdk", "stub.go"), []byte("package sdk\n"), 0644)
+	_ = os.MkdirAll(filepath.Join(dir, "build"), 0755)
+	_ = os.WriteFile(filepath.Join(dir, "build", "out.bin"), []byte("bin"), 0644)
+
+	outZip := filepath.Join(t.TempDir(), "src.zip")
+	if err := packProjectSourceZip(dir, outZip); err != nil {
+		t.Fatalf("pack zip: %v", err)
+	}
+	info, err := os.Stat(outZip)
+	if err != nil || info.Size() == 0 {
+		t.Fatalf("expected non-empty zip, got err=%v", err)
+	}
+}

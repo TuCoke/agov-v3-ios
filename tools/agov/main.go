@@ -582,13 +582,17 @@ func verNums(s string) [2]int {
 
 // buildOpts 解析 -t/-g。
 type buildOpts struct {
-	abi    string
-	garble bool
-	debug  bool
-	jni    bool
-	fresh  bool
-	serial string
-	proj   string
+	abi        string
+	garble     bool
+	debug      bool
+	fast       bool
+	jni        bool
+	fresh      bool
+	onlyUsedSo bool
+	embedSo    bool
+	apkShell   string
+	serial     string
+	proj       string
 }
 
 func parseOpts(args []string) buildOpts {
@@ -611,6 +615,17 @@ func parseOpts(args []string) buildOpts {
 			o.fresh = true
 		case "-debug":
 			o.debug = true
+		case "-d":
+			o.fast = true
+		case "-only-used-so":
+			o.onlyUsedSo = true
+		case "-e":
+			o.embedSo = true
+		case "-apk-shell":
+			if i+1 < len(args) {
+				i++
+				o.apkShell = args[i]
+			}
 		case "-jni":
 			o.jni = true
 		default:
@@ -848,14 +863,20 @@ func resolveAbi(e env, o *buildOpts) {
 // cmdBuild 换身编译,返回产物二进制路径。
 func cmdBuild(e env, args []string) (string, error) {
 	o := parseOpts(args)
+	if abis, isApk, err := parseApkTarget(o.abi); isApk {
+		if err != nil {
+			return "", err
+		}
+		return cmdBuildApk(e, o, abis)
+	}
 	resolveAbi(e, &o)
 	return buildWith(e, o)
 }
 
 // buildWith 用已定好的 buildOpts 换身编译。
 func buildWith(e env, o buildOpts) (string, error) {
-	if o.abi != "arm64-v8a" || o.jni || o.garble {
-		return "", fmt.Errorf("v3 supports the Android ARM64 launcher; abi=%s debug=%v jni=%v garble=%v", o.abi, o.debug, o.jni, o.garble)
+	if _, _, err := androidTargetSpec(o.abi); err != nil || o.jni {
+		return "", fmt.Errorf("unsupported Android build target: abi=%s debug=%v jni=%v garble=%v", o.abi, o.debug, o.jni, o.garble)
 	}
 	root := filepath.Join(e.home, "v3")
 	if !dirExists(filepath.Join(root, "android", "java")) && dirExists(filepath.Join(e.home, "android", "java")) {
@@ -1007,6 +1028,16 @@ func runDeviceProcess(cmd *exec.Cmd) error {
 
 func cmdRun(e env, args []string) error {
 	o := parseOpts(args)
+	if isIOSDeviceSerial(o.serial) || strings.EqualFold(o.abi, "ios") {
+		iosArgs := []string{"run"}
+		if o.serial != "" {
+			iosArgs = append(iosArgs, "-s", o.serial)
+		}
+		return cmdNativeIOS("run", "", "", iosArgs)
+	}
+	if o.fast {
+		return cmdRunFast(e, o)
+	}
 	if err := ensureDevice(e, o.serial); err != nil {
 		return err
 	}

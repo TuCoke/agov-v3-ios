@@ -443,7 +443,8 @@ func zipIOSApp(app, target string) error {
 		}
 		header := &zip.FileHeader{Name: "Payload/AGScript.app/" + filepath.ToSlash(rel), Method: zip.Deflate}
 		header.SetMode(0644)
-		if rel == "AGScript" {
+		switch rel {
+		case "AGScript", "agoverlayd", "floatball", "libgoeval.dylib":
 			header.SetMode(0755)
 		}
 		output, e := z.CreateHeader(header)

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AGHost</string>
+    <string name="activation_waiting">等待激活</string>
+    <string name="ime_label">AutoAgent IME</string>
+</resources>

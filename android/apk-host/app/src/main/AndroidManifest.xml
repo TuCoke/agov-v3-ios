@@ -6,29 +6,48 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
+        android:name="dev.agov.host.AgovHostApp"
         android:allowBackup="false"
-        android:label="AGHost"
+        android:label="@string/app_name"
         android:usesCleartextTraffic="true">
+
         <activity
             android:name="dev.agov.host.MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name="dev.agov.host.WebUiActivity"
+            android:exported="false" />
+
+        <service
+            android:name="dev.agov.host.FloatingBallService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse" />
+
         <service
             android:name="dev.agov.host.AgovInputMethodService"
             android:exported="true"
+            android:label="@string/ime_label"
             android:permission="android.permission.BIND_INPUT_METHOD">
             <intent-filter>
                 <action android:name="android.view.InputMethod" />
             </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/agov_ime" />
         </service>
+
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"
