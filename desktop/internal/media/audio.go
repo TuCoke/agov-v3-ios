@@ -36,12 +36,7 @@ func (h *StreamHub) ServeAudioWS(w http.ResponseWriter, r *http.Request, deviceI
 		}
 	}()
 
-	var body io.ReadCloser
-	if dev.Platform == "ios" {
-		body, err = h.mgr.IOS().OpenAudioStream(ctx, dev.Endpoint, dev.Token)
-	} else {
-		body, err = h.mgr.ADB().OpenAgentAudioStream(ctx, dev.Endpoint)
-	}
+	body, err := h.mgr.OpenAudioStream(ctx, dev.ID)
 	if err != nil {
 		return
 	}

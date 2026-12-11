@@ -226,13 +226,7 @@ func (s *Service) executeOne(dev *protocol.Device, rec *protocol.ScriptRecord, r
 		})
 	}
 
-	var exitCode int
-	var err error
-	if dev.Platform == protocol.PlatformAndroid {
-		exitCode, err = s.mgr.ADB().DeployAndRun(ctx, dev.Endpoint, rec.FilePath, rec.ID, run.Params, onLog)
-	} else {
-		exitCode, err = s.mgr.IOS().DeployAndRun(ctx, dev.Endpoint, dev.Token, rec.FilePath, run.Params, onLog)
-	}
+	exitCode, err := s.mgr.DeployAndRun(ctx, dev.ID, rec.FilePath, rec.ID, run.Params, onLog)
 
 	now := time.Now().UTC()
 	run.EndedAt = &now
@@ -262,12 +256,8 @@ func (s *Service) StopDevices(ctx context.Context, deviceIDs []string) {
 			delete(s.cancels, id)
 		}
 		s.cancelMu.Unlock()
-		if dev, ok := s.mgr.Get(id); ok {
-			if dev.Platform == protocol.PlatformAndroid {
-				_ = s.mgr.ADB().StopScript(ctx, dev.Endpoint)
-			} else {
-				_ = s.mgr.IOS().StopScript(ctx, dev.Endpoint, dev.Token)
-			}
+		if _, ok := s.mgr.Get(id); ok {
+			_ = s.mgr.StopScript(ctx, id)
 			s.mgr.SetRunningTask(id, "", "")
 		}
 	}

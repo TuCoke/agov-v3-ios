@@ -15,6 +15,10 @@ const (
 	TransportUSB   TransportMode = "usb"
 	TransportLAN   TransportMode = "lan"
 	TransportRelay TransportMode = "relay"
+	TransportIPv4  TransportMode = "ipv4"
+	TransportIPv6  TransportMode = "ipv6"
+	TransportFRP   TransportMode = "frp"
+	TransportCloud TransportMode = "cloud"
 )
 
 type DisplayInfo struct {

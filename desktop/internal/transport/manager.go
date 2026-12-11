@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"sort"
@@ -19,44 +20,90 @@ import (
 )
 
 type Manager struct {
-	store      *storage.Store
-	adb        *adb.Service
-	ios        *ios.Service
-	mu         sync.RWMutex
-	devices    map[string]*protocol.Device
-	missCounts map[string]int // consecutive misses before marking offline (debounce)
-	onChange   func([]protocol.Device)
+	store       *storage.Store
+	adb         *adb.Service
+	ios         *ios.Service
+	mu          sync.RWMutex
+	drivers     map[protocol.Platform]DeviceDriver
+	devices     map[string]*protocol.Device
+	missCounts  map[string]int // consecutive misses before marking offline (debounce)
+	lastEmitted map[string]deviceDigest
+	onChange    func([]protocol.Device)
+	onDelta     func(DeviceDelta)
+	isStandby   func(deviceID string) bool
+}
+
+// SetStandbyChecker registers a predicate indicating whether a device is managed by the lazy FRP tunnel pool.
+// Standby FRP devices stay online across idle tunnel eviction so the UI can re-acquire tunnels on demand.
+// SetStandbyChecker 注册懒加载 FRP 隧道池判定钩子：待机 FRP 设备在隧道空闲回收后保持在线状态，避免被定时探活误标离线死锁。
+func (m *Manager) SetStandbyChecker(fn func(deviceID string) bool) {
+	m.mu.Lock()
+	m.isStandby = fn
+	m.mu.Unlock()
 }
 
 func NewManager(st *storage.Store, onChange func([]protocol.Device)) *Manager {
+	adbSvc := adb.NewService()
+	iosSvc := ios.NewService()
 	m := &Manager{
 		store:      st,
-		adb:        adb.NewService(),
-		ios:        ios.NewService(),
+		adb:        adbSvc,
+		ios:        iosSvc,
+		drivers:    make(map[protocol.Platform]DeviceDriver),
 		devices:    make(map[string]*protocol.Device),
 		missCounts: make(map[string]int),
 		onChange:   onChange,
 	}
+	m.RegisterDriver(newAndroidDriver(adbSvc))
+	m.RegisterDriver(newIOSDriver(iosSvc))
 	// Seed from persisted SQLite devices (initially marked offline until probed)
-	if saved, err := st.ListDevices(); err == nil {
-		for _, d := range saved {
-			cp := d
-			cp.Online = false
-			if len(cp.Displays) == 0 {
-				w, h := cp.Width, cp.Height
-				if w <= 0 {
-					w, h = 1080, 2400
+	if st != nil {
+		if saved, err := st.ListDevices(); err == nil {
+			for _, d := range saved {
+				cp := d
+				cp.Online = false
+				if len(cp.Displays) == 0 {
+					w, h := cp.Width, cp.Height
+					if w <= 0 {
+						w, h = 1080, 2400
+					}
+					cp.Displays = []protocol.DisplayInfo{{DisplayID: 0, Name: "物理主屏", Width: w, Height: h}}
 				}
-				cp.Displays = []protocol.DisplayInfo{{DisplayID: 0, Name: "物理主屏", Width: w, Height: h}}
-			}
-			m.devices[cp.ID] = &cp
-			// Restore persisted LAN IP so unplugged Android devices reconnect automatically on restart
-			if cp.Platform == protocol.PlatformAndroid && cp.LanIP != "" {
-				m.adb.SetAgentLAN(cp.ID, cp.LanIP)
+				m.devices[cp.ID] = &cp
+				// Restore persisted LAN IP so unplugged Android devices reconnect automatically on restart
+				if cp.Platform == protocol.PlatformAndroid && cp.LanIP != "" {
+					m.adb.SetAgentLAN(cp.ID, cp.LanIP)
+				}
 			}
 		}
 	}
 	return m
+}
+
+// RegisterDriver registers (or replaces) a duck-typed platform driver.
+func (m *Manager) RegisterDriver(d DeviceDriver) {
+	if d == nil {
+		return
+	}
+	m.mu.Lock()
+	m.drivers[d.Platform()] = d
+	m.mu.Unlock()
+}
+
+func (m *Manager) driverFor(deviceID string) (*protocol.Device, DeviceDriver, error) {
+	m.mu.RLock()
+	d, ok := m.devices[deviceID]
+	if !ok {
+		m.mu.RUnlock()
+		return nil, nil, fmt.Errorf("device not found: %s", deviceID)
+	}
+	cp := *d
+	drv := m.drivers[cp.Platform]
+	m.mu.RUnlock()
+	if drv == nil {
+		return &cp, nil, fmt.Errorf("no driver registered for platform: %s", cp.Platform)
+	}
+	return &cp, drv, nil
 }
 
 func (m *Manager) ADB() *adb.Service { return m.adb }
@@ -82,41 +129,93 @@ func (m *Manager) Refresh(ctx context.Context) error {
 	foundAndroid, _ := m.adb.Discover(ctx)
 	onlineAndroid := make(map[string]protocol.Device, len(foundAndroid))
 	for _, d := range foundAndroid {
+		// When the same physical phone (same canonical hardware ID) is connected via both USB and wireless ADB,
+		// always prefer USB (lowest latency) and keep a single unified device entry.
+		// 同一物理手机同时通过 USB 与无线 ADB 连接时，始终优先保留 USB 通路，绝不产生重复卡片。
+		if prev, exists := onlineAndroid[d.ID]; exists && prev.Transport == protocol.TransportUSB && d.Transport != protocol.TransportUSB {
+			continue
+		}
 		onlineAndroid[d.ID] = d
 	}
 
-	// Probe known iOS devices concurrently
+	// Collect iOS and non-USB Android (LAN/FRP/IPv6/Cloud) targets before locking for updates
 	m.mu.RLock()
 	var iosTargets []*protocol.Device
+	type androidProbeTarget struct {
+		id     string
+		lanURL string
+	}
+	var androidProbeTargets []androidProbeTarget
 	for _, d := range m.devices {
+		// Passive FRP/Cloud remote devices rely on cloud heartbeat + lazy visitor pool;
+		// skip active per-device HTTP polling to avoid waking thousands of standby tunnels.
+		// 被动 FRP/云转发异地设备由云端心跳与懒加载隧道池维护，跳过每轮主动 HTTP 探活。
+		if isPassiveRemote(d) {
+			continue
+		}
 		if d.Platform == protocol.PlatformIOS {
 			cp := *d
 			iosTargets = append(iosTargets, &cp)
+		} else if d.Platform == protocol.PlatformAndroid {
+			if _, usbOnline := onlineAndroid[d.ID]; !usbOnline {
+				if lanURL := m.adb.GetAgentLAN(d.ID); lanURL != "" {
+					androidProbeTargets = append(androidProbeTargets, androidProbeTarget{id: d.ID, lanURL: lanURL})
+				}
+			}
 		}
 	}
 	m.mu.RUnlock()
+
+	// Bounded worker semaphore (max 32 concurrent HTTP probes) so 500 devices never cause a goroutine/socket storm
+	sem := make(chan struct{}, 32)
 
 	type iosProbeResult struct {
 		id  string
 		st  *ios.StatusResp
 		err error
 	}
-	resCh := make(chan iosProbeResult, len(iosTargets))
+	iosCh := make(chan iosProbeResult, len(iosTargets))
 	for _, d := range iosTargets {
 		go func(dev *protocol.Device) {
+			sem <- struct{}{}
+			defer func() { <-sem }()
 			st, err := m.ios.Probe(ctx, dev.Endpoint, dev.Token)
-			resCh <- iosProbeResult{id: dev.ID, st: st, err: err}
+			iosCh <- iosProbeResult{id: dev.ID, st: st, err: err}
 		}(d)
 	}
-	iosStatus := map[string]iosProbeResult{}
+
+	type androidProbeResult struct {
+		id  string
+		st  *adb.AgentStatus
+		err error
+	}
+	andCh := make(chan androidProbeResult, len(androidProbeTargets))
+	for _, t := range androidProbeTargets {
+		go func(target androidProbeTarget) {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			st, err := m.adb.ProbeLANAgent(ctx, target.lanURL)
+			andCh <- androidProbeResult{id: target.id, st: st, err: err}
+		}(t)
+	}
+
+	iosStatus := make(map[string]iosProbeResult, len(iosTargets))
 	for range iosTargets {
-		r := <-resCh
+		r := <-iosCh
 		iosStatus[r.id] = r
+	}
+	androidStatus := make(map[string]androidProbeResult, len(androidProbeTargets))
+	for range androidProbeTargets {
+		r := <-andCh
+		androidStatus[r.id] = r
 	}
 
 	m.mu.Lock()
-	// Update Android devices
+	// Update Android devices (pure in-memory, zero network I/O while holding lock)
 	for id, existing := range m.devices {
+		if isPassiveRemote(existing) {
+			continue
+		}
 		if existing.Platform == protocol.PlatformAndroid {
 			if live, ok := onlineAndroid[id]; ok {
 				m.missCounts[id] = 0
@@ -141,23 +240,35 @@ func (m *Manager) Refresh(ctx context.Context) error {
 				_ = m.store.UpsertDevice(*existing)
 				delete(onlineAndroid, id)
 			} else {
-				// USB temporarily missing? First check LAN agov-agent; otherwise debounce 3 ticks before offline!
-				if lanURL := m.adb.GetAgentLAN(id); lanURL != "" {
-					if st, err := m.adb.ProbeLANAgent(ctx, lanURL); err == nil && st.OK {
-						m.missCounts[id] = 0
-						m.adb.ClearUSBForward(id)
-						existing.Online = true
+				// USB temporarily missing? Use concurrently probed LAN/FRP/IPv6 agent result; otherwise debounce 3 ticks
+				if res, probed := androidStatus[id]; probed && res.err == nil && res.st != nil && res.st.OK {
+					m.missCounts[id] = 0
+					m.adb.ClearUSBForward(id)
+					existing.Online = true
+					if existing.Transport == "" || existing.Transport == protocol.TransportUSB {
 						existing.Transport = protocol.TransportLAN
-						if st.Battery >= 0 {
-							existing.Battery = st.Battery
-						}
-						if len(st.Displays) > 0 {
-							existing.Displays = st.Displays
-						}
-						existing.LastSeen = time.Now().UTC()
-						existing.LastError = ""
-						continue
 					}
+					if res.st.Battery >= 0 {
+						existing.Battery = res.st.Battery
+					}
+					if len(res.st.Displays) > 0 {
+						existing.Displays = res.st.Displays
+					}
+					existing.LastSeen = time.Now().UTC()
+					existing.LastError = ""
+					continue
+				}
+				// Lazy FRP standby devices stay online even when their idle visitor tunnel was evicted (re-acquired on demand).
+				// 懒加载 FRP 待机设备在空闲隧道回收后保持在线状态，避免误标离线导致无法双击重新拉起隧道。
+				if m.isStandby != nil && m.isStandby(id) {
+					m.missCounts[id] = 0
+					m.adb.ClearUSBForward(id)
+					existing.Online = true
+					if existing.Transport == "" || existing.Transport == protocol.TransportUSB || existing.Transport == protocol.TransportLAN {
+						existing.Transport = protocol.TransportFRP
+					}
+					existing.LastError = ""
+					continue
 				}
 				m.missCounts[id]++
 				if m.missCounts[id] >= 3 {
@@ -168,6 +279,22 @@ func (m *Manager) Refresh(ctx context.Context) error {
 		}
 	}
 	for _, live := range onlineAndroid {
+		// Deduplicate wireless ADB entries (e.g. "192.168.10.163:42093") that match an existing Android device by LanIP.
+		// 无线 ADB 去重：若发现的新条目与已有 Android 设备共享同一局域网 IP，直接复用原设备，避免同一台手机出现两张卡片。
+		if strings.Contains(live.ID, ":") {
+			liveHost := strings.Split(live.ID, ":")[0]
+			merged := false
+			for _, ex := range m.devices {
+				if ex.Platform == protocol.PlatformAndroid && !strings.Contains(ex.ID, ":") &&
+					(ex.LanIP == liveHost || strings.Contains(ex.LanIP, liveHost)) {
+					merged = true
+					break
+				}
+			}
+			if merged {
+				continue
+			}
+		}
 		cp := live
 		cp.GroupID = "default"
 		m.devices[cp.ID] = &cp
@@ -210,12 +337,11 @@ func (m *Manager) Refresh(ctx context.Context) error {
 			}
 		}
 	}
+	delta := m.computeDeltaLocked()
 	snapshot := m.listLocked()
 	m.mu.Unlock()
 
-	if m.onChange != nil {
-		m.onChange(snapshot)
-	}
+	m.emitUpdates(snapshot, delta)
 	return nil
 }
 
@@ -369,69 +495,224 @@ func (m *Manager) listLocked() []protocol.Device {
 }
 
 func (m *Manager) Screenshot(ctx context.Context, deviceID string, displayID int) ([]byte, string, error) {
-	d, ok := m.Get(deviceID)
-	if !ok {
-		return nil, "", fmt.Errorf("device not found: %s", deviceID)
+	d, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return nil, "", err
 	}
-	if d.Platform == protocol.PlatformAndroid {
-		return m.adb.Screenshot(ctx, d.Endpoint, displayID)
-	}
-	return m.ios.Screenshot(ctx, d.Endpoint, d.Token, displayID)
+	return drv.Screenshot(ctx, d, displayID)
 }
 
 func (m *Manager) SendInput(ctx context.Context, deviceID string, in protocol.NormalizedInput) error {
-	d, ok := m.Get(deviceID)
-	if !ok {
-		return fmt.Errorf("device not found: %s", deviceID)
+	d, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return err
 	}
-	if d.Platform == protocol.PlatformAndroid {
-		return m.adb.SendInput(ctx, d.Endpoint, d.Width, d.Height, in)
-	}
-	return m.ios.SendInput(ctx, d.Endpoint, d.Token, in)
+	return drv.SendInput(ctx, d, in)
 }
 
 func (m *Manager) QuickAction(ctx context.Context, deviceID, action string, params map[string]any) error {
-	d, ok := m.Get(deviceID)
-	if !ok {
-		return fmt.Errorf("device not found: %s", deviceID)
+	d, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return err
 	}
-	if d.Platform == protocol.PlatformAndroid {
-		return m.adb.QuickAction(ctx, d.Endpoint, action, params)
-	}
-	return fmt.Errorf("quick action %q is currently supported on Android devices", action)
+	return drv.QuickAction(ctx, d, action, params)
 }
 
 func (m *Manager) ListPackages(ctx context.Context, deviceID string, includeSystem bool) ([]protocol.AppPackage, error) {
-	d, ok := m.Get(deviceID)
+	d, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	ad, ok := drv.(AppDriver)
 	if !ok {
-		return nil, fmt.Errorf("device not found: %s", deviceID)
+		return nil, fmt.Errorf("platform %s does not support app listing", d.Platform)
 	}
-	if d.Platform == protocol.PlatformIOS {
-		return m.ios.ListPackages(ctx, d.Endpoint, d.Token, includeSystem)
-	}
-	return m.adb.ListPackages(ctx, d.Endpoint, includeSystem)
+	return ad.ListPackages(ctx, d, includeSystem)
 }
 
 func (m *Manager) AppAction(ctx context.Context, deviceID, action, pkg string) (string, error) {
-	d, ok := m.Get(deviceID)
+	d, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return "", err
+	}
+	ad, ok := drv.(AppDriver)
 	if !ok {
-		return "", fmt.Errorf("device not found: %s", deviceID)
+		return "", fmt.Errorf("platform %s does not support app actions", d.Platform)
 	}
-	if d.Platform == protocol.PlatformIOS {
-		return m.ios.AppAction(ctx, d.Endpoint, d.Token, action, pkg, 0)
-	}
-	return m.adb.AppAction(ctx, d.Endpoint, action, pkg)
+	return ad.AppAction(ctx, d, action, pkg)
 }
 
 func (m *Manager) RunShell(ctx context.Context, deviceID, command string) (string, error) {
-	d, ok := m.Get(deviceID)
+	d, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return "", err
+	}
+	return drv.RunShell(ctx, d, command)
+}
+
+func (m *Manager) ListFiles(ctx context.Context, deviceID, dir string) ([]protocol.FileEntry, error) {
+	d, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	fd, ok := drv.(FileDriver)
 	if !ok {
-		return "", fmt.Errorf("device not found: %s", deviceID)
+		return nil, fmt.Errorf("platform %s does not support file browsing", d.Platform)
 	}
-	if d.Platform == protocol.PlatformIOS {
-		return m.ios.RunShell(ctx, d.Endpoint, d.Token, command)
+	return fd.ListFiles(ctx, d, dir)
+}
+
+func (m *Manager) PushFile(ctx context.Context, deviceID, localPath, remotePath string) error {
+	d, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return err
 	}
-	return m.adb.RunShell(ctx, d.Endpoint, command)
+	fd, ok := drv.(FileDriver)
+	if !ok {
+		return fmt.Errorf("platform %s does not support file push", d.Platform)
+	}
+	return fd.PushFile(ctx, d, localPath, remotePath)
+}
+
+func (m *Manager) PullFile(ctx context.Context, deviceID, remotePath, localPath string) error {
+	d, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return err
+	}
+	fd, ok := drv.(FileDriver)
+	if !ok {
+		return fmt.Errorf("platform %s does not support file pull", d.Platform)
+	}
+	return fd.PullFile(ctx, d, remotePath, localPath)
+}
+
+func (m *Manager) RemoteFileSHA256(ctx context.Context, deviceID, remotePath string) (int64, string, bool) {
+	d, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return 0, "", false
+	}
+	fd, ok := drv.(FileDriver)
+	if !ok {
+		return 0, "", false
+	}
+	return fd.RemoteFileSHA256(ctx, d, remotePath)
+}
+
+func (m *Manager) StreamFrames(ctx context.Context, deviceID string, displayID, maxWidth, quality, fps int, onFrame func([]byte)) error {
+	d, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return err
+	}
+	sd, ok := drv.(StreamDriver)
+	if !ok {
+		return fmt.Errorf("platform %s does not support frame streaming", d.Platform)
+	}
+	return sd.StreamFrames(ctx, d, displayID, maxWidth, quality, fps, onFrame)
+}
+
+func (m *Manager) OpenH264Stream(ctx context.Context, deviceID string, displayID, maxSide, bitrate, fps int) (io.ReadCloser, error) {
+	d, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	sd, ok := drv.(StreamDriver)
+	if !ok {
+		return nil, fmt.Errorf("platform %s does not support H.264 streaming", d.Platform)
+	}
+	return sd.OpenH264Stream(ctx, d, displayID, maxSide, bitrate, fps)
+}
+
+func (m *Manager) OpenAudioStream(ctx context.Context, deviceID string) (io.ReadCloser, error) {
+	d, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	sd, ok := drv.(StreamDriver)
+	if !ok {
+		return nil, fmt.Errorf("platform %s does not support audio streaming", d.Platform)
+	}
+	return sd.OpenAudioStream(ctx, d)
+}
+
+func (m *Manager) DeployAndRun(ctx context.Context, deviceID, pkgPath, scriptID string, params map[string]any, onLog func(level, line string)) (int, error) {
+	d, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return -1, err
+	}
+	sd, ok := drv.(ScriptDriver)
+	if !ok {
+		return -1, fmt.Errorf("platform %s does not support scripts", d.Platform)
+	}
+	return sd.DeployAndRun(ctx, d, pkgPath, scriptID, params, onLog)
+}
+
+func (m *Manager) StopScript(ctx context.Context, deviceID string) error {
+	d, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return err
+	}
+	sd, ok := drv.(ScriptDriver)
+	if !ok {
+		return fmt.Errorf("platform %s does not support stopping scripts", d.Platform)
+	}
+	return sd.StopScript(ctx, d)
+}
+
+func (m *Manager) CreateVDisplay(ctx context.Context, deviceID string, width, height, dpi int, appBundle string) (*protocol.DisplayInfo, error) {
+	d, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	vd, ok := drv.(VDisplayDriver)
+	if !ok {
+		return nil, fmt.Errorf("platform %s does not support virtual displays", d.Platform)
+	}
+	return vd.CreateVDisplay(ctx, d, width, height, dpi, appBundle)
+}
+
+func (m *Manager) DestroyVDisplay(ctx context.Context, deviceID string, displayID int) error {
+	d, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return err
+	}
+	vd, ok := drv.(VDisplayDriver)
+	if !ok {
+		return fmt.Errorf("platform %s does not support virtual displays", d.Platform)
+	}
+	return vd.DestroyVDisplay(ctx, d, displayID)
+}
+
+func (m *Manager) ProvisionDevice(ctx context.Context, deviceID string, opts adb.ProvisionOptions) adb.ProvisionResult {
+	d, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return adb.ProvisionResult{
+			DeviceID: deviceID,
+			OK:       false,
+			Steps:    []adb.ProvisionStepResult{{Name: "查找设备", OK: false, Detail: err.Error()}},
+		}
+	}
+	pd, ok := drv.(ProvisionDriver)
+	if !ok {
+		return adb.ProvisionResult{
+			DeviceID: deviceID,
+			OK:       false,
+			Steps:    []adb.ProvisionStepResult{{Name: "驱动能力检查", OK: false, Detail: fmt.Sprintf("平台 %s 不支持烧录", d.Platform)}},
+		}
+	}
+	return pd.Provision(ctx, d, opts)
+}
+
+func (m *Manager) DeviceAgentHostPort(deviceID string) (string, int, bool) {
+	d, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return "", 0, false
+	}
+	cd, ok := drv.(CloudBindDriver)
+	if !ok {
+		return "", 0, false
+	}
+	base, defPort := cd.AgentHostPort(d)
+	return base, defPort, base != ""
 }
 
 func (m *Manager) DistributeText(ctx context.Context, items []protocol.TextDistributeItem, mode, savePath string) map[string]string {
@@ -444,13 +725,13 @@ func (m *Manager) DistributeText(ctx context.Context, items []protocol.TextDistr
 			defer wg.Done()
 			var err error
 			if mode == "file" {
-				d, ok := m.Get(item.DeviceID)
-				if !ok {
-					err = errors.New("device not found")
-				} else if d.Platform == protocol.PlatformIOS {
-					err = m.ios.WriteRemoteTextFile(ctx, d.Endpoint, d.Token, savePath, item.Text)
+				d, drv, derr := m.driverFor(item.DeviceID)
+				if derr != nil {
+					err = derr
+				} else if cd, ok := drv.(CloudBindDriver); ok {
+					err = cd.WriteRemoteText(ctx, d, savePath, item.Text)
 				} else {
-					err = m.adb.WriteRemoteTextFile(ctx, d.Endpoint, savePath, item.Text)
+					err = fmt.Errorf("platform %s does not support writing remote text", d.Platform)
 				}
 			} else {
 				err = m.SendInput(ctx, item.DeviceID, protocol.NormalizedInput{Action: "text", Text: item.Text})
@@ -541,4 +822,145 @@ func (m *Manager) ScanLAN(ctx context.Context, startIP, endIP string, port int) 
 	wg.Wait()
 	sort.Slice(results, func(i, j int) bool { return results[i].IP < results[j].IP })
 	return results, nil
+}
+
+// AttachRemoteDevice registers or updates a remote Android/iOS device (via FRP, Cloud STCP, IPv6 or IPv4)
+// so it immediately appears on the device wall and can be controlled seamlessly.
+func (m *Manager) AttachRemoteDevice(ctx context.Context, devID, name, platform, baseURL string, mode protocol.TransportMode) *protocol.Device {
+	devID = strings.TrimSpace(devID)
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if devID == "" || baseURL == "" {
+		return nil
+	}
+	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
+		baseURL = "http://" + baseURL
+	}
+	plat := protocol.PlatformAndroid
+	if strings.EqualFold(platform, "ios") {
+		plat = protocol.PlatformIOS
+	}
+	if name == "" {
+		name = devID
+	}
+
+	m.mu.Lock()
+	existing := m.devices[devID]
+	var dev protocol.Device
+	if existing != nil {
+		dev = *existing
+	} else {
+		dev = protocol.Device{
+			ID:       devID,
+			Platform: plat,
+			GroupID:  "default",
+			Model:    name,
+			Alias:    name,
+			Width:    1080,
+			Height:   2400,
+			Displays: []protocol.DisplayInfo{{DisplayID: 0, Name: "物理主屏", Width: 1080, Height: 2400}},
+		}
+		if plat == protocol.PlatformIOS {
+			dev.Width = 1170
+			dev.Height = 2532
+			dev.Displays = []protocol.DisplayInfo{{DisplayID: 0, Name: "物理主屏", Width: 1170, Height: 2532}}
+		}
+	}
+	dev.Transport = mode
+	dev.Online = true
+	dev.LastSeen = time.Now().UTC()
+	dev.LastError = ""
+	if plat == protocol.PlatformIOS {
+		dev.Endpoint = baseURL
+	} else {
+		if dev.Endpoint == "" {
+			dev.Endpoint = devID
+		}
+		dev.LanIP = baseURL
+		m.adb.SetAgentEndpoint(dev.Endpoint, baseURL)
+	}
+	cp := dev
+	m.devices[devID] = &cp
+	_ = m.store.UpsertDevice(cp)
+	delta := m.computeDeltaLocked()
+	snapshot := m.listLocked()
+	m.mu.Unlock()
+
+	m.emitUpdates(snapshot, delta)
+	// Trigger an async probe to populate real battery / resolution / displays immediately.
+	go func() {
+		pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = m.Refresh(pctx)
+	}()
+	return &cp
+}
+
+// BindDeviceToCloud pushes cloud server URL + deviceToken to a connected phone so it can reconnect remotely.
+func (m *Manager) BindDeviceToCloud(ctx context.Context, deviceID, serverURL, deviceToken string) error {
+	dev, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return err
+	}
+	cd, ok := drv.(CloudBindDriver)
+	if !ok {
+		return fmt.Errorf("platform %s does not support cloud binding", dev.Platform)
+	}
+	name := dev.Alias
+	if name == "" {
+		name = dev.Model
+	}
+	return cd.BindCloud(ctx, dev, serverURL, deviceToken, name)
+}
+
+// RequestH264Keyframe forwards a PLI keyframe request to devices implementing H264ControlDriver.
+// RequestH264Keyframe 通过鸭子类型 H264ControlDriver 向设备请求立即补发 IDR 关键帧。
+func (m *Manager) RequestH264Keyframe(ctx context.Context, deviceID string, displayID int) error {
+	dev, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return err
+	}
+	ctrl, ok := drv.(H264ControlDriver)
+	if !ok {
+		return nil
+	}
+	return ctrl.RequestH264Keyframe(ctx, dev, displayID)
+}
+
+// AdjustH264Bitrate forwards an adaptive bitrate (ABR) adjustment to devices implementing H264ControlDriver.
+// AdjustH264Bitrate 通过鸭子类型 H264ControlDriver 向设备下发动态码率（ABR）调节。
+func (m *Manager) AdjustH264Bitrate(ctx context.Context, deviceID string, displayID, size, bitrate, fps int) error {
+	dev, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return err
+	}
+	ctrl, ok := drv.(H264ControlDriver)
+	if !ok {
+		return nil
+	}
+	return ctrl.AdjustH264Bitrate(ctx, dev, displayID, size, bitrate, fps)
+}
+
+// SendBinaryTouch delivers a 16-byte binary touch frame via RealtimeTouchDriver, falling back to SendInput for other platforms.
+// SendBinaryTouch 优先通过鸭子类型 RealtimeTouchDriver 发送 16 字节二进制触控帧；未实现该接口的平台（如 iOS）自动回落 SendInput。
+func (m *Manager) SendBinaryTouch(ctx context.Context, deviceID string, pkt []byte) error {
+	dev, drv, err := m.driverFor(deviceID)
+	if err != nil {
+		return err
+	}
+	if rt, ok := drv.(RealtimeTouchDriver); ok {
+		return rt.SendBinaryTouch(ctx, dev, pkt)
+	}
+	if len(pkt) < adb.TouchPacketSize {
+		return nil
+	}
+	// Generic fallback for platforms without binary touch WS (e.g. iOS WDA).
+	if pkt[0] == adb.TouchActionTap {
+		displayID := int(uint16(pkt[2])<<8 | uint16(pkt[3]))
+		xNorm := float64(uint16(pkt[4])<<8|uint16(pkt[5])) / 65535.0
+		yNorm := float64(uint16(pkt[6])<<8|uint16(pkt[7])) / 65535.0
+		return drv.SendInput(ctx, dev, protocol.NormalizedInput{
+			Action: "tap", DisplayID: displayID, X: xNorm, Y: yNorm,
+		})
+	}
+	return nil
 }

@@ -1,8 +1,11 @@
 package db
 
 import (
+	"encoding/base32"
+	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestServerStoreFlow(t *testing.T) {
@@ -34,6 +37,45 @@ func TestServerStoreFlow(t *testing.T) {
 	ticket, _, err := st.IssueRelayTicket(u2.ID)
 	if err != nil || !st.ValidateRelayTicket(ticket) {
 		t.Fatalf("relay ticket validation failed")
+	}
+
+	// Relay devices registration & lookup
+	if err := st.PutRelayDevices(u2.ID, "PC-01", []RelayDevice{
+		{DeviceID: "dev-1", Name: "Mi13", Platform: "android"},
+	}); err != nil {
+		t.Fatalf("PutRelayDevices: %v", err)
+	}
+	rdevs, err := st.ListRelayDevices(u2.ID)
+	if err != nil || len(rdevs) != 1 || rdevs[0].DeviceID != "dev-1" {
+		t.Fatalf("ListRelayDevices: %+v err=%v", rdevs, err)
+	}
+
+	// TOTP setup / enable / login check
+	secret, uri, err := st.TOTPSetup(u2.ID)
+	if err != nil || secret == "" || uri == "" {
+		t.Fatalf("TOTPSetup: %v", err)
+	}
+	rawSec, _ := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secret)
+	code := totpCode(rawSec, uint64(time.Now().Unix()/30))
+	if err := st.TOTPEnable(u2.ID, code); err != nil {
+		t.Fatalf("TOTPEnable: %v", err)
+	}
+	if _, _, err := st.AuthenticateWithTOTP("studio01", "pass1234", ""); !errors.Is(err, ErrTOTPRequired) {
+		t.Fatalf("expected ErrTOTPRequired, got %v", err)
+	}
+	if _, tok, err := st.AuthenticateWithTOTP("studio01", "pass1234", code); err != nil || tok == "" {
+		t.Fatalf("AuthenticateWithTOTP failed: %v", err)
+	}
+
+	// ChangePassword invalidates old password
+	if err := st.ChangePassword(u2.ID, "pass1234", "newpass5678"); err != nil {
+		t.Fatalf("ChangePassword: %v", err)
+	}
+	if _, _, err := st.AuthenticateWithTOTP("studio01", "pass1234", code); err == nil {
+		t.Fatalf("old password should fail")
+	}
+	if _, _, err := st.AuthenticateWithTOTP("studio01", "newpass5678", code); err != nil {
+		t.Fatalf("new password failed: %v", err)
 	}
 
 	_ = st.RecordHeartbeat(u2.ID, u2.Username, "PC-01", 12, 3, 5)

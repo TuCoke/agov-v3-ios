@@ -69,6 +69,11 @@ func (s *Service) agentBase(serial string) string {
 	return ""
 }
 
+// AgentBaseURL returns the active HTTP base URL for a device's agov-agent, if attached.
+func (s *Service) AgentBaseURL(serial string) string {
+	return s.agentBase(serial)
+}
+
 func (s *Service) SetAgentLAN(serial, ip string) {
 	ip = strings.TrimSpace(ip)
 	if ip == "" || ip == "127.0.0.1" {
@@ -89,6 +94,63 @@ func (s *Service) GetAgentLAN(serial string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.agentLAN[serial]
+}
+
+// SetAgentEndpoint sets a direct HTTP endpoint (including 127.0.0.1:<frpPort> or [ipv6]:18821) for a remote device.
+func (s *Service) SetAgentEndpoint(serial, baseURL string) {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		return
+	}
+	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
+		baseURL = "http://" + baseURL
+	}
+	s.mu.Lock()
+	s.agentLAN[serial] = baseURL
+	s.mu.Unlock()
+}
+
+// BindPhoneCloud pushes cloud server URL + device binding token into the phone's agov-agent.
+func (s *Service) BindPhoneCloud(ctx context.Context, serial, serverURL, deviceToken, deviceID, name string) error {
+	body, _ := json.Marshal(map[string]string{
+		"serverUrl":   serverURL,
+		"deviceToken": deviceToken,
+		"deviceId":    deviceID,
+		"name":        name,
+	})
+	_, err := s.agentRequest(ctx, serial, http.MethodPost, "/v1/cloud/bind", body, 6*time.Second)
+	return err
+}
+
+// RemoteFileSHA256 queries remote file size & SHA-256 for instant skip-if-unchanged uploads.
+func (s *Service) RemoteFileSHA256(ctx context.Context, serial, remotePath string) (size int64, sha string, ok bool) {
+	if s.agentBase(serial) != "" {
+		raw, err := s.agentRequest(ctx, serial, http.MethodGet, "/v1/files/stat?path="+url.QueryEscape(remotePath), nil, 5*time.Second)
+		if err == nil {
+			var st struct {
+				Exists bool   `json:"exists"`
+				Size   int64  `json:"size"`
+				SHA256 string `json:"sha256"`
+			}
+			if json.Unmarshal(raw, &st) == nil && st.Exists && st.SHA256 != "" {
+				return st.Size, strings.ToLower(st.SHA256), true
+			}
+			if json.Unmarshal(raw, &st) == nil && !st.Exists {
+				return 0, "", false
+			}
+		}
+	}
+	// Fallback via shell sha256sum (works on existing phones even before re-provisioning agent)
+	q := "'" + strings.ReplaceAll(remotePath, "'", "'\\''") + "'"
+	out, err := s.RunShell(ctx, serial, "sha256sum "+q+" 2>/dev/null")
+	if err != nil {
+		return 0, "", false
+	}
+	fields := strings.Fields(strings.TrimSpace(out))
+	if len(fields) >= 1 && len(fields[0]) == 64 {
+		return -1, strings.ToLower(fields[0]), true
+	}
+	return 0, "", false
 }
 
 func (s *Service) ClearUSBForward(serial string) {

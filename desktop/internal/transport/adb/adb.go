@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -29,10 +30,11 @@ var (
 )
 
 type cachedDeviceInfo struct {
-	width  int
-	height int
-	osVer  string
-	wifiIP string
+	width    int
+	height   int
+	osVer    string
+	wifiIP   string
+	hwSerial string // canonical hardware ro.serialno (deduplicates USB / wireless ADB / LAN / FRP)
 }
 
 type Service struct {
@@ -46,9 +48,23 @@ type Service struct {
 }
 
 func NewService() *Service {
+	// Dedicated direct Transport (Proxy: nil) with Keep-Alive pool so Clash/HTTP_PROXY never hijacks
+	// loopback FRP tunnels, LAN IPs, or public IPv6 P2P endpoints.
+	// 专用直连 Transport（显式禁用代理 + Keep-Alive 连接池），防止 Clash/HTTP_PROXY 劫持本地隧道、局域网或 IPv6 直连。
+	tr := &http.Transport{
+		Proxy: nil,
+		DialContext: (&net.Dialer{
+			Timeout:   4 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		MaxIdleConns:        128,
+		MaxIdleConnsPerHost: 32,
+		IdleConnTimeout:     90 * time.Second,
+		DisableCompression:  true,
+	}
 	return &Service{
 		adbPath:    ResolveADBPath(),
-		httpClient: &http.Client{Timeout: 8 * time.Second},
+		httpClient: &http.Client{Transport: tr, Timeout: 8 * time.Second},
 		running:    make(map[string]context.CancelFunc),
 		agentPorts: make(map[string]int),
 		agentLAN:   make(map[string]string),
@@ -151,13 +167,29 @@ func (s *Service) Discover(ctx context.Context) ([]protocol.Device, error) {
 			w, h := s.querySize(ctx, serial)
 			osVer := s.queryProp(ctx, serial, "ro.build.version.release")
 			wifiIP := s.queryWifiIP(ctx, serial)
-			ci = cachedDeviceInfo{width: w, height: h, osVer: osVer, wifiIP: wifiIP}
+			hwSerial := serial
+			// Normalize wireless ADB endpoints (e.g. "192.168.10.163:42093") to hardware ro.serialno
+			// so the same physical phone never appears as duplicate cards across USB/WiFi/FRP.
+			// 将无线 ADB 端点归一化为硬件 ro.serialno，确保同一台真机在 USB/Wi-Fi/FRP 切换时永远只有一张卡片。
+			if strings.Contains(serial, ":") {
+				if realSer := strings.TrimSpace(s.queryProp(ctx, serial, "ro.serialno")); realSer != "" && !strings.Contains(realSer, ":") {
+					hwSerial = realSer
+				}
+			}
+			ci = cachedDeviceInfo{width: w, height: h, osVer: osVer, wifiIP: wifiIP, hwSerial: hwSerial}
 			s.mu.Lock()
 			s.infoCache[serial] = ci
 			s.mu.Unlock()
 			if wifiIP != "" {
 				s.SetAgentLAN(serial, wifiIP)
+				if hwSerial != serial {
+					s.SetAgentLAN(hwSerial, wifiIP)
+				}
 			}
+		}
+		canonicalID := ci.hwSerial
+		if canonicalID == "" {
+			canonicalID = serial
 		}
 		w, h, osVer := ci.width, ci.height, ci.osVer
 		bat := -1
@@ -177,17 +209,21 @@ func (s *Service) Discover(ctx context.Context) ([]protocol.Device, error) {
 			}
 			if st.WifiIP != "" {
 				s.SetAgentLAN(serial, st.WifiIP)
+				if canonicalID != serial {
+					s.SetAgentLAN(canonicalID, st.WifiIP)
+				}
 			}
 		} else {
 			_ = s.TryAttachRunningAgent(ctx, serial)
 		}
 		devices = append(devices, protocol.Device{
-			ID:        serial,
+			ID:        canonicalID,
 			Platform:  protocol.PlatformAndroid,
 			Transport: transport,
 			Endpoint:  serial,
 			Model:     model,
 			OSVersion: osVer,
+			LanIP:     ci.wifiIP,
 			Online:    true,
 			Battery:   bat,
 			Width:     w,

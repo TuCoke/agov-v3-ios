@@ -24,7 +24,7 @@ import (
 var embeddedDist embed.FS
 
 func main() {
-	addr := flag.String("addr", "127.0.0.1:18820", "listen address (use 127.0.0.1:0 for random port)")
+	addr := flag.String("addr", "0.0.0.0:18820", "listen address (use 0.0.0.0:18820 for LAN APK QR download, 127.0.0.1:0 for random port)")
 	noOpen := flag.Bool("no-open", false, "do not launch desktop app window automatically")
 	flag.Parse()
 
@@ -34,6 +34,20 @@ func main() {
 	}
 	dataDir := filepath.Join(cfgDir, "AGOVCloud")
 	_ = os.MkdirAll(dataDir, 0o755)
+
+	// Acquire OS single-instance lock before opening SQLite to prevent duplicate processes & DB contention.
+	// 在打开 SQLite 前先获取系统级单实例互斥锁，彻底防止双开进程与数据库冲突。
+	guard, existingURL, alreadyRunning, err := acquireSingleInstance(dataDir, `Local\AGOVCloudV4SingleInstance`)
+	if err != nil {
+		log.Printf("warning: single-instance mutex check failed: %v", err)
+	} else if alreadyRunning {
+		log.Printf("AGOV Cloud 已在运行 (%s)，正在唤起已有窗口并退出重复实例", existingURL)
+		if !*noOpen {
+			focusExistingInstance(existingURL)
+		}
+		return
+	}
+	defer guard.Close()
 
 	subFS, err := fs.Sub(embeddedDist, "dist")
 	if err != nil {
@@ -59,8 +73,15 @@ func main() {
 			log.Fatalf("listen failed: %v", err)
 		}
 	}
-	url := "http://" + ln.Addr().String()
-	log.Printf("AGOV Cloud v4 已启动: %s (数据目录: %s)", url, dataDir)
+	// Normalize wildcard listen address (0.0.0.0 / ::) to 127.0.0.1 for local desktop window URL.
+	// 将通配监听地址（0.0.0.0 / ::）规范化为 127.0.0.1，确保 Edge 桌面窗口正常打开。
+	listenHost, listenPort, _ := net.SplitHostPort(ln.Addr().String())
+	if listenHost == "" || listenHost == "::" || listenHost == "0.0.0.0" {
+		listenHost = "127.0.0.1"
+	}
+	url := fmt.Sprintf("http://%s:%s", listenHost, listenPort)
+	guard.WriteURL(url)
+	log.Printf("AGOV Cloud v4 已启动: %s (监听: %s, 数据目录: %s)", url, ln.Addr().String(), dataDir)
 
 	httpSrv := &http.Server{Handler: srv.Handler()}
 	go func() {

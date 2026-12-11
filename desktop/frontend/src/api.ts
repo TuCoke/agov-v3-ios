@@ -10,7 +10,7 @@ export interface DisplayInfo {
 export interface Device {
   id: string
   platform: 'android' | 'ios'
-  transport: 'usb' | 'lan' | 'relay'
+  transport: 'usb' | 'lan' | 'relay' | 'ipv4' | 'ipv6' | 'frp' | 'cloud'
   endpoint: string
   model: string
   osVersion?: string
@@ -434,4 +434,30 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ serverUrl, nodeName, relayMode }),
     }),
+  frpStatus: () =>
+    req<{
+      running: boolean
+      mode: string
+      frpsAddr?: string
+      lastError?: string
+      tunnels: { deviceId: string; name: string; platform: string; mode: string; localAddr: string }[]
+    }>('/api/cloud/frp/status'),
+  frpStart: (mode: 'host' | 'viewer') =>
+    req('/api/cloud/frp/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
+    }),
+  frpStop: () => req('/api/cloud/frp/stop', { method: 'POST' }),
+  applyNetworkMode: (mode: string, address?: string, platform?: string, name?: string) =>
+    req<{ ok: boolean; mode: string; attached: number }>('/api/cloud/network/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode, address, platform, name }),
+    }),
+  bindDeviceCloud: (deviceId: string) =>
+    req<{ ok: boolean; deviceId: string; serverUrl: string }>(
+      `/api/devices/${encodeURIComponent(deviceId)}/bind-cloud`,
+      { method: 'POST' },
+    ),
 }

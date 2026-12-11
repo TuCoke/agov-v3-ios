@@ -1,0 +1,6 @@
+# AGOV Cloud Android Agent APK configuration / 安卓云控底座 APK 配置
+appName = "AGOV云控"
+autoRun = true
+showFloatingBall = false
+recordLog = false
+activationWaitingText = "AGOV 云控底座就绪（支持 Root / Shizuku 激活）"

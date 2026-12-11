@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { api, DEFAULT_GLOBAL_SETTINGS, GlobalSettings, ScanDeviceResult, TrafficSnapshot } from '../api'
 
 export function formatSpeed(bps: number): string {
@@ -145,37 +145,79 @@ export function NetworkSettingsDialog({
   onClose: () => void
 }) {
   const [mode, setMode] = useState<GlobalSettings['networkMode']>(settings.networkMode)
+  const [directAddr, setDirectAddr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+  const [frpInfo, setFrpInfo] = useState<{ running: boolean; mode: string; count: number; err?: string } | null>(null)
+
+  useEffect(() => {
+    api.frpStatus().then((st) => {
+      setFrpInfo({ running: st.running, mode: st.mode, count: st.tunnels?.length || 0, err: st.lastError })
+    }).catch(() => {})
+  }, [])
+
+  const apply = async () => {
+    setBusy(true)
+    setMsg('')
+    try {
+      await onSave({ ...settings, networkMode: mode })
+      const res = await api.applyNetworkMode(mode, directAddr.trim() || undefined)
+      if (mode === 'frp' || mode === 'cloud' || mode === 'ipv6' || mode === 'ipv4') {
+        setMsg(`已切换为「${NETWORK_MODES.find((m) => m.id === mode)?.title}」，已接入 ${res.attached} 台远程设备`)
+      }
+      onClose()
+    } catch (e: any) {
+      setMsg(e?.message || String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-panel" style={{ width: 580 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal-panel" style={{ width: 600 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div className="modal-title">网络设置 — 选择设备连接方式</div>
           <button className="btn btn-sm" onClick={onClose}>关闭</button>
         </div>
-        <div className="modal-body" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-          {NETWORK_MODES.map((m) => (
-            <div
-              key={m.id}
-              className={`net-mode-card ${mode === m.id ? 'active' : ''}`}
-              onClick={() => setMode(m.id)}
-            >
-              <div className="net-mode-title">{m.title}</div>
-              <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>{m.desc}</div>
+        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            {NETWORK_MODES.map((m) => (
+              <div
+                key={m.id}
+                className={`net-mode-card ${mode === m.id ? 'active' : ''}`}
+                onClick={() => setMode(m.id)}
+              >
+                <div className="net-mode-title">{m.title}</div>
+                <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>{m.desc}</div>
+              </div>
+            ))}
+          </div>
+          {(mode === 'ipv4' || mode === 'ipv6') && (
+            <div className="form-row" style={{ gap: 8 }}>
+              <input
+                className="input"
+                style={{ flex: 1 }}
+                placeholder={mode === 'ipv6' ? '可选：直连地址 [240e:...]:18821（留空自动拉取云端在线手机）' : '可选：直连地址 1.2.3.4:18821（留空自动拉取云端在线手机）'}
+                value={directAddr}
+                onChange={(e) => setDirectAddr(e.target.value)}
+              />
             </div>
-          ))}
+          )}
+          {frpInfo && (
+            <div className="muted" style={{ fontSize: 12 }}>
+              FRP 隧道状态：{frpInfo.running ? `运行中（${frpInfo.mode} · ${frpInfo.count} 条隧道）` : '未启动'}
+              {frpInfo.err ? ` · 错误: ${frpInfo.err}` : ''}
+            </div>
+          )}
+          {msg && <div style={{ fontSize: 12, color: 'var(--danger, #f55)' }}>{msg}</div>}
         </div>
         <div className="modal-footer">
           <button className="btn" onClick={() => { onClose(); onOpenCloud() }}>配置云转 / FRP 服务器</button>
           <div className="form-row">
             <button className="btn" onClick={onClose}>取消</button>
-            <button
-              className="btn btn-primary"
-              onClick={async () => {
-                await onSave({ ...settings, networkMode: mode })
-                onClose()
-              }}
-            >
-              确定
+            <button className="btn btn-primary" disabled={busy} onClick={apply}>
+              {busy ? '连接中...' : '确定并连接'}
             </button>
           </div>
         </div>
@@ -200,6 +242,110 @@ export function ScanDevicesDialog({
   const [results, setResults] = useState<ScanDeviceResult[]>([])
   const [iosHost, setIosHost] = useState('192.168.10.165:8820')
   const [iosAlias, setIosAlias] = useState('iPhone')
+  const [apkInfo, setApkInfo] = useState<{
+    available: boolean
+    filename: string
+    version?: string
+    sizeBytes: number
+    downloadUrl: string
+    qrUrl: string
+    preset?: {
+      frpsAddr?: string
+      frpsToken?: string
+      userId?: string
+      allowRelay?: boolean
+      serverUrl?: string
+      deviceToken?: string
+    }
+  } | null>(null)
+  const [presetFrpsAddr, setPresetFrpsAddr] = useState('')
+  const [presetFrpsToken, setPresetFrpsToken] = useState('')
+  const [presetUserId, setPresetUserId] = useState('direct')
+  const [presetAllowRelay, setPresetAllowRelay] = useState(false)
+  const [presetServerUrl, setPresetServerUrl] = useState('')
+  const [presetDeviceToken, setPresetDeviceToken] = useState('')
+  const [savingPreset, setSavingPreset] = useState(false)
+  const [pairAddr, setPairAddr] = useState('')
+  const [pairCode, setPairCode] = useState('')
+  const [connectAddr, setConnectAddr] = useState('')
+  const [activating, setActivating] = useState(false)
+
+  const saveApkPreset = async () => {
+    setSavingPreset(true)
+    try {
+      const res = await fetch('/api/apk/preset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          frpsAddr: presetFrpsAddr.trim(),
+          frpsToken: presetFrpsToken.trim(),
+          userId: presetUserId.trim() || 'direct',
+          allowRelay: presetAllowRelay,
+          serverUrl: presetServerUrl.trim(),
+          deviceToken: presetDeviceToken.trim(),
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok || !data.ok) {
+        onToast(data.error || '保存预置配置失败')
+      } else {
+        onToast('已保存！现在扫码下载的 APK 将自动内置该配置，手机无需手输')
+      }
+    } catch (e) {
+      onToast((e as Error).message)
+    } finally {
+      setSavingPreset(false)
+    }
+  }
+
+  const activateWireless = async () => {
+    if (!connectAddr.trim()) {
+      onToast('请填写无线调试的 IP:端口（如 192.168.10.163:42093）')
+      return
+    }
+    setActivating(true)
+    try {
+      const res = await fetch('/api/adb/wireless-activate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pairAddr: pairAddr.trim(),
+          pairCode: pairCode.trim(),
+          connectAddr: connectAddr.trim(),
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok || !data.ok) {
+        onToast(data.error || '无线激活失败')
+      } else {
+        onToast(data.msg || '无线激活成功！')
+        onRefresh()
+      }
+    } catch (e) {
+      onToast((e as Error).message)
+    } finally {
+      setActivating(false)
+    }
+  }
+
+  useEffect(() => {
+    fetch('/api/apk/info')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d) {
+          setApkInfo(d)
+          if (d.preset) {
+            setPresetFrpsAddr(d.preset.frpsAddr || '')
+            setPresetFrpsToken(d.preset.frpsToken || '')
+            setPresetUserId(d.preset.userId || 'direct')
+            setPresetAllowRelay(Boolean(d.preset.allowRelay))
+            setPresetServerUrl(d.preset.serverUrl || '')
+            setPresetDeviceToken(d.preset.deviceToken || '')
+          }
+        }
+      })
+      .catch(() => {})
+  }, [])
 
   const scan = async () => {
     setScanning(true)
@@ -246,6 +392,142 @@ export function ScanDevicesDialog({
           <button className="btn btn-sm" onClick={onClose}>关闭</button>
         </div>
         <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="settings-sec">
+            <div className="settings-sec-title">扫码下载安装安卓云控 APK（局域网免插线）</div>
+            {apkInfo?.available ? (
+              <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
+                <img
+                  src={`${apkInfo.qrUrl}?t=${apkInfo.sizeBytes}`}
+                  alt="APK 下载二维码"
+                  style={{ width: 132, height: 132, borderRadius: 8, background: '#fff', padding: 6, flexShrink: 0 }}
+                />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12, minWidth: 0 }}>
+                  <div>
+                    <strong>{apkInfo.filename}</strong>{' '}
+                    {apkInfo.version && <span style={{ color: '#5ad488', fontWeight: 600 }}>{apkInfo.version} </span>}
+                    <span className="muted">({formatBytes(apkInfo.sizeBytes)})</span>
+                  </div>
+                  <div className="mono" style={{ wordBreak: 'break-all', color: '#60a5fa' }}>
+                    {apkInfo.downloadUrl}
+                  </div>
+                  <div className="muted" style={{ lineHeight: 1.5 }}>
+                    1. 手机连接同一 Wi-Fi，用浏览器扫码下载安装
+                    <br />
+                    2. 有 Root 打开即自动激活；无 Root 可用下方「无线调试一键激活」免装 Shizuku
+                    <br />
+                    3. 首页直接内嵌 FRP 穿透配置，一键开启纯 XTCP 零流量远程连接
+                  </div>
+                  <div className="form-row" style={{ gap: 6 }}>
+                    <button
+                      className="btn btn-sm"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(apkInfo.downloadUrl)
+                        onToast('已复制局域网下载链接')
+                      }}
+                    >
+                      复制下载链接
+                    </button>
+                    <a className="btn btn-sm btn-primary" href="/download/agov-agent.apk" download={apkInfo.filename}>
+                      直接下载 APK
+                    </a>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="muted" style={{ fontSize: 12 }}>
+                暂未检测到已编译的 AGOVCloud-Agent.apk（放置于程序同级目录或 out/ 后刷新即可扫码下载）。
+              </div>
+            )}
+            <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+              <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>
+                动态预置配置（扫码下载时毫秒级注入 APK 签名块，手机装完自动上线、无需手输）
+              </div>
+              <div className="form-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                <input
+                  className="input"
+                  style={{ width: 175 }}
+                  value={presetFrpsAddr}
+                  onChange={(e) => setPresetFrpsAddr(e.target.value)}
+                  placeholder="FRPS 地址 (如 49.235.187.13:7001)"
+                />
+                <input
+                  className="input"
+                  style={{ width: 175 }}
+                  value={presetFrpsToken}
+                  onChange={(e) => setPresetFrpsToken(e.target.value)}
+                  placeholder="FRPS Token"
+                />
+                <input
+                  className="input"
+                  style={{ width: 95 }}
+                  value={presetUserId}
+                  onChange={(e) => setPresetUserId(e.target.value)}
+                  placeholder="用户ID"
+                />
+                <button className="btn btn-sm btn-primary" disabled={savingPreset} onClick={saveApkPreset}>
+                  {savingPreset ? '保存中…' : '保存预置'}
+                </button>
+              </div>
+              <div className="form-row" style={{ flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                <input
+                  className="input"
+                  style={{ width: 175 }}
+                  value={presetServerUrl}
+                  onChange={(e) => setPresetServerUrl(e.target.value)}
+                  placeholder="可选: HotGo 后台地址"
+                />
+                <input
+                  className="input"
+                  style={{ width: 175 }}
+                  value={presetDeviceToken}
+                  onChange={(e) => setPresetDeviceToken(e.target.value)}
+                  placeholder="可选: 设备绑定 Token"
+                />
+                <label className="chk-label" style={{ fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={presetAllowRelay}
+                    onChange={(e) => setPresetAllowRelay(e.target.checked)}
+                  />
+                  允许 STCP 中转（默认纯 XTCP 0流量）
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div className="settings-sec">
+            <div className="settings-sec-title">无线调试一键激活手机（免插线 · 免装 Shizuku）</div>
+            <div className="form-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+              <input
+                className="input"
+                style={{ width: 170 }}
+                value={connectAddr}
+                onChange={(e) => setConnectAddr(e.target.value)}
+                placeholder="无线调试 IP:端口 (必填)"
+              />
+              <input
+                className="input"
+                style={{ width: 165 }}
+                value={pairAddr}
+                onChange={(e) => setPairAddr(e.target.value)}
+                placeholder="首次配对 IP:端口 (可选)"
+              />
+              <input
+                className="input"
+                style={{ width: 105 }}
+                value={pairCode}
+                onChange={(e) => setPairCode(e.target.value)}
+                placeholder="6位配对码"
+              />
+              <button className="btn btn-primary" disabled={activating} onClick={activateWireless}>
+                {activating ? '激活中…' : '一键激活'}
+              </button>
+            </div>
+            <div className="muted" style={{ fontSize: 11, marginTop: 6 }}>
+              手机进入「开发者选项 → 无线调试」查看 IP 和端口（首次需点「使用配对码配对」填入配对端口与 6 位码，已配对过直接填第一个框即可）。
+            </div>
+          </div>
+
           <div className="settings-sec">
             <div className="settings-sec-title">局域网 IP 段扫描</div>
             <div className="form-row">

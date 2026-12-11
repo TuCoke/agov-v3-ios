@@ -2,19 +2,26 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"autogov.dev/agov-cloud/server/internal/db"
 )
 
 type Server struct {
-	Store    *db.Store
-	FRPSAddr string
-	staticFS fs.FS
+	Store     *db.Store
+	FRPSAddr  string
+	FRPSToken string
+	staticFS  fs.FS
+
+	limitMu  sync.Mutex
+	attempts map[string][]time.Time
 }
 
 func New(st *db.Store, staticFS fs.FS) *Server {
@@ -22,7 +29,48 @@ func New(st *db.Store, staticFS fs.FS) *Server {
 	if frpsAddr == "" {
 		frpsAddr = "127.0.0.1:7000"
 	}
-	return &Server{Store: st, FRPSAddr: frpsAddr, staticFS: staticFS}
+	frpsToken := os.Getenv("AGOV_FRPS_TOKEN")
+	if frpsToken == "" {
+		frpsToken = "agov-cloud-change-me"
+	}
+	return &Server{
+		Store:     st,
+		FRPSAddr:  frpsAddr,
+		FRPSToken: frpsToken,
+		staticFS:  staticFS,
+		attempts:  make(map[string][]time.Time),
+	}
+}
+
+func (s *Server) allowLogin(key string) bool {
+	s.limitMu.Lock()
+	defer s.limitMu.Unlock()
+	cutoff := time.Now().Add(-10 * time.Minute)
+	kept := s.attempts[key][:0]
+	for _, t := range s.attempts[key] {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	s.attempts[key] = kept
+	return len(kept) < 10
+}
+
+func (s *Server) recordLoginFailure(key string) {
+	s.limitMu.Lock()
+	defer s.limitMu.Unlock()
+	s.attempts[key] = append(s.attempts[key], time.Now())
+}
+
+func clientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		return strings.TrimSpace(strings.Split(xff, ",")[0])
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
 
 func (s *Server) Handler() http.Handler {
@@ -43,13 +91,24 @@ func (s *Server) Handler() http.Handler {
 		var req struct {
 			Username string `json:"username"`
 			Password string `json:"password"`
+			TOTPCode string `json:"totpCode"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, 400, err.Error())
 			return
 		}
-		u, token, err := s.Store.Authenticate(req.Username, req.Password)
+		limitKey := clientIP(r) + ":" + strings.ToLower(strings.TrimSpace(req.Username))
+		if !s.allowLogin(limitKey) {
+			writeErr(w, 429, "登录失败次数过多，请 10 分钟后再试")
+			return
+		}
+		u, token, err := s.Store.AuthenticateWithTOTP(req.Username, req.Password, req.TOTPCode)
 		if err != nil {
+			if errors.Is(err, db.ErrTOTPRequired) {
+				writeJSON(w, 401, map[string]any{"error": err.Error(), "totpRequired": true})
+				return
+			}
+			s.recordLoginFailure(limitKey)
 			writeErr(w, 401, err.Error())
 			return
 		}
@@ -58,6 +117,83 @@ func (s *Server) Handler() http.Handler {
 			"user":       u,
 			"serverTime": time.Now().UTC().Format(time.RFC3339),
 		})
+	})
+
+	mux.HandleFunc("POST /api/v1/auth/logout", func(w http.ResponseWriter, r *http.Request) {
+		token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		s.Store.RevokeSession(token)
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/v1/auth/password", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := s.requireAuth(w, r)
+		if !ok {
+			return
+		}
+		var req struct {
+			OldPassword string `json:"oldPassword"`
+			NewPassword string `json:"newPassword"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if err := s.Store.ChangePassword(u.ID, req.OldPassword, req.NewPassword); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/v1/auth/totp/setup", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := s.requireAuth(w, r)
+		if !ok {
+			return
+		}
+		secret, uri, err := s.Store.TOTPSetup(u.ID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]string{"secret": secret, "otpauthUri": uri})
+	})
+
+	mux.HandleFunc("POST /api/v1/auth/totp/enable", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := s.requireAuth(w, r)
+		if !ok {
+			return
+		}
+		var req struct {
+			Code string `json:"code"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if err := s.Store.TOTPEnable(u.ID, req.Code); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/v1/auth/totp/disable", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := s.requireAuth(w, r)
+		if !ok {
+			return
+		}
+		var req struct {
+			Code string `json:"code"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if err := s.Store.TOTPDisable(u.ID, req.Code); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
 	})
 
 	mux.HandleFunc("POST /api/v1/auth/redeem", func(w http.ResponseWriter, r *http.Request) {
@@ -133,9 +269,140 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, 200, map[string]any{
-			"ticket":    ticket,
-			"frpsAddr":  s.FRPSAddr,
-			"expiresAt": exp.Format(time.RFC3339),
+			"ticket":      ticket,
+			"frpsAddr":    s.FRPSAddr,
+			"frpsToken":   s.FRPSToken,
+			"relaySecret": s.Store.RelaySecret(u.ID),
+			"userId":      u.ID,
+			"expiresAt":   exp.Format(time.RFC3339),
+		})
+	})
+
+	mux.HandleFunc("POST /api/v1/relay/devices", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := s.requireAuth(w, r)
+		if !ok {
+			return
+		}
+		if !u.AllowRelay || time.Now().UTC().After(u.ExpiresAt) {
+			writeErr(w, 403, "当前套餐未开通公网 FRP 中继或已到期")
+			return
+		}
+		var req struct {
+			Node    string           `json:"node"`
+			Devices []db.RelayDevice `json:"devices"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if strings.TrimSpace(req.Node) == "" {
+			req.Node = "default-node"
+		}
+		if err := s.Store.PutRelayDevices(u.ID, req.Node, req.Devices); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "count": len(req.Devices)})
+	})
+
+	mux.HandleFunc("GET /api/v1/relay/devices", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := s.requireAuth(w, r)
+		if !ok {
+			return
+		}
+		list, err := s.Store.ListRelayDevices(u.ID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, list)
+	})
+
+	// Issue a long-lived binding token for a standalone remote phone (4G/5G/remote Wi-Fi).
+	mux.HandleFunc("POST /api/v1/relay/device-token", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := s.requireAuth(w, r)
+		if !ok {
+			return
+		}
+		if !u.AllowRelay || time.Now().UTC().After(u.ExpiresAt) {
+			writeErr(w, 403, "当前套餐未开通公网 FRP 中继或已到期")
+			return
+		}
+		var req struct {
+			DeviceID string `json:"deviceId"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		tok, err := s.Store.IssueDeviceToken(u.ID, req.DeviceID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"deviceToken": tok,
+			"userId":      u.ID,
+			"frpsAddr":    s.FRPSAddr,
+		})
+	})
+
+	// Standalone phone agent check-in: reports online status + public IPv4/IPv6 + gets fresh FRP ticket.
+	mux.HandleFunc("POST /api/v1/device/checkin", func(w http.ResponseWriter, r *http.Request) {
+		rawTok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		u, boundDevID, err := s.Store.ResolveDeviceToken(rawTok)
+		if err != nil {
+			writeErr(w, 401, err.Error())
+			return
+		}
+		var req struct {
+			DeviceID string `json:"deviceId"`
+			Name     string `json:"name"`
+			Platform string `json:"platform"`
+			IPv4     string `json:"ipv4"`
+			IPv6     string `json:"ipv6"`
+			Port     int    `json:"port"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		devID := strings.TrimSpace(req.DeviceID)
+		if devID == "" {
+			devID = boundDevID
+		}
+		if devID == "" {
+			writeErr(w, 400, "deviceId 不能为空")
+			return
+		}
+		ipv4 := strings.TrimSpace(req.IPv4)
+		if ipv4 == "" {
+			if ip := clientIP(r); ip != "" && !strings.Contains(ip, ":") && ip != "127.0.0.1" {
+				ipv4 = ip
+			}
+		}
+		if err := s.Store.UpsertRelayDevice(u.ID, db.RelayDevice{
+			DeviceID:  devID,
+			Name:      req.Name,
+			Platform:  req.Platform,
+			Node:      "phone-direct",
+			IPv4:      ipv4,
+			IPv6:      strings.TrimSpace(req.IPv6),
+			Port:      req.Port,
+			DirectFRP: true,
+		}); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		ticket, exp, err := s.Store.IssueRelayTicket(u.ID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"ticket":      ticket,
+			"frpsAddr":    s.FRPSAddr,
+			"frpsToken":   s.FRPSToken,
+			"relaySecret": s.Store.RelaySecret(u.ID),
+			"userId":      u.ID,
+			"expiresAt":   exp.Format(time.RFC3339),
 		})
 	})
 
@@ -148,12 +415,18 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, 200, map[string]any{"release": rel})
 	})
 
-	// --- frps HTTP Plugin Dynamic Auth Hook ---
+	// --- frps HTTP Plugin Dynamic Auth Hook (supports Login + NewProxy) ---
 	mux.HandleFunc("POST /frp/handler", func(w http.ResponseWriter, r *http.Request) {
 		var payload struct {
 			Op      string `json:"op"`
 			Content struct {
-				Metas map[string]string `json:"metas"`
+				User struct {
+					User  string            `json:"user"`
+					Metas map[string]string `json:"metas"`
+				} `json:"user"`
+				Metas     map[string]string `json:"metas"`
+				ProxyName string            `json:"proxy_name"`
+				ProxyType string            `json:"proxy_type"`
 			} `json:"content"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
@@ -161,9 +434,25 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		ticket := payload.Content.Metas["token"]
-		if !s.Store.ValidateRelayTicket(ticket) {
+		if ticket == "" {
+			ticket = payload.Content.User.Metas["token"]
+		}
+		u, err := s.Store.ResolveRelayTicket(ticket)
+		if err != nil {
 			writeJSON(w, 200, map[string]any{"reject": true, "reject_reason": "invalid or expired AGOV relay ticket"})
 			return
+		}
+		if payload.Op == "NewProxy" {
+			pt := strings.ToLower(payload.Content.ProxyType)
+			if pt != "stcp" && pt != "xtcp" {
+				writeJSON(w, 200, map[string]any{"reject": true, "reject_reason": "only stcp/xtcp proxies are permitted"})
+				return
+			}
+			prefix := u.ID + "."
+			if !strings.HasPrefix(payload.Content.ProxyName, prefix) {
+				writeJSON(w, 200, map[string]any{"reject": true, "reject_reason": "proxy_name must be prefixed by user id"})
+				return
+			}
 		}
 		writeJSON(w, 200, map[string]any{"reject": false, "unchange": true})
 	})

@@ -177,6 +177,10 @@ func main() {
 	mux.HandleFunc("POST /v1/vdisplay/create", handleCreateVDisplay)
 	mux.HandleFunc("DELETE /v1/vdisplay/{id}", handleDestroyVDisplay)
 
+	cloudRelay := newPhoneCloudRelay("ios", addr, "agov-ios-cloud.json")
+	cloudRelay.registerRoutes(mux)
+	cloudRelay.Start()
+
 	log.Printf("agov-agent-ios listening on %s", addr)
 	if err := http.ListenAndServe(addr, mux); err != nil {
 		log.Fatalf("agov-agent-ios exit: %v", err)

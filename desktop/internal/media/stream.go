@@ -19,13 +19,14 @@ import (
 )
 
 // Binary frame header (12 bytes):
-// [0]    Flags: bit0=Keyframe, bit1=Config(SPS/PPS), bit7=JPEG fallback
+// [0]    Flags: bit0=Keyframe, bit1=Config(SPS/PPS), bit6=WebP payload, bit7=Image frame (JPEG/WebP)
 // [1..2] Width (uint16 big-endian)
 // [3..4] Height (uint16 big-endian)
 // [5..11] TimestampUs (uint56 big-endian, 7 bytes)
 const (
 	FrameFlagKeyframe byte = 0x01
 	FrameFlagConfig   byte = 0x02
+	FrameFlagWebP     byte = 0x40
 	FrameFlagJPEG     byte = 0x80
 )
 
@@ -59,11 +60,14 @@ type deviceStream struct {
 	width     int
 	height    int
 
-	mu         sync.RWMutex
-	subs       map[*videoSub]struct{}
-	lastConfig []byte // packed SPS+PPS frame
-	lastKey    []byte // packed IDR keyframe
-	cancel     context.CancelFunc
+	mu          sync.RWMutex
+	subs        map[*videoSub]struct{}
+	lastConfig  []byte // packed SPS+PPS frame
+	lastKey     []byte // packed IDR keyframe
+	lastCRC     uint32
+	hasCRC      bool
+	lastFrameAt time.Time
+	cancel      context.CancelFunc
 }
 
 type StreamQualityConfig struct {
@@ -110,6 +114,11 @@ type StreamHub struct {
 	wallBytes    atomic.Int64
 	controlBytes atomic.Int64
 	audioBytes   atomic.Int64
+	dedupSkipped atomic.Int64
+
+	thumbCache *frameLRUCache
+	ensurerMu  sync.RWMutex
+	ensurer    EndpointEnsurer
 
 	statMu   sync.RWMutex
 	lastStat TrafficSnapshot
@@ -122,10 +131,52 @@ func NewStreamHub(mgr *transport.Manager, mediaSvc *Service) *StreamHub {
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
-		streams: make(map[string]*deviceStream),
-		quality: DefaultQualityConfig(),
+		streams:    make(map[string]*deviceStream),
+		quality:    DefaultQualityConfig(),
+		thumbCache: newFrameLRUCache(4096),
 	}
 	return h
+}
+
+// SetEndpointEnsurer attaches an optional duck-typed hook invoked before streaming a device
+// (used to lazily acquire FRP visitor tunnels only when a device is actually viewed).
+// SetEndpointEnsurer 注册可选的鸭子类型钩子：在开始拉取视频流前按需打通远端隧道（待机 0 隧道）。
+func (h *StreamHub) SetEndpointEnsurer(e EndpointEnsurer) {
+	h.ensurerMu.Lock()
+	h.ensurer = e
+	h.ensurerMu.Unlock()
+}
+
+func (h *StreamHub) ensureEndpoint(deviceID string) {
+	h.ensurerMu.RLock()
+	e := h.ensurer
+	h.ensurerMu.RUnlock()
+	if e != nil {
+		_ = e.EnsureDeviceEndpoint(deviceID)
+	}
+}
+
+func (h *StreamHub) touchEndpoint(deviceID string) {
+	h.ensurerMu.RLock()
+	e := h.ensurer
+	h.ensurerMu.RUnlock()
+	if t, ok := e.(EndpointToucher); ok {
+		t.TouchDeviceEndpoint(deviceID)
+	}
+}
+
+// RestartDeviceStreams cancels active wall/control streams for deviceID so they immediately re-acquire
+// with updated transport endpoints (e.g. switching from LAN to lazy FRP XTCP tunnel).
+// RestartDeviceStreams 重启指定设备的活跃视频流，使传输模式切换（如 Wi-Fi → FRP XTCP）立即生效。
+func (h *StreamHub) RestartDeviceStreams(deviceID string) {
+	h.mu.Lock()
+	for k, ds := range h.streams {
+		if ds.deviceID == deviceID {
+			ds.cancel()
+			delete(h.streams, k)
+		}
+	}
+	h.mu.Unlock()
 }
 
 func (h *StreamHub) GetQualityConfig() StreamQualityConfig {
@@ -178,6 +229,8 @@ func (h *StreamHub) StartTrafficLoop(ctx context.Context, onTick func(TrafficSna
 		ticker := time.NewTicker(1 * time.Second)
 		defer ticker.Stop()
 		var prevWall, prevCtrl, prevAudio int64
+		var lastSent TrafficSnapshot
+		var hasSent bool
 		for {
 			select {
 			case <-ctx.Done():
@@ -214,7 +267,9 @@ func (h *StreamHub) StartTrafficLoop(ctx context.Context, onTick func(TrafficSna
 				h.statMu.Lock()
 				h.lastStat = snap
 				h.statMu.Unlock()
-				if onTick != nil {
+				if onTick != nil && (!hasSent || snap != lastSent) {
+					lastSent = snap
+					hasSent = true
 					onTick(snap)
 				}
 			}
@@ -239,19 +294,60 @@ func (h *StreamHub) ServeVideoWS(w http.ResponseWriter, r *http.Request, deviceI
 	defer conn.Close()
 
 	ds := h.acquire(deviceID, displayID, profile)
+	bufCap := 24
+	if profile == "wall" {
+		// Wall JPEG frames are independent; keeping only the latest 2 frames eliminates lag and cuts memory usage
+		bufCap = 2
+	}
 	sub := &videoSub{
-		ch:   make(chan []byte, 24),
+		ch:   make(chan []byte, bufCap),
 		done: make(chan struct{}),
 	}
 	h.subscribe(ds, sub)
 	defer h.unsubscribe(ds, sub)
 
-	// Drain client read loop to detect close promptly
+	// Read loop handles close promptly AND processes upstream PLI keyframe requests & ABR telemetry.
+	// 读协程负责感知断连，并实时处理前端上行的 PLI 关键帧请求（0x01）与 ABR 拥塞遥测（0x02）。
+	qcfgInit := h.GetQualityConfig()
+	abr := NewABRController(qcfgInit.ControlBitrate)
+	var lastPLI time.Time
 	go func() {
 		defer close(sub.done)
 		for {
-			if _, _, err := conn.ReadMessage(); err != nil {
+			msgType, payload, err := conn.ReadMessage()
+			if err != nil {
 				return
+			}
+			if profile != "control" || msgType != websocket.BinaryMessage || len(payload) == 0 {
+				continue
+			}
+			switch payload[0] {
+			case CtrlReqKeyframe:
+				if time.Since(lastPLI) < 800*time.Millisecond {
+					continue
+				}
+				lastPLI = time.Now()
+				go func() {
+					pctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					defer cancel()
+					_ = h.mgr.RequestH264Keyframe(pctx, deviceID, displayID)
+				}()
+			case CtrlABRTelemetry:
+				if len(payload) < 7 {
+					continue
+				}
+				dropped := binary.BigEndian.Uint16(payload[1:3])
+				qDepth := payload[3]
+				fps := payload[4]
+				rttMs := binary.BigEndian.Uint16(payload[5:7])
+				if newBR, apply := abr.OnTelemetry(time.Now(), dropped, qDepth, fps, rttMs); apply {
+					qcfg := h.GetQualityConfig()
+					go func(br int) {
+						actx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+						defer cancel()
+						_ = h.mgr.AdjustH264Bitrate(actx, deviceID, displayID, qcfg.ControlMaxSide, br, qcfg.ControlFPS)
+					}(newBR)
+				}
 			}
 		}
 	}()
@@ -345,12 +441,16 @@ func (ds *deviceStream) broadcast(frame []byte, flags byte) {
 		select {
 		case sub.ch <- frame:
 		default:
-			// Backpressure: if slow client queue is full, drop older buffered frames and push keyframes immediately
+			// Backpressure: drain stale queued frames so slow clients jump directly to the latest keyframe/JPEG
 			if flags&(FrameFlagConfig|FrameFlagKeyframe|FrameFlagJPEG) != 0 {
-				select {
-				case <-sub.ch:
-				default:
+				for {
+					select {
+					case <-sub.ch:
+					default:
+						goto drained
+					}
 				}
+			drained:
 				select {
 				case sub.ch <- frame:
 				default:
@@ -362,6 +462,21 @@ func (ds *deviceStream) broadcast(frame []byte, flags byte) {
 }
 
 func (h *StreamHub) runStream(ctx context.Context, ds *deviceStream) {
+	// Keep lazy FRP tunnel alive while this stream is actively watched (prevents idle LRU eviction).
+	// 视频流运行期间每 20 秒续期一次懒加载 FRP 隧道，绝不误断正在观看的大屏或屏幕墙。
+	go func() {
+		tk := time.NewTicker(20 * time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tk.C:
+				h.touchEndpoint(ds.deviceID)
+			}
+		}
+	}()
+
 	for {
 		if ctx.Err() != nil {
 			return
@@ -376,58 +491,15 @@ func (h *StreamHub) runStream(ctx context.Context, ds *deviceStream) {
 			}
 		}
 
-		if dev.Platform == protocol.PlatformAndroid {
-			qcfg := h.GetQualityConfig()
-			// 1. Screen Wall (outer grid): low-bandwidth image stream via SDK agov-agent to save bandwidth across 50-500 devices
-			if ds.profile == "wall" {
-				err := h.mgr.ADB().StreamAgentFrames(ctx, dev.Endpoint, ds.displayID, qcfg.WallWidth, qcfg.WallQuality, qcfg.WallFPS, func(jpg []byte) {
-					h.wallBytes.Add(int64(len(jpg)))
-					ds.broadcast(packVideoFrame(FrameFlagJPEG, ds.width, ds.height, time.Now().UnixMicro(), jpg), FrameFlagJPEG)
-				})
-				if ctx.Err() != nil {
-					return
-				}
-				if err != nil {
-					// Fallback if agov-agent not provisioned yet
-					h.pumpSingleJPEG(ctx, ds)
-					select {
-					case <-ctx.Done():
-						return
-					case <-time.After(800 * time.Millisecond):
-					}
-				}
-				continue
-			}
+		// Lazily ensure on-demand tunnel (e.g. FRP visitor LRU pool) before streaming.
+		// 拉流前按需确保远端隧道已就绪（如 FRP Visitor LRU 懒加载池）。
+		h.ensureEndpoint(dev.ID)
 
-			// 2. Big Screen Control (profile == "control"): true v4 SDK hardware H.264 video stream (/v1/h264)
-			// Works over BOTH USB and Wi-Fi LAN, and for BOTH physical screen (0) and virtual displays (1..N)!
-			w, ht, _ := computeStreamProfile(dev.Width, dev.Height, ds.profile)
-			ds.width, ds.height = w, ht
-			if err := h.streamAgentH264(ctx, dev.Endpoint, ds.displayID, qcfg.ControlMaxSide, w, ht, qcfg.ControlBitrate, qcfg.ControlFPS, ds); err == nil || ctx.Err() != nil {
-				continue
-			}
-
-			// Fallback for unprovisioned USB-only physical screen
-			if ds.displayID == 0 && dev.Transport == protocol.TransportUSB {
-				_ = h.streamAndroidH264(ctx, dev.Endpoint, w, ht, qcfg.ControlBitrate, ds)
-				if ctx.Err() != nil {
-					return
-				}
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(350 * time.Millisecond):
-			}
-			continue
-		}
-
-		// iOS: aligned with Android — low-bandwidth /v1/stream for wall & virtual displays, hardware /v1/h264 for big control!
 		qcfg := h.GetQualityConfig()
+		// 1. Screen Wall (outer grid): unified low-bandwidth frame stream with CRC32 dedup + LRU thumb cache
 		if ds.profile == "wall" {
-			err := h.mgr.IOS().StreamFrames(ctx, dev.Endpoint, dev.Token, ds.displayID, qcfg.WallWidth, qcfg.WallQuality, qcfg.WallFPS, func(jpg []byte) {
-				h.wallBytes.Add(int64(len(jpg)))
-				ds.broadcast(packVideoFrame(FrameFlagJPEG, ds.width, ds.height, time.Now().UnixMicro(), jpg), FrameFlagJPEG)
+			err := h.mgr.StreamFrames(ctx, dev.ID, ds.displayID, qcfg.WallWidth, qcfg.WallQuality, qcfg.WallFPS, func(jpg []byte) {
+				h.broadcastWallFrame(ds, jpg)
 			})
 			if ctx.Err() != nil {
 				return
@@ -435,33 +507,38 @@ func (h *StreamHub) runStream(ctx context.Context, ds *deviceStream) {
 			if err == nil {
 				continue
 			}
-		} else {
-			w, ht, _ := computeStreamProfile(dev.Width, dev.Height, ds.profile)
-			ds.width, ds.height = w, ht
-			if ds.displayID == 0 {
-				if err := h.streamIOSH264(ctx, dev.Endpoint, dev.Token, ds.displayID, qcfg.ControlMaxSide, w, ht, qcfg.ControlBitrate, qcfg.ControlFPS, ds); err == nil || ctx.Err() != nil {
-					continue
-				}
+			h.pumpSingleJPEG(ctx, ds)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(600 * time.Millisecond):
 			}
-			// Virtual display or fallback: persistent high-fps JPEG stream (/v1/stream)
-			if err := h.mgr.IOS().StreamFrames(ctx, dev.Endpoint, dev.Token, ds.displayID, 720, 68, 24, func(jpg []byte) {
-				h.controlBytes.Add(int64(len(jpg)))
-				ds.broadcast(packVideoFrame(FrameFlagJPEG, ds.width, ds.height, time.Now().UnixMicro(), jpg), FrameFlagJPEG)
-			}); err == nil || ctx.Err() != nil {
-				continue
+			continue
+		}
+
+		// 2. Big Screen Control (profile == "control"): strictly H.264 hardware stream, NEVER fall back to JPEG.
+		// 大屏操控严格保持 H.264 硬件编码流，绝不退回 JPEG。
+		w, ht, _ := computeStreamProfile(dev.Width, dev.Height, ds.profile)
+		ds.width, ds.height = w, ht
+		if err := h.streamDriverH264(ctx, dev.ID, ds.displayID, qcfg.ControlMaxSide, w, ht, qcfg.ControlBitrate, qcfg.ControlFPS, ds); err == nil || ctx.Err() != nil {
+			continue
+		}
+
+		// Secondary H.264 path: unprovisioned USB-only Android physical screen via adb screenrecord (still H.264).
+		// 备用 H.264 通道：未烧录 Agent 的 USB 安卓真机通过 adb screenrecord 输出原生 H.264。
+		if dev.Platform == protocol.PlatformAndroid && ds.displayID == 0 && dev.Transport == protocol.TransportUSB {
+			_ = h.streamAndroidH264(ctx, dev.Endpoint, w, ht, qcfg.ControlBitrate, ds)
+			if ctx.Err() != nil {
+				return
 			}
 		}
 
-		// Final fallback for legacy AGScript builds that only expose /v1/screenshot
-		h.pumpSingleJPEG(ctx, ds)
-		interval := 250 * time.Millisecond
-		if ds.profile == "control" {
-			interval = 80 * time.Millisecond
-		}
+		// Retry H.264 after brief backoff (never downgrade control stream to JPEG).
+		// 短暂退避后重连 H.264，绝不降级为 JPEG。
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(interval):
+		case <-time.After(400 * time.Millisecond):
 		}
 	}
 }
@@ -473,11 +550,11 @@ func (h *StreamHub) pumpSingleJPEG(ctx context.Context, ds *deviceStream) {
 	}
 	if ds.profile == "control" {
 		h.controlBytes.Add(int64(len(data)))
-	} else {
-		h.wallBytes.Add(int64(len(data)))
+		frame := packVideoFrame(FrameFlagJPEG, ds.width, ds.height, time.Now().UnixMicro(), data)
+		ds.broadcast(frame, FrameFlagJPEG)
+		return
 	}
-	frame := packVideoFrame(FrameFlagJPEG, ds.width, ds.height, time.Now().UnixMicro(), data)
-	ds.broadcast(frame, FrameFlagJPEG)
+	h.broadcastWallFrame(ds, data)
 }
 
 func computeStreamProfile(devW, devH int, profile string) (int, int, int) {
@@ -507,23 +584,11 @@ func computeStreamProfile(devW, devH int, profile string) (int, int, int) {
 	return w, h, bitrate
 }
 
-func (h *StreamHub) streamIOSH264(ctx context.Context, host, token string, displayID, maxSide, w, ht, bitrate, fps int, ds *deviceStream) error {
+func (h *StreamHub) streamDriverH264(ctx context.Context, deviceID string, displayID, maxSide, w, ht, bitrate, fps int, ds *deviceStream) error {
 	if maxSide <= 0 {
 		maxSide = 1280
 	}
-	body, err := h.mgr.IOS().OpenH264Stream(ctx, host, token, displayID, maxSide, bitrate, fps)
-	if err != nil {
-		return err
-	}
-	defer body.Close()
-	return h.consumeFramedH264(body, w, ht, ds)
-}
-
-func (h *StreamHub) streamAgentH264(ctx context.Context, serial string, displayID, maxSide, w, ht, bitrate, fps int, ds *deviceStream) error {
-	if maxSide <= 0 {
-		maxSide = 1280
-	}
-	body, err := h.mgr.ADB().OpenAgentH264Stream(ctx, serial, displayID, maxSide, bitrate, fps)
+	body, err := h.mgr.OpenH264Stream(ctx, deviceID, displayID, maxSide, bitrate, fps)
 	if err != nil {
 		return err
 	}

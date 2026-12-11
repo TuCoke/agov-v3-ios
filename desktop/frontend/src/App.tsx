@@ -13,6 +13,7 @@ import {
   TrafficSnapshot,
 } from './api'
 import VideoPlayer from './components/VideoPlayer'
+import VirtualWallGrid from './components/VirtualWallGrid'
 import { DeviceContextMenu, GroupContextMenu, UserMenuDropdown } from './components/ContextMenus'
 import { BootScriptDialog, BulkDeviceNoDialog, BulkRemarkDialog, OfflineDevicesDialog } from './components/BulkDialogs'
 import { ScriptConsoleDialog } from './components/ScriptConsoleDialog'
@@ -135,6 +136,24 @@ export default function App() {
         const msg = JSON.parse(ev.data)
         if (msg.type === 'devices.updated' && Array.isArray(msg.payload)) {
           setDevices(msg.payload)
+        } else if (msg.type === 'devices.delta' && msg.payload) {
+          // Incremental delta merge (O(changed)) so multi-thousand device fleets never re-serialize/re-render full lists.
+          // 设备状态增量 Delta 合并，避免数千台设备每次全量 JSON 覆盖导致界面卡顿。
+          const delta = msg.payload as { added?: Device[]; updated?: Device[]; removed?: string[] }
+          setDevices((prev) => {
+            const map = new Map<string, Device>()
+            for (const d of prev) map.set(d.id, d)
+            if (Array.isArray(delta.removed)) {
+              for (const id of delta.removed) map.delete(id)
+            }
+            if (Array.isArray(delta.added)) {
+              for (const d of delta.added) map.set(d.id, d)
+            }
+            if (Array.isArray(delta.updated)) {
+              for (const d of delta.updated) map.set(d.id, d)
+            }
+            return Array.from(map.values())
+          })
         } else if (msg.type === 'traffic.tick' && msg.payload) {
           setTraffic(msg.payload)
         }
@@ -450,78 +469,99 @@ export default function App() {
             </div>
           </header>
 
-          {/* 3. Main Screen Wall Grid */}
-          <section className="ailin-canvas">
-            <div className="wall-grid">
-              {visibleDevices.map((d) => {
-                const selected = selectedIds.includes(d.id)
-                const syncTargets = syncEnabled && selectedIds.length > 0 ? selectedIds : [d.id]
-                return (
-                  <div
-                    key={d.id}
-                    className={`device-card ${selected ? 'selected' : ''} ${highlightId === d.id ? 'highlight' : ''} ${wallLandscape ? 'landscape' : ''}`}
-                    style={{ width: cardWidth }}
-                    onContextMenu={(e) => {
-                      e.preventDefault()
-                      if (!selected) setSelectedIds([d.id])
-                      setDevCtx({ x: e.clientX, y: e.clientY, device: d })
-                    }}
-                  >
-                    <div className="card-head">
-                      <label className="chk-label" style={{ overflow: 'hidden', flex: 1 }}>
-                        <input type="checkbox" checked={selected} onChange={() => toggleSelect(d.id)} />
-                        <span className={`status-dot ${d.online ? 'online' : 'offline'}`} />
-                        {d.deviceNo ? <span className="device-no-tag">#{d.deviceNo}</span> : null}
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {d.alias || d.model || d.id}
-                        </span>
-                      </label>
-                      <button className="btn btn-sm" style={{ padding: '1px 5px' }} onClick={() => openControlWindow(d)}>
-                        大屏
-                      </button>
-                    </div>
-
-                    <div className="screen-box" title="双击打开大屏操控" onDoubleClick={() => openControlWindow(d)}>
-                      {d.online ? (
-                        <>
-                          <VideoPlayer
-                            deviceId={d.id}
-                            displayId={0}
-                            profile="wall"
-                            active={d.online}
-                            interactive={smallTouch}
-                            onTap={(x, y) => api.syncInput(syncTargets, { action: 'tap', displayId: 0, x, y })}
-                            onSwipe={(x1, y1, x2, y2, dur) =>
-                              api.syncInput(syncTargets, { action: 'swipe', displayId: 0, x: x1, y: y1, x2, y2, durationMs: dur })
-                            }
-                          />
-                          <div className="screen-dbl-hint">
-                            {smallTouch ? '小屏触控中 · 双击打开大屏' : '双击打开大屏操控'}
-                          </div>
-                        </>
-                      ) : (
-                        <div className="muted" style={{ textAlign: 'center', padding: 12 }}>
-                          <div>设备已离线</div>
-                          <div style={{ fontSize: 10, marginTop: 4 }}>{d.lanIp || d.endpoint}</div>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="card-foot">
-                      <span>
-                        {d.platform === 'ios' ? 'iOS' : d.transport === 'lan' ? 'Wi-Fi' : 'USB'}
-                        {settings.showLanAddress && d.lanIp ? ` · ${d.lanIp}` : ''}
+          {/* 3. Main Screen Wall Grid (virtualized for 50-500 devices) */}
+          <VirtualWallGrid
+            items={visibleDevices}
+            cardWidth={cardWidth}
+            landscape={wallLandscape}
+            renderItem={(d) => {
+              const selected = selectedIds.includes(d.id)
+              const syncTargets = syncEnabled && selectedIds.length > 0 ? selectedIds : [d.id]
+              const transportLabel =
+                d.platform === 'ios'
+                  ? d.transport === 'frp'
+                    ? 'iOS·FRP'
+                    : d.transport === 'cloud'
+                      ? 'iOS·云转'
+                      : d.transport === 'ipv6'
+                        ? 'iOS·IPv6'
+                        : 'iOS'
+                  : d.transport === 'frp'
+                    ? 'FRP'
+                    : d.transport === 'cloud'
+                      ? '云转发'
+                      : d.transport === 'ipv6'
+                        ? 'IPv6'
+                        : d.transport === 'ipv4'
+                          ? 'IPv4'
+                          : d.transport === 'lan'
+                            ? 'Wi-Fi'
+                            : 'USB'
+              return (
+                <div
+                  key={d.id}
+                  className={`device-card ${selected ? 'selected' : ''} ${highlightId === d.id ? 'highlight' : ''} ${wallLandscape ? 'landscape' : ''}`}
+                  style={{ width: cardWidth }}
+                  onContextMenu={(e) => {
+                    e.preventDefault()
+                    if (!selected) setSelectedIds([d.id])
+                    setDevCtx({ x: e.clientX, y: e.clientY, device: d })
+                  }}
+                >
+                  <div className="card-head">
+                    <label className="chk-label" style={{ overflow: 'hidden', flex: 1 }}>
+                      <input type="checkbox" checked={selected} onChange={() => toggleSelect(d.id)} />
+                      <span className={`status-dot ${d.online ? 'online' : 'offline'}`} />
+                      {d.deviceNo ? <span className="device-no-tag">#{d.deviceNo}</span> : null}
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {d.alias || d.model || d.id}
                       </span>
-                      <span>
-                        {d.displays?.length > 1 ? `虚屏×${d.displays.length - 1} · ` : ''}
-                        {d.battery >= 0 ? `${d.battery}%` : '--'}
-                      </span>
-                    </div>
+                    </label>
+                    <button className="btn btn-sm" style={{ padding: '1px 5px' }} onClick={() => openControlWindow(d)}>
+                      大屏
+                    </button>
                   </div>
-                )
-              })}
 
-              {/* Ailin "+ 扫描添加" card */}
+                  <div className="screen-box" title="双击打开大屏操控" onDoubleClick={() => openControlWindow(d)}>
+                    {d.online ? (
+                      <>
+                        <VideoPlayer
+                          deviceId={d.id}
+                          displayId={0}
+                          profile="wall"
+                          active={d.online}
+                          interactive={smallTouch}
+                          onTap={(x, y) => api.syncInput(syncTargets, { action: 'tap', displayId: 0, x, y })}
+                          onSwipe={(x1, y1, x2, y2, dur) =>
+                            api.syncInput(syncTargets, { action: 'swipe', displayId: 0, x: x1, y: y1, x2, y2, durationMs: dur })
+                          }
+                        />
+                        <div className="screen-dbl-hint">
+                          {smallTouch ? '小屏触控中 · 双击打开大屏' : '双击打开大屏操控'}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="muted" style={{ textAlign: 'center', padding: 12 }}>
+                        <div>设备已离线</div>
+                        <div style={{ fontSize: 10, marginTop: 4 }}>{d.lanIp || d.endpoint}</div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="card-foot">
+                    <span>
+                      {transportLabel}
+                      {settings.showLanAddress && d.lanIp ? ` · ${d.lanIp}` : ''}
+                    </span>
+                    <span>
+                      {d.displays?.length > 1 ? `虚屏×${d.displays.length - 1} · ` : ''}
+                      {d.battery >= 0 ? `${d.battery}%` : '--'}
+                    </span>
+                  </div>
+                </div>
+              )
+            }}
+            renderTail={() => (
               <div
                 className="add-device-card"
                 style={{ width: cardWidth, height: Math.round(cardWidth * (wallLandscape ? 0.62 : 2.15)) }}
@@ -530,8 +570,8 @@ export default function App() {
                 <div className="plus-body">+</div>
                 <div className="plus-foot">扫描添加</div>
               </div>
-            </div>
-          </section>
+            )}
+          />
         </main>
       </div>
 

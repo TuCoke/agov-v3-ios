@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -27,6 +29,12 @@ import (
 	"gomaton.dev/sdk/motion"
 	"gomaton.dev/sdk/vdisplay"
 )
+
+// embeddedWebUI holds the mobile cloud-control configuration page for both APK WebView and browser access.
+// embeddedWebUI 内嵌移动端云控配置页面，同时供 APK 内置 WebView 与浏览器直接访问。
+//
+//go:embed webui/ui.html
+var embeddedWebUI []byte
 
 type DisplayInfo struct {
 	DisplayID int    `json:"displayId"`
@@ -64,11 +72,16 @@ var (
 )
 
 type h264Display struct {
-	subs      map[chan []byte]struct{}
-	configPkt []byte // SPS / PPS packet
-	lastIDR   []byte // latest IDR keyframe packet
-	running   bool
-	gen       uint64
+	subs       map[chan []byte]struct{}
+	configPkt  []byte // SPS / PPS packet
+	lastIDR    []byte // latest IDR keyframe packet
+	lastIDRAt  time.Time
+	lastCtrlAt time.Time
+	size       int
+	bitrate    int
+	fps        int
+	running    bool
+	gen        uint64
 }
 
 func inspectH264Packet(data []byte) (hasConfig bool, hasIDR bool) {
@@ -103,6 +116,8 @@ type audioPacket struct {
 func main() {
 	addr := os.Getenv("AGOV_AGENT_ADDR")
 	if addr == "" {
+		// Primary listener stays on IPv4 0.0.0.0:18821 for 100% Android WebView & FRP loopback compatibility.
+		// 主监听保持 IPv4 0.0.0.0:18821，确保所有安卓内核下 127.0.0.1:18821 与 FRP 回环 100% 稳定。
 		addr = "0.0.0.0:18821"
 	}
 
@@ -126,6 +141,7 @@ func main() {
 		}
 		if hasIDR {
 			st.lastIDR = cp
+			st.lastIDRAt = time.Now()
 		}
 		for ch := range st.subs {
 			select {
@@ -169,6 +185,10 @@ func main() {
 	})
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(embeddedWebUI)
+	})
 	mux.HandleFunc("GET /v1/status", handleStatus)
 	mux.HandleFunc("GET /v1/apps", handleApps)
 	mux.HandleFunc("POST /v1/app/action", handleAppAction)
@@ -179,13 +199,52 @@ func main() {
 	mux.HandleFunc("GET /v1/screenshot", handleScreenshot)
 	mux.HandleFunc("GET /v1/stream", handleStream)
 	mux.HandleFunc("GET /v1/h264", handleH264Stream)
+	mux.HandleFunc("POST /v1/h264/control", handleH264Control)
 	mux.HandleFunc("GET /v1/audio", handleAudioStream)
 	mux.HandleFunc("POST /v1/input", handleInput)
+	mux.HandleFunc("GET /v1/input/ws", handleInputWS)
 	mux.HandleFunc("POST /v1/vdisplay/create", handleCreateVDisplay)
 	mux.HandleFunc("DELETE /v1/vdisplay/{id}", handleDestroyVDisplay)
 
-	log.Printf("agov-agent listening on %s", addr)
-	if err := http.ListenAndServe(addr, mux); err != nil {
+	// Prefer APK-writable AGOV_RES directory when launched inside the host APK.
+	// 在 APK 宿主内启动时优先使用可写的 AGOV_RES 目录保存云控配置，避免无 Root 时 /data/local/tmp 权限不足。
+	defaultCloudCfg := "/data/local/tmp/agov-agent-cloud.json"
+	if resDir := strings.TrimSpace(os.Getenv("AGOV_RES")); resDir != "" {
+		defaultCloudCfg = filepath.Join(resDir, "agov-agent-cloud.json")
+	}
+	cloudRelay := newPhoneCloudRelay("android", addr, defaultCloudCfg)
+	cloudRelay.registerRoutes(mux)
+	cloudRelay.Start()
+
+	// Allow file:// WebView origin inside the APK to call local 127.0.0.1:18821 APIs.
+	// 允许 APK 内置 file:// WebView 跨域调用本机 127.0.0.1:18821 接口。
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+
+	// Prefer single dual-stack listener on ":18821" (serves both IPv4 127.0.0.1/LAN and public IPv6 P2P);
+	// fall back to explicit tcp4 if IPv6 is disabled in the kernel. Never bind tcp6+tcp4 twice on the same port.
+	// 优先使用单 listener 双栈监听（同时响应 IPv4 127.0.0.1/局域网 与公网 IPv6 P2P），若内核禁用 IPv6 则自动回退 tcp4，绝不重复绑定导致端口冲突退出。
+	var ln net.Listener
+	var err error
+	if _, portStr, splitErr := net.SplitHostPort(addr); splitErr == nil && portStr != "" {
+		ln, err = net.Listen("tcp", ":"+portStr)
+	}
+	if ln == nil {
+		ln, err = net.Listen("tcp4", addr)
+	}
+	if err != nil {
+		log.Fatalf("agov-agent listen %s failed: %v", addr, err)
+	}
+	log.Printf("agov-agent listening on %s", ln.Addr().String())
+	if err := http.Serve(ln, handler); err != nil {
 		log.Fatalf("agov-agent exit: %v", err)
 	}
 }
@@ -398,15 +457,39 @@ func handleApps(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
+var (
+	statusCacheMu   sync.Mutex
+	cachedSerial    string
+	cachedBattery   int = -1
+	cachedWifiIP    string
+	statusCachedAt  time.Time
+)
+
 func handleStatus(w http.ResponseWriter, r *http.Request) {
 	dw, dh, _, _ := device.GetDisplayInfo()
+	now := time.Now()
+	statusCacheMu.Lock()
+	if cachedSerial == "" {
+		cachedSerial = detectHardwareSerial("android")
+	}
+	// Cache battery & Wi-Fi IP for 5s so /v1/status responds in <1ms instead of forking dumpsys/getprop on every poll.
+	// 缓存电量与 Wi-Fi IP 5 秒（硬件序列号开机缓存一次），避免每次探活 fork 子进程导致 300ms+ 延迟。
+	if statusCachedAt.IsZero() || now.Sub(statusCachedAt) >= 5*time.Second {
+		cachedBattery = device.GetBattery()
+		cachedWifiIP = device.GetIp()
+		statusCachedAt = now
+	}
+	serial, bat, wifi := cachedSerial, cachedBattery, cachedWifiIP
+	statusCacheMu.Unlock()
+
 	writeJSON(w, 200, map[string]any{
 		"ok":       true,
 		"agent":    "agov-agent-v4",
-		"wifiIp":   device.GetIp(),
+		"serial":   serial,
+		"wifiIp":   wifi,
 		"width":    dw,
 		"height":   dh,
-		"battery":  device.GetBattery(),
+		"battery":  bat,
 		"displays": currentDisplays(),
 	})
 }
@@ -606,6 +689,9 @@ func handleH264Stream(w http.ResponseWriter, r *http.Request) {
 	cachedIDR := st.lastIDR
 	if needStart {
 		st.running = true
+		st.size = size
+		st.bitrate = bitrate
+		st.fps = fps
 		st.configPkt = nil
 		st.lastIDR = nil
 		cachedCfg = nil
@@ -711,6 +797,123 @@ func handleH264Stream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// handleH264Control handles runtime H.264 encoder feedback from the desktop client:
+// - action="idr": immediately rebroadcasts cached SPS/PPS+IDR or triggers a fresh keyframe if stale (>800ms).
+// - action="bitrate": applies adaptive bitrate (ABR) scaling with debounce to avoid MediaCodec thrashing.
+// handleH264Control 接收桌面端回传的 H.264 实时反馈控制：
+// - action="idr"：立即补发最新 SPS/PPS+IDR 关键帧，或当缓存陈旧时触发编码器输出新 IDR 帧实现百毫秒级抗抖动秒恢复；
+// - action="bitrate"：带防抖窗口的动态码率（ABR）调节，弱网自动降码率保流畅、恢复后自动回升画质。
+func handleH264Control(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Action    string `json:"action"` // idr | bitrate
+		DisplayID int    `json:"displayId"`
+		Bitrate   int    `json:"bitrate"`
+		Size      int    `json:"size"`
+		FPS       int    `json:"fps"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	now := time.Now()
+	h264Mu.Lock()
+	st := h264State[req.DisplayID]
+	if st == nil || !st.running || len(st.subs) == 0 {
+		h264Mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "applied": false, "reason": "encoder_idle"})
+		return
+	}
+
+	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	case "idr":
+		// Instant rebroadcast of cached SPS/PPS + IDR to unblock decoders immediately.
+		// NEVER stop/restart MediaCodec on PLI (recreating Surface causes 1~2s freeze loops under jitter).
+		// 零延迟向订阅者补发缓存的 SPS/PPS + IDR 关键帧；绝不在 PLI 时销毁重启 MediaCodec（重建 Surface 会造成 1~2 秒恶性卡顿循环）。
+		sent := false
+		if len(st.configPkt) > 0 {
+			for ch := range st.subs {
+				select {
+				case ch <- st.configPkt:
+					sent = true
+				default:
+				}
+			}
+		}
+		if len(st.lastIDR) > 0 {
+			for ch := range st.subs {
+				select {
+				case ch <- st.lastIDR:
+					sent = true
+				default:
+				}
+			}
+		}
+		h264Mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "applied": sent, "mode": "cached_idr"})
+		return
+
+	case "bitrate":
+		targetBR := req.Bitrate
+		if targetBR < 350000 {
+			targetBR = 350000
+		}
+		if targetBR > 8000000 {
+			targetBR = 8000000
+		}
+		curBR := st.bitrate
+		if curBR <= 0 {
+			curBR = 1500000
+		}
+		diffRatio := math.Abs(float64(targetBR-curBR)) / float64(curBR)
+		if diffRatio < 0.15 || now.Sub(st.lastCtrlAt) < 4*time.Second {
+			h264Mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "applied": false, "bitrate": curBR})
+			return
+		}
+		st.lastCtrlAt = now
+		st.bitrate = targetBR
+		if req.Size > 0 {
+			st.size = req.Size
+		}
+		if req.FPS > 0 {
+			st.fps = req.FPS
+		}
+		st.gen++
+		myGen := st.gen
+		size, fps := st.size, st.fps
+		h264Mu.Unlock()
+		go restartH264Encoder(req.DisplayID, myGen, size, targetBR, fps)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "applied": true, "bitrate": targetBR})
+		return
+	default:
+		h264Mu.Unlock()
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported h264 control action"})
+	}
+}
+
+func restartH264Encoder(displayID int, gen uint64, size, bitrate, fps int) {
+	if size <= 0 {
+		size = 960
+	}
+	if bitrate <= 0 {
+		bitrate = 1500000
+	}
+	if fps <= 0 {
+		fps = 24
+	}
+	h264EncMu.Lock()
+	core.StopEncoding(displayID)
+	core.SetEncoderParams(size, bitrate, fps)
+	h264EncMu.Unlock()
+	core.StartEncoding(displayID)
+	h264Mu.Lock()
+	if cur := h264State[displayID]; cur != nil && cur.gen == gen {
+		cur.running = false
+	}
+	h264Mu.Unlock()
 }
 
 // handleAudioStream streams framed AAC audio from v4 SDK (Android 11+):

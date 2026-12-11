@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>AGOV 云控底座</title>
+<style>
+  :root {
+    --bg: #0f1115; --card: #171a21; --border: #262b36;
+    --text: #e6ebf5; --muted: #8b95a7; --accent: #3b82f6;
+    --ok: #22c55e; --warn: #f59e0b; --err: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 14px; line-height: 1.5;
+  }
+  .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+  .title { font-size: 18px; font-weight: 700; letter-spacing: 0.2px; }
+  .badge {
+    font-size: 12px; padding: 3px 10px; border-radius: 999px; font-weight: 600;
+    background: rgba(139,149,167,0.16); color: var(--muted);
+  }
+  .badge.ok { background: rgba(34,197,94,0.16); color: var(--ok); }
+  .badge.err { background: rgba(239,68,68,0.16); color: var(--err); }
+  .card {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 14px; margin-bottom: 12px;
+  }
+  .card-title { font-size: 13px; color: var(--muted); margin-bottom: 10px; font-weight: 600; }
+  .kv { display: flex; justify-content: space-between; padding: 5px 0; border-bottom: 1px solid rgba(255,255,255,0.04); gap: 8px; }
+  .kv:last-child { border-bottom: none; }
+  .kv .k { color: var(--muted); flex-shrink: 0; }
+  .kv .v { color: var(--text); font-family: ui-monospace, monospace; text-align: right; word-break: break-all; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+  .tab {
+    flex: 1; padding: 8px; border-radius: 8px; border: 1px solid var(--border);
+    background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
+  input[type="text"], input[type="password"] {
+    width: 100%; padding: 10px 12px; border-radius: 8px;
+    border: 1px solid var(--border); background: #0b0d12; color: var(--text);
+    font-size: 14px; outline: none;
+  }
+  input:focus { border-color: var(--accent); }
+  .check-row { display: flex; align-items: center; gap: 8px; margin: 10px 0; font-size: 13px; color: var(--muted); }
+  .btn {
+    width: 100%; padding: 11px; border: none; border-radius: 9px;
+    background: var(--accent); color: #fff; font-size: 15px; font-weight: 600;
+    cursor: pointer; margin-top: 8px;
+  }
+  .btn.secondary { background: #262b36; color: var(--text); margin-top: 8px; }
+  .msg { margin-top: 10px; font-size: 12px; min-height: 18px; }
+  .msg.ok { color: var(--ok); }
+  .msg.err { color: var(--err); }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div class="title">AGOV 云控底座</div>
+    <span id="agentBadge" class="badge">检测中...</span>
+  </div>
+
+  <div class="card">
+    <div class="card-title">设备与穿透状态</div>
+    <div class="kv"><span class="k">设备 ID</span><span id="vSerial" class="v">--</span></div>
+    <div class="kv"><span class="k">型号 / 分辨率</span><span id="vModel" class="v">--</span></div>
+    <div class="kv"><span class="k">局域网 IP</span><span id="vLan" class="v">--</span></div>
+    <div class="kv"><span class="k">公网 IPv6</span><span id="vIpv6" class="v">--</span></div>
+    <div class="kv"><span class="k">FRP 穿透</span><span id="vFrp" class="v">--</span></div>
+    <div class="kv"><span class="k">穿透模式</span><span id="vMode" class="v">--</span></div>
+    <div class="kv"><span class="k">FRPS 服务器</span><span id="vFrps" class="v">--</span></div>
+    <div id="errRow" class="kv" style="display:none"><span class="k">最近错误</span><span id="vErr" class="v" style="color:var(--err)"></span></div>
+  </div>
+
+  <div class="card">
+    <div class="tabs">
+      <button id="tabDirect" class="tab active" onclick="switchTab('direct')">直连 FRP (0 流量 P2P)</button>
+      <button id="tabCloud" class="tab" onclick="switchTab('cloud')">云控后台 (HotGo)</button>
+    </div>
+
+    <div id="paneDirect">
+      <label>FRPS 公网地址 (IP:端口)</label>
+      <input id="frpsAddr" type="text" value="" placeholder="例如 49.235.187.13:7001（扫码下载可自动预置）" />
+      <label>FRPS Token</label>
+      <input id="frpsToken" type="password" value="" placeholder="请输入 FRPS Token（扫码下载可自动预置）" />
+      <label>设备备注名（可选）</label>
+      <input id="directName" type="text" placeholder="留空自动使用设备 ID" />
+      <label class="check-row">
+        <input id="allowRelay" type="checkbox" />
+        允许 STCP 服务器中转（默认关闭，严格纯 XTCP 0 服务器流量）
+      </label>
+      <button class="btn" onclick="bindDirect()">保存并连接 FRP</button>
+    </div>
+
+    <div id="paneCloud" style="display:none">
+      <label>HotGo 服务器地址</label>
+      <input id="serverUrl" type="text" placeholder="http://49.235.187.13:8000" />
+      <label>设备绑定 Token</label>
+      <input id="deviceToken" type="text" placeholder="粘贴后台生成的设备 Token" />
+      <button class="btn" onclick="bindCloud()">绑定云控后台</button>
+    </div>
+
+    <button class="btn secondary" onclick="refreshAll()">刷新状态</button>
+    <div id="msg" class="msg"></div>
+    <div class="hint">
+      提示：支持 Root 自动激活、通知栏无线配对激活（免电脑免 Shizuku）、电脑 ADB 激活与 Shizuku 授权。
+    </div>
+  </div>
+
+<script>
+  const API = (location.protocol === 'http:' || location.protocol === 'https:')
+    ? location.origin
+    : 'http://127.0.0.1:18821';
+
+  function setMsg(text, kind) {
+    const el = document.getElementById('msg');
+    el.textContent = text || '';
+    el.className = 'msg ' + (kind || '');
+  }
+
+  function switchTab(name) {
+    document.getElementById('tabDirect').classList.toggle('active', name === 'direct');
+    document.getElementById('tabCloud').classList.toggle('active', name === 'cloud');
+    document.getElementById('paneDirect').style.display = name === 'direct' ? 'block' : 'none';
+    document.getElementById('paneCloud').style.display = name === 'cloud' ? 'block' : 'none';
+  }
+
+  function applyPresetFromApk() {
+    try {
+      if (window.AgovHost && typeof window.AgovHost.presetJson === 'function') {
+        const raw = window.AgovHost.presetJson();
+        if (raw && raw.trim().startsWith('{')) {
+          const p = JSON.parse(raw);
+          if (p.frpsAddr && !document.getElementById('frpsAddr').value) {
+            document.getElementById('frpsAddr').value = p.frpsAddr;
+          }
+          if (p.frpsToken && !document.getElementById('frpsToken').value) {
+            document.getElementById('frpsToken').value = p.frpsToken;
+          }
+          if (typeof p.allowRelay === 'boolean') {
+            document.getElementById('allowRelay').checked = p.allowRelay;
+          }
+          if (p.serverUrl && !document.getElementById('serverUrl').value) {
+            document.getElementById('serverUrl').value = p.serverUrl;
+          }
+          if (p.deviceToken && !document.getElementById('deviceToken').value) {
+            document.getElementById('deviceToken').value = p.deviceToken;
+          }
+          if (p.frpsAddr || p.serverUrl) {
+            setMsg('已自动读取安装包动态预置配置（可直接一键连接）', 'ok');
+          }
+        }
+      }
+    } catch (e) {}
+  }
+
+  async function refreshAll() {
+    const badge = document.getElementById('agentBadge');
+    try {
+      const [stRes, clRes] = await Promise.all([
+        fetch(API + '/v1/status'),
+        fetch(API + '/v1/cloud/status')
+      ]);
+      const st = await stRes.json();
+      const cl = await clRes.json();
+      badge.textContent = '底座运行中';
+      badge.className = 'badge ok';
+      document.getElementById('vSerial').textContent = cl.deviceId || st.serial || '--';
+      document.getElementById('vModel').textContent = (st.model || 'Android') + ' (' + (st.width || 0) + 'x' + (st.height || 0) + ')';
+      document.getElementById('vLan').textContent = (st.wifiIp || '--') + ':18821';
+      document.getElementById('vIpv6').textContent = cl.publicIpv6 || '未检测到';
+      document.getElementById('vFrp').textContent = cl.frpRunning ? '已连接 (在线)' : (cl.bound ? '重连中...' : '未绑定');
+      document.getElementById('vMode').textContent = cl.frpMode === 'xtcp+stcp' ? 'XTCP + STCP' : 'xtcp_only (纯P2P 0流量)';
+      document.getElementById('vFrps').textContent = cl.frpsAddr || '--';
+      if (cl.frpsAddr && !document.getElementById('frpsAddr').value) {
+        document.getElementById('frpsAddr').value = cl.frpsAddr;
+      }
+      if (cl.serverUrl && !document.getElementById('serverUrl').value) {
+        document.getElementById('serverUrl').value = cl.serverUrl;
+      }
+      const errRow = document.getElementById('errRow');
+      if (cl.lastError) {
+        errRow.style.display = 'flex';
+        document.getElementById('vErr').textContent = cl.lastError;
+        setMsg('FRP 连接异常：' + cl.lastError, 'err');
+      } else {
+        errRow.style.display = 'none';
+        if (cl.frpRunning) {
+          setMsg(cl.frpMode === 'xtcp+stcp' ? 'FRP 通道已建立并在线（XTCP + STCP）' : '纯 XTCP 通道已建立并在线（0 服务器视频流量）', 'ok');
+        } else if (cl.bound) {
+          setMsg('正在连接 FRPS 服务器...', '');
+        }
+      }
+    } catch (e) {
+      badge.textContent = '底座未启动';
+      badge.className = 'badge err';
+      setMsg('无法连接本机底座 (' + API + ')：' + (e && e.message ? e.message : e) + '，请点击上方「激活选项」重新激活。', 'err');
+    }
+  }
+
+  async function bindDirect() {
+    const frpsAddr = document.getElementById('frpsAddr').value.trim();
+    const frpsToken = document.getElementById('frpsToken').value.trim();
+    const name = document.getElementById('directName').value.trim();
+    const allowRelay = document.getElementById('allowRelay').checked;
+    if (!frpsAddr || !frpsToken) {
+      setMsg('请填写 FRPS 地址与 Token', 'err');
+      return;
+    }
+    setMsg('正在连接 FRP...', '');
+    try {
+      const res = await fetch(API + '/v1/cloud/bind', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          frpsAddr, frpsToken, relaySecret: frpsToken,
+          userId: 'direct', allowRelay, name
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      setMsg('FRP 绑定成功，正在建立纯 XTCP 通道...', 'ok');
+      setTimeout(refreshAll, 1200);
+    } catch (e) {
+      setMsg('绑定失败: ' + e.message, 'err');
+    }
+  }
+
+  async function bindCloud() {
+    const serverUrl = document.getElementById('serverUrl').value.trim();
+    const deviceToken = document.getElementById('deviceToken').value.trim();
+    if (!serverUrl || !deviceToken) {
+      setMsg('请填写服务器地址和设备 Token', 'err');
+      return;
+    }
+    setMsg('正在绑定云控后台...', '');
+    try {
+      const res = await fetch(API + '/v1/cloud/bind', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ serverUrl, deviceToken })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      setMsg('云控后台绑定成功！', 'ok');
+      setTimeout(refreshAll, 1200);
+    } catch (e) {
+      setMsg('绑定失败: ' + e.message, 'err');
+    }
+  }
+
+  applyPresetFromApk();
+  refreshAll();
+  setInterval(refreshAll, 5000);
+</script>
+</body>
+</html>

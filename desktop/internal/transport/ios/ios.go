@@ -462,3 +462,34 @@ func (s *Service) StopScript(ctx context.Context, host, token string) error {
 	_, _, err := s.request(cctx, host, token, http.MethodPost, "/v1/stop", nil)
 	return err
 }
+
+func (s *Service) BindPhoneCloud(ctx context.Context, host, token, serverURL, deviceToken, deviceID, name string) error {
+	cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	body, _ := json.Marshal(map[string]string{
+		"serverUrl":   serverURL,
+		"deviceToken": deviceToken,
+		"deviceId":    deviceID,
+		"name":        name,
+	})
+	_, _, err := s.request(cctx, host, token, http.MethodPost, "/v1/cloud/bind", body)
+	return err
+}
+
+func (s *Service) RemoteFileSHA256(ctx context.Context, host, token, remotePath string) (int64, string, bool) {
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	raw, _, err := s.request(cctx, host, token, http.MethodGet, "/v1/files/stat?path="+url.QueryEscape(remotePath), nil)
+	if err != nil {
+		return 0, "", false
+	}
+	var st struct {
+		Exists bool   `json:"exists"`
+		Size   int64  `json:"size"`
+		SHA256 string `json:"sha256"`
+	}
+	if json.Unmarshal(raw, &st) == nil && st.Exists && st.SHA256 != "" {
+		return st.Size, strings.ToLower(st.SHA256), true
+	}
+	return 0, "", false
+}

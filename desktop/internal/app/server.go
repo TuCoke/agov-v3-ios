@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +20,7 @@ import (
 	"autogov.dev/agov-cloud/desktop/internal/storage"
 	"autogov.dev/agov-cloud/desktop/internal/transport"
 	"autogov.dev/agov-cloud/desktop/internal/transport/adb"
+	"autogov.dev/agov-cloud/desktop/internal/transport/frp"
 	"autogov.dev/agov-cloud/desktop/internal/ws"
 	"autogov.dev/agov-cloud/shared/protocol"
 )
@@ -30,6 +34,9 @@ type Server struct {
 	Scripts   *script.Service
 	Files     *files.Service
 	Cloud     *auth.Client
+	FRP       *frp.Manager
+	FRPPool   *frp.VisitorPool
+	IPv6      *transport.IPv6Router
 	staticFS  fs.FS
 }
 
@@ -41,6 +48,11 @@ func NewServer(dataDir string, staticFS fs.FS) (*Server, error) {
 	hub := ws.NewHub()
 	mgr := transport.NewManager(st, func(devs []protocol.Device) {
 		hub.Broadcast(protocol.EventEnvelope{Type: "devices.updated", Payload: devs})
+	})
+	// Broadcast compact incremental deltas instead of full multi-thousand device arrays.
+	// 启用增量 Delta 推送，替代数千台设备的全量 JSON 广播。
+	mgr.SetDeltaCallback(func(delta transport.DeviceDelta) {
+		hub.Broadcast(protocol.EventEnvelope{Type: "devices.delta", Payload: delta})
 	})
 	mediaSvc := media.NewService(mgr)
 	streamHub := media.NewStreamHub(mgr, mediaSvc)
@@ -57,14 +69,125 @@ func NewServer(dataDir string, staticFS fs.FS) (*Server, error) {
 		Scripts:   scriptSvc,
 		Files:     fileSvc,
 		Cloud:     cloudCli,
+		FRP:       frp.NewManager(),
+		FRPPool:   frp.NewVisitorPool(64, 180*time.Second, nil),
+		IPv6:      transport.NewIPv6Router(),
 		staticFS:  staticFS,
 	}
+	// Keep lazy-FRP registered devices online even after idle tunnel eviction so UI can re-acquire on demand.
+	// 懒加载 FRP 设备在空闲隧道回收后仍保持在线，防止定时探活将其误判为离线死锁。
+	mgr.SetStandbyChecker(func(id string) bool {
+		return srv.FRPPool != nil && srv.FRPPool.HasRegistered(id)
+	})
+	// Wire lazy FRP visitor tunnel pool into StreamHub via duck-typed EndpointEnsurer.
+	// 通过鸭子类型 EndpointEnsurer 将懒加载 FRP 隧道池挂载到 StreamHub，仅在观看/控屏时按需建链。
+	streamHub.SetEndpointEnsurer(srv)
 	if cfgs, err := st.GetAllConfigs(); err == nil {
 		if raw := cfgs["globalSettings"]; raw != "" {
 			srv.applyGlobalQuality(raw)
 		}
+		if raw := cfgs["frpDirectConfig"]; raw != "" {
+			srv.restoreDirectFRP(raw)
+		}
 	}
 	return srv, nil
+}
+
+type directFRPDeviceSpec struct {
+	DeviceID string `json:"deviceId"`
+	Name     string `json:"name"`
+	Platform string `json:"platform"`
+	IPv6     string `json:"ipv6,omitempty"`
+	Port     int    `json:"port,omitempty"`
+}
+
+type directFRPConfig struct {
+	FRPSAddr    string                `json:"frpsAddr"`
+	FRPSToken   string                `json:"frpsToken"`
+	RelaySecret string                `json:"relaySecret"`
+	UserID      string                `json:"userId"`
+	Policy      string                `json:"policy"`
+	Devices     []directFRPDeviceSpec `json:"devices"`
+}
+
+// restoreDirectFRP restores persisted direct-FRP standby devices automatically on desktop startup.
+// restoreDirectFRP 在桌面端重启时自动恢复上次保存的直连 FRP 异地设备列表（待机 0 隧道、免重复配置）。
+func (s *Server) restoreDirectFRP(rawJSON string) {
+	var cfg directFRPConfig
+	if err := json.Unmarshal([]byte(rawJSON), &cfg); err != nil {
+		return
+	}
+	if strings.TrimSpace(cfg.FRPSAddr) == "" || strings.TrimSpace(cfg.FRPSToken) == "" || len(cfg.Devices) == 0 {
+		return
+	}
+	_, attached := s.applyDirectFRPConfig(cfg, false)
+	if attached > 0 {
+		log.Printf("[frp-direct] restored %d standby remote device(s) from SQLite", attached)
+	}
+}
+
+func (s *Server) applyDirectFRPConfig(req directFRPConfig, persist bool) (frp.TunnelPolicy, int) {
+	req.FRPSAddr = strings.TrimSpace(req.FRPSAddr)
+	req.FRPSToken = strings.TrimSpace(req.FRPSToken)
+	if req.UserID == "" {
+		req.UserID = "direct"
+	}
+	if req.RelaySecret == "" {
+		req.RelaySecret = req.FRPSToken
+	}
+	pol := frp.TunnelPolicy(strings.TrimSpace(req.Policy))
+	if pol == "" {
+		pol = frp.PolicyXTCPOnly
+	}
+	frpRemotes := make([]frp.RemoteDevice, 0, len(req.Devices))
+	standby := make([]transport.StandbyRemote, 0, len(req.Devices))
+	for _, d := range req.Devices {
+		if strings.TrimSpace(d.DeviceID) == "" {
+			continue
+		}
+		if d.IPv6 != "" && s.IPv6 != nil {
+			port := d.Port
+			if port <= 0 {
+				if d.Platform == "ios" {
+					port = 8820
+				} else {
+					port = 18821
+				}
+			}
+			s.IPv6.Register(d.DeviceID, d.IPv6, port)
+		}
+		plat := d.Platform
+		if plat == "" {
+			plat = "android"
+		}
+		frpRemotes = append(frpRemotes, frp.RemoteDevice{
+			DeviceID: d.DeviceID, Name: d.Name, Platform: plat, Node: "direct",
+		})
+		standby = append(standby, transport.StandbyRemote{
+			DeviceID: d.DeviceID, Name: d.Name, Platform: plat,
+		})
+	}
+	s.FRP.Stop()
+	s.FRPPool.ConfigureWithPolicy(frp.Options{
+		FRPSAddr:    req.FRPSAddr,
+		FRPSToken:   req.FRPSToken,
+		RelaySecret: req.RelaySecret,
+		UserID:      req.UserID,
+	}, pol, frpRemotes)
+	trMode := protocol.TransportFRP
+	if pol == frp.PolicySTCPOnly {
+		trMode = protocol.TransportCloud
+	}
+	attached := s.Transport.AttachStandbyRemoteDevices(standby, trMode)
+	for _, d := range standby {
+		s.Streams.RestartDeviceStreams(d.DeviceID)
+	}
+	if persist && s.Store != nil {
+		if raw, err := json.Marshal(req); err == nil {
+			_ = s.Store.SetConfigs(map[string]string{"frpDirectConfig": string(raw)})
+		}
+	}
+	return pol, attached
 }
 
 func (s *Server) applyGlobalQuality(rawJSON string) {
@@ -136,19 +259,125 @@ func (s *Server) StartCloudHeartbeat(ctx context.Context) {
 }
 
 func (s *Server) Close() error {
+	if s.FRPPool != nil {
+		s.FRPPool.Close()
+	}
+	if s.FRP != nil {
+		s.FRP.Stop()
+	}
 	return s.Store.Close()
+}
+
+// TouchDeviceEndpoint satisfies media.EndpointToucher so active streams keep their lazy FRP tunnel warm.
+// TouchDeviceEndpoint 实现 media.EndpointToucher 鸭子接口，活跃拉流期间刷新隧道热度防止空闲回收。
+func (s *Server) TouchDeviceEndpoint(deviceID string) {
+	if s.FRPPool != nil {
+		s.FRPPool.Touch(deviceID)
+	}
+}
+// it opens (or reuses) its XTCP/STCP visitor tunnel on demand and binds the local loopback URL.
+// EnsureDeviceEndpoint 实现 media.EndpointEnsurer 鸭子接口：若设备属于懒加载 FRP 池，则按需拉起/复用隧道并绑定本地代理地址。
+func (s *Server) EnsureDeviceEndpoint(deviceID string) error {
+	// 1. Prefer direct public IPv6 P2P when both sides have global IPv6 (0 hole-punch delay, 0 FRP slot).
+	// 1. 双端均具备公网 IPv6 时优先尝试 600ms 快速直连 P2P，跳过 XTCP 打洞延迟且不占用 FRP 隧道配额。
+	if s.IPv6 != nil {
+		pctx, pcancel := context.WithTimeout(context.Background(), 700*time.Millisecond)
+		ipv6URL, ok := s.IPv6.TryDirectURL(pctx, deviceID)
+		pcancel()
+		if ok {
+			log.Printf("[ipv6-p2p] direct %s -> %s", deviceID, ipv6URL)
+			return s.Transport.SetDeviceEndpoint(deviceID, ipv6URL)
+		}
+	}
+	if s.FRPPool == nil || !s.FRPPool.HasRegistered(deviceID) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	addr, err := s.FRPPool.Acquire(ctx, deviceID)
+	if err != nil {
+		log.Printf("[frp-pool] acquire %s failed: %v", deviceID, err)
+		return err
+	}
+	log.Printf("[frp-pool] acquired %s -> http://%s", deviceID, addr)
+	return s.Transport.SetDeviceEndpoint(deviceID, "http://"+addr)
+}
+
+func parseHostPortFromURL(raw string, defaultPort int) (string, int, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", 0, false
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "", 0, false
+	}
+	host, portStr, err := net.SplitHostPort(u.Host)
+	if err != nil {
+		return u.Host, defaultPort, true
+	}
+	p, err := strconv.Atoi(portStr)
+	if err != nil || p <= 0 {
+		return host, defaultPort, true
+	}
+	return host, p, true
+}
+
+func (s *Server) collectFRPHostTargets() ([]frp.Target, []auth.RelayDevice) {
+	var targets []frp.Target
+	var relayDevs []auth.RelayDevice
+	for _, d := range s.Transport.List() {
+		if !d.Online {
+			continue
+		}
+		name := d.Alias
+		if name == "" {
+			name = d.Model
+		}
+		if name == "" {
+			name = d.ID
+		}
+		base, defPort, hasBase := s.Transport.DeviceAgentHostPort(d.ID)
+		if !hasBase {
+			continue
+		}
+		host, port, ok := parseHostPortFromURL(base, defPort)
+		if !ok {
+			continue
+		}
+		targets = append(targets, frp.Target{
+			DeviceID:  d.ID,
+			Name:      name,
+			Platform:  string(d.Platform),
+			LocalIP:   host,
+			LocalPort: port,
+		})
+		relayDevs = append(relayDevs, auth.RelayDevice{
+			DeviceID: d.ID,
+			Name:     name,
+			Platform: string(d.Platform),
+		})
+	}
+	return targets, relayDevs
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	// WebSocket event stream, binary H.264 video stream & AAC audio stream
+	// WebSocket event stream, multiplexed wall stream, binary H.264 control stream & AAC audio stream
 	mux.Handle("/ws", s.Hub)
+	mux.HandleFunc("GET /ws/wall", func(w http.ResponseWriter, r *http.Request) {
+		s.Streams.ServeWallMuxWS(w, r)
+	})
 	mux.HandleFunc("GET /ws/video/{id}", func(w http.ResponseWriter, r *http.Request) {
 		displayID, _ := strconv.Atoi(r.URL.Query().Get("displayId"))
 		profile := r.URL.Query().Get("profile")
 		s.Streams.ServeVideoWS(w, r, r.PathValue("id"), displayID, profile)
 	})
+	mux.HandleFunc("GET /ws/input/{id}", s.handleInputWS)
 	mux.HandleFunc("GET /ws/audio/{id}", func(w http.ResponseWriter, r *http.Request) {
 		s.Streams.ServeAudioWS(w, r, r.PathValue("id"))
 	})
@@ -477,29 +706,39 @@ func (s *Server) Handler() http.Handler {
 		}
 		results := make([]adb.ProvisionResult, 0, len(req.DeviceIDs))
 		for _, id := range req.DeviceIDs {
-			dev, ok := s.Transport.Get(id)
-			if !ok {
-				results = append(results, adb.ProvisionResult{
-					DeviceID: id,
-					OK:       false,
-					Steps:    []adb.ProvisionStepResult{{Name: "查找设备", OK: false, Detail: "设备不存在或已离线"}},
-				})
-				continue
-			}
-			if dev.Platform == protocol.PlatformAndroid {
-				results = append(results, s.Transport.ADB().Provision(r.Context(), dev.Endpoint, req.Options))
-			} else {
-				st, err := s.Transport.IOS().Probe(r.Context(), dev.Endpoint, dev.Token)
-				step := adb.ProvisionStepResult{Name: "校验 iOS AGScript:8820 宿主", OK: err == nil, Detail: dev.Endpoint}
-				if err != nil {
-					step.Detail = err.Error()
-				} else if st != nil && st.Version != "" {
-					step.Detail = "已连接 · 版本 " + st.Version
+			res := s.Transport.ProvisionDevice(r.Context(), id, req.Options)
+			if res.OK && s.Cloud.Config().Token != "" {
+				if tok, err := s.Cloud.IssueDeviceToken(r.Context(), id); err == nil {
+					if err := s.Transport.BindDeviceToCloud(r.Context(), id, s.Cloud.Config().ServerURL, tok); err == nil {
+						res.Steps = append(res.Steps, adb.ProvisionStepResult{Name: "绑定异地云端穿透", OK: true, Detail: s.Cloud.Config().ServerURL})
+					} else {
+						res.Steps = append(res.Steps, adb.ProvisionStepResult{Name: "绑定异地云端穿透", OK: false, Detail: err.Error()})
+					}
 				}
-				results = append(results, adb.ProvisionResult{DeviceID: id, ABI: "arm64", OK: err == nil, Steps: []adb.ProvisionStepResult{step}})
 			}
+			results = append(results, res)
 		}
 		writeJSON(w, 200, results)
+	})
+
+	// Bind an already-connected phone to the current cloud account for standalone remote FRP/IPv6 access
+	mux.HandleFunc("POST /api/devices/{id}/bind-cloud", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		cfg := s.Cloud.Config()
+		if cfg.Token == "" || cfg.ServerURL == "" {
+			writeErr(w, 400, errors.New("请先登录云端账号"))
+			return
+		}
+		tok, err := s.Cloud.IssueDeviceToken(r.Context(), id)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if err := s.Transport.BindDeviceToCloud(r.Context(), id, cfg.ServerURL, tok); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "deviceId": id, "serverUrl": cfg.ServerURL})
 	})
 
 	// Virtual Displays (via Android agov-agent or iOS agov-agent-ios)
@@ -511,18 +750,7 @@ func (s *Server) Handler() http.Handler {
 			AppBundle string `json:"appBundle"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		dev, ok := s.Transport.Get(r.PathValue("id"))
-		if !ok {
-			writeErr(w, 404, errors.New("device not found"))
-			return
-		}
-		var info *protocol.DisplayInfo
-		var err error
-		if dev.Platform == protocol.PlatformIOS {
-			info, err = s.Transport.IOS().CreateVDisplay(r.Context(), dev.Endpoint, dev.Token, req.Width, req.Height, req.DPI, req.AppBundle)
-		} else {
-			info, err = s.Transport.ADB().AgentCreateVDisplay(r.Context(), dev.Endpoint, req.Width, req.Height, req.DPI, req.AppBundle)
-		}
+		info, err := s.Transport.CreateVDisplay(r.Context(), r.PathValue("id"), req.Width, req.Height, req.DPI, req.AppBundle)
 		if err != nil {
 			writeErr(w, 500, err)
 			return
@@ -531,19 +759,8 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, 200, info)
 	})
 	mux.HandleFunc("DELETE /api/devices/{id}/vdisplay/{displayId}", func(w http.ResponseWriter, r *http.Request) {
-		dev, ok := s.Transport.Get(r.PathValue("id"))
-		if !ok {
-			writeErr(w, 404, errors.New("device not found"))
-			return
-		}
 		did, _ := strconv.Atoi(r.PathValue("displayId"))
-		var err error
-		if dev.Platform == protocol.PlatformIOS {
-			err = s.Transport.IOS().DestroyVDisplay(r.Context(), dev.Endpoint, dev.Token, did)
-		} else {
-			err = s.Transport.ADB().AgentDestroyVDisplay(r.Context(), dev.Endpoint, did)
-		}
-		if err != nil {
+		if err := s.Transport.DestroyVDisplay(r.Context(), r.PathValue("id"), did); err != nil {
 			writeErr(w, 500, err)
 			return
 		}
@@ -711,14 +928,19 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /api/files/push", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Items []protocol.BatchFileAssignItem `json:"items"`
+			Items       []protocol.BatchFileAssignItem `json:"items"`
+			Concurrency int                            `json:"concurrency"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, 400, err)
 			return
 		}
-		errs := s.Files.BatchPush(r.Context(), req.Items)
-		writeJSON(w, 200, map[string]any{"errors": errs})
+		conc := req.Concurrency
+		if conc <= 0 {
+			conc = 8
+		}
+		res := s.Files.BatchPushWithOptions(r.Context(), req.Items, conc)
+		writeJSON(w, 200, res)
 	})
 	mux.HandleFunc("POST /api/files/pull", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -746,12 +968,13 @@ func (s *Server) Handler() http.Handler {
 			ServerURL string `json:"serverUrl"`
 			Username  string `json:"username"`
 			Password  string `json:"password"`
+			TOTPCode  string `json:"totpCode"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, 400, err)
 			return
 		}
-		cfg, err := s.Cloud.Login(r.Context(), req.ServerURL, req.Username, req.Password)
+		cfg, err := s.Cloud.Login(r.Context(), req.ServerURL, req.Username, req.Password, req.TOTPCode)
 		if err != nil {
 			writeErr(w, 401, err)
 			return
@@ -759,7 +982,462 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, 200, cfg)
 	})
 	mux.HandleFunc("POST /api/cloud/logout", func(w http.ResponseWriter, r *http.Request) {
+		s.FRP.Stop()
 		writeJSON(w, 200, s.Cloud.Logout())
+	})
+	mux.HandleFunc("POST /api/cloud/password", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			OldPassword string `json:"oldPassword"`
+			NewPassword string `json:"newPassword"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if err := s.Cloud.ChangePassword(r.Context(), req.OldPassword, req.NewPassword); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("GET /api/cloud/frp/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, s.FRP.Status())
+	})
+	mux.HandleFunc("GET /api/cloud/frp/pool", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, s.FRPPool.Stats())
+	})
+	// Real-time per-device link diagnostics (actual P2P/STCP/LAN/USB channel + measured RTT).
+	// 单设备实时网络链路诊断（返回真实传输通道类型 UDP P2P (XTCP) / STCP relay / LAN / USB 与实测 RTT 延迟）。
+	mux.HandleFunc("GET /api/devices/{id}/net-stats", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		dev, ok := s.Transport.Get(id)
+		if !ok {
+			writeErr(w, 404, errors.New("device not found"))
+			return
+		}
+		if s.FRPPool != nil && s.FRPPool.HasRegistered(id) {
+			_ = s.EnsureDeviceEndpoint(id)
+		}
+		linkType := "LAN direct"
+		isP2P := true
+		tunnelAddr := ""
+		if s.IPv6 != nil && s.IPv6.IsActive(id) {
+			linkType = "IPv6 P2P 直连"
+			isP2P = true
+			tunnelAddr = "ipv6"
+		}
+		poolStats := s.FRPPool.Stats()
+		for _, t := range poolStats.Tunnels {
+			if tunnelAddr == "ipv6" {
+				break
+			}
+			if t.DeviceID == id {
+				tunnelAddr = t.LocalAddr
+				switch t.Mode {
+				case "xtcp_only":
+					linkType = "UDP P2P (XTCP)"
+					isP2P = true
+				case "xtcp+stcp":
+					linkType = "UDP P2P / STCP"
+					isP2P = true
+				default:
+					linkType = "STCP relay"
+					isP2P = false
+				}
+				break
+			}
+		}
+		if tunnelAddr == "" {
+			switch dev.Transport {
+			case protocol.TransportUSB:
+				linkType = "USB direct"
+			case protocol.TransportIPv6:
+				linkType = "IPv6 direct"
+			case protocol.TransportIPv4:
+				linkType = "IPv4 direct"
+			case protocol.TransportFRP:
+				if s.FRPPool.HasRegistered(id) {
+					linkType = "FRP standby (XTCP)"
+				} else {
+					linkType = "UDP P2P (XTCP)"
+				}
+			case protocol.TransportCloud:
+				linkType = "STCP relay"
+				isP2P = false
+			default:
+				linkType = "LAN direct"
+			}
+		}
+
+		baseURL := ""
+		if tunnelAddr != "" {
+			baseURL = "http://" + tunnelAddr
+		} else if dev.Platform == protocol.PlatformIOS {
+			baseURL = strings.TrimRight(dev.Endpoint, "/")
+		} else {
+			baseURL = s.Transport.ADB().AgentBaseURL(dev.Endpoint)
+		}
+
+		rttMs := -1.0
+		reachable := false
+		if baseURL != "" {
+			t0 := time.Now()
+			req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, baseURL+"/v1/status", nil)
+			resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+			if err == nil {
+				_ = resp.Body.Close()
+				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+					reachable = true
+					rttMs = float64(time.Since(t0).Microseconds()) / 1000.0
+				}
+			}
+		}
+
+		writeJSON(w, 200, map[string]any{
+			"deviceId":   id,
+			"linkType":   linkType,
+			"isP2P":      isP2P,
+			"tunnelAddr": tunnelAddr,
+			"endpoint":   baseURL,
+			"rttMs":      rttMs,
+			"reachable":  reachable,
+		})
+	})
+	// Direct FRP bind (pushes frpsAddr + token directly to a USB/WiFi phone without HotGo login).
+	// 直连 FRP 绑定（无需登录 HotGo，直接向当前 USB/WiFi 在线手机下发 frpsAddr + token）。
+	mux.HandleFunc("POST /api/frp/direct/bind", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			DeviceID    string `json:"deviceId"`
+			FRPSAddr    string `json:"frpsAddr"`
+			FRPSToken   string `json:"frpsToken"`
+			RelaySecret string `json:"relaySecret"`
+			UserID      string `json:"userId"`
+			AllowRelay  bool   `json:"allowRelay"`
+			Name        string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		req.DeviceID = strings.TrimSpace(req.DeviceID)
+		req.FRPSAddr = strings.TrimSpace(req.FRPSAddr)
+		req.FRPSToken = strings.TrimSpace(req.FRPSToken)
+		if req.DeviceID == "" || req.FRPSAddr == "" || req.FRPSToken == "" {
+			writeErr(w, 400, errors.New("deviceId, frpsAddr, frpsToken 均为必填"))
+			return
+		}
+		if req.UserID == "" {
+			req.UserID = "direct"
+		}
+		if req.RelaySecret == "" {
+			req.RelaySecret = req.FRPSToken
+		}
+		if req.Name == "" {
+			req.Name = req.DeviceID
+		}
+		dev, ok := s.Transport.Get(req.DeviceID)
+		if !ok {
+			writeErr(w, 404, errors.New("未找到该在线设备"))
+			return
+		}
+		baseURL := ""
+		if dev.Platform == protocol.PlatformIOS {
+			baseURL = strings.TrimRight(dev.Endpoint, "/")
+		} else {
+			baseURL = s.Transport.ADB().AgentBaseURL(dev.Endpoint)
+		}
+		if baseURL == "" {
+			writeErr(w, 400, errors.New("设备 Agent 地址不可达"))
+			return
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"frpsAddr":    req.FRPSAddr,
+			"frpsToken":   req.FRPSToken,
+			"relaySecret": req.RelaySecret,
+			"userId":      req.UserID,
+			"allowRelay":  req.AllowRelay,
+			"deviceId":    req.DeviceID,
+			"name":        req.Name,
+		})
+		hreq, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, baseURL+"/v1/cloud/bind", strings.NewReader(string(payload)))
+		hreq.Header.Set("Content-Type", "application/json")
+		resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(hreq)
+		if err != nil {
+			writeErr(w, 502, err)
+			return
+		}
+		defer resp.Body.Close()
+		var out any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		if resp.StatusCode >= 300 {
+			writeJSON(w, resp.StatusCode, out)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "phone": out})
+	})
+	// Direct FRP connect (registers remote devices into lazy XTCP pool without HotGo login).
+	// 直连 FRP 连接（无需登录 HotGo，直接将异地设备登记到纯 XTCP 懒加载隧道池并上墙）。
+	mux.HandleFunc("POST /api/frp/direct/connect", func(w http.ResponseWriter, r *http.Request) {
+		var req directFRPConfig
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		req.FRPSAddr = strings.TrimSpace(req.FRPSAddr)
+		req.FRPSToken = strings.TrimSpace(req.FRPSToken)
+		if req.FRPSAddr == "" || req.FRPSToken == "" || len(req.Devices) == 0 {
+			writeErr(w, 400, errors.New("frpsAddr, frpsToken, devices 均为必填"))
+			return
+		}
+		pol, attached := s.applyDirectFRPConfig(req, true)
+		writeJSON(w, 200, map[string]any{
+			"ok":       true,
+			"policy":   pol,
+			"attached": attached,
+			"pool":     s.FRPPool.Stats(),
+		})
+	})
+	s.registerAPKRoutes(mux)
+	mux.HandleFunc("POST /api/cloud/frp/stop", func(w http.ResponseWriter, r *http.Request) {
+		s.FRP.Stop()
+		writeJSON(w, 200, s.FRP.Status())
+	})
+	mux.HandleFunc("POST /api/cloud/frp/start", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Mode string `json:"mode"` // host | viewer
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mode := strings.ToLower(strings.TrimSpace(req.Mode))
+		if mode == "" {
+			mode = s.Cloud.Config().RelayMode
+		}
+		if mode != "host" && mode != "viewer" {
+			writeErr(w, 400, errors.New("mode 必须为 host 或 viewer"))
+			return
+		}
+		cfg, err := s.Cloud.RequestRelayTicket(r.Context())
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		opts := frp.Options{
+			FRPSAddr:    cfg.FRPSAddr,
+			FRPSToken:   cfg.FRPSToken,
+			Ticket:      cfg.FRPTicket,
+			RelaySecret: cfg.RelaySecret,
+			UserID:      cfg.UserID,
+		}
+		if mode == "host" {
+			targets, relayDevs := s.collectFRPHostTargets()
+			st, err := s.FRP.StartHost(opts, targets)
+			if err != nil {
+				writeErr(w, 400, err)
+				return
+			}
+			_ = s.Cloud.ReportRelayDevices(r.Context(), relayDevs)
+			writeJSON(w, 200, st)
+			return
+		}
+		remotes, err := s.Cloud.ListRelayDevices(r.Context())
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		frpRemotes := make([]frp.RemoteDevice, 0, len(remotes))
+		for _, d := range remotes {
+			frpRemotes = append(frpRemotes, frp.RemoteDevice{
+				DeviceID: d.DeviceID,
+				Name:     d.Name,
+				Platform: d.Platform,
+				Node:     d.Node,
+			})
+		}
+		st, err := s.FRP.StartViewer(opts, frpRemotes)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		for _, t := range st.Tunnels {
+			s.Transport.AttachRemoteDevice(r.Context(), t.DeviceID, t.Name, t.Platform, "http://"+t.LocalAddr, protocol.TransportFRP)
+		}
+		writeJSON(w, 200, st)
+	})
+	// Unified 6-mode network switch: usb | lan | ipv4 | ipv6 | frp | cloud
+	mux.HandleFunc("POST /api/cloud/network/apply", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Mode     string `json:"mode"`     // usb | lan | ipv4 | ipv6 | frp | cloud
+			Address  string `json:"address"`  // optional direct IPv4/IPv6 host:port
+			Platform string `json:"platform"` // optional android | ios when adding direct address
+			Name     string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		mode := strings.ToLower(strings.TrimSpace(req.Mode))
+		attached := 0
+		switch mode {
+		case "usb", "lan":
+			s.FRP.Stop()
+			s.FRPPool.Disable()
+			writeJSON(w, 200, map[string]any{"ok": true, "mode": mode, "attached": 0, "frp": s.FRP.Status(), "pool": s.FRPPool.Stats()})
+			return
+		case "ipv4":
+			s.FRP.Stop()
+			s.FRPPool.Disable()
+			if addr := strings.TrimSpace(req.Address); addr != "" {
+				plat := req.Platform
+				if plat == "" {
+					if strings.HasSuffix(addr, ":8820") {
+						plat = "ios"
+					} else {
+						plat = "android"
+					}
+				}
+				devID := "ipv4-" + strings.ReplaceAll(addr, ":", "_")
+				if s.Transport.AttachRemoteDevice(r.Context(), devID, req.Name, plat, addr, protocol.TransportIPv4) != nil {
+					attached++
+				}
+			} else if s.Cloud.Config().Token != "" {
+				if remotes, err := s.Cloud.ListRelayDevices(r.Context()); err == nil {
+					for _, d := range remotes {
+						if d.IPv4 == "" {
+							continue
+						}
+						port := d.Port
+						if port <= 0 {
+							if d.Platform == "ios" {
+								port = 8820
+							} else {
+								port = 18821
+							}
+						}
+						base := "http://" + net.JoinHostPort(d.IPv4, strconv.Itoa(port))
+						if s.Transport.AttachRemoteDevice(r.Context(), d.DeviceID, d.Name, d.Platform, base, protocol.TransportIPv4) != nil {
+							attached++
+						}
+					}
+				}
+			}
+			writeJSON(w, 200, map[string]any{"ok": true, "mode": mode, "attached": attached, "frp": s.FRP.Status()})
+			return
+		case "ipv6":
+			s.FRP.Stop()
+			s.FRPPool.Disable()
+			if addr := strings.TrimSpace(req.Address); addr != "" {
+				plat := req.Platform
+				if plat == "" {
+					plat = "android"
+				}
+				devID := "ipv6-" + strconv.FormatInt(time.Now().Unix(), 10)
+				if s.Transport.AttachRemoteDevice(r.Context(), devID, req.Name, plat, addr, protocol.TransportIPv6) != nil {
+					attached++
+				}
+			} else {
+				remotes, err := s.Cloud.ListRelayDevices(r.Context())
+				if err != nil {
+					writeErr(w, 400, err)
+					return
+				}
+				for _, d := range remotes {
+					if d.IPv6 == "" {
+						continue
+					}
+					port := d.Port
+					if port <= 0 {
+						if d.Platform == "ios" {
+							port = 8820
+						} else {
+							port = 18821
+						}
+					}
+					base := "http://" + net.JoinHostPort(d.IPv6, strconv.Itoa(port))
+					if s.Transport.AttachRemoteDevice(r.Context(), d.DeviceID, d.Name, d.Platform, base, protocol.TransportIPv6) != nil {
+						attached++
+					}
+				}
+			}
+			writeJSON(w, 200, map[string]any{"ok": true, "mode": mode, "attached": attached, "frp": s.FRP.Status()})
+			return
+		case "frp", "cloud":
+			cfg, err := s.Cloud.RequestRelayTicket(r.Context())
+			if err != nil {
+				writeErr(w, 400, err)
+				return
+			}
+			remotes, err := s.Cloud.ListRelayDevices(r.Context())
+			if err != nil {
+				writeErr(w, 400, err)
+				return
+			}
+			frpRemotes := make([]frp.RemoteDevice, 0, len(remotes))
+			for _, d := range remotes {
+				if mode == "frp" && d.IPv6 != "" && s.IPv6 != nil {
+					port := d.Port
+					if port <= 0 {
+						if d.Platform == "ios" {
+							port = 8820
+						} else {
+							port = 18821
+						}
+					}
+					s.IPv6.Register(d.DeviceID, d.IPv6, port)
+				}
+				frpRemotes = append(frpRemotes, frp.RemoteDevice{
+					DeviceID: d.DeviceID,
+					Name:     d.Name,
+					Platform: d.Platform,
+					Node:     d.Node,
+				})
+			}
+			forceSTCP := mode == "cloud"
+			s.FRP.Stop()
+			// Register all remote devices into the lazy FRP VisitorPool (0 standby tunnels).
+			// Tunnels are opened on-demand only when a device enters the wall viewport, control modal, or script run.
+			// 将全部异地设备登记到懒加载 FRP 隧道池（待机 0 隧道），仅在进入屏幕墙可视区、单控或执行脚本时按需拉起。
+			s.FRPPool.Configure(frp.Options{
+				FRPSAddr:    cfg.FRPSAddr,
+				FRPSToken:   cfg.FRPSToken,
+				Ticket:      cfg.FRPTicket,
+				RelaySecret: cfg.RelaySecret,
+				UserID:      cfg.UserID,
+			}, forceSTCP, frpRemotes)
+
+			trMode := protocol.TransportFRP
+			if forceSTCP {
+				trMode = protocol.TransportCloud
+			}
+			standby := make([]transport.StandbyRemote, 0, len(frpRemotes))
+			for _, d := range frpRemotes {
+				standby = append(standby, transport.StandbyRemote{
+					DeviceID: d.DeviceID,
+					Name:     d.Name,
+					Platform: d.Platform,
+				})
+			}
+			attached = s.Transport.AttachStandbyRemoteDevices(standby, trMode)
+			for _, d := range standby {
+				s.Streams.RestartDeviceStreams(d.DeviceID)
+			}
+			writeJSON(w, 200, map[string]any{
+				"ok":       true,
+				"mode":     mode,
+				"attached": attached,
+				"pool":     s.FRPPool.Stats(),
+				"frp":      s.FRP.Status(),
+			})
+			return
+		default:
+			writeErr(w, 400, errors.New("不支持的网络模式: "+mode))
+		}
+	})
+	mux.HandleFunc("GET /api/cloud/relay-devices", func(w http.ResponseWriter, r *http.Request) {
+		devs, err := s.Cloud.ListRelayDevices(r.Context())
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, devs)
 	})
 	mux.HandleFunc("POST /api/cloud/redeem", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

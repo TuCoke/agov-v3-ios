@@ -2,7 +2,6 @@ package db
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -24,6 +23,7 @@ type User struct {
 	MaxVDisplays  int       `json:"maxVDisplays"`
 	AllowIOS      bool      `json:"allowIos"`
 	AllowRelay    bool      `json:"allowRelay"`
+	TOTPEnabled   bool      `json:"totpEnabled"`
 	ExpiresAt     time.Time `json:"expiresAt"`
 	CreatedAt     time.Time `json:"createdAt"`
 	OnlineDevices int       `json:"onlineDevices"`
@@ -118,11 +118,6 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-func hashPassword(pw string) string {
-	sum := sha256.Sum256([]byte("agov-cloud-v4:" + pw))
-	return hex.EncodeToString(sum[:])
-}
-
 func randomHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
@@ -210,32 +205,54 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("server migrate: %w", err)
 		}
 	}
-	// Seed default admin account (admin / admin123) if not present
-	now := time.Now().UTC()
-	_, _ = s.db.Exec(`
-		INSERT OR IGNORE INTO users (id, username, password_hash, role, plan, max_devices, max_vdisplays, allow_ios, allow_relay, expires_at, created_at)
-		VALUES ('usr-admin', 'admin', ?, 'admin', 'enterprise', 500, 200, 1, 1, ?, ?)`,
-		hashPassword("admin123"), now.AddDate(10, 0, 0).Format(time.RFC3339), now.Format(time.RFC3339),
-	)
+	if err := s.migrateSecurity(); err != nil {
+		return err
+	}
+	// Seed default admin account if not present (override password with AGOV_ADMIN_PASSWORD)
+	adminPw := os.Getenv("AGOV_ADMIN_PASSWORD")
+	if adminPw == "" {
+		adminPw = "admin123"
+	}
+	_, _, _ = s.EnsureAdmin(adminPw)
 	return nil
 }
 
 // --- Auth & Users ---
 
 func (s *Store) Authenticate(username, password string) (*User, string, error) {
+	return s.AuthenticateWithTOTP(username, password, "")
+}
+
+func (s *Store) AuthenticateWithTOTP(username, password, totpCode string) (*User, string, error) {
 	var u User
-	var pwHash, exp, created string
-	var allowIOS, allowRelay int
-	err := s.db.QueryRow(`SELECT id, username, password_hash, role, plan, max_devices, max_vdisplays, allow_ios, allow_relay, expires_at, created_at FROM users WHERE username=?`, username).
-		Scan(&u.ID, &u.Username, &pwHash, &u.Role, &u.Plan, &u.MaxDevices, &u.MaxVDisplays, &allowIOS, &allowRelay, &exp, &created)
-	if errors.Is(err, sql.ErrNoRows) || pwHash != hashPassword(password) {
+	var pwHash, exp, created, totpSecret string
+	var allowIOS, allowRelay, totpEnabled int
+	err := s.db.QueryRow(`SELECT id, username, password_hash, role, plan, max_devices, max_vdisplays, allow_ios, allow_relay, totp_secret, totp_enabled, expires_at, created_at FROM users WHERE username=?`, username).
+		Scan(&u.ID, &u.Username, &pwHash, &u.Role, &u.Plan, &u.MaxDevices, &u.MaxVDisplays, &allowIOS, &allowRelay, &totpSecret, &totpEnabled, &exp, &created)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "", errors.New("用户名或密码错误")
 	}
 	if err != nil {
 		return nil, "", err
 	}
+	ok, legacy := verifyPassword(pwHash, password)
+	if !ok {
+		return nil, "", errors.New("用户名或密码错误")
+	}
+	if legacy {
+		_, _ = s.db.Exec(`UPDATE users SET password_hash=? WHERE id=?`, hashPassword(password), u.ID)
+	}
+	if totpEnabled != 0 {
+		if strings.TrimSpace(totpCode) == "" {
+			return nil, "", ErrTOTPRequired
+		}
+		if !verifyTOTP(totpSecret, totpCode, time.Now()) {
+			return nil, "", errors.New("两步验证码错误")
+		}
+	}
 	u.AllowIOS = allowIOS != 0
 	u.AllowRelay = allowRelay != 0
+	u.TOTPEnabled = totpEnabled != 0
 	u.ExpiresAt, _ = time.Parse(time.RFC3339, exp)
 	u.CreatedAt, _ = time.Parse(time.RFC3339, created)
 
@@ -266,14 +283,15 @@ func (s *Store) UserByToken(token string) (*User, error) {
 func (s *Store) GetUser(id string) (*User, error) {
 	var u User
 	var exp, created string
-	var allowIOS, allowRelay int
-	err := s.db.QueryRow(`SELECT id, username, role, plan, max_devices, max_vdisplays, allow_ios, allow_relay, expires_at, created_at FROM users WHERE id=?`, id).
-		Scan(&u.ID, &u.Username, &u.Role, &u.Plan, &u.MaxDevices, &u.MaxVDisplays, &allowIOS, &allowRelay, &exp, &created)
+	var allowIOS, allowRelay, totpEnabled int
+	err := s.db.QueryRow(`SELECT id, username, role, plan, max_devices, max_vdisplays, allow_ios, allow_relay, totp_enabled, expires_at, created_at FROM users WHERE id=?`, id).
+		Scan(&u.ID, &u.Username, &u.Role, &u.Plan, &u.MaxDevices, &u.MaxVDisplays, &allowIOS, &allowRelay, &totpEnabled, &exp, &created)
 	if err != nil {
 		return nil, err
 	}
 	u.AllowIOS = allowIOS != 0
 	u.AllowRelay = allowRelay != 0
+	u.TOTPEnabled = totpEnabled != 0
 	u.ExpiresAt, _ = time.Parse(time.RFC3339, exp)
 	u.CreatedAt, _ = time.Parse(time.RFC3339, created)
 	return &u, nil
@@ -638,19 +656,6 @@ func (s *Store) IssueRelayTicket(userID string) (string, time.Time, error) {
 }
 
 func (s *Store) ValidateRelayTicket(ticket string) bool {
-	if ticket == "" {
-		return false
-	}
-	var userID, exp string
-	if err := s.db.QueryRow(`SELECT user_id, expires_at FROM relay_tickets WHERE ticket=?`, ticket).Scan(&userID, &exp); err != nil {
-		return false
-	}
-	if t, err := time.Parse(time.RFC3339, exp); err != nil || time.Now().UTC().After(t) {
-		return false
-	}
-	u, err := s.GetUser(userID)
-	if err != nil || !u.AllowRelay || time.Now().UTC().After(u.ExpiresAt) {
-		return false
-	}
-	return true
+	_, err := s.ResolveRelayTicket(ticket)
+	return err == nil
 }

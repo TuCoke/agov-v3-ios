@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { api, AppPackage, Device, GlobalSettings, KeyMappingItem, NormalizedInput, RecordedScript } from '../api'
 import VideoPlayer from './VideoPlayer'
 import AudioPlayer from './AudioPlayer'
+import { TouchChannel } from '../utils/touchChannel'
 
 export interface ControlWindowState {
   deviceId: string
@@ -133,6 +134,31 @@ export function ControlModal({
 
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null)
   const targets = syncEnabled && syncTargetIds.length > 0 ? syncTargetIds : [device.id]
+
+  // Persistent binary WebSocket touch channel (<20ms scrcpy-level feel); automatically bypassed when
+  // script recording or multi-device anti-bot random jitter is active.
+  // 持久化 16 字节二进制 WebSocket 触控通道（<20ms scrcpy 级跟手）；录制或开启群控随机风控延迟时自动走原接口。
+  const touchChanRef = useRef<TouchChannel | null>(null)
+  useEffect(() => {
+    if (!device.online) return
+    const ch = new TouchChannel(device.id, win.displayId, targets)
+    touchChanRef.current = ch
+    return () => {
+      ch.close()
+      if (touchChanRef.current === ch) touchChanRef.current = null
+    }
+  }, [device.id, device.online])
+
+  useEffect(() => {
+    touchChanRef.current?.setDisplayId(win.displayId)
+  }, [win.displayId])
+
+  useEffect(() => {
+    touchChanRef.current?.setTargets(targets)
+  }, [targets.join(',')])
+
+  const useRealtimeTouch =
+    !recording && !(syncEnabled && targets.length > 1 && (settings.syncDelayMaxMs > 0 || settings.syncOffsetPx > 0))
 
   const sendInput = async (input: Omit<NormalizedInput, 'displayId'>) => {
     const jitter =
@@ -319,10 +345,20 @@ export function ControlModal({
           profile="control"
           active={device.online}
           interactive={!keymapEditing}
-          onTap={(x, y) => sendInput({ action: 'tap', x, y })}
+          onTouchDown={(x, y) => (useRealtimeTouch ? Boolean(touchChanRef.current?.down(x, y)) : false)}
+          onTouchMove={(x, y) => (useRealtimeTouch ? Boolean(touchChanRef.current?.move(x, y)) : false)}
+          onTouchUp={(x, y) => (useRealtimeTouch ? Boolean(touchChanRef.current?.up(x, y)) : false)}
+          onScroll={(deltaY) => (useRealtimeTouch ? Boolean(touchChanRef.current?.scroll(deltaY)) : false)}
+          onTap={(x, y) => {
+            if (useRealtimeTouch && touchChanRef.current?.tap(x, y)) return
+            sendInput({ action: 'tap', x, y })
+          }}
           onSwipe={(x1, y1, x2, y2, dur) => sendInput({ action: 'swipe', x: x1, y: y1, x2, y2, durationMs: dur })}
           onText={(t) => sendInput({ action: 'text', x: 0, y: 0, text: t })}
-          onKey={(k) => sendInput({ action: 'key', x: 0, y: 0, key: k })}
+          onKey={(k) => {
+            if (useRealtimeTouch && touchChanRef.current?.key(k)) return
+            sendInput({ action: 'key', x: 0, y: 0, key: k })
+          }}
         />
         <AudioPlayer deviceId={device.id} enabled={audioOn && device.online} />
 
