@@ -18,6 +18,9 @@ public final class WebUiActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(true);
+        settings.setAllowFileAccessFromFileURLs(true);
+        settings.setAllowUniversalAccessFromFileURLs(true);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         wv.setWebViewClient(new WebViewClient());
         wv.addJavascriptInterface(new AgovBridge(), "AgovHost");
 

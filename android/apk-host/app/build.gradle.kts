@@ -1,4 +1,4 @@
-plugins {
+﻿plugins {
     id("com.android.application")
 }
 
@@ -10,10 +10,10 @@ android {
         applicationId = "dev.agov.host"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "4.0.0"
+        versionCode = 4
+        versionName = "4.3"
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64", "x86")
+            abiFilters += listOf("arm64-v8a")
         }
     }
 
@@ -41,4 +41,7 @@ dependencies {
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation("org.mozilla:rhino:1.7.15")
+    implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
+    implementation("org.conscrypt:conscrypt-android:2.5.3")
+    implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")
 }
