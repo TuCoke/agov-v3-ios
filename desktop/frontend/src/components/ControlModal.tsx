@@ -37,6 +37,18 @@ export function ControlModal({
   onToast: (msg: string) => void
 }) {
   const [audioOn, setAudioOn] = useState(settings.controlAudio)
+  // inputReady=false 表示 FRP 通道正在切换/重连：暂停向手机发送输入并显示遮罩，
+  // 避免用户点击后没有任何反应（设备仍 online，但触控链路尚未就绪）。
+  const inputReady = device.inputReady !== false
+  // 控屏期间 pin 住该设备的 FRP 隧道：防止被 LRU 淘汰或空闲回收，
+  // 避免"正在操作时隧道被回收 → 画面卡住/触控失效"。关闭窗口时自动释放。
+  useEffect(() => {
+    if (device.platform !== 'android') return
+    void api.pinDevice(device.id, true).catch(() => {})
+    return () => {
+      void api.pinDevice(device.id, false).catch(() => {})
+    }
+  }, [device.id, device.platform])
   const [textInput, setTextInput] = useState('')
   const [recording, setRecording] = useState(false)
   const [recordedScripts, setRecordedScripts] = useState<RecordedScript[]>([])
@@ -344,7 +356,7 @@ export function ControlModal({
           displayId={win.displayId}
           profile="control"
           active={device.online}
-          interactive={!keymapEditing}
+          interactive={!keymapEditing && inputReady}
           onTouchDown={(x, y) => (useRealtimeTouch ? Boolean(touchChanRef.current?.down(x, y)) : false)}
           onTouchMove={(x, y) => (useRealtimeTouch ? Boolean(touchChanRef.current?.move(x, y)) : false)}
           onTouchUp={(x, y) => (useRealtimeTouch ? Boolean(touchChanRef.current?.up(x, y)) : false)}
@@ -361,6 +373,23 @@ export function ControlModal({
           }}
         />
         <AudioPlayer deviceId={device.id} enabled={audioOn && device.online} />
+        {/* 通道切换遮罩：输入链路未就绪时明确告知，并拦截点击（遮罩自身接收指针事件）。 */}
+        {!inputReady && (
+          <div className="ctrl-switching-mask">
+            <div className="ctrl-switching-title">通道切换中…</div>
+            <div className="ctrl-switching-sub">
+              正在恢复{' '}
+              {device.transportMode === 'stcp'
+                ? 'STCP 中继'
+                : device.transportMode === 'xtcp_only'
+                  ? 'XTCP 直连'
+                  : device.transportMode === 'xtcp+stcp'
+                    ? 'XTCP/STCP 通道'
+                    : 'FRP 通道'}
+              ，请稍候
+            </div>
+          </div>
+        )}
 
         {keymapEnabled && (
           <div

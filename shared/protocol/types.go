@@ -53,6 +53,17 @@ type Device struct {
 	RunningScript string        `json:"runningScript,omitempty"`
 	LastSeen      time.Time     `json:"lastSeen"`
 	LastError     string        `json:"lastError,omitempty"`
+	// TransportMode 当前 FRP 穿透模式：xtcp（P2P 直连）/ stcp（服务器中继）。
+	// 由隧道层状态回调写入，仅用于界面展示，不参与路由决策。
+	TransportMode string `json:"transportMode,omitempty"`
+	// TransportState 通道状态：ready / switching / reconnecting / offline。
+	// 切换或重连期间前端应显示遮罩并暂停输入，避免"看起来能点、实际没反应"。
+	TransportState string `json:"transportState,omitempty"`
+	// InputReady 触控通道是否就绪。false 时前端禁止向该设备发送输入事件。
+	InputReady bool `json:"inputReady"`
+	// EndpointEpoch 端点版本号，每次实际端点变化（USB/LAN/FRP 切换）递增，
+	// 供输入层识别"端点已变、需要重建触控连接"。
+	EndpointEpoch int64 `json:"endpointEpoch"`
 }
 
 type DeviceGroup struct {
@@ -120,18 +131,18 @@ type ScriptRecord struct {
 }
 
 type TaskRun struct {
-	ID        string         `json:"id"`
-	ScriptID  string         `json:"scriptId"`
-	ScriptName string        `json:"scriptName"`
-	Version   string         `json:"version"`
-	DeviceID  string         `json:"deviceId"`
-	DisplayID int            `json:"displayId"`
-	Status    string         `json:"status"` // pending, deploying, running, stopped, completed, failed
-	Params    map[string]any `json:"params,omitempty"`
-	ExitCode  int            `json:"exitCode"`
-	Error     string         `json:"error,omitempty"`
-	StartedAt time.Time      `json:"startedAt"`
-	EndedAt   *time.Time     `json:"endedAt,omitempty"`
+	ID         string         `json:"id"`
+	ScriptID   string         `json:"scriptId"`
+	ScriptName string         `json:"scriptName"`
+	Version    string         `json:"version"`
+	DeviceID   string         `json:"deviceId"`
+	DisplayID  int            `json:"displayId"`
+	Status     string         `json:"status"` // pending, deploying, running, stopped, completed, failed
+	Params     map[string]any `json:"params,omitempty"`
+	ExitCode   int            `json:"exitCode"`
+	Error      string         `json:"error,omitempty"`
+	StartedAt  time.Time      `json:"startedAt"`
+	EndedAt    *time.Time     `json:"endedAt,omitempty"`
 }
 
 type BatchTaskRequest struct {

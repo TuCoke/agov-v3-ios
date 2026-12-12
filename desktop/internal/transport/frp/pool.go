@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"sync"
 	"time"
@@ -50,6 +51,8 @@ type PoolStats struct {
 	ForceSTCP  bool         `json:"forceStcp"`
 	Registered int          `json:"registered"`
 	Active     int          `json:"active"`
+	// Pinned 当前被"使用中"锁定的隧道数量（控屏期间不参与回收）。
+	Pinned     int          `json:"pinned"`
 	MaxActive  int          `json:"maxActive"`
 	IdleTTLSec int          `json:"idleTtlSec"`
 	Tunnels    []TunnelInfo `json:"tunnels"`
@@ -85,6 +88,11 @@ type VisitorPool struct {
 	active     map[string]*list.Element
 	order      *list.List // front = most recently used / 队头为最近使用
 	inflight   map[string]*inflightCall
+	// pinned 记录"正在被大屏/小屏操控"的设备：pin 期间不参与 LRU 淘汰与空闲回收，
+	// 避免用户正在操作时隧道被回收导致"画面还在但触控失效"（切换空窗）。
+	pinned map[string]struct{}
+	// reuseLogAt 仅用于日志限频：记录每台设备上次打印"复用隧道"的时间。
+	reuseLogAt map[string]time.Time
 	stopCh     chan struct{}
 	stopOnce   sync.Once
 }
@@ -110,10 +118,44 @@ func NewVisitorPool(maxActive int, idleTTL time.Duration, opener TunnelOpener) *
 		active:     make(map[string]*list.Element),
 		order:      list.New(),
 		inflight:   make(map[string]*inflightCall),
+		pinned:     make(map[string]struct{}),
+		reuseLogAt: make(map[string]time.Time),
 		stopCh:     make(chan struct{}),
 	}
 	go p.reapLoop()
 	return p
+}
+
+// Pin 标记/取消标记设备的"使用中"状态：pin 期间隧道不会被 LRU 淘汰或空闲回收。
+// 前端打开大屏操控/开启小屏触控时 pin=true，关闭窗口时 pin=false。
+func (p *VisitorPool) Pin(deviceID string, pinned bool) {
+	p.mu.Lock()
+	if pinned {
+		p.pinned[deviceID] = struct{}{}
+	} else {
+		delete(p.pinned, deviceID)
+	}
+	p.mu.Unlock()
+}
+
+// IsPinned 返回设备当前是否处于 pin（使用中）状态。
+func (p *VisitorPool) IsPinned(deviceID string) bool {
+	p.mu.Lock()
+	_, ok := p.pinned[deviceID]
+	p.mu.Unlock()
+	return ok
+}
+
+// Mode 返回设备当前活跃隧道的穿透模式（xtcp / stcp / xtcp+stcp）；
+// 未建立隧道时返回空字符串，供前端展示"直连/中继"状态。
+func (p *VisitorPool) Mode(deviceID string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if el, ok := p.active[deviceID]; ok {
+		entry := el.Value.(*poolEntry)
+		return entry.handle.Mode()
+	}
+	return ""
 }
 
 // SetEvictCallback registers an optional callback invoked when an idle/LRU tunnel is evicted.
@@ -233,9 +275,16 @@ func (p *VisitorPool) Acquire(ctx context.Context, deviceID string) (string, err
 	}
 	if el, ok := p.active[deviceID]; ok {
 		entry := el.Value.(*poolEntry)
-		entry.lastUsed = p.nowFn()
-		p.order.MoveToFront(el)
 		addr := entry.handle.LocalAddr()
+		// 观测日志（每设备 30 秒限频）：记录"复用已有隧道"的动作，
+		// 用于排查"隧道已失效但池子一直返回旧端口"的问题。
+		now := p.nowFn()
+		if now.Sub(p.reuseLogAt[deviceID]) > 30*time.Second {
+			p.reuseLogAt[deviceID] = now
+			log.Printf("[frp-pool] reuse %s addr=%s idle=%ds", deviceID, addr, int(now.Sub(entry.lastUsed).Seconds()))
+		}
+		entry.lastUsed = now
+		p.order.MoveToFront(el)
 		p.mu.Unlock()
 		return addr, nil
 	}
@@ -293,19 +342,29 @@ func (p *VisitorPool) Acquire(ctx context.Context, deviceID string) (string, err
 	p.active[deviceID] = el
 
 	// Evict least-recently-used tunnel if over maxActive cap.
-	// 超出最大活跃隧道数上限时，淘汰队尾最久未使用的隧道。
+	// 超出最大活跃隧道数上限时，从队尾向后找第一条"未被 pin"的隧道淘汰。
+	// 被 pin 的隧道正在被大屏/小屏操控，淘汰会导致画面还在但触控失效。
 	if p.order.Len() > p.maxActive {
-		tail := p.order.Back()
-		if tail != nil && tail != el {
+		for tail := p.order.Back(); tail != nil; tail = tail.Prev() {
+			if tail == el {
+				continue
+			}
 			te := tail.Value.(*poolEntry)
+			if _, isPinned := p.pinned[te.dev.DeviceID]; isPinned {
+				continue
+			}
 			evictedHandle = te.handle
 			evictedID = te.dev.DeviceID
 			p.order.Remove(tail)
 			delete(p.active, evictedID)
+			log.Printf("[frp-pool] evict %s addr=%s reason=lru", evictedID, te.handle.LocalAddr())
+			break
 		}
 	}
 	cb := p.onEvict
 	call.addr = handle.LocalAddr()
+	// 观测日志：记录每条新隧道的创建（端口/模式/策略），便于对照断线时间线。
+	log.Printf("[frp-pool] open %s addr=%s mode=%s policy=%s", deviceID, handle.LocalAddr(), handle.Mode(), p.policy)
 	close(call.done)
 	p.mu.Unlock()
 
@@ -333,15 +392,27 @@ func (p *VisitorPool) Touch(deviceID string) {
 // ReapIdle 清理空闲时长超过 idleTTL 的隧道，释放本地端口与 frps 连接。
 func (p *VisitorPool) ReapIdle() int {
 	p.mu.Lock()
-	cutoff := p.nowFn().Add(-p.idleTTL)
+	now := p.nowFn()
+	cutoff := now.Add(-p.idleTTL)
+	type evictedTunnel struct {
+		id   string
+		addr string
+		idle int
+	}
 	var toClose []TunnelHandle
-	var evictedIDs []string
+	var evictedList []evictedTunnel
 	for el := p.order.Back(); el != nil; {
 		prev := el.Prev()
 		entry := el.Value.(*poolEntry)
-		if entry.lastUsed.Before(cutoff) {
+		// 被 pin 的隧道跳过空闲回收：这正是"控屏中隧道不能被回收"的保护点。
+		_, isPinned := p.pinned[entry.dev.DeviceID]
+		if !isPinned && entry.lastUsed.Before(cutoff) {
 			toClose = append(toClose, entry.handle)
-			evictedIDs = append(evictedIDs, entry.dev.DeviceID)
+			evictedList = append(evictedList, evictedTunnel{
+				id:   entry.dev.DeviceID,
+				addr: entry.handle.LocalAddr(),
+				idle: int(now.Sub(entry.lastUsed).Seconds()),
+			})
 			p.order.Remove(el)
 			delete(p.active, entry.dev.DeviceID)
 		}
@@ -353,9 +424,13 @@ func (p *VisitorPool) ReapIdle() int {
 	for _, h := range toClose {
 		h.Close()
 	}
+	for _, e := range evictedList {
+		// 观测日志：记录空闲回收原因/时长（此前完全静默，无法解释"切走后端口消失、回来重建"）。
+		log.Printf("[frp-pool] reap %s addr=%s idle=%ds reason=idle", e.id, e.addr, e.idle)
+	}
 	if cb != nil {
-		for _, id := range evictedIDs {
-			cb(id)
+		for _, e := range evictedList {
+			cb(e.id)
 		}
 	}
 	return len(toClose)
@@ -398,6 +473,7 @@ func (p *VisitorPool) Stats() PoolStats {
 		ForceSTCP:  p.policy == PolicySTCPOnly,
 		Registered: len(p.registered),
 		Active:     len(p.active),
+		Pinned:     len(p.pinned),
 		MaxActive:  p.maxActive,
 		IdleTTLSec: int(p.idleTTL.Seconds()),
 		Tunnels:    tunnels,

@@ -8,6 +8,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"sync"
 	"time"
@@ -59,12 +60,31 @@ func (s *Server) handleInputWS(w http.ResponseWriter, r *http.Request) {
 	var latestMove *queuedTouch
 	sendCh := make(chan queuedTouch, 64)
 
+	// reportInput 把单次触控结果同步到设备状态：
+	// 成功 → inputReady=true（前端可继续操作）；
+	// 失败 → 只有"必达帧"（DOWN/UP/TAP/KEY）失败才标记 reconnecting，
+	//         MOVE/SCROLL 这类可丢帧失败只记日志，不打断拖拽、不闪"通道切换中"遮罩。
+	reportInput := func(id string, pkt []byte, err error) {
+		reliable := len(pkt) > 0 && pkt[0] != adb.TouchActionMove && pkt[0] != adb.TouchActionScroll
+		if err == nil {
+			s.Transport.SetDeviceInputState(id, true, "ready", "")
+			return
+		}
+		if reliable {
+			log.Printf("[input-ws] device %s reliable input failed: %v", id, err)
+			s.Transport.SetDeviceInputState(id, false, "reconnecting", "")
+			return
+		}
+		// 可丢帧失败：拖拽过程中的瞬时丢一帧不影响最终状态，避免触发遮罩/重连风暴
+		log.Printf("[input-ws] device %s dropped touch frame: %v", id, err)
+	}
+
 	dispatch := func(item queuedTouch) {
 		if len(item.targets) == 1 {
 			tid := item.targets[0]
 			s.TouchDeviceEndpoint(tid)
 			ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
-			_ = s.Transport.SendBinaryTouch(ctx, tid, item.pkt)
+			reportInput(tid, item.pkt, s.Transport.SendBinaryTouch(ctx, tid, item.pkt))
 			cancel()
 			return
 		}
@@ -76,7 +96,7 @@ func (s *Server) handleInputWS(w http.ResponseWriter, r *http.Request) {
 				s.TouchDeviceEndpoint(id)
 				ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 				defer cancel()
-				_ = s.Transport.SendBinaryTouch(ctx, id, item.pkt)
+				reportInput(id, item.pkt, s.Transport.SendBinaryTouch(ctx, id, item.pkt))
 			}(tid)
 		}
 		wg.Wait()

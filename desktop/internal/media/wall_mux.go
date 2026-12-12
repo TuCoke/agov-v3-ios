@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/crc32"
+	"log"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -183,6 +185,21 @@ func (h *StreamHub) ServeWallMuxWS(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 
+	// 观测日志：记录屏幕墙 WS 退出原因，便于区分"窗口隐藏暂停/浏览器断开/后端写失败"。
+	var exitMu sync.Mutex
+	exitReason := "client-closed"
+	setExit := func(reason string) {
+		exitMu.Lock()
+		exitReason = reason
+		exitMu.Unlock()
+	}
+	defer func() {
+		exitMu.Lock()
+		reason := exitReason
+		exitMu.Unlock()
+		log.Printf("[wall] ws exit reason=%s", reason)
+	}()
+
 	done := make(chan struct{})
 	var closeOnce sync.Once
 	stop := func() { closeOnce.Do(func() { close(done) }) }
@@ -241,8 +258,9 @@ func (h *StreamHub) ServeWallMuxWS(w http.ResponseWriter, r *http.Request) {
 						break
 					}
 					for _, cmsg := range ctrls {
-						_ = conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
+						_ = conn.SetWriteDeadline(time.Now().Add(8 * time.Second))
 						if err := conn.WriteMessage(websocket.TextMessage, cmsg); err != nil {
+							setExit("write-error: " + err.Error())
 							stop()
 							return
 						}
@@ -259,11 +277,12 @@ func (h *StreamHub) ServeWallMuxWS(w http.ResponseWriter, r *http.Request) {
 						binary.BigEndian.PutUint32(buf[0:4], slotID)
 						copy(buf[4:], frame)
 
-						_ = conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
+						_ = conn.SetWriteDeadline(time.Now().Add(8 * time.Second))
 						werr := conn.WriteMessage(websocket.BinaryMessage, buf)
 						*bufPtr = buf[:0]
 						muxFramePool.Put(bufPtr)
 						if werr != nil {
+							setExit("write-error: " + werr.Error())
 							stop()
 							return
 						}
@@ -293,11 +312,16 @@ func (h *StreamHub) ServeWallMuxWS(w http.ResponseWriter, r *http.Request) {
 		<-writerDone
 	}()
 
+	// 订阅签名去重：客户端高频 acquire/release 时会产生大量重复或来回抖动的订阅消息，
+	// 若与上次处理的 want/pause 完全一致则直接跳过，避免反复建流/拆流（曾出现上千次/分钟的 open/close 风暴）。
+	lastSubSig := "\x00"
+
 	// Reader loop processes {"subscribe": [...]} diff updates from the frontend.
 	// 读协程接收前端下发的可视区订阅列表并执行增量增删订阅。
 	for {
 		_, data, err := conn.ReadMessage()
 		if err != nil {
+			setExit("read-error: " + err.Error())
 			return
 		}
 		var req struct {
@@ -331,6 +355,23 @@ func (h *StreamHub) ServeWallMuxWS(w http.ResponseWriter, r *http.Request) {
 			}
 			want[k] = struct{}{}
 		}
+
+		// 计算本次订阅签名（want + pause 排序后拼接），与上次相同则跳过。
+		sigKeys := make([]string, 0, len(want))
+		for k := range want {
+			sigKeys = append(sigKeys, k)
+		}
+		sort.Strings(sigKeys)
+		sigPause := make([]string, 0, len(paused))
+		for k := range paused {
+			sigPause = append(sigPause, k)
+		}
+		sort.Strings(sigPause)
+		sig := strings.Join(sigKeys, ",") + "|" + strings.Join(sigPause, ",")
+		if sig == lastSubSig {
+			continue
+		}
+		lastSubSig = sig
 
 		subMu.Lock()
 		// 1. Unsubscribe cards that scrolled out of viewport / 取消已划出视口的设备订阅

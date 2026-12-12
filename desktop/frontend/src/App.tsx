@@ -21,6 +21,7 @@ import { AppOpsDialog } from './components/AppOpsDialog'
 import { FileManagerAndDistributeDialog, TextDistributeDialog } from './components/FileAndTextDialogs'
 import { formatSpeed, GlobalSettingsDialog, NetworkSettingsDialog, ScanDevicesDialog, TrafficMonitorDialog } from './components/SettingsDialogs'
 import { ControlModal, ControlWindowState } from './components/ControlModal'
+import { installPerfWatch } from './utils/perfWatch'
 
 type DialogKind =
   | null
@@ -128,10 +129,12 @@ export default function App() {
   }
 
   useEffect(() => {
-    loadAll()
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws`)
-    ws.onmessage = (ev) => {
+    let ws: WebSocket | null = null
+    let stopped = false
+    let retry = 0
+    let retryTimer: number | null = null
+
+    const handleMessage = (ev: MessageEvent) => {
       try {
         const msg = JSON.parse(ev.data)
         if (msg.type === 'devices.updated' && Array.isArray(msg.payload)) {
@@ -161,7 +164,42 @@ export default function App() {
         // ignore
       }
     }
-    return () => ws.close()
+
+    const connect = () => {
+      if (stopped) return
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+      ws = new WebSocket(`${proto}//${window.location.host}/ws`)
+      ws.onopen = () => {
+        retry = 0
+        // 断线重连成功后重新拉一次全量数据：断线期间的增量事件已经丢失，
+        // 不重新同步会让界面一直停留在旧状态（表现为"卡住不动"）。
+        void loadAll()
+      }
+      ws.onmessage = handleMessage
+      ws.onclose = () => {
+        if (stopped) return
+        // 指数退避重连（1s→2s→4s→8s→10s 上限），避免后端重启后界面永远停在旧数据。
+        const delay = Math.min(1000 * Math.pow(2, retry), 10_000)
+        retry++
+        retryTimer = window.setTimeout(connect, delay)
+      }
+      ws.onerror = () => {
+        try {
+          ws?.close()
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    loadAll()
+    installPerfWatch()
+    connect()
+    return () => {
+      stopped = true
+      if (retryTimer !== null) window.clearTimeout(retryTimer)
+      ws?.close()
+    }
   }, [])
 
   useEffect(() => {
@@ -225,6 +263,9 @@ export default function App() {
       }
       return settings.controlMultiOpen ? [...prev, nextWin] : [nextWin]
     })
+    // 打开大屏时顺手刷新一次设备状态：
+    // 防止页面长时间没有收到增量推送时，大屏误用旧的 inputReady=false（"通道切换中"遮罩残留）。
+    void api.devices().then(setDevices).catch(() => {})
   }
 
   const batchOpenControl = () => {
@@ -530,14 +571,18 @@ export default function App() {
                           displayId={0}
                           profile="wall"
                           active={d.online}
-                          interactive={smallTouch}
+                          interactive={smallTouch && d.inputReady !== false}
                           onTap={(x, y) => api.syncInput(syncTargets, { action: 'tap', displayId: 0, x, y })}
                           onSwipe={(x1, y1, x2, y2, dur) =>
                             api.syncInput(syncTargets, { action: 'swipe', displayId: 0, x: x1, y: y1, x2, y2, durationMs: dur })
                           }
                         />
                         <div className="screen-dbl-hint">
-                          {smallTouch ? '小屏触控中 · 双击打开大屏' : '双击打开大屏操控'}
+                          {d.inputReady === false
+                            ? '通道切换中…'
+                            : smallTouch
+                              ? '小屏触控中 · 双击打开大屏'
+                              : '双击打开大屏操控'}
                         </div>
                       </>
                     ) : (

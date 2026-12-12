@@ -1,0 +1,14 @@
+[Unit]
+Description=AGOV Cloud v4 FRP Server (XTCP P2P + STCP Relay)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/frps -c /etc/frp/agov-frps.toml
+Restart=always
+RestartSec=3
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

@@ -60,4 +60,4 @@ require (
 	sigs.k8s.io/yaml v1.3.0 // indirect
 )
 
-replace gomaton.dev/sdk => ../../autogov1-v3/android/sdk
+replace gomaton.dev/sdk => ../../autogov-v4/android/sdk

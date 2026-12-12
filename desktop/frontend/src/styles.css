@@ -720,6 +720,15 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .ctrl-chip.danger { background: var(--red); border-color: var(--red); color: #fff; }
 
 .ctrl-stage { flex: 1; background: #000; position: relative; min-height: 0; overflow: hidden; }
+/* 通道切换遮罩：FRP 隧道切换/重连期间覆盖大屏画面，拦截误触并提示等待。 */
+.ctrl-switching-mask {
+  position: absolute; inset: 0; z-index: 20;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  background: rgba(15, 23, 42, 0.72); color: #e2e8f0; pointer-events: auto;
+  backdrop-filter: blur(2px);
+}
+.ctrl-switching-title { font-size: 15px; font-weight: 600; }
+.ctrl-switching-sub { font-size: 12px; color: var(--text-2); }
 .keymap-layer { position: absolute; inset: 0; z-index: 12; }
 .keymap-badge {
   position: absolute; transform: translate(-50%, -50%);

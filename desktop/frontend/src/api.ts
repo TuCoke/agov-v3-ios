@@ -29,6 +29,14 @@ export interface Device {
   runningScript?: string
   lastSeen: string
   lastError?: string
+  // FRP 穿透模式：xtcp（P2P 直连）/ stcp（服务器中继）
+  transportMode?: string
+  // 通道状态：ready / switching / reconnecting / offline
+  transportState?: string
+  // 输入通道是否就绪；false 时前端应显示"通道切换中"遮罩并暂停发送输入
+  inputReady?: boolean
+  // 端点版本号，端点切换后递增（用于日志定位）
+  endpointEpoch?: number
 }
 
 export interface DeviceGroup {
@@ -232,12 +240,28 @@ export interface KeyMappingProfile {
 }
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init)
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `HTTP ${res.status}`)
+  // 统一超时：避免后端/FRP 通道卡住时前端 await 永远挂起（界面看起来"卡死"）。
+  // 上传（FormData）放宽到 120s，普通接口 20s。
+  const isForm = typeof FormData !== 'undefined' && init?.body instanceof FormData
+  const timeoutMs = isForm ? 120_000 : 20_000
+  const ctrl = new AbortController()
+  const timer = window.setTimeout(() => ctrl.abort(), timeoutMs)
+  try {
+    const res = await fetch(url, { ...init, signal: ctrl.signal })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      throw new Error((data as { error?: string }).error || `HTTP ${res.status}`)
+    }
+    return data as T
+  } catch (e) {
+    // AbortError 转成可读错误，便于上层提示而不是静默卡住
+    if ((e as Error).name === 'AbortError') {
+      throw new Error(`请求超时（${Math.round(timeoutMs / 1000)}s）: ${url}`)
+    }
+    throw e
+  } finally {
+    window.clearTimeout(timer)
   }
-  return data as T
 }
 
 export const api = {
@@ -334,6 +358,14 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ deviceIds, input }),
+    }),
+  // pinDevice：控屏期间锁定该设备的 FRP 隧道，防止被 LRU/空闲回收导致"操作中突然断链"。
+  // 打开大屏操控/开启小屏触控时传 true，关闭窗口时传 false。
+  pinDevice: (deviceId: string, pinned: boolean) =>
+    req<{ ok: boolean; pinned: boolean }>(`/api/devices/${encodeURIComponent(deviceId)}/pin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pinned }),
     }),
   quickAction: (deviceIds: string[], action: string, params?: Record<string, unknown>) =>
     req<{ errors: Record<string, string> }>('/api/devices/quick-action', {

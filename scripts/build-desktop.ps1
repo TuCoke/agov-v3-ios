@@ -15,7 +15,8 @@ $outExe = Join-Path $outDir "agov-cloud.exe"
 
 $goExe = "C:\Program Files\Go\bin\go.exe"
 if (-not (Test-Path $goExe)) { $goExe = "go" }
-& $goExe -C (Join-Path $root "desktop") build -trimpath -ldflags="-s -w" -o $outExe ./cmd/agov-cloud
+# -H windowsgui：隐藏控制台窗口，桌面端只保留一个 UI 窗口（日志写入 %APPDATA%\AGOVCloud\agov-cloud.log）
+& $goExe -C (Join-Path $root "desktop") build -trimpath -ldflags="-s -w -H windowsgui" -o $outExe ./cmd/agov-cloud
 if ($LASTEXITCODE -ne 0) { throw "go build failed" }
 
 $info = Get-Item $outExe

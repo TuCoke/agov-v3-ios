@@ -1,0 +1,20 @@
+# 【遗留】旧 frps 配置（frps.service，端口 7000，非 AGOV Cloud v4 使用）
+# 说明：本文件仅作服务器现状记录；token 已脱敏，原值在服务器 /etc/frp/frps.toml。
+# 由 frps-install.sh 生成；改完执行 systemctl restart frps
+bindPort = 7000
+
+auth.method = "token"
+auth.token = "<LEGACY_TOKEN_REDACTED>"
+
+# 只允许 TCP（我们的 tunnel.start 默认 type=tcp）
+transport.maxPoolCount = 20
+transport.tcpMux = true
+
+# 客户端连上来后允许它申请的远程端口范围（按需放宽）
+allowPorts = [
+    { start = 18989, end = 18995 }
+]
+
+log.to = "console"
+log.level = "info"
+log.maxDays = 7

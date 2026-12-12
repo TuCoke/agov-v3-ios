@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"sort"
@@ -31,6 +32,8 @@ type Manager struct {
 	onChange    func([]protocol.Device)
 	onDelta     func(DeviceDelta)
 	isStandby   func(deviceID string) bool
+	// endpointRefresher 由 app 层注入（重新拉 FRP 隧道并绑定端点），用于通道健康自愈。
+	endpointRefresher func(deviceID string)
 }
 
 // SetStandbyChecker registers a predicate indicating whether a device is managed by the lazy FRP tunnel pool.
@@ -114,15 +117,67 @@ func (m *Manager) StartLoop(ctx context.Context) {
 		_ = m.Refresh(ctx)
 		ticker := time.NewTicker(4 * time.Second)
 		defer ticker.Stop()
+		// 独立健康恢复周期：FRP 隧道断开/端口变化后自动重新拉起并探测，
+		// 避免设备"online=true 但画面 502、inputReady 一直 false"的死锁状态。
+		recoverTicker := time.NewTicker(5 * time.Second)
+		defer recoverTicker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
 				_ = m.Refresh(ctx)
+			case <-recoverTicker.C:
+				m.recoverInputChannels(ctx)
 			}
 		}
 	}()
+}
+
+// SetEndpointRefresher 注册"重新建立设备端点"的回调（通常指向 lazy FRP 池的 EnsureDeviceEndpoint），
+// 供健康恢复周期在端点失效时重新拉隧道。
+func (m *Manager) SetEndpointRefresher(fn func(deviceID string)) {
+	m.mu.Lock()
+	m.endpointRefresher = fn
+	m.mu.Unlock()
+}
+
+// recoverInputChannels 定期检查"在线但输入不可用"的设备：
+// 探测成功 → 恢复 ready；探测失败 → 触发端点重建（重新拉 FRP 隧道）。
+func (m *Manager) recoverInputChannels(ctx context.Context) {
+	type target struct {
+		id        string
+		endpoint  string
+		transport protocol.TransportMode
+	}
+	var targets []target
+	m.mu.RLock()
+	for id, d := range m.devices {
+		if d == nil || !d.Online || d.InputReady || d.Platform != protocol.PlatformAndroid {
+			continue
+		}
+		if d.Transport != protocol.TransportFRP && d.Transport != protocol.TransportCloud {
+			continue
+		}
+		targets = append(targets, target{id: id, endpoint: d.Endpoint, transport: d.Transport})
+	}
+	refresher := m.endpointRefresher
+	m.mu.RUnlock()
+	if len(targets) == 0 {
+		return
+	}
+	for _, t := range targets {
+		pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		_, err := m.adb.AgentStatus(pctx, t.endpoint)
+		cancel()
+		if err == nil {
+			m.SetDeviceInputState(t.id, true, "ready", "")
+			continue
+		}
+		if refresher != nil {
+			go refresher(t.id)
+		}
+	}
 }
 
 func (m *Manager) Refresh(ctx context.Context) error {
@@ -682,6 +737,45 @@ func (m *Manager) DestroyVDisplay(ctx context.Context, deviceID string, displayI
 	return vd.DestroyVDisplay(ctx, d, displayID)
 }
 
+// RefreshDeviceDisplays 主动刷新单台设备的屏幕列表（物理屏 + 虚拟屏）。
+// 待机/FRP 设备不会被周期性探活（Refresh 会跳过 isPassiveRemote），因此创建或销毁虚拟屏后
+// 必须显式调用本方法，否则 device.Displays 永远只有物理屏，前端看不到新增的"虚屏"标签页。
+func (m *Manager) RefreshDeviceDisplays(ctx context.Context, deviceID string) {
+	st, err := m.adb.AgentStatus(ctx, deviceID)
+	if err != nil || st == nil || !st.OK {
+		log.Printf("[vdisplay] %s refresh displays failed: %v", deviceID, err)
+		return
+	}
+	m.mu.Lock()
+	dev := m.devices[deviceID]
+	if dev == nil || dev.Platform != protocol.PlatformAndroid {
+		m.mu.Unlock()
+		return
+	}
+	changed := false
+	if len(st.Displays) > 0 && displaysSignature(dev.Displays) != displaysSignature(st.Displays) {
+		dev.Displays = st.Displays
+		changed = true
+	}
+	if st.Width > 0 && st.Height > 0 && (dev.Width != st.Width || dev.Height != st.Height) {
+		dev.Width, dev.Height = st.Width, st.Height
+		changed = true
+	}
+	if !changed {
+		m.mu.Unlock()
+		return
+	}
+	cp := *dev
+	if m.store != nil {
+		_ = m.store.UpsertDevice(cp)
+	}
+	delta := m.computeDeltaLocked()
+	snapshot := m.listLocked()
+	m.mu.Unlock()
+	m.emitUpdates(snapshot, delta)
+	log.Printf("[vdisplay] %s displays refreshed: %d 个屏幕", deviceID, len(cp.Displays))
+}
+
 func (m *Manager) ProvisionDevice(ctx context.Context, deviceID string, opts adb.ProvisionOptions) adb.ProvisionResult {
 	d, drv, err := m.driverFor(deviceID)
 	if err != nil {
@@ -846,6 +940,15 @@ func (m *Manager) AttachRemoteDevice(ctx context.Context, devID, name, platform,
 	m.mu.Lock()
 	existing := m.devices[devID]
 	var dev protocol.Device
+	// 记录切换前的端点，用于判断是否需要递增 EndpointEpoch 并让输入层重建连接。
+	// 端点变化期间先标记 inputReady=false，等 /v1/status 探测成功后恢复。
+	prevBase := ""
+	if existing != nil {
+		prevBase = existing.LanIP
+		if plat == protocol.PlatformIOS {
+			prevBase = existing.Endpoint
+		}
+	}
 	if existing != nil {
 		dev = *existing
 	} else {
@@ -878,6 +981,14 @@ func (m *Manager) AttachRemoteDevice(ctx context.Context, devID, name, platform,
 		dev.LanIP = baseURL
 		m.adb.SetAgentEndpoint(dev.Endpoint, baseURL)
 	}
+	// 端点从 A 切到 B（如 FRP 隧道重建、IPv6 地址变化）时递增 epoch 并让输入层重建连接。
+	// 首次登记（prevBase 为空）不递增，避免把正常上线当成切换。
+	if prevBase != "" && prevBase != baseURL {
+		dev.EndpointEpoch++
+		// 新端点尚未验证前先禁止输入，由下面的异步探测恢复。
+		dev.InputReady = false
+		dev.TransportState = "switching"
+	}
 	cp := dev
 	m.devices[devID] = &cp
 	_ = m.store.UpsertDevice(cp)
@@ -889,10 +1000,118 @@ func (m *Manager) AttachRemoteDevice(ctx context.Context, devID, name, platform,
 	// Trigger an async probe to populate real battery / resolution / displays immediately.
 	go func() {
 		pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
 		_ = m.Refresh(pctx)
+		cancel()
+		if plat != protocol.PlatformAndroid {
+			return
+		}
+		// 端点切换后轮询探测 /v1/status（最多 12 秒）：
+		// FRP 隧道建立、XTCP 回落 STCP 都需要时间，单次探测太早会误判为不可用，
+		// 导致 inputReady 永久停留在 false。探测成功后再放行输入。
+		probeCtx, probeCancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer probeCancel()
+		for attempt := 0; attempt < 24; attempt++ {
+			if st, err := m.adb.AgentStatus(probeCtx, dev.Endpoint); err == nil && st.OK {
+				m.SetDeviceInputState(devID, true, "ready", "")
+				return
+			}
+			select {
+			case <-probeCtx.Done():
+				m.SetDeviceInputState(devID, false, "reconnecting", "")
+				return
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+		m.SetDeviceInputState(devID, false, "reconnecting", "")
 	}()
 	return &cp
+}
+
+// SetDeviceTransportMode 更新设备当前 FRP 穿透模式（xtcp / stcp / xtcp+stcp / ipv6），
+// 仅用于界面展示"直连/中继"状态；不涉及输入可用性（输入可用性用 SetDeviceInputState）。
+func (m *Manager) SetDeviceTransportMode(deviceID, mode string) {
+	if mode == "" {
+		return
+	}
+	m.mu.Lock()
+	dev := m.devices[deviceID]
+	if dev == nil || dev.TransportMode == mode {
+		m.mu.Unlock()
+		return
+	}
+	dev.TransportMode = mode
+	cp := *dev
+	if m.store != nil {
+		_ = m.store.UpsertDevice(cp)
+	}
+	delta := m.computeDeltaLocked()
+	snapshot := m.listLocked()
+	m.mu.Unlock()
+	m.emitUpdates(snapshot, delta)
+}
+
+// SetDeviceInputState 更新设备输入通道状态并广播给前端。
+// FRP 切换/重连/降级时调用：ready=true 表示触控可用；ready=false 时前端应显示
+// 「通道切换中」遮罩并暂停向该设备发送输入事件。
+func (m *Manager) SetDeviceInputState(deviceID string, ready bool, state, mode string) {
+	m.mu.Lock()
+	dev := m.devices[deviceID]
+	if dev == nil {
+		m.mu.Unlock()
+		return
+	}
+	changed := dev.InputReady != ready ||
+		(state != "" && dev.TransportState != state) ||
+		(mode != "" && dev.TransportMode != mode)
+	if !changed {
+		m.mu.Unlock()
+		return
+	}
+	dev.InputReady = ready
+	if state != "" {
+		dev.TransportState = state
+	}
+	if mode != "" {
+		dev.TransportMode = mode
+	}
+	cp := *dev
+	if m.store != nil {
+		_ = m.store.UpsertDevice(cp)
+	}
+	delta := m.computeDeltaLocked()
+	snapshot := m.listLocked()
+	m.mu.Unlock()
+	m.emitUpdates(snapshot, delta)
+	// 观测日志：输入通道状态变化（ready/reconnecting）与原因，便于对照断线时间线。
+	log.Printf("[input-state] %s ready=%t state=%s mode=%s", deviceID, ready, state, mode)
+
+	// 自愈：进入不可用状态后后台重试探测一段时间（最多 10 次 × 3 秒），
+	// 避免一次瞬时探测失败导致 inputReady 永久卡在 false（遮罩常驻但通道其实已恢复）。
+	if !ready {
+		go func() {
+			for attempt := 0; attempt < 10; attempt++ {
+				time.Sleep(3 * time.Second)
+				m.mu.RLock()
+				d := m.devices[deviceID]
+				stillBad := d != nil && d.Online && !d.InputReady && d.Platform == protocol.PlatformAndroid
+				serial := ""
+				if d != nil {
+					serial = d.Endpoint
+				}
+				m.mu.RUnlock()
+				if !stillBad || serial == "" {
+					return
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				_, err := m.adb.AgentStatus(ctx, serial)
+				cancel()
+				if err == nil {
+					m.SetDeviceInputState(deviceID, true, "ready", "")
+					return
+				}
+			}
+		}()
+	}
 }
 
 // BindDeviceToCloud pushes cloud server URL + deviceToken to a connected phone so it can reconnect remotely.

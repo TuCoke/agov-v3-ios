@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os/exec"
 	"sync"
@@ -68,6 +69,8 @@ type deviceStream struct {
 	hasCRC      bool
 	lastFrameAt time.Time
 	cancel      context.CancelFunc
+	// lastSourceLog 仅用于日志限频：源流错误每 5 秒最多记一条。
+	lastSourceLog time.Time
 }
 
 type StreamQualityConfig struct {
@@ -174,6 +177,7 @@ func (h *StreamHub) RestartDeviceStreams(deviceID string) {
 		if ds.deviceID == deviceID {
 			ds.cancel()
 			delete(h.streams, k)
+			log.Printf("[stream] restart %s reason=endpoint-changed", k)
 		}
 	}
 	h.mu.Unlock()
@@ -293,6 +297,22 @@ func (h *StreamHub) ServeVideoWS(w http.ResponseWriter, r *http.Request, deviceI
 	}
 	defer conn.Close()
 
+	// 观测日志：记录视频 WS 退出的原因（客户端关闭/读错误/写错误/源流结束），
+	// 用于区分"是浏览器先断"还是"后端源流先断"，此前完全没有记录。
+	var exitMu sync.Mutex
+	exitReason := "client-closed"
+	setExit := func(reason string) {
+		exitMu.Lock()
+		exitReason = reason
+		exitMu.Unlock()
+	}
+	defer func() {
+		exitMu.Lock()
+		reason := exitReason
+		exitMu.Unlock()
+		log.Printf("[stream] ws exit dev=%s display=%d profile=%s reason=%s", deviceID, displayID, profile, reason)
+	}()
+
 	ds := h.acquire(deviceID, displayID, profile)
 	bufCap := 24
 	if profile == "wall" {
@@ -316,6 +336,7 @@ func (h *StreamHub) ServeVideoWS(w http.ResponseWriter, r *http.Request, deviceI
 		for {
 			msgType, payload, err := conn.ReadMessage()
 			if err != nil {
+				setExit("read-error: " + err.Error())
 				return
 			}
 			if profile != "control" || msgType != websocket.BinaryMessage || len(payload) == 0 {
@@ -355,13 +376,15 @@ func (h *StreamHub) ServeVideoWS(w http.ResponseWriter, r *http.Request, deviceI
 	for {
 		select {
 		case <-sub.done:
+			setExit("stream-ended")
 			return
 		case frame, ok := <-sub.ch:
 			if !ok {
 				return
 			}
-			_ = conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
+			_ = conn.SetWriteDeadline(time.Now().Add(8 * time.Second))
 			if err := conn.WriteMessage(websocket.BinaryMessage, frame); err != nil {
+				setExit("write-error: " + err.Error())
 				return
 			}
 		}
@@ -385,6 +408,7 @@ func (h *StreamHub) acquire(deviceID string, displayID int, profile string) *dev
 		cancel:    cancel,
 	}
 	h.streams[key] = ds
+	log.Printf("[stream] open %s device=%s profile=%s", key, deviceID, profile)
 	go h.runStream(ctx, ds)
 	return ds
 }
@@ -424,6 +448,7 @@ func (h *StreamHub) unsubscribe(ds *deviceStream, sub *videoSub) {
 		if stillEmpty {
 			ds.cancel()
 			delete(h.streams, ds.key)
+			log.Printf("[stream] close %s reason=no-subscribers", ds.key)
 		}
 		h.mu.Unlock()
 	}
@@ -507,6 +532,11 @@ func (h *StreamHub) runStream(ctx context.Context, ds *deviceStream) {
 			if err == nil {
 				continue
 			}
+			// 观测日志：源流失败原因（限频 5 秒），用于判断是 FRP/agent 断还是采集失败。
+			if time.Since(ds.lastSourceLog) > 5*time.Second {
+				ds.lastSourceLog = time.Now()
+				log.Printf("[stream] wall-source error key=%s err=%v", ds.key, err)
+			}
 			h.pumpSingleJPEG(ctx, ds)
 			select {
 			case <-ctx.Done():
@@ -520,8 +550,14 @@ func (h *StreamHub) runStream(ctx context.Context, ds *deviceStream) {
 		// 大屏操控严格保持 H.264 硬件编码流，绝不退回 JPEG。
 		w, ht, _ := computeStreamProfile(dev.Width, dev.Height, ds.profile)
 		ds.width, ds.height = w, ht
-		if err := h.streamDriverH264(ctx, dev.ID, ds.displayID, qcfg.ControlMaxSide, w, ht, qcfg.ControlBitrate, qcfg.ControlFPS, ds); err == nil || ctx.Err() != nil {
+		herr := h.streamDriverH264(ctx, dev.ID, ds.displayID, qcfg.ControlMaxSide, w, ht, qcfg.ControlBitrate, qcfg.ControlFPS, ds)
+		if herr == nil || ctx.Err() != nil {
 			continue
+		}
+		// 观测日志：大屏 H.264 源失败原因（限频 5 秒）。
+		if time.Since(ds.lastSourceLog) > 5*time.Second {
+			ds.lastSourceLog = time.Now()
+			log.Printf("[stream] h264-source error key=%s err=%v", ds.key, herr)
 		}
 
 		// Secondary H.264 path: unprovisioned USB-only Android physical screen via adb screenrecord (still H.264).

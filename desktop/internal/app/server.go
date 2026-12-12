@@ -8,10 +8,16 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"net/url"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	frplog "github.com/fatedier/frp/pkg/util/log"
 
 	"autogov.dev/agov-cloud/desktop/internal/auth"
 	"autogov.dev/agov-cloud/desktop/internal/files"
@@ -24,6 +30,9 @@ import (
 	"autogov.dev/agov-cloud/desktop/internal/ws"
 	"autogov.dev/agov-cloud/shared/protocol"
 )
+
+// serverStartedAt 记录进程启动时间，供 /api/debug/stats 计算运行时长。
+var serverStartedAt = time.Now()
 
 type Server struct {
 	Store     *storage.Store
@@ -38,6 +47,11 @@ type Server struct {
 	FRPPool   *frp.VisitorPool
 	IPv6      *transport.IPv6Router
 	staticFS  fs.FS
+	// perf 记录慢请求/并发峰值（/api/debug/slow），用于排查卡顿。
+	perf perfStats
+	// poolLogAt 对 FRP 池"acquired"日志做每设备 5 秒限频，避免高频刷盘。
+	poolLogMu sync.Mutex
+	poolLogAt map[string]time.Time
 }
 
 func NewServer(dataDir string, staticFS fs.FS) (*Server, error) {
@@ -45,6 +59,12 @@ func NewServer(dataDir string, staticFS fs.FS) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	// FRP 客户端库默认把日志写到 stdout；桌面端无控制台后这些日志会全部丢失，
+	// 导致无法判断"隧道为什么断/打洞为什么失败/有没有回落 STCP"。
+	// 这里把 frp 库日志重定向到独立文件，便于和主日志对照排查断线。
+	frpLogPath := filepath.Join(dataDir, "agov-cloud-frp.log")
+	frplog.InitLogger(frpLogPath, "info", 3, true)
+	log.Printf("[frp] 客户端日志文件: %s", frpLogPath)
 	hub := ws.NewHub()
 	mgr := transport.NewManager(st, func(devs []protocol.Device) {
 		hub.Broadcast(protocol.EventEnvelope{Type: "devices.updated", Payload: devs})
@@ -82,6 +102,11 @@ func NewServer(dataDir string, staticFS fs.FS) (*Server, error) {
 	// Wire lazy FRP visitor tunnel pool into StreamHub via duck-typed EndpointEnsurer.
 	// 通过鸭子类型 EndpointEnsurer 将懒加载 FRP 隧道池挂载到 StreamHub，仅在观看/控屏时按需建链。
 	streamHub.SetEndpointEnsurer(srv)
+	// 通道健康自愈：当设备端点失效（隧道被回收/端口变化）时，由健康恢复周期回调重新拉隧道。
+	// 异步执行，避免在 Manager 健康检查里阻塞。
+	mgr.SetEndpointRefresher(func(id string) {
+		go func() { _ = srv.EnsureDeviceEndpoint(id) }()
+	})
 	if cfgs, err := st.GetAllConfigs(); err == nil {
 		if raw := cfgs["globalSettings"]; raw != "" {
 			srv.applyGlobalQuality(raw)
@@ -276,6 +301,24 @@ func (s *Server) TouchDeviceEndpoint(deviceID string) {
 		s.FRPPool.Touch(deviceID)
 	}
 }
+
+// logPoolAcquire 对 FRP 隧道"acquired"日志按设备做 5 秒限频。
+// 屏幕墙/大屏每帧都会复用隧道，不加限频会把日志文件刷爆并拖慢主流程。
+func (s *Server) logPoolAcquire(deviceID, addr string) {
+	s.poolLogMu.Lock()
+	if s.poolLogAt == nil {
+		s.poolLogAt = make(map[string]time.Time)
+	}
+	now := time.Now()
+	if now.Sub(s.poolLogAt[deviceID]) < 5*time.Second {
+		s.poolLogMu.Unlock()
+		return
+	}
+	s.poolLogAt[deviceID] = now
+	s.poolLogMu.Unlock()
+	log.Printf("[frp-pool] acquired %s -> http://%s", deviceID, addr)
+}
+
 // it opens (or reuses) its XTCP/STCP visitor tunnel on demand and binds the local loopback URL.
 // EnsureDeviceEndpoint 实现 media.EndpointEnsurer 鸭子接口：若设备属于懒加载 FRP 池，则按需拉起/复用隧道并绑定本地代理地址。
 func (s *Server) EnsureDeviceEndpoint(deviceID string) error {
@@ -287,7 +330,11 @@ func (s *Server) EnsureDeviceEndpoint(deviceID string) error {
 		pcancel()
 		if ok {
 			log.Printf("[ipv6-p2p] direct %s -> %s", deviceID, ipv6URL)
-			return s.Transport.SetDeviceEndpoint(deviceID, ipv6URL)
+			if err := s.Transport.SetDeviceEndpoint(deviceID, ipv6URL); err != nil {
+				return err
+			}
+			s.Transport.SetDeviceTransportMode(deviceID, "ipv6")
+			return nil
 		}
 	}
 	if s.FRPPool == nil || !s.FRPPool.HasRegistered(deviceID) {
@@ -300,8 +347,16 @@ func (s *Server) EnsureDeviceEndpoint(deviceID string) error {
 		log.Printf("[frp-pool] acquire %s failed: %v", deviceID, err)
 		return err
 	}
-	log.Printf("[frp-pool] acquired %s -> http://%s", deviceID, addr)
-	return s.Transport.SetDeviceEndpoint(deviceID, "http://"+addr)
+	// 限频日志：媒体/输入会频繁复用同一隧道，每帧打日志会造成大量磁盘写入并淹没错误信息。
+	s.logPoolAcquire(deviceID, addr)
+	if err := s.Transport.SetDeviceEndpoint(deviceID, "http://"+addr); err != nil {
+		return err
+	}
+	// 上报当前 tunnels 的穿透模式（xtcp / stcp / xtcp+stcp），供前端展示"直连/中继"。
+	if s.FRPPool != nil {
+		s.Transport.SetDeviceTransportMode(deviceID, s.FRPPool.Mode(deviceID))
+	}
+	return nil
 }
 
 func parseHostPortFromURL(raw string, defaultPort int) (string, int, bool) {
@@ -391,6 +446,73 @@ func (s *Server) Handler() http.Handler {
 			"adbPath": s.Transport.ADB().ADBPath(),
 		})
 	})
+
+	// 性能诊断接口（仅本机回环可访问）：
+	// 卡顿发生时先看 /api/debug/stats（goroutine/内存/隧道数），
+	// 再抓 /debug/pprof/goroutine?debug=2 定位阻塞栈。
+	debugOnly := func(h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			host, _, _ := net.SplitHostPort(r.RemoteAddr)
+			if host != "127.0.0.1" && host != "::1" && host != "" {
+				http.NotFound(w, r)
+				return
+			}
+			h(w, r)
+		}
+	}
+	mux.HandleFunc("GET /debug/pprof/", debugOnly(pprof.Index))
+	mux.HandleFunc("GET /debug/pprof/goroutine", debugOnly(pprof.Handler("goroutine").ServeHTTP))
+	mux.HandleFunc("GET /debug/pprof/heap", debugOnly(pprof.Handler("heap").ServeHTTP))
+	mux.HandleFunc("GET /debug/pprof/allocs", debugOnly(pprof.Handler("allocs").ServeHTTP))
+	mux.HandleFunc("GET /debug/pprof/profile", debugOnly(pprof.Profile))
+	mux.HandleFunc("GET /api/debug/slow", debugOnly(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, s.perfSnapshot())
+	}))
+	// 前端卡顿上报：主线程卡顿/长任务由浏览器端检测后 POST 到这里，便于定位"界面卡住"。
+	mux.HandleFunc("POST /api/debug/client-stall", debugOnly(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Kind string `json:"kind"`
+			Ms   int64  `json:"ms"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Kind != "" {
+			// 事件类（window-hidden/window-visible）ms 为 0，也要记录，用于对齐断线时间线。
+			log.Printf("[perf] client event kind=%s ms=%d", req.Kind, req.Ms)
+			s.perf.mu.Lock()
+			s.perf.slow = append(s.perf.slow, slowEntry{Path: "CLIENT " + req.Kind, Ms: req.Ms, At: time.Now()})
+			if len(s.perf.slow) > 50 {
+				s.perf.slow = s.perf.slow[len(s.perf.slow)-50:]
+			}
+			s.perf.mu.Unlock()
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("GET /api/debug/stats", debugOnly(func(w http.ResponseWriter, r *http.Request) {
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		devs := s.Transport.List()
+		online, notReady := 0, 0
+		for _, d := range devs {
+			if d.Online {
+				online++
+			}
+			if d.Online && !d.InputReady && d.Platform == protocol.PlatformAndroid {
+				notReady++
+			}
+		}
+		writeJSON(w, 200, map[string]any{
+			"uptimeSec":   int64(time.Since(serverStartedAt).Seconds()),
+			"goroutines":  runtime.NumGoroutine(),
+			"heapAllocMB": float64(ms.HeapAlloc) / (1 << 20),
+			"heapInuseMB": float64(ms.HeapInuse) / (1 << 20),
+			"sysMB":       float64(ms.Sys) / (1 << 20),
+			"gcCount":     ms.NumGC,
+			"devices":     len(devs),
+			"online":      online,
+			"inputNotRdy": notReady,
+			"frpPool":     s.FRPPool.Stats(),
+		})
+	}))
 
 	// Groups
 	mux.HandleFunc("GET /api/groups", func(w http.ResponseWriter, r *http.Request) {
@@ -485,6 +607,22 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+	// POST /api/devices/{id}/pin：控屏期间锁定 FRP 隧道，避免被 LRU/空闲回收。
+	// 前端打开大屏操控或开启小屏触控时 pin=true，关闭时 pin=false。
+	mux.HandleFunc("POST /api/devices/{id}/pin", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Pinned bool `json:"pinned"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		id := r.PathValue("id")
+		if s.FRPPool != nil {
+			s.FRPPool.Pin(id, req.Pinned)
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "pinned": req.Pinned})
 	})
 	mux.HandleFunc("POST /api/devices/batch-update", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -663,6 +801,13 @@ func (s *Server) Handler() http.Handler {
 		}
 		data, ct, err := s.Media.GetFrame(r.Context(), r.PathValue("id"), displayID, time.Duration(maxAgeMs)*time.Millisecond)
 		if err != nil {
+			// 画面失败时主动重建端点（懒加载 FRP 隧道可能已被回收/换端口），
+			// 下一次轮询即可恢复画面，而不是一直 502。
+			if eerr := s.EnsureDeviceEndpoint(r.PathValue("id")); eerr == nil {
+				data, ct, err = s.Media.GetFrame(r.Context(), r.PathValue("id"), displayID, time.Duration(maxAgeMs)*time.Millisecond)
+			}
+		}
+		if err != nil {
 			writeErr(w, 502, err)
 			return
 		}
@@ -680,6 +825,16 @@ func (s *Server) Handler() http.Handler {
 			s.Scripts.RecordInputIfActive(req.DeviceIDs[0], req.Input)
 		}
 		errs := s.Media.BroadcastInput(r.Context(), req)
+		// 把 HTTP 输入结果同步到设备状态（切换遮罩依赖该状态）：
+		// 成功 → ready；失败 → reconnecting。否则底部按键走 HTTP 输入虽然能操作设备，
+		// 但前端 inputReady 一直停在 false，大屏触控遮罩永远不消失。
+		for _, id := range req.DeviceIDs {
+			if msg, bad := errs[id]; bad && msg != "" {
+				s.Transport.SetDeviceInputState(id, false, "reconnecting", "")
+			} else {
+				s.Transport.SetDeviceInputState(id, true, "ready", "")
+			}
+		}
 		writeJSON(w, 200, map[string]any{"errors": errs})
 	})
 	mux.HandleFunc("POST /api/devices/quick-action", func(w http.ResponseWriter, r *http.Request) {
@@ -757,6 +912,8 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		_ = s.Transport.Refresh(r.Context())
+		// 待机/FRP 设备不会周期探活，必须单独刷新屏幕列表，否则前端看不到新建的虚屏标签。
+		s.Transport.RefreshDeviceDisplays(r.Context(), r.PathValue("id"))
 		writeJSON(w, 200, info)
 	})
 	mux.HandleFunc("DELETE /api/devices/{id}/vdisplay/{displayId}", func(w http.ResponseWriter, r *http.Request) {
@@ -766,6 +923,8 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		_ = s.Transport.Refresh(r.Context())
+		// 销毁虚屏后同样刷新屏幕列表。
+		s.Transport.RefreshDeviceDisplays(r.Context(), r.PathValue("id"))
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	})
 
@@ -1496,7 +1655,7 @@ func (s *Server) Handler() http.Handler {
 		})
 	}
 
-	return withCORS(mux)
+	return withCORS(s.perfMiddleware(mux))
 }
 
 func withCORS(next http.Handler) http.Handler {

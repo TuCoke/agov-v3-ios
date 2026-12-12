@@ -388,6 +388,12 @@ func (r *phoneCloudRelay) startEmbeddedFRP(deviceID, frpsAddr, frpsToken, ticket
 		common.Auth.Method = v1.AuthMethodToken
 		common.Auth.Token = frpsToken
 	}
+	// 打洞 STUN 指向自建 coturn（49.235.187.13:3478），替换默认国外 STUN。
+	common.NatHoleSTUNServer = pickBestSTUN()
+	// 与 frps 的 transport.heartbeatTimeout=90 对齐：tcpMux 下默认不发应用层心跳会被服务端每 90 秒踢掉，
+	// 导致代理反复重注册、XTCP 隧道周期中断。这里显式开启应用层心跳（30s/90s）。
+	common.Transport.HeartbeatInterval = 30
+	common.Transport.HeartbeatTimeout = 90
 	common.Complete()
 
 	key := sanitizeProxyKey(deviceID)

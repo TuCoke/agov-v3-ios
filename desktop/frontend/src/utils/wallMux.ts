@@ -69,7 +69,9 @@ class WallMuxClient {
     const prev = this.reusedCounts.get(key) || 0
     this.reusedCounts.set(key, prev + 1)
     if (prev === 0) {
-      this.flushSubscriptions()
+      // 用防抖调度而不是立即发送：避免控件反复 acquire/release 时产生订阅抖动
+      // （历史上曾因每秒上千次 pause 切换导致服务端反复建流/拆流、界面卡死）。
+      this.scheduleSync()
     }
     let released = false
     return () => {
@@ -78,7 +80,7 @@ class WallMuxClient {
       const cur = (this.reusedCounts.get(key) || 1) - 1
       if (cur <= 0) {
         this.reusedCounts.delete(key)
-        this.flushSubscriptions()
+        this.scheduleSync()
       } else {
         this.reusedCounts.set(key, cur)
       }

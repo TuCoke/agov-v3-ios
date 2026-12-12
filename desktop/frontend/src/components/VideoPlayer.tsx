@@ -90,6 +90,12 @@ function VideoPlayerInner({
   // Default hidden so the screen stays clean; click the bottom-right pill to toggle the P2P/bitrate HUD.
   // 默认不显示 HUD 浮窗保持画面干净；点击右下角按钮即可按需展开/收起 P2P 与码率诊断信息。
   const [showHud, setShowHud] = useState(false)
+  // 诊断 HUD 关闭时跳过每秒 setStats：否则屏幕墙上每张卡片每秒都会触发一次 React 重渲染，
+  // 设备数多时会造成明显掉帧甚至界面卡顿（HUD 打开时才需要这些统计值）。
+  const showHudRef = useRef(false)
+  useEffect(() => {
+    showHudRef.current = showHud
+  }, [showHud])
   const [stats, setStats] = useState({
     fps: 0,
     mode: '连接中…',
@@ -207,7 +213,10 @@ function VideoPlayerInner({
         totalThisSec = 0
         frameIntervalSum = 0
         frameIntervalCnt = 0
-        setStats((s) => ({ ...s, fps: f, kbps, frameMs, lossPct, resLabel, uptime }))
+        // HUD 关闭时不更新统计 state，避免每卡每秒重渲染
+        if (showHudRef.current) {
+          setStats((s) => ({ ...s, fps: f, kbps, frameMs, lossPct, resLabel, uptime }))
+        }
       }, 1000)
 
       const drawBmp = (bmp: ImageBitmap) => {
@@ -288,6 +297,17 @@ function VideoPlayerInner({
     // 2. 大屏控屏路径：独立 Web Worker + OffscreenCanvas 硬件解码，零主线程阻塞，
     //    并自动复用已解码 H.264 帧导出 WebP 缩略图喂给屏幕墙（手机端 0 额外截屏 CPU）。
     // -------------------------------------------------------------------------
+    // 防死循环守卫：如果当前 <canvas> 已经被 transferControlToOffscreen 过，
+    // 说明本次 effect 不能复用它（OffscreenCanvas 只能 transfer 一次），必须先换一个新的 canvas 再重跑。
+    // 注意：绝不能在 cleanup 里 setState（曾经在 cleanup 里 setCanvasEpoch，导致
+    // canvasEpoch 变化 → effect 重跑 → cleanup 再次 setState 的无限循环：
+    // 每秒上千次重建 Worker/WebSocket/建流拆流，直接把界面卡死、虚屏黑屏）。
+    const currentCanvas = canvasRef.current
+    if (profile === 'control' && currentCanvas && transferredCanvasRef.current === currentCanvas) {
+      setCanvasEpoch((n) => n + 1)
+      return
+    }
+
     const releaseWallReuse = wallMux.acquireH264Reuse(wallKey)
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     const wsUrl = `${proto}//${window.location.host}/ws/video/${encodeURIComponent(deviceId)}?displayId=${displayId}&profile=control`
@@ -348,8 +368,8 @@ function VideoPlayerInner({
               // ignore
             }
           }
-          // Force a fresh DOM <canvas> on next mount since transferControlToOffscreen is one-shot.
-          setCanvasEpoch((n) => n + 1)
+          // 重置 transferredCanvasRef 由下一次 effect 的守卫逻辑处理并换新 canvas；
+          // 这里禁止 setState，否则会触发 canvasEpoch 自增 → effect 重跑 → 无限重建（界面卡死）。
         }
       } catch (err) {
         console.warn('[VideoPlayer] OffscreenCanvas worker init failed, falling back to main thread:', err)
@@ -434,7 +454,10 @@ function VideoPlayerInner({
       totalThisSec = 0
       frameIntervalSum = 0
       frameIntervalCnt = 0
-      setStats((s) => ({ ...s, fps: f, kbps, frameMs, lossPct, resLabel, uptime }))
+      // HUD 关闭时不更新统计 state（ABR 遥测仍然照常发送，不影响自适应码率）
+      if (showHudRef.current) {
+        setStats((s) => ({ ...s, fps: f, kbps, frameMs, lossPct, resLabel, uptime }))
+      }
     }, 1000)
 
     const drawToCanvas = (source: CanvasImageSource, w: number, h: number) => {

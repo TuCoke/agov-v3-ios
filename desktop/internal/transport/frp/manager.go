@@ -60,10 +60,10 @@ type Options struct {
 }
 
 type Manager struct {
-	mu      sync.Mutex
-	svc     *frpclient.Service
-	cancel  context.CancelFunc
-	status  Status
+	mu     sync.Mutex
+	svc    *frpclient.Service
+	cancel context.CancelFunc
+	status Status
 }
 
 func NewManager() *Manager {
@@ -230,6 +230,16 @@ func buildCommonConfig(opts Options) (*v1.ClientCommonConfig, error) {
 		cfg.Transport.ConnectServerLocalIP = physIP
 	}
 	cfg.Transport.DialServerTimeout = 5
+	// 打洞 STUN 指向我们自己的服务器（49.235.187.13 上 coturn 3478），
+	// 替换 frp 默认的国外 stun.easyvoip.com（经常超时导致打洞失败）。
+	// 打洞 STUN 自动选优：并发探测多个"已验证支持 OTHER-ADDRESS"的公共 STUN，
+	// 选延迟最低的一个（结果缓存 10 分钟），避免单个 STUN 被墙/抖动时打洞失败。
+	cfg.NatHoleSTUNServer = PickBestSTUN()
+	// 服务端 frps 显式配置了 transport.heartbeatTimeout=90（tcpMux 模式默认是 -1）。
+	// frp 客户端在 tcpMux=true 时默认不发应用层心跳，会被服务端每 90 秒判定超时并关闭控制连接。
+	// 按服务端 toml 要求显式开启客户端心跳：30 秒一次、90 秒超时（必须先于 Complete() 设置）。
+	cfg.Transport.HeartbeatInterval = 30
+	cfg.Transport.HeartbeatTimeout = 90
 	cfg.Complete()
 	// Explicitly clear ProxyURL after Complete() so HTTP_PROXY / ALL_PROXY env vars never hijack frpc.
 	// 在 Complete() 之后强制清空 ProxyURL，防止系统环境变量 HTTP_PROXY / ALL_PROXY 劫持 FRP 连接。

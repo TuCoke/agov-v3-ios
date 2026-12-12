@@ -130,3 +130,33 @@ func bringWindowToFront(titleSubstr string) bool {
 	_, _, _ = procEnumWindows.Call(cb, 0)
 	return found
 }
+
+// closeStaleAppWindows 关闭标题包含 titleSubstr 的残留应用窗口。
+// 场景：上次进程异常退出/更新重启后，Edge --app 窗口仍残留在桌面（页面已连不上后端，
+// 用户看到的就是"卡死"的旧界面）。新实例启动时先关掉它们，保证始终只有一个 UI 窗口。
+func closeStaleAppWindows(titleSubstr string) int {
+	if titleSubstr == "" {
+		return 0
+	}
+	procPostMessageW := modUser32.NewProc("PostMessageW")
+	const wmClose = 0x0010
+	closed := 0
+	buf := make([]uint16, 256)
+	cb := syscall.NewCallback(func(hwnd uintptr, lparam uintptr) uintptr {
+		vis, _, _ := procIsWindowVisible.Call(hwnd)
+		if vis == 0 {
+			return 1
+		}
+		n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		if n > 0 {
+			title := syscall.UTF16ToString(buf[:n])
+			if strings.Contains(title, titleSubstr) {
+				_, _, _ = procPostMessageW.Call(hwnd, wmClose, 0, 0)
+				closed++
+			}
+		}
+		return 1
+	})
+	_, _, _ = procEnumWindows.Call(cb, 0)
+	return closed
+}

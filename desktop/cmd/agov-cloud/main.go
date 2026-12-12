@@ -5,6 +5,7 @@ import (
 	"embed"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -34,6 +35,20 @@ func main() {
 	}
 	dataDir := filepath.Join(cfgDir, "AGOVCloud")
 	_ = os.MkdirAll(dataDir, 0o755)
+
+	// 桌面端以 windowsgui 子系统编译（无控制台黑窗），因此日志统一写入数据目录文件：
+	// %APPDATA%\AGOVCloud\agov-cloud.log
+	// 单文件超过 5MB 时启动阶段截断重建，避免长期运行无限增长。
+	logPath := filepath.Join(dataDir, "agov-cloud.log")
+	if lf, lerr := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); lerr == nil {
+		if st, serr := lf.Stat(); serr == nil && st.Size() > 5<<20 {
+			_ = lf.Truncate(0)
+			_, _ = lf.Seek(0, 0)
+		}
+		log.SetOutput(io.MultiWriter(lf, os.Stderr))
+		log.SetFlags(log.LstdFlags)
+	}
+	log.Printf("=== AGOV Cloud v4 启动 (日志文件: %s) ===", logPath)
 
 	// Acquire OS single-instance lock before opening SQLite to prevent duplicate processes & DB contention.
 	// 在打开 SQLite 前先获取系统级单实例互斥锁，彻底防止双开进程与数据库冲突。
@@ -83,12 +98,24 @@ func main() {
 	guard.WriteURL(url)
 	log.Printf("AGOV Cloud v4 已启动: %s (监听: %s, 数据目录: %s)", url, ln.Addr().String(), dataDir)
 
-	httpSrv := &http.Server{Handler: srv.Handler()}
+	// 明确设置连接超时：避免慢客户端/半开连接长期占用 fd 与 handler goroutine，
+	// 造成"看起来卡住"（WebSocket 升级后会 hijack，不受这些超时影响）。
+	httpSrv := &http.Server{
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 	go func() {
 		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Printf("http server error: %v", err)
 		}
 	}()
+
+	// 清理上次异常退出/更新重启残留的旧 UI 窗口，
+	// 保证桌面上始终只有一个 AGOV Cloud 界面窗口。
+	if closed := closeStaleAppWindows("AGOV Cloud"); closed > 0 {
+		log.Printf("已关闭 %d 个残留旧窗口", closed)
+	}
 
 	if !*noOpen {
 		go openDesktopWindow(url)

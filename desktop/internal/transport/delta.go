@@ -4,7 +4,10 @@
 package transport
 
 import (
+	"context"
 	"fmt"
+	"hash/fnv"
+	"log"
 	"strings"
 	"time"
 
@@ -35,35 +38,59 @@ type StandbyRemote struct {
 
 // deviceDigest captures UI-relevant fields to suppress redundant broadcasts when nothing changed.
 // deviceDigest 记录影响界面的核心字段摘要，状态无变化时直接抑制冗余推送。
+// 注意：inputReady / transportState / transportMode / endpointEpoch 必须纳入摘要，
+// 否则输入通道状态变化（切换/重连/恢复）不会触发增量推送，前端会一直停在旧的
+// "通道切换中" 遮罩上（表现为画面正常、底部按键可用，但大屏点击被遮罩挡住）。
+// displaysSig 也必须纳入：虚拟屏创建/销毁时屏数可能不变（如销毁一个又新建一个），
+// 仅靠 displayCnt 无法触发推送，前端会看不到新的"虚屏"标签。
 type deviceDigest struct {
-	online     bool
-	transport  protocol.TransportMode
-	battery    int
-	model      string
-	alias      string
-	groupID    string
-	width      int
-	height     int
-	lanIP      string
-	endpoint   string
-	lastError  string
-	displayCnt int
+	online         bool
+	transport      protocol.TransportMode
+	battery        int
+	model          string
+	alias          string
+	groupID        string
+	width          int
+	height         int
+	lanIP          string
+	endpoint       string
+	lastError      string
+	displayCnt     int
+	displaysSig    uint32
+	inputReady     bool
+	transportState string
+	transportMode  string
+	endpointEpoch  int64
+}
+
+// displaysSignature 生成屏幕列表的稳定签名，用于检测虚拟屏增删与属性变化。
+func displaysSignature(displays []protocol.DisplayInfo) uint32 {
+	h := fnv.New32a()
+	for _, d := range displays {
+		_, _ = h.Write([]byte(fmt.Sprintf("%d|%s|%d|%d|%t|%s;", d.DisplayID, d.Name, d.Width, d.Height, d.Virtual, d.AppBundle)))
+	}
+	return h.Sum32()
 }
 
 func digestOf(d protocol.Device) deviceDigest {
 	return deviceDigest{
-		online:     d.Online,
-		transport:  d.Transport,
-		battery:    d.Battery,
-		model:      d.Model,
-		alias:      d.Alias,
-		groupID:    d.GroupID,
-		width:      d.Width,
-		height:     d.Height,
-		lanIP:      d.LanIP,
-		endpoint:   d.Endpoint,
-		lastError:  d.LastError,
-		displayCnt: len(d.Displays),
+		online:         d.Online,
+		transport:      d.Transport,
+		battery:        d.Battery,
+		model:          d.Model,
+		alias:          d.Alias,
+		groupID:        d.GroupID,
+		width:          d.Width,
+		height:         d.Height,
+		lanIP:          d.LanIP,
+		endpoint:       d.Endpoint,
+		lastError:      d.LastError,
+		displayCnt:     len(d.Displays),
+		displaysSig:    displaysSignature(d.Displays),
+		inputReady:     d.InputReady,
+		transportState: d.TransportState,
+		transportMode:  d.TransportMode,
+		endpointEpoch:  d.EndpointEpoch,
 	}
 }
 
@@ -160,6 +187,14 @@ func (m *Manager) AttachStandbyRemoteDevices(remotes []StandbyRemote, mode proto
 		dev.Online = true
 		dev.LastSeen = now
 		dev.LastError = ""
+		// FRP/云端待机设备在按需隧道拉起前触控不可用；由 SetDeviceEndpoint 探测成功后放行输入。
+		// 前端看到 inputReady=false 会显示"通道切换中"遮罩，避免点击石沉大海。
+		if plat == protocol.PlatformAndroid && (mode == protocol.TransportFRP || mode == protocol.TransportCloud) {
+			dev.InputReady = false
+			if dev.TransportState == "" {
+				dev.TransportState = "switching"
+			}
+		}
 		if plat == protocol.PlatformAndroid && dev.Endpoint == "" {
 			dev.Endpoint = devID
 		}
@@ -191,7 +226,9 @@ func (m *Manager) SetDeviceEndpoint(deviceID, baseURL string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("device not found: %s", deviceID)
 	}
+	prev := dev.LanIP
 	if dev.Platform == protocol.PlatformIOS {
+		prev = dev.Endpoint
 		dev.Endpoint = baseURL
 	} else {
 		if dev.Endpoint == "" {
@@ -200,7 +237,56 @@ func (m *Manager) SetDeviceEndpoint(deviceID, baseURL string) error {
 		dev.LanIP = baseURL
 		m.adb.SetAgentEndpoint(dev.Endpoint, baseURL)
 	}
+	// FRP 隧道端点变化（XTCP 重建、回落 STCP、本地端口重新分配）：
+	// 递增 epoch 并先禁止输入，等异步探测 /v1/status 成功后再放行，
+	// 避免前端把点击发进尚未就绪的隧道。
+	endpointChanged := prev != "" && prev != baseURL
+	if endpointChanged {
+		dev.EndpointEpoch++
+		dev.InputReady = false
+		dev.TransportState = "switching"
+	}
+	// 需要探测的条件：端点变化，或当前 inputReady=false（例如上次探测失败/重启后待机恢复）。
+	// 关键修复：以前只有 endpointChanged 才探测，导致"首次绑定端点前 LanIP 为空"的设备
+	// 永远停在 inputReady=false（遮罩常驻），即使 FRP 通道实际已经可用。
+	needProbe := dev.Platform == protocol.PlatformAndroid && (endpointChanged || !dev.InputReady)
+	cp := *dev
+	delta := m.computeDeltaLocked()
+	snapshot := m.listLocked()
 	m.mu.Unlock()
+	m.emitUpdates(snapshot, delta)
+
+	if needProbe {
+		go func() {
+			// iOS 设备走独立驱动，不需要探测 Android agent。
+			if cp.Platform != protocol.PlatformAndroid {
+				m.SetDeviceInputState(deviceID, true, "ready", "")
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			var lastErr error
+			for attempt := 0; attempt < 24; attempt++ {
+				st, err := m.adb.AgentStatus(ctx, cp.Endpoint)
+				if err != nil {
+					lastErr = err
+				}
+				if err == nil && st.OK {
+					m.SetDeviceInputState(deviceID, true, "ready", "")
+					return
+				}
+				select {
+				case <-ctx.Done():
+					m.SetDeviceInputState(deviceID, false, "reconnecting", "")
+					log.Printf("[input-probe] %s endpoint=%s status probe failed: %v", deviceID, cp.Endpoint, lastErr)
+					return
+				case <-time.After(500 * time.Millisecond):
+				}
+			}
+			m.SetDeviceInputState(deviceID, false, "reconnecting", "")
+			log.Printf("[input-probe] %s endpoint=%s status probe failed: %v", deviceID, cp.Endpoint, lastErr)
+		}()
+	}
 	return nil
 }
 

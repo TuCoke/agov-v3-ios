@@ -1,0 +1,29 @@
+# AGOV Cloud v4 dedicated frps configuration (XTCP P2P + STCP relay)
+# 注意：本文件为脱敏示例（真实 token/密码不进入公开仓库）；服务器真实值见 /etc/frp/agov-frps.toml
+bindAddr = "0.0.0.0"
+bindPort = 7001
+quicBindPort = 7001
+
+auth.method = "token"
+auth.token = "REPLACE_WITH_REAL_FRP_TOKEN"
+
+transport.maxPoolCount = 100
+transport.tcpMux = true
+transport.tcpMuxKeepaliveInterval = 30
+transport.heartbeatTimeout = 90
+
+webServer.addr = "127.0.0.1"
+webServer.port = 7501
+webServer.user = "admin"
+webServer.password = "REPLACE_WITH_REAL_ADMIN_PASSWORD"
+
+# Optional: uncomment when HotGo server is also running on 127.0.0.1:8000
+# [[httpPlugins]]
+# name = "agov-hotgo-auth"
+# addr = "127.0.0.1:8000"
+# path = "/frp/handler"
+# ops = ["Login", "NewProxy", "NewWorkConn"]
+
+log.to = "console"
+log.level = "info"
+log.maxDays = 7

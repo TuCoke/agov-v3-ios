@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"gomaton.dev/sdk/core"
@@ -114,6 +115,8 @@ type audioPacket struct {
 }
 
 func main() {
+	// 启动前先清理旧底座实例（APK 升级后旧进程可能仍在运行，导致新代码不生效）
+	killStaleInstances()
 	addr := os.Getenv("AGOV_AGENT_ADDR")
 	if addr == "" {
 		// Primary listener stays on IPv4 0.0.0.0:18821 for 100% Android WebView & FRP loopback compatibility.
@@ -203,6 +206,12 @@ func main() {
 	mux.HandleFunc("GET /v1/audio", handleAudioStream)
 	mux.HandleFunc("POST /v1/input", handleInput)
 	mux.HandleFunc("GET /v1/input/ws", handleInputWS)
+	// /v1/input/cancel：桌面端重连/切换通道后调用，释放所有按下的触点与按键，
+	// 防止上一次连接停在 DOWN 导致手机端触点卡死（"能看不能控"）。
+	mux.HandleFunc("POST /v1/input/cancel", func(w http.ResponseWriter, r *http.Request) {
+		cancelAllInputs()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
 	mux.HandleFunc("POST /v1/vdisplay/create", handleCreateVDisplay)
 	mux.HandleFunc("DELETE /v1/vdisplay/{id}", handleDestroyVDisplay)
 
@@ -215,6 +224,18 @@ func main() {
 	cloudRelay := newPhoneCloudRelay("android", addr, defaultCloudCfg)
 	cloudRelay.registerRoutes(mux)
 	cloudRelay.Start()
+
+	// 保活：设置屏幕常亮 + 充电时不休眠，避免用户切到其他 App / 息屏后投屏断开。
+	// SDK 内部执行 `settings put system screen_off_timeout 2147483647; svc power stayon true`，
+	// 需要 Root/shell 权限，失败时静默（不影响 agent 正常工作）；每分钟复核一次，防止被系统/厂商策略重置。
+	go func() {
+		device.KeepScreenOn()
+		tk := time.NewTicker(60 * time.Second)
+		defer tk.Stop()
+		for range tk.C {
+			device.KeepScreenOn()
+		}
+	}()
 
 	// Allow file:// WebView origin inside the APK to call local 127.0.0.1:18821 APIs.
 	// 允许 APK 内置 file:// WebView 跨域调用本机 127.0.0.1:18821 接口。
@@ -458,11 +479,15 @@ func handleApps(w http.ResponseWriter, r *http.Request) {
 }
 
 var (
-	statusCacheMu   sync.Mutex
-	cachedSerial    string
-	cachedBattery   int = -1
-	cachedWifiIP    string
-	statusCachedAt  time.Time
+	statusCacheMu sync.Mutex
+	cachedSerial  string
+	cachedBattery int = -1
+	cachedWifiIP  string
+	// cachedScreenOn 缓存屏幕是否点亮（供桌面端判断"断线是否由手机息屏/休眠引起"）。
+	cachedScreenOn bool
+	statusCachedAt time.Time
+	// agentStartedAt 用于 /v1/status 上报 agent 运行时长，判断进程是否被系统重启过。
+	agentStartedAt = time.Now()
 )
 
 func handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -477,20 +502,24 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 	if statusCachedAt.IsZero() || now.Sub(statusCachedAt) >= 5*time.Second {
 		cachedBattery = device.GetBattery()
 		cachedWifiIP = device.GetIp()
+		cachedScreenOn = device.IsScreenOn()
 		statusCachedAt = now
 	}
 	serial, bat, wifi := cachedSerial, cachedBattery, cachedWifiIP
+	screenOn := cachedScreenOn
 	statusCacheMu.Unlock()
 
 	writeJSON(w, 200, map[string]any{
-		"ok":       true,
-		"agent":    "agov-agent-v4",
-		"serial":   serial,
-		"wifiIp":   wifi,
-		"width":    dw,
-		"height":   dh,
-		"battery":  bat,
-		"displays": currentDisplays(),
+		"ok":        true,
+		"agent":     "agov-agent-v4",
+		"serial":    serial,
+		"wifiIp":    wifi,
+		"width":     dw,
+		"height":    dh,
+		"battery":   bat,
+		"displays":  currentDisplays(),
+		"screenOn":  screenOn,
+		"uptimeSec": int64(time.Since(agentStartedAt).Seconds()),
 	})
 }
 
@@ -1112,4 +1141,57 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// killStaleInstances 在底座启动时杀掉所有旧的底座/agent 进程。
+// 背景：AGOV 云控底座是以 root 启动的独立 app_process 进程，安装新 APK 不会替换
+// 已在运行的旧进程，导致"装了新版本但跑的还是旧代码"（旧进程还占着 18821）。
+// 这里在绑定端口前清理旧实例，保证每次升级/重新烧录后新代码一定生效。
+func killStaleInstances() {
+	self := os.Getpid()
+	// 收集自身及祖先 PID，避免误杀自己的父进程链
+	skip := map[int]struct{}{self: {}}
+	pid := self
+	for i := 0; i < 8; i++ {
+		raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+		if err != nil {
+			break
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			if strings.HasPrefix(line, "PPid:") {
+				var ppid int
+				if _, err := fmt.Sscanf(line, "PPid:%d", &ppid); err == nil && ppid > 1 {
+					skip[ppid] = struct{}{}
+					pid = ppid
+				}
+			}
+		}
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid <= 1 {
+			continue
+		}
+		if _, ok := skip[pid]; ok {
+			continue
+		}
+		raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		cmd := strings.ReplaceAll(string(raw), "\x00", " ")
+		// 只匹配底座/agent 相关进程，避免误杀普通 App
+		if !strings.Contains(cmd, "dev.agov.server.Main") &&
+			!strings.Contains(cmd, "libagov_script.so") &&
+			!strings.Contains(cmd, "/data/local/tmp/agov-") {
+			continue
+		}
+		if kerr := syscall.Kill(pid, syscall.SIGKILL); kerr == nil {
+			log.Printf("[agent] killed stale instance pid=%d cmd=%s", pid, strings.TrimSpace(cmd))
+		}
+	}
 }

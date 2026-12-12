@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { api, DEFAULT_GLOBAL_SETTINGS, GlobalSettings, ScanDeviceResult, TrafficSnapshot } from '../api'
 
 export function formatSpeed(bps: number): string {
@@ -355,13 +355,21 @@ export function ScanDevicesDialog({
     }
   }
 
+  // 弹窗打开时立即拉取 APK 信息，并每 3 秒自动刷新 + 窗口重新聚焦时刷新：
+  // 这样重新打包 APK / 修改预置后，界面上的版本号与大小会"一次性"自动更新，
+  // 不需要关闭重开弹窗（旧逻辑只在挂载时拉一次，会一直显示旧版本 v4.4）。
+  const presetLoadedRef = useRef(false)
   useEffect(() => {
-    fetch('/api/apk/info')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (d) {
+    let stopped = false
+    const load = () => {
+      fetch('/api/apk/info', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (stopped || !d) return
           setApkInfo(d)
-          if (d.preset) {
+          // 预置输入框只在第一次填充，避免轮询覆盖用户正在编辑的内容
+          if (!presetLoadedRef.current && d.preset) {
+            presetLoadedRef.current = true
             setPresetFrpsAddr(d.preset.frpsAddr || '')
             setPresetFrpsToken(d.preset.frpsToken || '')
             setPresetUserId(d.preset.userId || 'direct')
@@ -369,9 +377,18 @@ export function ScanDevicesDialog({
             setPresetServerUrl(d.preset.serverUrl || '')
             setPresetDeviceToken(d.preset.deviceToken || '')
           }
-        }
-      })
-      .catch(() => {})
+        })
+        .catch(() => {})
+    }
+    load()
+    const timer = window.setInterval(load, 3000)
+    const onFocus = () => load()
+    window.addEventListener('focus', onFocus)
+    return () => {
+      stopped = true
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onFocus)
+    }
   }, [])
 
   const scan = async () => {
@@ -442,7 +459,8 @@ export function ScanDevicesDialog({
                     <br />
                     2. 有 Root 打开即自动激活；无 Root 可用下方「无线调试一键激活」免装 Shizuku
                     <br />
-                    3. 首页直接内嵌 FRP 穿透配置，一键开启纯 XTCP 零流量远程连接
+                    3. 首页直接内嵌 FRP 穿透配置，
+                    {apkInfo.preset?.allowRelay ? 'XTCP 优先、弱网自动回落 STCP 中继' : '纯 XTCP 零流量远程连接'}
                   </div>
                   <div className="form-row" style={{ gap: 6 }}>
                     <button
